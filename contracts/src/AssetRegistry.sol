@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.28;
+
+import {AssetConfig, IAssetRegistry} from "./interfaces/IPourInterfaces.sol";
+import {PourErrors} from "./libraries/PourErrors.sol";
+
+/// @title AssetRegistry
+/// @notice Canonical registry of launch quote currencies, hard-asset dividend rewards, and slippage bounds.
+contract AssetRegistry is IAssetRegistry {
+    /// @notice Hard protocol ceiling on per-clip price impact during hard-asset conversion (3%).
+    uint16 public constant MAX_IMPACT_BPS = 300;
+
+    /// @notice Active governance address authorized to configure assets and transfer control.
+    address public governance;
+
+    /// @notice Pending governance address nominated for two-step ownership transfer.
+    address public pendingGovernance;
+
+    /// @dev Per-asset configuration keyed by token address (`address(0)` denotes native `HYPE`).
+    mapping(address asset => AssetConfig config) private _configs;
+
+    /// @notice Emitted whenever an asset's quote, reward, or slippage configuration is updated.
+    event AssetConfigured(
+        address indexed asset, bool directQuoteEnabled, bool dividendRewardEnabled, uint16 maxImpactBps
+    );
+
+    /// @notice Emitted when governance initiates a two-step transfer to `pendingGovernance`.
+    event GovernanceTransferStarted(address indexed currentGovernance, address indexed pendingGovernance);
+
+    /// @notice Emitted when governance control transfers from `previousGovernance` to `newGovernance`.
+    event GovernanceTransferred(address indexed previousGovernance, address indexed newGovernance);
+
+    modifier onlyGovernance() {
+        if (msg.sender != governance) revert PourErrors.Unauthorized();
+        _;
+    }
+
+    /// @notice Deploys the registry with an initial governance address.
+    /// @param governance_ Non-zero address granted initial governance authority.
+    constructor(address governance_) {
+        if (governance_ == address(0)) revert PourErrors.ZeroAddress();
+        governance = governance_;
+        emit GovernanceTransferred(address(0), governance_);
+    }
+
+    /// @notice Starts a two-step governance transfer to `newGovernance`.
+    /// @param newGovernance Non-zero address that must call `acceptGovernance` to complete transfer.
+    function transferGovernance(address newGovernance) external onlyGovernance {
+        if (newGovernance == address(0)) revert PourErrors.ZeroAddress();
+        pendingGovernance = newGovernance;
+        emit GovernanceTransferStarted(governance, newGovernance);
+    }
+
+    /// @notice Completes a pending two-step governance transfer.
+    function acceptGovernance() external {
+        address newGovernance = pendingGovernance;
+        if (msg.sender != newGovernance) revert PourErrors.Unauthorized();
+        address previousGovernance = governance;
+        governance = newGovernance;
+        delete pendingGovernance;
+        emit GovernanceTransferred(previousGovernance, newGovernance);
+    }
+
+    /// @notice Configures quote eligibility, dividend reward eligibility, and clip bounds for `asset`.
+    /// @param asset Token address (`address(0)` denotes native `HYPE`).
+    /// @param cfg Validated asset configuration parameters.
+    function setAssetConfig(address asset, AssetConfig calldata cfg) external onlyGovernance {
+        _setAssetConfig(asset, cfg);
+    }
+
+    /// @inheritdoc IAssetRegistry
+    function getAssetConfig(address asset) external view override returns (AssetConfig memory) {
+        return _configs[asset];
+    }
+
+    /// @inheritdoc IAssetRegistry
+    function isDirectQuoteEnabled(address asset) external view override returns (bool) {
+        return _configs[asset].directQuoteEnabled;
+    }
+
+    /// @inheritdoc IAssetRegistry
+    function isDividendRewardEnabled(address asset) external view override returns (bool) {
+        return _configs[asset].dividendRewardEnabled;
+    }
+
+    /// @dev Validates and persists a single asset configuration.
+    function _setAssetConfig(address asset, AssetConfig calldata cfg) internal {
+        if (cfg.maxImpactBps == 0 || cfg.maxImpactBps > MAX_IMPACT_BPS) revert PourErrors.InvalidImpactCap();
+        if (cfg.minConvertAmount == 0 || cfg.maxClipQuote < cfg.minConvertAmount) {
+            revert PourErrors.InvalidClipConfig();
+        }
+        if (cfg.directQuoteEnabled && cfg.lpRangeTicks <= 0) revert PourErrors.InvalidClipConfig();
+
+        _configs[asset] = cfg;
+
+        emit AssetConfigured(asset, cfg.directQuoteEnabled, cfg.dividendRewardEnabled, cfg.maxImpactBps);
+    }
+}
