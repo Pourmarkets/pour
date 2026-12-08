@@ -248,4 +248,27 @@ contract MemeTokenAndVanityTest is Test {
         vm.expectRevert(Errors.FailedDeployment.selector);
         harness.deployVanityClone(address(implementation), vanitySalt, suffix, mask);
     }
+
+    function test_self_transfer_skips_dividend_hook_and_preserves_balance() public {
+        MockDividendHook hook = new MockDividendHook();
+        MemeToken token = MemeToken(harness.deployClone(address(implementation), keccak256("clone-self-transfer")));
+        token.initialize("Self Transfer Meme", "SMEME", ALICE, address(hook));
+
+        assertEq(hook.recordCount(), 1);
+        uint256 balanceBefore = token.balanceOf(ALICE);
+
+        vm.prank(ALICE);
+        assertTrue(token.transfer(ALICE, 500_000e18));
+
+        assertEq(token.balanceOf(ALICE), balanceBefore);
+        assertEq(hook.recordCount(), 1);
+
+        vm.prank(ALICE);
+        assertTrue(token.approve(BOB, 250_000e18));
+        vm.prank(BOB);
+        assertTrue(token.transferFrom(ALICE, ALICE, 250_000e18));
+
+        assertEq(token.balanceOf(ALICE), balanceBefore);
+        assertEq(hook.recordCount(), 1);
+    }
 }

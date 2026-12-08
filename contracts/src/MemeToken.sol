@@ -59,7 +59,7 @@ contract MemeToken is ERC20, IMemeToken {
     function _update(address from, address to, uint256 value) internal override {
         super._update(from, to, value);
         address vault = dividendVault;
-        if (vault != address(0) && value > 0) {
+        if (vault != address(0) && value > 0 && from != to) {
             IDividendHook(vault).onTokenTransfer(from, to, value);
         }
     }
