@@ -104,6 +104,9 @@ contract DailyArena is IDailyArena, ReentrancyGuard {
     /// @notice Emitted when an epoch pot receives a permissionless native `HYPE` top-up.
     event PotFunded(uint256 indexed epoch, address indexed funder, uint256 amount);
 
+    /// @notice Emitted when `launchHook` credits deferred native `HYPE` pot funds for a specific epoch.
+    event EpochPotCredited(uint256 indexed targetEpoch, uint256 indexed requestedEpoch, uint256 amount);
+
     /// @notice Emitted whenever `launchHook` records a qualifying native `HYPE` swap.
     event HypeSwapRecorded(
         uint256 indexed epoch,
@@ -242,6 +245,18 @@ contract DailyArena is IDailyArena, ReentrancyGuard {
         emit HypeSwapRecorded(
             epoch, token, buyer, referrer, buyHypeVolume, protocolFeeHype, potContributionHype, isCtoDayOne
         );
+    }
+
+    /// @inheritdoc IDailyArena
+    function creditEpochPot(uint256 epoch) external payable override nonReentrant {
+        address hook = launchHook;
+        if (hook == address(0) || msg.sender != hook) revert PourErrors.Unauthorized();
+        if (msg.value == 0) revert PourErrors.ZeroAmount();
+
+        uint256 targetEpoch = epochFinalized[epoch] ? currentEpoch() : epoch;
+        epochPot[targetEpoch] += msg.value;
+
+        emit EpochPotCredited(targetEpoch, epoch, msg.value);
     }
 
     /// @notice Computes the leaderboard ranking score for `token` in `epoch`.

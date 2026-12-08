@@ -210,6 +210,9 @@ interface IDailyArena {
         bool isCtoDayOne
     ) external payable;
 
+    /// @notice Credits deferred native `HYPE` pot contributions directly to `epoch` (or `currentEpoch()` if finalized).
+    function creditEpochPot(uint256 epoch) external payable;
+
     /// @notice One-time wiring setter authorizing the canonical `LaunchHook`.
     function setHookOnce(address hook) external;
 }
