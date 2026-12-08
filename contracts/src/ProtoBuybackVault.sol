@@ -227,7 +227,9 @@ contract ProtoBuybackVault is IProtoBuybackVault, ReentrancyGuard {
     }
 
     /// @inheritdoc IProtoBuybackVault
-    function accrueFee(address asset, uint256 amount) external payable override nonReentrant {
+    /// @dev Native `HYPE` accrual performs zero external calls and intentionally permits reentrant fee routing from
+    ///      `LaunchHook` during `executeBuybackBurn` swaps on the protocol token's own Uniswap V4 pool.
+    function accrueFee(address asset, uint256 amount) external payable override {
         if (amount == 0) revert PourErrors.ZeroAmount();
 
         uint256 credited;
@@ -236,15 +238,20 @@ contract ProtoBuybackVault is IProtoBuybackVault, ReentrancyGuard {
             pendingHype += amount;
             credited = amount;
         } else {
-            if (msg.value != 0) revert PourErrors.ZeroAmount();
-            uint256 balBefore = IERC20(asset).balanceOf(address(this));
-            IERC20(asset).safeTransferFrom(msg.sender, address(this), amount);
-            credited = IERC20(asset).balanceOf(address(this)) - balBefore;
-            if (credited == 0) revert PourErrors.ZeroAmount();
-            pendingErc20[asset] += credited;
+            credited = _accrueErc20Fee(asset, amount);
         }
 
         emit FeeAccrued(asset, msg.sender, credited);
+    }
+
+    /// @dev Pulls and credits an ERC-20 fee under `nonReentrant` since `safeTransferFrom` executes untrusted token code.
+    function _accrueErc20Fee(address asset, uint256 amount) internal nonReentrant returns (uint256 credited) {
+        if (msg.value != 0) revert PourErrors.ZeroAmount();
+        uint256 balBefore = IERC20(asset).balanceOf(address(this));
+        IERC20(asset).safeTransferFrom(msg.sender, address(this), amount);
+        credited = IERC20(asset).balanceOf(address(this)) - balBefore;
+        if (credited == 0) revert PourErrors.ZeroAmount();
+        pendingErc20[asset] += credited;
     }
 
     /// @notice Converts a bounded clip of accrued ERC-20 fees into native `HYPE` via `SwapRouter02` and `WHYPE`.
