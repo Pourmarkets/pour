@@ -521,30 +521,30 @@ contract DailyArenaAndProtoBuybackTest is Test {
         // Winner buyback: min(70% * 100 = 70, 50% * 20 = 10) = 10 HYPE.
         assertEq(mockHook.accruedNativeBuyback(realWinner), 10 ether);
 
-        // Referrer pool = 30% * 100 = 30 HYPE:
-        // Rank 1 (40% = 12) capped at 50% * 10 = 5 HYPE
-        // Rank 2 (25% = 7.5) capped at 50% * 8 = 4 HYPE
-        // Rank 3 (15% = 4.5) capped at 50% * 6 = 3 HYPE
-        // Rank 4 (10% = 3.0) capped at 50% * 4 = 2 HYPE
-        // Rank 5 (10% = 3.0) capped at 50% * 2 = 1 HYPE
-        assertEq(arena.claimablePrizes(ref1), 5 ether);
-        assertEq(arena.claimablePrizes(ref2), 4 ether);
-        assertEq(arena.claimablePrizes(ref3), 3 ether);
-        assertEq(arena.claimablePrizes(ref4), 2 ether);
-        assertEq(arena.claimablePrizes(ref5), 1 ether);
+        // Referrer pool = 30% * 100 = 30 HYPE, strictly capped at 20% * epochRefFees (REF_ANTI_WASH_CAP_BPS):
+        // Rank 1 (40% = 12) capped at 20% * 10 = 2.0 HYPE
+        // Rank 2 (25% = 7.5) capped at 20% * 8 = 1.6 HYPE
+        // Rank 3 (15% = 4.5) capped at 20% * 6 = 1.2 HYPE
+        // Rank 4 (10% = 3.0) capped at 20% * 4 = 0.8 HYPE
+        // Rank 5 (10% = 3.0) capped at 20% * 2 = 0.4 HYPE
+        assertEq(arena.claimablePrizes(ref1), 2 ether);
+        assertEq(arena.claimablePrizes(ref2), 1.6 ether);
+        assertEq(arena.claimablePrizes(ref3), 1.2 ether);
+        assertEq(arena.claimablePrizes(ref4), 0.8 ether);
+        assertEq(arena.claimablePrizes(ref5), 0.4 ether);
         assertEq(arena.claimablePrizes(ref6), 0);
-        assertEq(arena.totalClaimablePrizes(), 15 ether);
+        assertEq(arena.totalClaimablePrizes(), 6 ether);
 
-        // Surplus = 100 - 10 - 15 = 75 HYPE rolls to epoch + 1.
-        assertEq(arena.epochPot(epoch + 1), 75 ether);
+        // Surplus = 100 - 10 - 6 = 84 HYPE rolls to currentEpoch() (epoch + 1).
+        assertEq(arena.epochPot(epoch + 1), 84 ether);
 
         // Pull-claim works and prevents double-claim.
         uint256 balBefore = ref1.balance;
         vm.prank(ref1);
         arena.claimPrize();
-        assertEq(ref1.balance - balBefore, 5 ether);
+        assertEq(ref1.balance - balBefore, 2 ether);
         assertEq(arena.claimablePrizes(ref1), 0);
-        assertEq(arena.totalClaimablePrizes(), 10 ether);
+        assertEq(arena.totalClaimablePrizes(), 4 ether);
 
         vm.prank(ref1);
         vm.expectRevert(PourErrors.NothingToClaim.selector);
@@ -555,7 +555,7 @@ contract DailyArenaAndProtoBuybackTest is Test {
         assertEq(nextEpoch, epoch + 1);
         address soloRef = makeAddr("soloRef");
         _seedEligibleReferrer(refToken, soloRef, 5, 100 ether, 5 ether, 900);
-        // Pot = 75 + 5 = 80 HYPE; refPool = 24 HYPE; rank 1 gets 40% = 9.6 HYPE (cap = 50 HYPE).
+        // Pot = 84 + 5 = 89 HYPE; refPool = 26.7 HYPE; rank 1 gets 40% = 10.68 HYPE (cap = 20% * 100 = 20 HYPE).
         uint256 nextEnd = (nextEpoch + 1) * EPOCH_DURATION;
         vm.warp(nextEnd);
         arena.proposeTopReferrer(nextEpoch, soloRef);
@@ -563,8 +563,8 @@ contract DailyArenaAndProtoBuybackTest is Test {
         vm.warp(nextEnd + CHALLENGE_WINDOW);
         arena.finalizeEpoch(nextEpoch);
 
-        assertEq(arena.claimablePrizes(soloRef), 9.6 ether);
-        assertEq(arena.epochPot(nextEpoch + 1), 80 ether - 9.6 ether);
+        assertEq(arena.claimablePrizes(soloRef), 10.68 ether);
+        assertEq(arena.epochPot(nextEpoch + 1), 89 ether - 10.68 ether);
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -775,6 +775,65 @@ contract DailyArenaAndProtoBuybackTest is Test {
         assertEq(arena.epochTokenUniqueBuyers(epoch, token), 1);
         assertEq(arena.epochRefFees(epoch, trader), 0);
         assertEq(arena.epochRefUniqueUsers(epoch, trader), 0);
+    }
+
+    function test_late_finalize_cannot_stuff_closed_epoch_pot_and_rolls_to_current_epoch() public {
+        uint256 epoch1 = arena.currentEpoch();
+        uint256 epoch2 = epoch1 + 1;
+
+        // Seed 50 HYPE into epoch1 pot and 10 HYPE into epoch2 pot.
+        arena.fundPot{value: 50 ether}(epoch1);
+        arena.fundPot{value: 10 ether}(epoch2);
+
+        // Advance past epoch2's challenge window while leaving BOTH epoch1 and epoch2 unfinalized.
+        uint256 epoch2End = (epoch2 + 1) * EPOCH_DURATION;
+        vm.warp(epoch2End + CHALLENGE_WINDOW);
+        uint256 liveEpoch = arena.currentEpoch();
+        assertEq(liveEpoch, epoch1 + 2);
+        assertFalse(arena.epochFinalized(epoch2));
+
+        // Finalizing epoch1 late MUST roll its 50 HYPE surplus into live currentEpoch(), NOT closed epoch2!
+        arena.finalizeEpoch(epoch1);
+        assertEq(arena.epochPot(epoch2), 10 ether);
+        assertEq(arena.epochPot(liveEpoch), 50 ether);
+    }
+
+    function test_dual_dipping_wash_trade_is_strictly_negative_ev() public {
+        uint256 epoch = arena.currentEpoch();
+        address washToken = makeAddr("washToken");
+        address washRef = makeAddr("washRef");
+
+        // Attacker wash-trades 10 HYPE of total protocol fees across 16 Sybil wallets all pointing to washRef.
+        uint256 washFees = 10 ether;
+        uint256 feePerWallet = washFees / 16;
+        for (uint256 i; i < 16; ++i) {
+            address sybil = address(uint160(0x90000 + i));
+            _recordSwap(washToken, sybil, washRef, 0.25 ether, feePerWallet, feePerWallet, false);
+        }
+
+        // Seed a massive 1,000 HYPE pot so both slots hit their anti-wash caps.
+        vm.deal(address(this), 1000 ether);
+        arena.fundPot{value: 990 ether}(epoch);
+        assertEq(arena.epochPot(epoch), 1000 ether);
+
+        uint256 epochEnd = (epoch + 1) * EPOCH_DURATION;
+        vm.warp(epochEnd);
+        arena.proposeTokenWinner(epoch, washToken);
+        arena.proposeTopReferrer(epoch, washRef);
+
+        vm.warp(epochEnd + CHALLENGE_WINDOW);
+        arena.finalizeEpoch(epoch);
+
+        uint256 buybackAward = mockHook.accruedNativeBuyback(washToken);
+        uint256 refArenaAward = arena.claimablePrizes(washRef);
+        uint256 instantReferralKickback = (washFees * 2500) / 10_000;
+
+        // 50% buyback (5 HYPE) + 20% arena referrer (2 HYPE) + 25% instant referral (2.5 HYPE) = 9.5 HYPE < 10 HYPE!
+        assertEq(arena.REF_ANTI_WASH_CAP_BPS(), 2000);
+        assertEq(buybackAward, 5 ether);
+        assertEq(refArenaAward, 2 ether);
+        assertEq(buybackAward + refArenaAward + instantReferralKickback, 9.5 ether);
+        assertLt(buybackAward + refArenaAward + instantReferralKickback, washFees);
     }
 
     function test_protoBuyback_governance_two_step_and_whype_direct_unwrap() public {

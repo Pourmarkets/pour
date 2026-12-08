@@ -31,8 +31,12 @@ contract DailyArena is IDailyArena, ReentrancyGuard {
     /// @notice Maximum share of the epoch pot allocated to the top-5 referrer prize pool (30%).
     uint16 public constant REFERRER_POT_BPS = 3000;
 
-    /// @notice Hard anti-wash-trade payout ceiling expressed as a fraction of fees generated (50%).
+    /// @notice Hard anti-wash-trade payout ceiling for the winning token buyback (50% of token fees generated).
     uint16 public constant ANTI_WASH_CAP_BPS = 5000;
+
+    /// @notice Hard anti-wash-trade payout ceiling for each top-5 referrer prize (20% of referrer fees generated).
+    /// @dev Ensures 25% instant referral + 50% token buyback + 20% arena referrer = 95% < 100% (-EV dual-dipping).
+    uint16 public constant REF_ANTI_WASH_CAP_BPS = 2000;
 
     /// @dev Basis points denominator (100%).
     uint256 private constant BPS_DENOMINATOR = 10_000;
@@ -349,7 +353,7 @@ contract DailyArena is IDailyArena, ReentrancyGuard {
                 if (ref == address(0)) break;
 
                 uint256 slotShare = (refPool * referrerWeightBps(i)) / BPS_DENOMINATOR;
-                uint256 refCap = (epochRefFees[epoch][ref] * ANTI_WASH_CAP_BPS) / BPS_DENOMINATOR;
+                uint256 refCap = (epochRefFees[epoch][ref] * REF_ANTI_WASH_CAP_BPS) / BPS_DENOMINATOR;
                 uint256 award = Math.min(slotShare, refCap);
                 if (award > 0) {
                     claimablePrizes[ref] += award;
@@ -362,10 +366,8 @@ contract DailyArena is IDailyArena, ReentrancyGuard {
         uint256 spent = buybackAmount + refTotalAwarded;
         uint256 surplus = pot - spent;
         if (surplus > 0) {
-            uint256 rolloverEpoch = epoch + 1;
-            if (epochFinalized[rolloverEpoch]) {
-                rolloverEpoch = currentEpoch();
-            }
+            // Always roll into the live unfinalized epoch (`>= epoch + 1`) to block post-window pot stuffing.
+            uint256 rolloverEpoch = currentEpoch();
             epochPot[rolloverEpoch] += surplus;
         }
 
