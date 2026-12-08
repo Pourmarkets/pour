@@ -2,6 +2,7 @@
 pragma solidity 0.8.28;
 
 import {Test} from "forge-std/Test.sol";
+import {Vm} from "forge-std/Vm.sol";
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
@@ -75,11 +76,16 @@ contract ZapMockSwapRouter02 is ISwapRouter02 {
 
     /// @notice Exchange rate in 1e18 fixed-point: `amountOut = amountIn * rate / 1e18`.
     mapping(address tokenIn => mapping(address tokenOut => uint256)) public rateX18;
+    uint16 public fillBps = 10_000;
     uint256 public swapCount;
     uint24 public lastFeeTier;
 
     function setRate(address tokenIn, address tokenOut, uint256 rate) external {
         rateX18[tokenIn][tokenOut] = rate;
+    }
+
+    function setFillBps(uint16 bps) external {
+        fillBps = bps;
     }
 
     function exactInputSingle(ExactInputSingleParams calldata params)
@@ -91,8 +97,9 @@ contract ZapMockSwapRouter02 is ISwapRouter02 {
         uint256 rate = rateX18[params.tokenIn][params.tokenOut];
         require(rate > 0, "NO_V3_ROUTE");
 
-        IERC20(params.tokenIn).safeTransferFrom(msg.sender, address(this), params.amountIn);
-        amountOut = (params.amountIn * rate) / 1e18;
+        uint256 actualIn = (params.amountIn * fillBps) / 10_000;
+        IERC20(params.tokenIn).safeTransferFrom(msg.sender, address(this), actualIn);
+        amountOut = (actualIn * rate) / 1e18;
         require(amountOut >= params.amountOutMinimum, "V3_SLIPPAGE");
 
         IERC20(params.tokenOut).safeTransfer(params.recipient, amountOut);
@@ -136,6 +143,37 @@ contract NativeRejectingSeller {
     ) external returns (uint256) {
         IERC20(token).approve(address(router), memeIn);
         return router.sellExactMeme(key, memeIn, minOut, address(0), keepQuote, v3FeeTier, deadline);
+    }
+}
+
+/// @notice Smart-contract wallet caller (`msg.sender != tx.origin`) used to verify self-referral normalization.
+contract SmartWalletCaller {
+    receive() external payable {}
+
+    function buy(
+        ZapRouter router,
+        PoolKey calldata key,
+        uint256 minMemeOut,
+        address ref,
+        uint24 v3FeeTier,
+        uint256 deadline
+    ) external payable returns (uint256) {
+        return router.buyExactHype{value: msg.value}(key, minMemeOut, ref, v3FeeTier, deadline);
+    }
+
+    function sell(
+        ZapRouter router,
+        PoolKey calldata key,
+        address token,
+        uint256 memeIn,
+        uint256 minOut,
+        address ref,
+        bool keepQuote,
+        uint24 v3FeeTier,
+        uint256 deadline
+    ) external returns (uint256) {
+        IERC20(token).approve(address(router), memeIn);
+        return router.sellExactMeme(key, memeIn, minOut, ref, keepQuote, v3FeeTier, deadline);
     }
 }
 
@@ -755,5 +793,90 @@ contract ZapRouterTest is Test {
         assertEq(v3Router.swapCount(), v3Before);
         assertEq(address(zapRouter).balance, 0);
         assertEq(whype.balanceOf(address(zapRouter)), 0);
+    }
+
+    /*//////////////////////////////////////////////////////////////
+      REGRESSION: V3 PARTIAL-FILL STRANDING & SMART-WALLET SELF-REF
+    //////////////////////////////////////////////////////////////*/
+
+    function test_v3_partial_fill_reverts_insufficient_liquidity_on_buy_and_sell() public {
+        (bytes32 salt,) = _mineOrderedSalt(creator, address(eqspcx), false, 400);
+        (address token, PoolKey memory key,) = _launchPool(address(eqspcx), "Partial Guard", "PGRD", salt);
+
+        // V3 partial fill on buy (consumes only 50% of WHYPE input) MUST revert InsufficientLiquidity.
+        v3Router.setFillBps(5000);
+        vm.prank(trader, trader);
+        vm.expectRevert(PourErrors.InsufficientLiquidity.selector);
+        zapRouter.buyExactHype{value: 10 ether}(key, 1, address(0), 3000, block.timestamp + 60);
+
+        // Full V3 fill succeeds and gives trader meme tokens for the sell regression check.
+        v3Router.setFillBps(10_000);
+        vm.prank(trader, trader);
+        uint256 memeOut = zapRouter.buyExactHype{value: 10 ether}(key, 1, address(0), 3000, block.timestamp + 60);
+        assertGt(memeOut, 0);
+
+        // V3 partial fill on sell (consumes only 50% of EQSPCX quote) MUST revert InsufficientLiquidity.
+        v3Router.setFillBps(5000);
+        vm.startPrank(trader, trader);
+        IERC20(token).approve(address(zapRouter), memeOut / 2);
+        vm.expectRevert(PourErrors.InsufficientLiquidity.selector);
+        zapRouter.sellExactMeme(key, memeOut / 2, 1, address(0), false, 3000, block.timestamp + 60);
+        vm.stopPrank();
+
+        // Zero stranded dust left on ZapRouter.
+        assertEq(whype.balanceOf(address(zapRouter)), 0);
+        assertEq(eqspcx.balanceOf(address(zapRouter)), 0);
+        assertEq(address(zapRouter).balance, 0);
+    }
+
+    function test_smart_contract_wallet_self_referral_is_stripped_in_hook_and_events() public {
+        (bytes32 salt,) = _mineClientSalt(creator, 500);
+        (address token, PoolKey memory key,) = _launchPool(address(0), "Wallet Ref", "WREF", salt);
+
+        SmartWalletCaller wallet = new SmartWalletCaller();
+        bytes32 zapBuyTopic = keccak256("ZapBuy(bytes32,address,address,address,uint256,uint256,address)");
+        bytes32 zapSellTopic = keccak256("ZapSell(bytes32,address,address,address,uint256,uint256,bool,address)");
+
+        // Smart-contract caller (msg.sender == wallet != tx.origin == trader) passes itself as referrer on buy.
+        vm.recordLogs();
+        vm.prank(trader, trader);
+        uint256 memeOut = wallet.buy{value: 5 ether}(zapRouter, key, 1, address(wallet), 0, block.timestamp + 60);
+        assertGt(memeOut, 0);
+
+        // ReferralVault must credit 0 to the smart-contract wallet, and ZapBuy must emit referrer == address(0).
+        assertEq(referralVault.claimable(address(wallet), address(0)), 0);
+        assertEq(hook.pendingReferralFees(address(wallet), address(0)), 0);
+
+        Vm.Log[] memory buyLogs = vm.getRecordedLogs();
+        bool foundBuyLog;
+        for (uint256 i; i < buyLogs.length; ++i) {
+            if (buyLogs[i].emitter == address(zapRouter) && buyLogs[i].topics[0] == zapBuyTopic) {
+                (,,, address emittedRef) = abi.decode(buyLogs[i].data, (address, uint256, uint256, address));
+                assertEq(emittedRef, address(0));
+                foundBuyLog = true;
+            }
+        }
+        assertTrue(foundBuyLog);
+
+        // Smart-contract caller passes itself as referrer on sell.
+        vm.recordLogs();
+        vm.prank(trader, trader);
+        uint256 hypeOut =
+            wallet.sell(zapRouter, key, token, memeOut / 2, 1, address(wallet), false, 0, block.timestamp + 60);
+        assertGt(hypeOut, 0);
+
+        assertEq(referralVault.claimable(address(wallet), address(0)), 0);
+        assertEq(hook.pendingReferralFees(address(wallet), address(0)), 0);
+
+        Vm.Log[] memory sellLogs = vm.getRecordedLogs();
+        bool foundSellLog;
+        for (uint256 i; i < sellLogs.length; ++i) {
+            if (sellLogs[i].emitter == address(zapRouter) && sellLogs[i].topics[0] == zapSellTopic) {
+                (,,,, address emittedRef) = abi.decode(sellLogs[i].data, (address, uint256, uint256, bool, address));
+                assertEq(emittedRef, address(0));
+                foundSellLog = true;
+            }
+        }
+        assertTrue(foundSellLog);
     }
 }
