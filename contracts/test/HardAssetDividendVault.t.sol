@@ -56,6 +56,8 @@ contract MockSwapRouter02 is ISwapRouter02 {
     uint256 public nextAmountOut;
     bool public enforceMinOut;
     uint256 public swapCount;
+    uint256 public lastAmountIn;
+    uint24 public lastFeeTier;
 
     function setNextAmountOut(uint256 amountOut, bool enforceMinOut_) external {
         nextAmountOut = amountOut;
@@ -74,6 +76,9 @@ contract MockSwapRouter02 is ISwapRouter02 {
         if (enforceMinOut && amountOut < params.amountOutMinimum) {
             revert("ROUTER_TOO_LITTLE_RECEIVED");
         }
+
+        lastAmountIn = params.amountIn;
+        lastFeeTier = params.fee;
 
         IERC20(params.tokenOut).safeTransfer(params.recipient, amountOut);
         unchecked {
@@ -174,6 +179,8 @@ contract HardAssetDividendVaultTest is Test {
     MockHardAssetERC20 internal xaut0;
     MockHardAssetERC20 internal slvr;
     MockHardAssetERC20 internal usdc;
+    MockHardAssetERC20 internal ubtc;
+    MockHardAssetERC20 internal eqspcx;
 
     address internal governance = makeAddr("governance");
     address internal treasury = makeAddr("treasury");
@@ -194,10 +201,13 @@ contract HardAssetDividendVaultTest is Test {
         whype = new MockWHYPE();
         router = new MockSwapRouter02();
 
+        // Realistic multi-decimal assets matching live Elysium deployments.
         wNVDAx = new MockHardAssetERC20("Wrapped NVDAx", "wNVDAx", 18);
-        xaut0 = new MockHardAssetERC20("Tether Gold", "XAUT0", 18);
+        xaut0 = new MockHardAssetERC20("Tether Gold", "XAUT0", 6);
         slvr = new MockHardAssetERC20("Silver Token", "SLVR", 18);
-        usdc = new MockHardAssetERC20("USD Coin", "USDC", 18);
+        usdc = new MockHardAssetERC20("USD Coin", "USDC", 6);
+        ubtc = new MockHardAssetERC20("Unit Bitcoin", "UBTC", 8);
+        eqspcx = new MockHardAssetERC20("SpaceX Equity", "EQSPCX", 8);
 
         filler = new HardAssetFiller(governance, treasury, keeper);
         vault = new HardAssetDividendVault(
@@ -207,7 +217,7 @@ contract HardAssetDividendVaultTest is Test {
         filler.setDividendVaultOnce(address(vault));
         vault.setFactoryAndHookOnce(launchFactory, launchHook);
 
-        // Configure HYPE (native), wNVDAx, XAUT0, SLVR in AssetRegistry.
+        // Configure HYPE (18-dec), USDC (6-dec), wNVDAx (18-dec), XAUT0 (6-dec), SLVR (18-dec), UBTC (8-dec), EQSPCX (8-dec).
         vm.startPrank(governance);
         registry.setAssetConfig(
             address(0),
@@ -222,6 +232,21 @@ contract HardAssetDividendVaultTest is Test {
                 maxClipQuote: 50 ether,
                 twapPool: address(0),
                 v3FeeTier: 3000
+            })
+        );
+        registry.setAssetConfig(
+            address(usdc),
+            AssetConfig({
+                directQuoteEnabled: true,
+                dividendRewardEnabled: true,
+                startTick: -200_000,
+                lpRangeTicks: 200_000,
+                maxImpactBps: 300,
+                cooldownSeconds: 300,
+                minConvertAmount: 100e6,
+                maxClipQuote: 1000e6,
+                twapPool: address(0),
+                v3FeeTier: 500
             })
         );
         registry.setAssetConfig(
@@ -269,10 +294,44 @@ contract HardAssetDividendVaultTest is Test {
                 v3FeeTier: 3000
             })
         );
+        registry.setAssetConfig(
+            address(ubtc),
+            AssetConfig({
+                directQuoteEnabled: false,
+                dividendRewardEnabled: true,
+                startTick: 0,
+                lpRangeTicks: 0,
+                maxImpactBps: 300,
+                cooldownSeconds: 300,
+                minConvertAmount: 1 ether,
+                maxClipQuote: 50 ether,
+                twapPool: address(0),
+                v3FeeTier: 3000
+            })
+        );
+        registry.setAssetConfig(
+            address(eqspcx),
+            AssetConfig({
+                directQuoteEnabled: false,
+                dividendRewardEnabled: true,
+                startTick: 0,
+                lpRangeTicks: 0,
+                maxImpactBps: 300,
+                cooldownSeconds: 300,
+                minConvertAmount: 1 ether,
+                maxClipQuote: 50 ether,
+                twapPool: address(0),
+                v3FeeTier: 3000
+            })
+        );
         vm.stopPrank();
 
         // Fund router liquidity & launchHook gas balances.
         wNVDAx.mint(address(router), 1_000_000 ether);
+        usdc.mint(address(router), 10_000_000e6);
+        xaut0.mint(address(router), 10_000_000e6);
+        ubtc.mint(address(router), 10_000e8);
+        eqspcx.mint(address(router), 1_000_000e8);
         vm.deal(launchHook, 1000 ether);
         vm.deal(address(router), 1000 ether);
     }
@@ -301,6 +360,14 @@ contract HardAssetDividendVaultTest is Test {
         vault.accrueQuote{value: amount}(token, amount);
     }
 
+    function _accrueERC20(address token, MockHardAssetERC20 quote, uint256 amount) internal {
+        quote.mint(launchHook, amount);
+        vm.startPrank(launchHook);
+        quote.approve(address(vault), amount);
+        vault.accrueQuote(token, amount);
+        vm.stopPrank();
+    }
+
     /*//////////////////////////////////////////////////////////////
                   1. EXCLUDED ADDRESSES & 100% HOLDER SHARE
     //////////////////////////////////////////////////////////////*/
@@ -318,12 +385,13 @@ contract HardAssetDividendVaultTest is Test {
         assertTrue(vault.isExcluded(address(token), address(0)));
         assertTrue(vault.isExcluded(address(token), DEAD));
         assertTrue(vault.isExcluded(address(token), address(vault)));
+        assertTrue(vault.isExcluded(address(token), address(token)));
 
         _accrueNative(address(token), 10 ether);
 
         router.setNextAmountOut(100 ether, true);
         vm.prank(keeper);
-        vault.convertAndDistribute(address(token), 10 ether, 97 ether, false);
+        vault.convertAndDistribute(address(token), 10 ether, 97 ether, block.timestamp + 60, false);
 
         assertEq(vault.pendingReward(address(token), poolManager), 0);
         assertEq(vault.pendingReward(address(token), alice), 60 ether);
@@ -357,13 +425,13 @@ contract HardAssetDividendVaultTest is Test {
 
         vm.prank(keeper);
         vm.expectRevert(PourErrors.ZeroEligibleSupply.selector);
-        vault.convertAndDistribute(address(token), 5 ether, 48 ether, false);
+        vault.convertAndDistribute(address(token), 5 ether, 48 ether, block.timestamp + 60, false);
 
         // Even after 24h emergency stall, emergency fallback must still revert cleanly.
-        vm.warp(block.timestamp + vault.EMERGENCY_STALL_WINDOW());
+        skip(vault.EMERGENCY_STALL_WINDOW());
         vm.prank(stranger);
         vm.expectRevert(PourErrors.ZeroEligibleSupply.selector);
-        vault.emergencyConvertWithTwap(address(token), 5 ether);
+        vault.emergencyConvertWithTwap(address(token));
 
         // Alice buys then burns 100% of her balance to DEAD -> eligible supply returns to 0.
         vm.prank(poolManager);
@@ -373,7 +441,7 @@ contract HardAssetDividendVaultTest is Test {
 
         vm.prank(keeper);
         vm.expectRevert(PourErrors.ZeroEligibleSupply.selector);
-        vault.convertAndDistribute(address(token), 5 ether, 48 ether, false);
+        vault.convertAndDistribute(address(token), 5 ether, 48 ether, vm.getBlockTimestamp() + 60, false);
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -390,7 +458,7 @@ contract HardAssetDividendVaultTest is Test {
         _accrueNative(address(token), 10 ether);
         router.setNextAmountOut(100 ether, true);
         vm.prank(keeper);
-        vault.convertAndDistribute(address(token), 10 ether, 95 ether, false);
+        vault.convertAndDistribute(address(token), 10 ether, 95 ether, block.timestamp + 60, false);
 
         // Late buyer Bob enters after distribution (receives 50% from Alice).
         vm.prank(alice);
@@ -408,11 +476,11 @@ contract HardAssetDividendVaultTest is Test {
         assertEq(wNVDAx.balanceOf(alice), 100 ether);
 
         // Round 2: Alice and Bob hold 50/50 -> next 100 wNVDAx splits 50/50.
-        vm.warp(block.timestamp + 300);
+        skip(300);
         _accrueNative(address(token), 10 ether);
         router.setNextAmountOut(100 ether, true);
         vm.prank(keeper);
-        vault.convertAndDistribute(address(token), 10 ether, 95 ether, false);
+        vault.convertAndDistribute(address(token), 10 ether, 95 ether, vm.getBlockTimestamp() + 60, false);
 
         assertEq(vault.pendingReward(address(token), alice), 50 ether);
         assertEq(vault.pendingReward(address(token), bob), 50 ether);
@@ -432,7 +500,7 @@ contract HardAssetDividendVaultTest is Test {
     }
 
     /*//////////////////////////////////////////////////////////////
-              4. KEEPER GATING, CLIP BOUNDS & COOLDOWN
+              4. KEEPER GATING, CLIP BOUNDS, DEADLINE & COOLDOWN
     //////////////////////////////////////////////////////////////*/
 
     function test_keeper_gated_clip_size_and_cooldown_block_sandwich_calls() public {
@@ -447,48 +515,53 @@ contract HardAssetDividendVaultTest is Test {
         // Non-keeper reverts Unauthorized.
         vm.prank(stranger);
         vm.expectRevert(PourErrors.Unauthorized.selector);
-        vault.convertAndDistribute(address(token), 10 ether, 45 ether, false);
+        vault.convertAndDistribute(address(token), 10 ether, 45 ether, block.timestamp + 60, false);
+
+        // Expired deadline reverts SignatureExpired.
+        vm.prank(keeper);
+        vm.expectRevert(PourErrors.SignatureExpired.selector);
+        vault.convertAndDistribute(address(token), 10 ether, 45 ether, block.timestamp - 1, false);
 
         // Zero clip reverts ZeroAmount.
         vm.prank(keeper);
         vm.expectRevert(PourErrors.ZeroAmount.selector);
-        vault.convertAndDistribute(address(token), 0, 1 ether, false);
+        vault.convertAndDistribute(address(token), 0, 1 ether, block.timestamp + 60, false);
 
         // Clip above maxClipQuote (50 ether) reverts ExceedsMaxClip.
         vm.prank(keeper);
         vm.expectRevert(PourErrors.ExceedsMaxClip.selector);
-        vault.convertAndDistribute(address(token), 51 ether, 45 ether, false);
+        vault.convertAndDistribute(address(token), 51 ether, 45 ether, block.timestamp + 60, false);
 
         // Clip below minConvertAmount (1 ether) reverts InvalidClipConfig.
         vm.prank(keeper);
         vm.expectRevert(PourErrors.InvalidClipConfig.selector);
-        vault.convertAndDistribute(address(token), 0.5 ether, 1 ether, false);
+        vault.convertAndDistribute(address(token), 0.5 ether, 1 ether, block.timestamp + 60, false);
 
         // Zero minRewardOut reverts SlippageExceeded.
         vm.prank(keeper);
         vm.expectRevert(PourErrors.SlippageExceeded.selector);
-        vault.convertAndDistribute(address(token), 10 ether, 0, false);
+        vault.convertAndDistribute(address(token), 10 ether, 0, block.timestamp + 60, false);
 
-        // Valid clip succeeds and clears router approval back to 0.
+        // Exact-timestamp deadline succeeds and clears router approval back to 0.
         vm.prank(keeper);
-        vault.convertAndDistribute(address(token), 20 ether, 48 ether, false);
+        vault.convertAndDistribute(address(token), 20 ether, 48 ether, block.timestamp, false);
         assertEq(IERC20(address(whype)).allowance(address(vault), address(router)), 0);
 
         // Immediate second call inside cooldown (300s) reverts CooldownActive.
-        vm.warp(block.timestamp + 299);
+        skip(299);
         vm.prank(keeper);
         vm.expectRevert(PourErrors.CooldownActive.selector);
-        vault.convertAndDistribute(address(token), 20 ether, 48 ether, false);
+        vault.convertAndDistribute(address(token), 20 ether, 48 ether, vm.getBlockTimestamp() + 60, false);
 
         // Once cooldown expires, next clip succeeds.
-        vm.warp(block.timestamp + 1);
+        skip(1);
         vm.prank(keeper);
-        vault.convertAndDistribute(address(token), 20 ether, 48 ether, false);
+        vault.convertAndDistribute(address(token), 20 ether, 48 ether, vm.getBlockTimestamp() + 60, false);
         assertEq(vault.pendingReward(address(token), alice), 100 ether);
     }
 
     /*//////////////////////////////////////////////////////////////
-              5. HARD ASSET FILLER (GOLD & SILVER <= 3%)
+              5. HARD ASSET FILLER (GOLD, SILVER & RATE BOUNDS)
     //////////////////////////////////////////////////////////////*/
 
     function test_hard_asset_filler_converts_thin_gold_and_silver_within_3pct_spread() public {
@@ -500,70 +573,106 @@ contract HardAssetDividendVaultTest is Test {
         silverToken.transfer(bob, 100_000_000 ether);
         vm.stopPrank();
 
+        // Keeper cannot set a rate before governance sets rate bounds.
+        vm.prank(keeper);
+        vm.expectRevert(PourErrors.InvalidImpactCap.selector);
+        filler.setRate(address(0), address(xaut0), 1e4, 600, 250);
+
+        // Non-governance cannot configure rate bounds; invalid bounds revert.
+        vm.prank(stranger);
+        vm.expectRevert(PourErrors.Unauthorized.selector);
+        filler.setRateBounds(address(0), address(xaut0), 1e3, 1e5);
+
+        vm.prank(governance);
+        vm.expectRevert(PourErrors.InvalidImpactCap.selector);
+        filler.setRateBounds(address(0), address(xaut0), 1e5, 1e4);
+
+        // Governance sets bounded collars:
+        // HYPE (18-dec) -> XAUT0 (6-dec): 1 HYPE (~$30) ~= 0.01 XAUT0 = 1e4 raw units => rateE18 = 1e4.
+        // USDC (6-dec)  -> SLVR (18-dec): 1 USDC (1e6 raw) ~= 0.03 SLVR (3e16 raw) => rateE18 = 3e28.
+        vm.startPrank(governance);
+        filler.setRateBounds(address(0), address(xaut0), 8e3, 12e3);
+        filler.setRateBounds(address(usdc), address(slvr), 25e27, 35e27);
+        vm.stopPrank();
+
+        // Out-of-bounds rate by compromised keeper reverts InvalidImpactCap.
+        vm.prank(keeper);
+        vm.expectRevert(PourErrors.InvalidImpactCap.selector);
+        filler.setRate(address(0), address(xaut0), 100e3, 600, 250);
+
         // Spread > MAX_SPREAD_BPS (300) reverts InvalidImpactCap.
         vm.prank(keeper);
         vm.expectRevert(PourErrors.InvalidImpactCap.selector);
-        filler.setRate(address(0), address(xaut0), 1e16, 600, 301);
+        filler.setRate(address(0), address(xaut0), 1e4, 600, 301);
 
         // Direct non-vault call to filler reverts Unauthorized.
         vm.prank(stranger);
         vm.expectRevert(PourErrors.Unauthorized.selector);
         filler.fillQuoteToAsset{value: 0}(address(0), address(xaut0), 1 ether, 1);
 
-        // Configure fresh rates: 1 HYPE = 0.01 XAUT0 with 250 bps (2.5%) spread; 1 USDC = 0.03 SLVR with 150 bps spread.
+        // Keeper sets valid bounded rates within collars.
         vm.startPrank(keeper);
-        filler.setRate(address(0), address(xaut0), 1e16, 600, 250);
-        filler.setRate(address(usdc), address(slvr), 3e16, 600, 150);
+        filler.setRate(address(0), address(xaut0), 1e4, 600, 250);
+        filler.setRate(address(usdc), address(slvr), 3e28, 600, 150);
         vm.stopPrank();
 
-        // Fund filler with Gold & Silver inventory from Treasury.
-        xaut0.mint(address(filler), 10 ether);
-        slvr.mint(address(filler), 10 ether);
+        // Fund filler with 6-dec Gold & 18-dec Silver inventory from Treasury.
+        xaut0.mint(address(filler), 100e6);
+        slvr.mint(address(filler), 100 ether);
 
-        // Accrue 10 HYPE for goldToken and 100 USDC for silverToken.
+        // Accrue 10 HYPE for goldToken and 200 USDC (6-dec) for silverToken.
         _accrueNative(address(goldToken), 10 ether);
-        usdc.mint(launchHook, 100 ether);
-        vm.startPrank(launchHook);
-        usdc.approve(address(vault), 100 ether);
-        vault.accrueQuote(address(silverToken), 100 ether);
-        vm.stopPrank();
+        _accrueERC20(address(silverToken), usdc, 200e6);
 
         uint256 treasuryHypeBefore = treasury.balance;
-        uint256 expectedGold = (10 ether * 1e16 * (10_000 - 250)) / (1e18 * 10_000);
-        vm.prank(keeper);
-        vault.convertAndDistribute(address(goldToken), 10 ether, expectedGold, true);
+        uint256 expectedGold = (10 ether * 1e4 * (10_000 - 250)) / (1e18 * 10_000);
+        assertEq(expectedGold, 97_500); // 0.0975 XAUT0 (6 decimals)
 
-        // Verify Treasury received exact native HYPE proceeds and Alice claims exact Gold.
+        vm.prank(keeper);
+        vault.convertAndDistribute(address(goldToken), 10 ether, expectedGold, block.timestamp + 60, true);
+
+        // Verify Treasury received exact native HYPE proceeds and Alice claims exact 6-dec Gold.
         assertEq(treasury.balance - treasuryHypeBefore, 10 ether);
         vm.prank(alice);
         vault.claim(address(goldToken));
         assertEq(xaut0.balanceOf(alice), expectedGold);
 
-        // Convert ERC-20 quote (20 USDC) into Silver via filler.
-        uint256 expectedSilver = (20 ether * 3e16 * (10_000 - 150)) / (1e18 * 10_000);
+        // Convert 200 USDC (6-dec) into 18-dec Silver via filler.
+        uint256 expectedSilver = FullMath.mulDiv(200e6, 3e28 * (10_000 - 150), 1e18 * 10_000);
         vm.prank(keeper);
-        vault.convertAndDistribute(address(silverToken), 20 ether, expectedSilver, true);
+        vault.convertAndDistribute(address(silverToken), 200e6, expectedSilver, block.timestamp + 60, true);
 
-        assertEq(usdc.balanceOf(treasury), 20 ether);
+        assertEq(usdc.balanceOf(treasury), 200e6);
         assertEq(usdc.allowance(address(vault), address(filler)), 0);
         vm.prank(bob);
         vault.claim(address(silverToken));
         assertEq(slvr.balanceOf(bob), expectedSilver);
 
-        // Stale rate reverts InsufficientLiquidity.
-        vm.warp(block.timestamp + 601);
+        // Tightening governance bounds immediately invalidates an active rate outside the new collar.
         _accrueNative(address(goldToken), 5 ether);
+        skip(300);
+        vm.prank(governance);
+        filler.setRateBounds(address(0), address(xaut0), 11e3, 12e3);
+
+        vm.prank(keeper);
+        vm.expectRevert(PourErrors.InvalidImpactCap.selector);
+        vault.convertAndDistribute(address(goldToken), 5 ether, 1, vm.getBlockTimestamp() + 60, true);
+
+        // Restore collar, then warp past maxAge -> stale rate reverts InsufficientLiquidity.
+        vm.prank(governance);
+        filler.setRateBounds(address(0), address(xaut0), 8e3, 12e3);
+        skip(301);
         vm.prank(keeper);
         vm.expectRevert(PourErrors.InsufficientLiquidity.selector);
-        vault.convertAndDistribute(address(goldToken), 5 ether, 1, true);
+        vault.convertAndDistribute(address(goldToken), 5 ether, 1, vm.getBlockTimestamp() + 60, true);
 
         // Refresh rate, drain inventory via Treasury rebalancing, and verify InsufficientLiquidity revert.
         vm.prank(keeper);
-        filler.setRate(address(0), address(xaut0), 1e16, 600, 250);
+        filler.setRate(address(0), address(xaut0), 1e4, 600, 250);
 
         vm.prank(stranger);
         vm.expectRevert(PourErrors.Unauthorized.selector);
-        filler.withdrawInventory(address(xaut0), 1 ether);
+        filler.withdrawInventory(address(xaut0), 1e6);
 
         uint256 remainingGold = xaut0.balanceOf(address(filler));
         vm.prank(treasury);
@@ -572,14 +681,14 @@ contract HardAssetDividendVaultTest is Test {
 
         vm.prank(keeper);
         vm.expectRevert(PourErrors.InsufficientLiquidity.selector);
-        vault.convertAndDistribute(address(goldToken), 5 ether, 1, true);
+        vault.convertAndDistribute(address(goldToken), 5 ether, 1, vm.getBlockTimestamp() + 60, true);
     }
 
     /*//////////////////////////////////////////////////////////////
-              6. 24H STALLED EMERGENCY TWAP FALLBACK
+              6. 24H STALLED EMERGENCY TWAP & ANTI-GRIEFING
     //////////////////////////////////////////////////////////////*/
 
-    function test_24h_stalled_emergency_fallback_requires_twap_bound() public {
+    function test_24h_stalled_emergency_fallback_requires_twap_bound_and_prevents_griefing() public {
         // Case A: token0 = WHYPE, token1 = wNVDAx, positive mean tick (+23027 -> price ~= 10.0x).
         MockV3TwapPool twapPoolForward = new MockV3TwapPool(address(whype), address(wNVDAx));
         int24 forwardTick = 23_027;
@@ -606,56 +715,73 @@ contract HardAssetDividendVaultTest is Test {
         vm.prank(poolManager);
         token.transfer(alice, 100_000_000 ether);
 
-        _accrueNative(address(token), 20 ether);
+        // Accrue 120 HYPE (> 2x maxClipQuote of 50 HYPE) to verify multi-clip backlog drain without 24h reset.
+        _accrueNative(address(token), 120 ether);
 
         // Before 24 hours elapse -> EmergencyNotReady.
-        vm.warp(block.timestamp + vault.EMERGENCY_STALL_WINDOW() - 1);
+        skip(vault.EMERGENCY_STALL_WINDOW() - 1);
         vm.prank(stranger);
         vm.expectRevert(PourErrors.EmergencyNotReady.selector);
-        vault.emergencyConvertWithTwap(address(token), 10 ether);
+        vault.emergencyConvertWithTwap(address(token));
 
-        // Compute exact expected TWAP output at forwardTick.
+        // Compute exact expected TWAP output for forced maxClipQuote = 50 ether at forwardTick.
         uint160 sqrtPriceX96 = TickMath.getSqrtPriceAtTick(forwardTick);
         uint256 ratioX192 = uint256(sqrtPriceX96) * uint256(sqrtPriceX96);
-        uint256 expectedOut = FullMath.mulDiv(10 ether, ratioX192, uint256(1) << 192);
-        uint256 twapMinOut = FullMath.mulDiv(expectedOut, 10_000 - 300, 10_000);
+        uint256 expected50 = FullMath.mulDiv(50 ether, ratioX192, uint256(1) << 192);
+        uint256 twapMin50 = FullMath.mulDiv(expected50, 10_000 - 300, 10_000);
 
-        // At 24h: router delivering 1 wei below TWAP minus 3% MUST revert SlippageExceeded (even when router skips check).
-        vm.warp(block.timestamp + 1);
-        router.setNextAmountOut(twapMinOut - 1, false);
+        // At 24h: router delivering 1 wei below TWAP minus 3% MUST revert SlippageExceeded.
+        skip(1);
+        router.setNextAmountOut(twapMin50 - 1, false);
         vm.prank(stranger);
         vm.expectRevert(PourErrors.SlippageExceeded.selector);
-        vault.emergencyConvertWithTwap(address(token), 10 ether);
+        vault.emergencyConvertWithTwap(address(token));
 
-        // Router delivering exactly twapMinOut succeeds permissionlessly.
-        router.setNextAmountOut(twapMinOut, true);
+        // Clip 1 (forced 50 ether) succeeds; 70 ether remains pending and firstPendingSince is NOT reset!
+        router.setNextAmountOut(twapMin50, true);
         vm.prank(stranger);
-        vault.emergencyConvertWithTwap(address(token), 10 ether);
-        uint256 expectedAliceForward = FullMath.mulDiv(
-            100_000_000 ether,
-            FullMath.mulDiv(twapMinOut, vault.ACC_PRECISION(), 100_000_000 ether),
-            vault.ACC_PRECISION()
-        );
-        assertEq(vault.pendingReward(address(token), alice), expectedAliceForward);
-        assertLe(twapMinOut - expectedAliceForward, 100_000_000);
+        vault.emergencyConvertWithTwap(address(token));
+        assertEq(router.lastAmountIn(), 50 ether);
 
-        // Immediate second emergency call is blocked because stall clock refreshed.
+        // Immediate second emergency call is rate-limited by cooldownSeconds (300s), NOT 24 hours.
+        vm.prank(stranger);
+        vm.expectRevert(PourErrors.CooldownActive.selector);
+        vault.emergencyConvertWithTwap(address(token));
+
+        // After 300s cooldown, Clip 2 drains another 50 ether (20 ether remains).
+        skip(300);
+        router.setNextAmountOut(twapMin50, true);
+        vm.prank(stranger);
+        vault.emergencyConvertWithTwap(address(token));
+        assertEq(router.lastAmountIn(), 50 ether);
+
+        // After another 300s cooldown, Clip 3 drains final 20 ether and clears firstPendingSince to 0.
+        skip(300);
+        uint256 expected20 = FullMath.mulDiv(20 ether, ratioX192, uint256(1) << 192);
+        uint256 twapMin20 = FullMath.mulDiv(expected20, 10_000 - 300, 10_000);
+        router.setNextAmountOut(twapMin20, true);
+        vm.prank(stranger);
+        vault.emergencyConvertWithTwap(address(token));
+        assertEq(router.lastAmountIn(), 20 ether);
+
+        // Now drained -> next emergency call reverts EmergencyNotReady.
+        skip(300);
         vm.prank(stranger);
         vm.expectRevert(PourErrors.EmergencyNotReady.selector);
-        vault.emergencyConvertWithTwap(address(token), 10 ether);
+        vault.emergencyConvertWithTwap(address(token));
 
         // Unconfigured twapPool == address(0) reverts InsufficientLiquidity after 24h stall.
         MemeToken noTwapToken = _deployAndRegisterToken("No TWAP", "NOTW", address(0), address(slvr));
         vm.prank(poolManager);
         noTwapToken.transfer(alice, 100_000_000 ether);
         _accrueNative(address(noTwapToken), 5 ether);
-        vm.warp(block.timestamp + vault.EMERGENCY_STALL_WINDOW());
+        skip(vault.EMERGENCY_STALL_WINDOW());
         vm.prank(stranger);
         vm.expectRevert(PourErrors.InsufficientLiquidity.selector);
-        vault.emergencyConvertWithTwap(address(noTwapToken), 5 ether);
+        vault.emergencyConvertWithTwap(address(noTwapToken));
 
         // Case B: reverse token ordering (token0 = xaut0, token1 = WHYPE) with negative tick floor division!
-        // tickCumulativesDelta = -1800 * 23027 - 1 => floor meanTick = -23028 (price token1/token0 ~= 0.1, so token1->token0 ~= 10x).
+        // tickCumulativesDelta = -1800 * 23027 - 1 => floor meanTick = -23028.
         MockV3TwapPool twapPoolReverse = new MockV3TwapPool(address(xaut0), address(whype));
         int56 negDelta = -(int56(23_027) * int56(uint56(vault.EMERGENCY_TWAP_SECONDS()))) - 1;
         twapPoolReverse.setTickCumulatives(0, negDelta);
@@ -683,7 +809,7 @@ contract HardAssetDividendVaultTest is Test {
         revToken.transfer(bob, 100_000_000 ether);
         _accrueNative(address(revToken), 5 ether);
 
-        vm.warp(block.timestamp + vault.EMERGENCY_STALL_WINDOW());
+        skip(vault.EMERGENCY_STALL_WINDOW());
         uint160 revSqrtPrice = TickMath.getSqrtPriceAtTick(-23_028);
         uint256 revRatioX192 = uint256(revSqrtPrice) * uint256(revSqrtPrice);
         uint256 revExpected = FullMath.mulDiv(5 ether, uint256(1) << 192, revRatioX192);
@@ -692,18 +818,12 @@ contract HardAssetDividendVaultTest is Test {
         router.setNextAmountOut(revMinOut - 1, false);
         vm.prank(stranger);
         vm.expectRevert(PourErrors.SlippageExceeded.selector);
-        vault.emergencyConvertWithTwap(address(revToken), 5 ether);
+        vault.emergencyConvertWithTwap(address(revToken));
 
         router.setNextAmountOut(revMinOut, true);
         vm.prank(stranger);
-        vault.emergencyConvertWithTwap(address(revToken), 5 ether);
-        uint256 expectedBobReverse = FullMath.mulDiv(
-            100_000_000 ether,
-            FullMath.mulDiv(revMinOut, vault.ACC_PRECISION(), 100_000_000 ether),
-            vault.ACC_PRECISION()
-        );
-        assertEq(vault.pendingReward(address(revToken), bob), expectedBobReverse);
-        assertLe(revMinOut - expectedBobReverse, 100_000_000);
+        vault.emergencyConvertWithTwap(address(revToken));
+        assertEq(vault.pendingReward(address(revToken), bob), revMinOut);
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -724,12 +844,12 @@ contract HardAssetDividendVaultTest is Test {
 
         // Same-asset quote == reward distributes directly with ZERO router calls.
         vm.prank(keeper);
-        vault.convertAndDistribute(address(hypeToken), 12 ether, 12 ether, false);
+        vault.convertAndDistribute(address(hypeToken), 12 ether, 12 ether, block.timestamp + 60, false);
         assertEq(router.swapCount(), 0);
 
         router.setNextAmountOut(75 ether, true);
         vm.prank(keeper);
-        vault.convertAndDistribute(address(nvdaToken), 5 ether, 70 ether, false);
+        vault.convertAndDistribute(address(nvdaToken), 5 ether, 70 ether, block.timestamp + 60, false);
         assertEq(router.swapCount(), 1);
 
         uint256 aliceHypeBefore = alice.balance;
@@ -751,7 +871,196 @@ contract HardAssetDividendVaultTest is Test {
     }
 
     /*//////////////////////////////////////////////////////////////
-           8. SECURITY: REENTRANCY, SELF-TRANSFER, WIRING & UNWRAP
+       8. FIX #1: 6-DEC & 8-DEC REWARD PRECISION AT FULL 1B SUPPLY
+    //////////////////////////////////////////////////////////////*/
+
+    function test_six_and_eight_decimal_rewards_distribute_accurately_at_full_1b_supply() public {
+        MemeToken usdcDivToken = _deployAndRegisterToken("USDC Div", "UDIV", address(0), address(usdc));
+        MemeToken ubtcDivToken = _deployAndRegisterToken("UBTC Div", "BDIV", address(0), address(ubtc));
+        MemeToken spcxDivToken = _deployAndRegisterToken("SPCX Div", "SDIV", address(0), address(eqspcx));
+
+        // Transfer 100% of FIXED_SUPPLY (1e27 wei) to Alice (60%) and Bob (40%)!
+        vm.startPrank(poolManager);
+        usdcDivToken.transfer(alice, 600_000_000 ether);
+        usdcDivToken.transfer(bob, 400_000_000 ether);
+
+        ubtcDivToken.transfer(alice, 600_000_000 ether);
+        ubtcDivToken.transfer(bob, 400_000_000 ether);
+
+        spcxDivToken.transfer(alice, 600_000_000 ether);
+        spcxDivToken.transfer(bob, 400_000_000 ether);
+        vm.stopPrank();
+
+        // Small realistic clips at full 1B supply: 100 USDC (100e6), 0.05 UBTC (5e6), 2 EQSPCX (2e8).
+        _accrueNative(address(usdcDivToken), 3 ether);
+        router.setNextAmountOut(100e6, true);
+        vm.prank(keeper);
+        vault.convertAndDistribute(address(usdcDivToken), 3 ether, 100e6, block.timestamp + 60, false);
+
+        _accrueNative(address(ubtcDivToken), 5 ether);
+        router.setNextAmountOut(5_000_000, true); // 0.05 UBTC (8 decimals)
+        vm.prank(keeper);
+        vault.convertAndDistribute(address(ubtcDivToken), 5 ether, 5_000_000, block.timestamp + 60, false);
+
+        _accrueNative(address(spcxDivToken), 2 ether);
+        router.setNextAmountOut(2e8, true); // 2 EQSPCX (8 decimals)
+        vm.prank(keeper);
+        vault.convertAndDistribute(address(spcxDivToken), 2 ether, 2e8, block.timestamp + 60, false);
+
+        vm.startPrank(alice);
+        vault.claim(address(usdcDivToken));
+        vault.claim(address(ubtcDivToken));
+        vault.claim(address(spcxDivToken));
+        vm.stopPrank();
+
+        vm.startPrank(bob);
+        vault.claim(address(usdcDivToken));
+        vault.claim(address(ubtcDivToken));
+        vault.claim(address(spcxDivToken));
+        vm.stopPrank();
+
+        // Exact 60/40 distribution with ZERO wei lost on 6-dec & 8-dec rewards at full 1e27 supply!
+        assertEq(usdc.balanceOf(alice), 60e6);
+        assertEq(usdc.balanceOf(bob), 40e6);
+        assertEq(ubtc.balanceOf(alice), 3_000_000);
+        assertEq(ubtc.balanceOf(bob), 2_000_000);
+        assertEq(eqspcx.balanceOf(alice), 120_000_000);
+        assertEq(eqspcx.balanceOf(bob), 80_000_000);
+    }
+
+    /*//////////////////////////////////////////////////////////////
+       9. FIX #2: 999-SYBIL SPLIT-TRANSFER SOLVENCY POC
+    //////////////////////////////////////////////////////////////*/
+
+    function test_999_sybil_split_transfer_cannot_break_solvency_or_drain_sibling_token() public {
+        // Two tokens sharing the exact same rewardAsset (6-dec USDC).
+        MemeToken tokenA = _deployAndRegisterToken("Token A", "TOKA", address(0), address(usdc));
+        MemeToken tokenB = _deployAndRegisterToken("Token B", "TOKB", address(0), address(usdc));
+
+        vm.startPrank(poolManager);
+        tokenA.transfer(alice, 1_000_000_000 ether);
+        tokenB.transfer(bob, 1_000_000_000 ether);
+        vm.stopPrank();
+
+        // Token B holds 10,000 USDC unclaimed inside the shared vault.
+        _accrueNative(address(tokenB), 10 ether);
+        router.setNextAmountOut(10_000e6, true);
+        vm.prank(keeper);
+        vault.convertAndDistribute(address(tokenB), 10 ether, 10_000e6, block.timestamp + 60, false);
+
+        // Round 1 on Token A: odd prime reward (997 raw USDC units) creates non-zero fractional remainder.
+        _accrueNative(address(tokenA), 1 ether);
+        router.setNextAmountOut(997, true);
+        vm.prank(keeper);
+        vault.convertAndDistribute(address(tokenA), 1 ether, 997, block.timestamp + 60, false);
+
+        // Alice splits 1,000,000 tokens each across 999 sybil wallets (retaining 1,000,000 tokens herself).
+        address[] memory sybils = new address[](999);
+        vm.startPrank(alice);
+        for (uint256 i; i < 999; ++i) {
+            address sybil = address(uint160(0x5000 + i));
+            sybils[i] = sybil;
+            tokenA.transfer(sybil, 1_000_000 ether);
+        }
+        vm.stopPrank();
+
+        // None of the 999 late sybils can claim 1 wei from Round 1.
+        for (uint256 i; i < 999; ++i) {
+            assertEq(vault.pendingReward(address(tokenA), sybils[i]), 0);
+        }
+
+        // Alice claims Round 1 before Round 2 — verify claim does not lower her rounded-up rewardDebt.
+        vm.prank(alice);
+        vault.claim(address(tokenA));
+        uint256 totalClaimedByAttackers = usdc.balanceOf(alice);
+
+        // Round 2 on Token A: another odd prime (997 raw units) across all 1,000 wallets (Alice + 999 sybils).
+        skip(300);
+        _accrueNative(address(tokenA), 1 ether);
+        router.setNextAmountOut(997, true);
+        vm.prank(keeper);
+        vault.convertAndDistribute(address(tokenA), 1 ether, 997, vm.getBlockTimestamp() + 60, false);
+
+        // Every sybil + Alice attempts to claim everything owed.
+        if (vault.pendingReward(address(tokenA), alice) > 0) {
+            uint256 beforeAlice = usdc.balanceOf(alice);
+            vm.prank(alice);
+            vault.claim(address(tokenA));
+            totalClaimedByAttackers += usdc.balanceOf(alice) - beforeAlice;
+        }
+        for (uint256 i; i < 999; ++i) {
+            if (vault.pendingReward(address(tokenA), sybils[i]) > 0) {
+                vm.prank(sybils[i]);
+                vault.claim(address(tokenA));
+                totalClaimedByAttackers += usdc.balanceOf(sybils[i]);
+            }
+        }
+
+        // Strict per-token solvency: Token A totalClaimed NEVER exceeds totalConverted (1994).
+        (,,,,, uint256 tokenAConverted, uint256 tokenAClaimed,,,) = vault.tokenStates(address(tokenA));
+        assertEq(tokenAConverted, 1994);
+        assertEq(totalClaimedByAttackers, tokenAClaimed);
+        assertLe(tokenAClaimed, tokenAConverted);
+
+        // Token B's holder still claims 100% of Token B's 10,000 USDC untouched!
+        vm.prank(bob);
+        vault.claim(address(tokenB));
+        assertEq(usdc.balanceOf(bob), 10_000e6);
+    }
+
+    /*//////////////////////////////////////////////////////////////
+       10. FIX #3: 6-DEC USDC-QUOTED LAUNCH WITH PAIR ROUTE
+    //////////////////////////////////////////////////////////////*/
+
+    function test_six_decimal_usdc_quoted_launch_uses_quote_clip_bounds_and_pair_route() public {
+        MemeToken token = _deployAndRegisterToken("USDC Quote SPCX", "USPCX", address(usdc), address(eqspcx));
+
+        vm.prank(poolManager);
+        token.transfer(alice, 1_000_000_000 ether);
+
+        // Accrue 500 USDC (6 decimals) — well above USDC minConvertAmount (100e6) and below maxClipQuote (1_000e6).
+        // Previously this would fail because rewardCfg.minConvertAmount was 1e18!
+        _accrueERC20(address(token), usdc, 500e6);
+
+        // Without an explicit (USDC, EQSPCX) pair route, router swap MUST NOT fall back to HYPE/EQSPCX v3FeeTier.
+        router.setNextAmountOut(5e8, true);
+        vm.prank(keeper);
+        vm.expectRevert(PourErrors.InsufficientLiquidity.selector);
+        vault.convertAndDistribute(address(token), 250e6, 5e8, block.timestamp + 60, false);
+
+        // Configure explicit Uniswap V3 pair route for (USDC 6-dec -> EQSPCX 8-dec).
+        // Suppose 1 USDC (1e6) = 0.02 EQSPCX (2e6 raw units) => price = 2.0 in raw units => tick = 6931.
+        MockV3TwapPool usdcSpcxPool = new MockV3TwapPool(address(usdc), address(eqspcx));
+        int24 pairTick = 6931;
+        usdcSpcxPool.setTickCumulatives(0, int56(pairTick) * int56(uint56(vault.EMERGENCY_TWAP_SECONDS())));
+
+        vm.prank(governance);
+        registry.setPairRoute(address(usdc), address(eqspcx), address(usdcSpcxPool), 500);
+
+        // Keeper converts 250 USDC clip via the explicit 500-fee route.
+        router.setNextAmountOut(5e8, true); // 5 EQSPCX (8 decimals)
+        vm.prank(keeper);
+        vault.convertAndDistribute(address(token), 250e6, 5e8, block.timestamp + 60, false);
+        assertEq(router.lastFeeTier(), 500);
+
+        // Remaining 250 USDC sits for 24h -> permissionless emergency TWAP uses usdcSpcxPool cleanly!
+        skip(vault.EMERGENCY_STALL_WINDOW());
+        uint160 sqrtPriceX96 = TickMath.getSqrtPriceAtTick(pairTick);
+        uint256 ratioX192 = uint256(sqrtPriceX96) * uint256(sqrtPriceX96);
+        uint256 expectedOut = FullMath.mulDiv(250e6, ratioX192, uint256(1) << 192);
+        uint256 twapMinOut = FullMath.mulDiv(expectedOut, 10_000 - 300, 10_000);
+
+        router.setNextAmountOut(twapMinOut, true);
+        vm.prank(stranger);
+        vault.emergencyConvertWithTwap(address(token));
+
+        vm.prank(alice);
+        vault.claim(address(token));
+        assertEq(eqspcx.balanceOf(alice), 5e8 + twapMinOut);
+    }
+
+    /*//////////////////////////////////////////////////////////////
+          11. SECURITY: REENTRANCY, SELF-TRANSFER, WIRING & UNWRAP
     //////////////////////////////////////////////////////////////*/
 
     function test_reentrancy_blocked_on_native_claim() public {
@@ -763,7 +1072,7 @@ contract HardAssetDividendVaultTest is Test {
 
         _accrueNative(address(hypeToken), 10 ether);
         vm.prank(keeper);
-        vault.convertAndDistribute(address(hypeToken), 10 ether, 10 ether, false);
+        vault.convertAndDistribute(address(hypeToken), 10 ether, 10 ether, block.timestamp + 60, false);
 
         attacker.attack();
 
@@ -781,20 +1090,19 @@ contract HardAssetDividendVaultTest is Test {
         vm.prank(poolManager);
         token.transfer(alice, 100_000_000 ether);
 
+        vm.prank(governance);
+        registry.setPairRoute(address(usdc), address(0), address(0), 500);
+
         // Seed router with real WHYPE backed by native HYPE.
         vm.deal(address(this), 20 ether);
         whype.deposit{value: 20 ether}();
         whype.transfer(address(router), 20 ether);
 
-        usdc.mint(launchHook, 50 ether);
-        vm.startPrank(launchHook);
-        usdc.approve(address(vault), 50 ether);
-        vault.accrueQuote(address(token), 50 ether);
-        vm.stopPrank();
+        _accrueERC20(address(token), usdc, 500e6);
 
         router.setNextAmountOut(15 ether, true);
         vm.prank(keeper);
-        vault.convertAndDistribute(address(token), 50 ether, 14 ether, false);
+        vault.convertAndDistribute(address(token), 500e6, 14 ether, block.timestamp + 60, false);
 
         uint256 aliceBefore = alice.balance;
         vm.prank(alice);

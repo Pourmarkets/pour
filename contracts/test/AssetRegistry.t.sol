@@ -277,4 +277,41 @@ contract AssetRegistryTest is Test {
         vm.expectRevert(PourErrors.InvalidImpactCap.selector);
         registry.setAssetConfig(NATIVE_HYPE, cfg);
     }
+
+    function test_pair_route_configuration_and_native_hype_fallback() public {
+        AssetConfig memory rewardCfg = _validRewardOnlyConfig();
+        vm.prank(GOVERNANCE);
+        registry.setAssetConfig(GOLD_TOKEN, rewardCfg);
+
+        // Native HYPE (`address(0)`) falls back to rewardAsset's default route when no explicit pair route exists.
+        (address twapPool, uint24 feeTier) = registry.getPairRoute(NATIVE_HYPE, GOLD_TOKEN);
+        assertEq(twapPool, rewardCfg.twapPool);
+        assertEq(feeTier, rewardCfg.v3FeeTier);
+
+        // Non-HYPE quote asset MUST NOT fall back to the HYPE default route.
+        (twapPool, feeTier) = registry.getPairRoute(W_NVDAX, GOLD_TOKEN);
+        assertEq(twapPool, address(0));
+        assertEq(feeTier, 0);
+
+        // Non-governance cannot configure pair routes.
+        vm.prank(STRANGER);
+        vm.expectRevert(PourErrors.Unauthorized.selector);
+        registry.setPairRoute(W_NVDAX, GOLD_TOKEN, address(0x4001), 500);
+
+        // Governance explicit pair route overrides fallback cleanly.
+        vm.prank(GOVERNANCE);
+        vm.expectEmit(true, true, false, true);
+        emit AssetRegistry.PairRouteConfigured(W_NVDAX, GOLD_TOKEN, address(0x4001), 500);
+        registry.setPairRoute(W_NVDAX, GOLD_TOKEN, address(0x4001), 500);
+
+        (twapPool, feeTier) = registry.getPairRoute(W_NVDAX, GOLD_TOKEN);
+        assertEq(twapPool, address(0x4001));
+        assertEq(feeTier, 500);
+
+        vm.prank(GOVERNANCE);
+        registry.setPairRoute(NATIVE_HYPE, GOLD_TOKEN, address(0x4002), 3000);
+        (twapPool, feeTier) = registry.getPairRoute(NATIVE_HYPE, GOLD_TOKEN);
+        assertEq(twapPool, address(0x4002));
+        assertEq(feeTier, 3000);
+    }
 }
