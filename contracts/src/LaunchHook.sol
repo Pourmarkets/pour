@@ -83,27 +83,15 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         REDEEM_CLAIM
     }
 
-    /// @dev Deferred fee record created only when `PoolManager` lacks physical quote balance during a swap callback.
-    struct PendingFee {
-        PoolId poolId;
-        address referrer;
-        uint256 totalFee;
-        uint16 effectiveFeeBps;
-        uint16 baseFeeBps;
-    }
-
-    /// @dev Memory bundle for fee distribution helpers to keep stack depth minimal.
-    struct FeeDistParams {
-        PoolId poolId;
-        address token;
-        address quoteAsset;
-        address referrer;
-        uint256 buyQuoteVolume;
-        uint256 totalFee;
-        uint16 effectiveFeeBps;
-        uint16 baseFeeBps;
-        bool isCtoDayOne;
-        bool isDeferredFlush;
+    /// @dev Computed exact wei split of a swap fee across every protocol, sniper, and creator destination.
+    struct FeeSplits {
+        uint256 protocolFee;
+        uint256 sniperExcess;
+        uint256 creatorFee;
+        uint256 treasuryCut;
+        uint256 actualRefCut;
+        uint256 arenaTotal;
+        uint256 protoCut;
     }
 
     /// @notice Canonical Uniswap V4 `PoolManager`.
@@ -175,14 +163,29 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
     /// @notice Cumulative meme tokens verified delivered to `DEAD_ADDRESS` per token.
     mapping(address token => uint256) public totalTokenBurned;
 
-    /// @dev Internal reentrancy-scoped flag indicating an in-flight zero-fee internal buyback swap.
-    bool private _internalBuybackActive;
+    /// @notice Deferred ERC-6909 creator fee balance per pool awaiting isolated flush.
+    mapping(PoolId poolId => uint256) public pendingPoolCreatorFees;
 
-    /// @dev FIFO queue of ERC-6909-backed fee distributions awaiting permissionless redemption from `PoolManager`.
-    PendingFee[] private _pendingFees;
+    /// @notice Deferred ERC-6909 protocol buyback fee balance per quote asset awaiting isolated flush.
+    mapping(address quoteAsset => uint256) public pendingProtoFees;
 
-    /// @notice Index of the next unprocessed entry in `_pendingFees`.
-    uint256 public pendingFeeHead;
+    /// @notice Deferred ERC-6909 treasury fee balance per quote asset awaiting isolated flush.
+    mapping(address quoteAsset => uint256) public pendingTreasuryFees;
+
+    /// @notice Deferred ERC-6909 native `HYPE` arena pot balance keyed by exact swap UTC epoch.
+    mapping(uint256 epoch => uint256) public pendingArenaPot;
+
+    /// @notice Deferred ERC-6909 referral fee balance keyed by `(referrer, quoteAsset)` awaiting isolated flush.
+    mapping(address referrer => mapping(address quoteAsset => uint256)) public pendingReferralFees;
+
+    /// @dev Transient flag indicating an in-flight zero-fee internal buyback swap.
+    bool private transient _internalBuybackActive;
+
+    /// @dev Transient flag armed in `beforeSwap` whenever quote is the specified currency to reject partial fills.
+    bool private transient _checkPartialFill;
+
+    /// @dev Expected pool quote delta (`params.amountSpecified + totalFee`) verified in `afterSwap` against partial fills.
+    int256 private transient _expectedPoolQuoteDelta;
 
     /// @notice Emitted when governance initiates a two-step transfer to `pendingGovernance`.
     event GovernanceTransferStarted(address indexed currentGovernance, address indexed pendingGovernance);
@@ -234,8 +237,17 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
     /// @notice Emitted when a swap mints ERC-6909 claims due to insufficient physical `PoolManager` quote balance.
     event SwapFeeDeferred(PoolId indexed poolId, address indexed quoteAsset, uint256 totalFee, address referrer);
 
-    /// @notice Emitted when deferred ERC-6909 fee claims are redeemed from `PoolManager` and routed to vaults.
-    event PendingFeesFlushed(uint256 flushedCount);
+    /// @notice Emitted when deferred creator fees for `poolId` are redeemed from `PoolManager` and routed.
+    event PoolCreatorFeesFlushed(PoolId indexed poolId, address indexed quoteAsset, uint256 amount);
+
+    /// @notice Emitted when deferred protocol buyback and treasury fees for `quoteAsset` are redeemed and routed.
+    event ProtocolFeesFlushed(address indexed quoteAsset, uint256 protoAmount, uint256 treasuryAmount);
+
+    /// @notice Emitted when deferred native `HYPE` arena pot funds for `epoch` are redeemed and credited.
+    event ArenaPotFlushed(uint256 indexed epoch, uint256 amount);
+
+    /// @notice Emitted when deferred referral fees for `(referrer, quoteAsset)` are redeemed and credited.
+    event ReferralFeesFlushed(address indexed referrer, address indexed quoteAsset, uint256 amount);
 
     /// @notice Emitted whenever quote funds are accrued for a token's keeper-clipped buyback-and-burn.
     event TokenBuybackAccrued(
@@ -396,6 +408,7 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         PoolId poolId = key.toId();
         if (poolAuthorized[poolId]) revert PourErrors.AlreadyInitialized();
         if (address(key.hooks) != address(this)) revert PourErrors.PoolNotAuthorized();
+        if (key.fee != 0) revert PourErrors.InvalidFeeTier();
         if (cfg.token == address(0) || cfg.creator == address(0)) revert PourErrors.ZeroAddress();
         if (PoolId.unwrap(tokenToPoolId[cfg.token]) != bytes32(0)) revert PourErrors.AlreadyInitialized();
         if (cfg.totalFeeBps != 100 && cfg.totalFeeBps != 200 && cfg.totalFeeBps != 300 && cfg.totalFeeBps != 500) {
@@ -433,9 +446,7 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         }
 
         PoolConfig memory storedCfg = cfg;
-        if (storedCfg.launchedAt == 0) {
-            storedCfg.launchedAt = uint40(block.timestamp);
-        }
+        storedCfg.launchedAt = uint40(block.timestamp);
 
         poolAuthorized[poolId] = true;
         poolConfigs[poolId] = storedCfg;
@@ -486,37 +497,72 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         return _teamSplits[poolId];
     }
 
-    /// @notice Returns the number of deferred ERC-6909 fee entries awaiting permissionless flush.
-    function pendingFeesCount() external view returns (uint256) {
-        return _pendingFees.length - pendingFeeHead;
+    /// @notice Permissionlessly redeems and routes all deferred ERC-6909 creator fees for `poolId` in `O(1)`.
+    /// @param poolId Authorized Uniswap V4 pool identifier.
+    function flushPoolCreatorFees(PoolId poolId) external nonReentrant {
+        uint256 amount = pendingPoolCreatorFees[poolId];
+        if (amount == 0) revert PourErrors.NothingToClaim();
+
+        pendingPoolCreatorFees[poolId] = 0;
+
+        PoolConfig storage cfg = poolConfigs[poolId];
+        address quoteAsset = cfg.quoteAsset;
+        poolManager.unlock(abi.encode(CallbackAction.REDEEM_CLAIM, abi.encode(quoteAsset, amount)));
+        _routeCreatorFee(poolId, cfg, quoteAsset, amount);
+
+        emit PoolCreatorFeesFlushed(poolId, quoteAsset, amount);
     }
 
-    /// @notice Permissionlessly redeems up to `maxItems` deferred ERC-6909 fee claims from `PoolManager` and routes them.
-    /// @param maxItems Maximum number of queued entries to flush in this transaction (strictly non-zero).
-    function flushPendingFees(uint256 maxItems) external nonReentrant {
-        if (maxItems == 0) revert PourErrors.ZeroAmount();
+    /// @notice Permissionlessly redeems and routes all deferred ERC-6909 protocol and treasury fees for `quoteAsset`.
+    /// @param quoteAsset Quote currency (`address(0)` for native `HYPE`).
+    function flushProtocolFees(address quoteAsset) external nonReentrant {
+        uint256 protoAmt = pendingProtoFees[quoteAsset];
+        uint256 treasuryAmt = pendingTreasuryFees[quoteAsset];
+        uint256 total = protoAmt + treasuryAmt;
+        if (total == 0) revert PourErrors.NothingToClaim();
 
-        uint256 head = pendingFeeHead;
-        uint256 len = _pendingFees.length;
-        if (head >= len) revert PourErrors.NothingToClaim();
+        pendingProtoFees[quoteAsset] = 0;
+        pendingTreasuryFees[quoteAsset] = 0;
 
-        uint256 end = head + maxItems;
-        if (end > len) {
-            end = len;
+        poolManager.unlock(abi.encode(CallbackAction.REDEEM_CLAIM, abi.encode(quoteAsset, total)));
+
+        if (treasuryAmt > 0) {
+            teamClaimable[treasury][quoteAsset] += treasuryAmt;
         }
-        pendingFeeHead = end;
-
-        for (uint256 i = head; i < end; ++i) {
-            PendingFee memory item = _pendingFees[i];
-            delete _pendingFees[i];
-
-            PoolConfig storage cfg = poolConfigs[item.poolId];
-            address quoteAsset = cfg.quoteAsset;
-            poolManager.unlock(abi.encode(CallbackAction.REDEEM_CLAIM, abi.encode(quoteAsset, item.totalFee)));
-            _distributeDeferredFee(item, cfg);
+        if (protoAmt > 0) {
+            _accrueProtoBuyback(quoteAsset, protoAmt);
         }
 
-        emit PendingFeesFlushed(end - head);
+        emit ProtocolFeesFlushed(quoteAsset, protoAmt, treasuryAmt);
+    }
+
+    /// @notice Permissionlessly redeems and credits deferred native `HYPE` arena pot funds for `epoch`.
+    /// @param epoch Exact UTC epoch in which the deferred native `HYPE` swaps executed.
+    function flushArenaPot(uint256 epoch) external nonReentrant {
+        uint256 amount = pendingArenaPot[epoch];
+        if (amount == 0) revert PourErrors.NothingToClaim();
+
+        pendingArenaPot[epoch] = 0;
+
+        poolManager.unlock(abi.encode(CallbackAction.REDEEM_CLAIM, abi.encode(address(0), amount)));
+        dailyArena.creditEpochPot{value: amount}(epoch);
+
+        emit ArenaPotFlushed(epoch, amount);
+    }
+
+    /// @notice Permissionlessly redeems and credits deferred ERC-6909 referral fees for `(referrer, quoteAsset)`.
+    /// @param referrer Referrer address owed deferred fees.
+    /// @param quoteAsset Quote currency (`address(0)` for native `HYPE`).
+    function flushReferralFees(address referrer, address quoteAsset) external nonReentrant {
+        uint256 amount = pendingReferralFees[referrer][quoteAsset];
+        if (amount == 0) revert PourErrors.NothingToClaim();
+
+        pendingReferralFees[referrer][quoteAsset] = 0;
+
+        poolManager.unlock(abi.encode(CallbackAction.REDEEM_CLAIM, abi.encode(quoteAsset, amount)));
+        _creditReferral(referrer, quoteAsset, amount);
+
+        emit ReferralFeesFlushed(referrer, quoteAsset, amount);
     }
 
     /// @notice Allows the pool creator to permanently reduce `totalFeeBps` down to `PROTOCOL_FEE_BPS` (`40 bps`).
@@ -734,6 +780,7 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         bytes calldata hookData
     ) external override onlyPoolManager returns (bytes4, BeforeSwapDelta, uint24) {
         if (_internalBuybackActive) {
+            _checkPartialFill = false;
             return (IHooks.beforeSwap.selector, BeforeSwapDeltaLibrary.ZERO_DELTA, 0);
         }
 
@@ -747,6 +794,7 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
 
         // Capture in `beforeSwap` strictly when quote is the specified currency (Exact-In Buy or Exact-Out Sell).
         if (isExactIn != isBuyingMeme) {
+            _checkPartialFill = false;
             return (IHooks.beforeSwap.selector, BeforeSwapDeltaLibrary.ZERO_DELTA, 0);
         }
 
@@ -762,6 +810,9 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
             poolId, cfg, quoteCurrency, sender, isBuyingMeme, grossQuoteVolume, totalFee, effectiveFeeBps, hookData
         );
 
+        _expectedPoolQuoteDelta = params.amountSpecified + int256(totalFee);
+        _checkPartialFill = true;
+
         return (IHooks.beforeSwap.selector, toBeforeSwapDelta(SafeCast.toInt128(totalFee), 0), 0);
     }
 
@@ -774,6 +825,7 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         bytes calldata hookData
     ) external override onlyPoolManager returns (bytes4, int128) {
         if (_internalBuybackActive) {
+            _checkPartialFill = false;
             return (IHooks.afterSwap.selector, 0);
         }
 
@@ -785,10 +837,19 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         bool isBuyingMeme = (params.zeroForOne == quoteIsCurrency0);
         bool isExactIn = params.amountSpecified < 0;
 
-        // Already captured in `beforeSwap` when quote is the specified currency.
+        // Already captured in `beforeSwap` when quote is the specified currency; reject any partial fill.
         if (isExactIn == isBuyingMeme) {
+            if (_checkPartialFill) {
+                _checkPartialFill = false;
+                int128 poolQuoteDelta = quoteIsCurrency0 ? delta.amount0() : delta.amount1();
+                if (int256(poolQuoteDelta) != _expectedPoolQuoteDelta) {
+                    revert PourErrors.InsufficientLiquidity();
+                }
+            }
             return (IHooks.afterSwap.selector, 0);
         }
+
+        _checkPartialFill = false;
 
         int128 quoteDelta = quoteIsCurrency0 ? delta.amount0() : delta.amount1();
         uint256 absQuote = quoteDelta >= 0 ? uint256(int256(quoteDelta)) : uint256(-int256(quoteDelta));
@@ -870,6 +931,7 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
             quoteSpent = uint256(-int256(quoteDelta));
             Currency quoteCurrency = Currency.wrap(quoteAsset);
             if (quoteCurrency.isAddressZero()) {
+                poolManager.sync(CurrencyLibrary.ADDRESS_ZERO);
                 poolManager.settle{value: quoteSpent}();
             } else {
                 poolManager.sync(quoteCurrency);
@@ -935,6 +997,7 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
             uint256 amount = uint256(int256(-delta));
             if (currency.isAddressZero()) {
                 if (nativeAvailable < amount) revert PourErrors.ZeroAmount();
+                poolManager.sync(CurrencyLibrary.ADDRESS_ZERO);
                 poolManager.settle{value: amount}();
                 return amount;
             }
@@ -985,7 +1048,7 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
     }
 
     /// @dev Captures `totalFee` physically via `take` when `PoolManager` holds sufficient balance, otherwise mints
-    ///      ERC-6909 claims so first-swap and large sniper buys never revert before router settlement.
+    ///      ERC-6909 claims into `O(1)` isolated buckets so first-swap and large sniper buys never revert or block peers.
     function _captureAndRouteFee(
         PoolId poolId,
         PoolConfig storage cfg,
@@ -1001,161 +1064,117 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         bool isNativeHype = (quoteAsset == address(0));
         address referrer = _decodeReferrer(hookData, sender);
         bool isCtoDayOne = cfg.isCto && block.timestamp < uint256(cfg.launchedAt) + CTO_BOOST_DURATION;
+        uint256 buyQuoteVolume = isBuyingMeme ? grossQuoteVolume : 0;
 
         if (totalFee == 0) {
             if (isNativeHype) {
                 // solhint-disable-next-line avoid-tx-origin
-                dailyArena.recordHypeSwap{value: 0}(
-                    cfg.token, tx.origin, referrer, isBuyingMeme ? grossQuoteVolume : 0, 0, 0, isCtoDayOne
-                );
+                dailyArena.recordHypeSwap{value: 0}(cfg.token, tx.origin, referrer, buyQuoteVolume, 0, 0, isCtoDayOne);
             }
             return;
         }
 
-        uint16 baseFeeBps = cfg.totalFeeBps;
+        FeeSplits memory s = _computeSplits(totalFee, effectiveFeeBps, cfg.totalFeeBps, isNativeHype, referrer);
+
         if (quoteCurrency.balanceOf(address(poolManager)) >= totalFee) {
             poolManager.take(quoteCurrency, address(this), totalFee);
-            _distributeFees(
-                cfg,
-                FeeDistParams({
-                    poolId: poolId,
-                    token: cfg.token,
-                    quoteAsset: quoteAsset,
-                    referrer: referrer,
-                    buyQuoteVolume: isBuyingMeme ? grossQuoteVolume : 0,
-                    totalFee: totalFee,
-                    effectiveFeeBps: effectiveFeeBps,
-                    baseFeeBps: baseFeeBps,
-                    isCtoDayOne: isCtoDayOne,
-                    isDeferredFlush: false
-                })
-            );
+
+            if (s.treasuryCut > 0) {
+                teamClaimable[treasury][quoteAsset] += s.treasuryCut;
+            }
+            if (s.actualRefCut > 0) {
+                _creditReferral(referrer, quoteAsset, s.actualRefCut);
+            }
+            if (isNativeHype) {
+                // solhint-disable-next-line avoid-tx-origin
+                dailyArena.recordHypeSwap{value: s.arenaTotal}(
+                    cfg.token, tx.origin, referrer, buyQuoteVolume, s.protocolFee, s.arenaTotal, isCtoDayOne
+                );
+            }
+            if (s.protoCut > 0) {
+                _accrueProtoBuyback(quoteAsset, s.protoCut);
+            }
+            if (s.creatorFee > 0) {
+                _routeCreatorFee(poolId, cfg, quoteAsset, s.creatorFee);
+            }
+
+            emit SwapFeeRouted(poolId, quoteAsset, totalFee, s.protocolFee, s.sniperExcess, s.creatorFee, referrer);
             return;
         }
 
-        // Flash-accounting fallback: mint ERC-6909 claims when router settles after `PoolManager.swap`.
+        // Flash-accounting fallback: mint ERC-6909 claims into O(1) isolated buckets.
         poolManager.mint(address(this), quoteCurrency.toId(), totalFee);
 
         if (isNativeHype) {
-            uint256 baseFee =
-                effectiveFeeBps > baseFeeBps ? FullMath.mulDiv(totalFee, baseFeeBps, effectiveFeeBps) : totalFee;
-            uint256 protocolFee = FullMath.mulDiv(baseFee, PROTOCOL_FEE_BPS, baseFeeBps);
-            // Record buyer, volume, referrer, and protocol fee immediately in the exact swap epoch.
+            // Record buyer, volume, referrer, and protocol fee synchronously in the exact swap UTC epoch.
             // solhint-disable-next-line avoid-tx-origin
             dailyArena.recordHypeSwap{value: 0}(
-                cfg.token, tx.origin, referrer, isBuyingMeme ? grossQuoteVolume : 0, protocolFee, 0, isCtoDayOne
+                cfg.token, tx.origin, referrer, buyQuoteVolume, s.protocolFee, 0, isCtoDayOne
             );
+            if (s.arenaTotal > 0) {
+                pendingArenaPot[block.timestamp / 1 days] += s.arenaTotal;
+            }
+        }
+        if (s.treasuryCut > 0) {
+            pendingTreasuryFees[quoteAsset] += s.treasuryCut;
+        }
+        if (s.actualRefCut > 0) {
+            pendingReferralFees[referrer][quoteAsset] += s.actualRefCut;
+        }
+        if (s.protoCut > 0) {
+            pendingProtoFees[quoteAsset] += s.protoCut;
+        }
+        if (s.creatorFee > 0) {
+            pendingPoolCreatorFees[poolId] += s.creatorFee;
         }
 
-        _pendingFees.push(
-            PendingFee({
-                poolId: poolId,
-                referrer: referrer,
-                totalFee: totalFee,
-                effectiveFeeBps: effectiveFeeBps,
-                baseFeeBps: baseFeeBps
-            })
-        );
         emit SwapFeeDeferred(poolId, quoteAsset, totalFee, referrer);
     }
 
-    /// @dev Distributes a previously deferred fee entry once its ERC-6909 claim has been redeemed into physical quote.
-    function _distributeDeferredFee(PendingFee memory item, PoolConfig storage cfg) internal {
-        _distributeFees(
-            cfg,
-            FeeDistParams({
-                poolId: item.poolId,
-                token: cfg.token,
-                quoteAsset: cfg.quoteAsset,
-                referrer: item.referrer,
-                buyQuoteVolume: 0,
-                totalFee: item.totalFee,
-                effectiveFeeBps: item.effectiveFeeBps,
-                baseFeeBps: item.baseFeeBps,
-                isCtoDayOne: false,
-                isDeferredFlush: true
-            })
-        );
-    }
+    /// @dev Computes exact wei-conserving fee splits across protocol, sniper excess, and creator destinations.
+    function _computeSplits(
+        uint256 totalFee,
+        uint16 effectiveFeeBps,
+        uint16 baseFeeBps,
+        bool isNativeHype,
+        address referrer
+    ) internal pure returns (FeeSplits memory s) {
+        uint256 baseFee = effectiveFeeBps > baseFeeBps
+            ? FullMath.mulDiv(totalFee, baseFeeBps, effectiveFeeBps)
+            : totalFee;
+        s.sniperExcess = totalFee - baseFee;
+        s.protocolFee = FullMath.mulDiv(baseFee, PROTOCOL_FEE_BPS, baseFeeBps);
+        s.creatorFee = baseFee - s.protocolFee;
 
-    /// @dev Splits `p.totalFee` into protocol fee, anti-sniper excess, and creator vault fee with exact wei conservation.
-    function _distributeFees(PoolConfig storage cfg, FeeDistParams memory p) internal {
-        uint256 baseFee = p.effectiveFeeBps > p.baseFeeBps
-            ? FullMath.mulDiv(p.totalFee, p.baseFeeBps, p.effectiveFeeBps)
-            : p.totalFee;
-        uint256 sniperExcess = p.totalFee - baseFee;
+        s.treasuryCut = (s.protocolFee * TREASURY_BPS) / PROTOCOL_FEE_BPS;
+        uint256 refShare = (s.protocolFee * REFERRAL_BPS) / PROTOCOL_FEE_BPS;
+        uint256 arenaShare = (s.protocolFee * ARENA_BPS) / PROTOCOL_FEE_BPS;
+        s.protoCut = s.protocolFee - s.treasuryCut - refShare - arenaShare;
 
-        uint256 protocolFee = FullMath.mulDiv(baseFee, PROTOCOL_FEE_BPS, p.baseFeeBps);
-        uint256 creatorFee = baseFee - protocolFee;
-
-        _routeProtocolAndSniper(p, protocolFee, sniperExcess);
-
-        if (creatorFee > 0) {
-            _routeCreatorFee(p.poolId, cfg, p.quoteAsset, creatorFee);
-        }
-
-        emit SwapFeeRouted(p.poolId, p.quoteAsset, p.totalFee, protocolFee, sniperExcess, creatorFee, p.referrer);
-    }
-
-    /// @dev Routes protocol fee (40 bps) and 100% of anti-sniper excess to treasury, referral, arena, and proto burn.
-    function _routeProtocolAndSniper(FeeDistParams memory p, uint256 protocolFee, uint256 sniperExcess) internal {
-        bool isNativeHype = (p.quoteAsset == address(0));
-        uint256 treasuryCut = (protocolFee * TREASURY_BPS) / PROTOCOL_FEE_BPS;
-        uint256 refShare = (protocolFee * REFERRAL_BPS) / PROTOCOL_FEE_BPS;
-        uint256 arenaShare = (protocolFee * ARENA_BPS) / PROTOCOL_FEE_BPS;
-        uint256 protoCut = protocolFee - treasuryCut - refShare - arenaShare;
-
-        uint256 actualRefCut;
-        uint256 arenaTotal;
-
-        if (p.referrer != address(0)) {
-            actualRefCut = refShare;
+        if (referrer != address(0)) {
+            s.actualRefCut = refShare;
         } else if (isNativeHype) {
             uint256 unrefArena = refShare / 2;
-            arenaTotal += unrefArena;
-            protoCut += refShare - unrefArena;
+            s.arenaTotal += unrefArena;
+            s.protoCut += refShare - unrefArena;
         } else {
-            protoCut += refShare;
+            s.protoCut += refShare;
         }
 
         if (isNativeHype) {
-            arenaTotal += arenaShare;
+            s.arenaTotal += arenaShare;
         } else {
-            protoCut += arenaShare;
+            s.protoCut += arenaShare;
         }
 
-        if (sniperExcess > 0) {
+        if (s.sniperExcess > 0) {
             if (isNativeHype) {
-                uint256 sniperArena = sniperExcess / 2;
-                arenaTotal += sniperArena;
-                protoCut += sniperExcess - sniperArena;
+                uint256 sniperArena = s.sniperExcess / 2;
+                s.arenaTotal += sniperArena;
+                s.protoCut += s.sniperExcess - sniperArena;
             } else {
-                protoCut += sniperExcess;
+                s.protoCut += s.sniperExcess;
             }
-        }
-
-        if (treasuryCut > 0) {
-            teamClaimable[treasury][p.quoteAsset] += treasuryCut;
-        }
-        if (actualRefCut > 0) {
-            _creditReferral(p.referrer, p.quoteAsset, actualRefCut);
-        }
-        if (isNativeHype) {
-            if (p.isDeferredFlush) {
-                if (arenaTotal > 0) {
-                    dailyArena.recordHypeSwap{value: arenaTotal}(
-                        p.token, address(0), address(0), 0, 0, arenaTotal, false
-                    );
-                }
-            } else {
-                // solhint-disable-next-line avoid-tx-origin
-                dailyArena.recordHypeSwap{value: arenaTotal}(
-                    p.token, tx.origin, p.referrer, p.buyQuoteVolume, protocolFee, arenaTotal, p.isCtoDayOne
-                );
-            }
-        }
-        if (protoCut > 0) {
-            _accrueProtoBuyback(p.quoteAsset, protoCut);
         }
     }
 
