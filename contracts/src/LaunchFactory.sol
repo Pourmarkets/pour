@@ -1,17 +1,29 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.28;
 
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {FixedPoint96} from "@uniswap/v4-core/src/libraries/FixedPoint96.sol";
+import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
+import {Pool} from "@uniswap/v4-core/src/libraries/Pool.sol";
+import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
+import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
+import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
+import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {
+    AssetConfig,
     IAssetRegistry,
     IHardAssetDividendVault,
     ILaunchHook,
     IMemeToken,
     IMontraRegistry,
     LaunchParams,
+    PoolConfig,
     VaultMode
 } from "./interfaces/IPourInterfaces.sol";
 import {PourErrors} from "./libraries/PourErrors.sol";
@@ -20,6 +32,8 @@ import {VanityCloneLib} from "./libraries/VanityCloneLib.sol";
 /// @title LaunchFactory
 /// @notice Permissionless single-transaction launchpad deploying vanity `MemeToken` clones directly into locked V4 pools.
 contract LaunchFactory is EIP712, ReentrancyGuard {
+    using SafeERC20 for IERC20;
+    using PoolIdLibrary for PoolKey;
     /// @notice Canonical Uniswap V4 tick spacing enforced on every launched pool.
     int24 public constant POOL_TICK_SPACING = 200;
 
@@ -272,6 +286,48 @@ contract LaunchFactory is EIP712, ReentrancyGuard {
 
         IMemeToken(token).initialize(p.name, p.symbol, address(this), activeDivVault);
 
+        bool tokenIsCurrency0 = token < p.quoteAsset;
+        PoolKey memory key = PoolKey({
+            currency0: Currency.wrap(tokenIsCurrency0 ? token : p.quoteAsset),
+            currency1: Currency.wrap(tokenIsCurrency0 ? p.quoteAsset : token),
+            fee: 0,
+            tickSpacing: POOL_TICK_SPACING,
+            hooks: IHooks(address(launchHook))
+        });
+        poolId = PoolId.unwrap(key.toId());
+
+        (int24 tickLower, int24 tickUpper, uint160 sqrtPriceX96, uint128 liquidity) =
+            _computeSingleSidedPoolParams(p.quoteAsset, tokenIsCurrency0);
+
+        PoolConfig memory cfg = PoolConfig({
+            token: token,
+            quoteAsset: p.quoteAsset,
+            creator: msg.sender,
+            launchedAt: uint40(block.timestamp),
+            totalFeeBps: p.totalFeeBps,
+            feeLocked: false,
+            antiSniperEnabled: p.antiSniperEnabled,
+            isCto: isCto,
+            tokenIsCurrency0: tokenIsCurrency0,
+            vaultMode: p.vaultMode,
+            dividendRewardAsset: activeDivVault != address(0) ? p.dividendRewardAsset : address(0),
+            xHandleHash: (p.vaultMode == VaultMode.X_HANDLE_SOCIAL || p.vaultMode == VaultMode.COMBO_50_50)
+                ? p.xHandleHash
+                : bytes32(0)
+        });
+
+        launchHook.registerPool(key, cfg, p.teamSplits);
+        poolManager.initialize(key, sqrtPriceX96);
+
+        IERC20(token).forceApprove(address(launchHook), FIXED_SUPPLY);
+        launchHook.addInitialLiquidity(key, tickLower, tickUpper, int256(uint256(liquidity)));
+        IERC20(token).forceApprove(address(launchHook), 0);
+
+        uint256 dust = IERC20(token).balanceOf(address(this));
+        if (dust > 0) {
+            IERC20(token).safeTransfer(DEAD_ADDRESS, dust);
+        }
+
         unchecked {
             ++totalLaunches;
         }
@@ -340,6 +396,53 @@ contract LaunchFactory is EIP712, ReentrancyGuard {
             return p.userSalt;
         }
         return keccak256(abi.encodePacked(msg.sender, p.userSalt));
+    }
+
+    /// @dev Computes validated tick bounds, initial sqrt price, and single-sided liquidity for `FIXED_SUPPLY`.
+    function _computeSingleSidedPoolParams(address quoteAsset, bool tokenIsCurrency0)
+        internal
+        view
+        returns (int24 tickLower, int24 tickUpper, uint160 sqrtPriceX96, uint128 liquidity)
+    {
+        AssetConfig memory qCfg = assetRegistry.getAssetConfig(quoteAsset);
+        int256 start = int256(qCfg.startTick);
+        int256 range = int256(qCfg.lpRangeTicks);
+        if (range <= 0 || start % POOL_TICK_SPACING != 0 || range % POOL_TICK_SPACING != 0) {
+            revert PourErrors.InvalidClipConfig();
+        }
+
+        int256 lower256;
+        int256 upper256;
+        if (!tokenIsCurrency0) {
+            upper256 = start;
+            lower256 = start - range;
+        } else {
+            lower256 = -start;
+            upper256 = lower256 + range;
+        }
+
+        if (lower256 < TickMath.MIN_TICK || upper256 > TickMath.MAX_TICK || lower256 >= upper256) {
+            revert PourErrors.InvalidClipConfig();
+        }
+
+        tickLower = int24(lower256);
+        tickUpper = int24(upper256);
+
+        uint160 sqrtLower = TickMath.getSqrtPriceAtTick(tickLower);
+        uint160 sqrtUpper = TickMath.getSqrtPriceAtTick(tickUpper);
+        uint256 liquidity256;
+        if (!tokenIsCurrency0) {
+            sqrtPriceX96 = sqrtUpper;
+            liquidity256 = FullMath.mulDiv(FIXED_SUPPLY, FixedPoint96.Q96, uint256(sqrtUpper) - uint256(sqrtLower));
+        } else {
+            sqrtPriceX96 = sqrtLower;
+            uint256 intermediate = FullMath.mulDiv(sqrtLower, sqrtUpper, FixedPoint96.Q96);
+            liquidity256 = FullMath.mulDiv(FIXED_SUPPLY, intermediate, uint256(sqrtUpper) - uint256(sqrtLower));
+        }
+
+        uint128 maxLiquidity = Pool.tickSpacingToMaxLiquidityPerTick(POOL_TICK_SPACING);
+        if (liquidity256 == 0 || liquidity256 > maxLiquidity) revert PourErrors.InvalidClipConfig();
+        liquidity = uint128(liquidity256);
     }
 
     /// @dev Ensures a required protocol dependency address is non-zero and holds deployed bytecode.
