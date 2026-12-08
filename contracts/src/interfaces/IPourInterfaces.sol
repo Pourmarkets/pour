@@ -223,6 +223,16 @@ interface IProtoBuybackVault {
     function setProtoPoolOnce(address protoToken, bytes32 poolId) external;
 }
 
+/// @title IProtoBuybackRouter
+/// @notice Minimal swap router interface executing clipped `HYPE` buyback-and-burns to the canonical burn address.
+interface IProtoBuybackRouter {
+    /// @notice Swaps `msg.value` native `HYPE` through `poolId` for `protoToken`, delivering output to the burn address.
+    function buyExactHypeToDead(bytes32 poolId, address protoToken, uint256 minProtoOut)
+        external
+        payable
+        returns (uint256 protoOut);
+}
+
 /// @title ILaunchHook
 /// @notice Canonical Uniswap V4 hook enforcing POUR launch registration, fee routing, and buybacks.
 interface ILaunchHook {
