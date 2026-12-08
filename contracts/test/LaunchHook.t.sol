@@ -45,6 +45,80 @@ contract MockQuoteERC20 is ERC20 {
     }
 }
 
+/// @dev Pausable ERC-20 quote used to verify a broken/paused token can never head-of-line block peer pool flushes.
+contract PausableQuoteERC20 is ERC20 {
+    bool public paused;
+
+    constructor() ERC20("Pausable USD", "PUSD") {}
+
+    function mint(address to, uint256 amount) external {
+        _mint(to, amount);
+    }
+
+    function setPaused(bool paused_) external {
+        paused = paused_;
+    }
+
+    function _update(address from, address to, uint256 value) internal override {
+        require(!paused, "TOKEN_PAUSED");
+        super._update(from, to, value);
+    }
+}
+
+/// @dev Router that flash-borrows PoolManager's entire native HYPE balance, executes `count` dust swaps while
+///      PoolManager holds 0 HYPE (forcing ERC-6909 deferral on every swap), then returns the flash loan and settles.
+contract FlashDrainDustRouter is IUnlockCallback {
+    IPoolManager public immutable poolManager;
+
+    constructor(IPoolManager poolManager_) {
+        poolManager = poolManager_;
+    }
+
+    receive() external payable {}
+
+    function runDustAttack(PoolKey calldata key, uint256 swapAmount, uint256 count) external payable {
+        poolManager.unlock(abi.encode(key, swapAmount, count, msg.sender, msg.value));
+    }
+
+    function unlockCallback(bytes calldata data) external override returns (bytes memory) {
+        require(msg.sender == address(poolManager), "ONLY_PM");
+        (PoolKey memory key, uint256 swapAmount, uint256 count, address payer, uint256 msgValue) =
+            abi.decode(data, (PoolKey, uint256, uint256, address, uint256));
+
+        uint256 drained = address(poolManager).balance;
+        if (drained > 0) {
+            poolManager.take(CurrencyLibrary.ADDRESS_ZERO, address(this), drained);
+        }
+
+        uint256 totalTokenOut;
+        for (uint256 i; i < count; ++i) {
+            BalanceDelta d = poolManager.swap(
+                key,
+                IPoolManager.SwapParams({
+                    zeroForOne: true,
+                    amountSpecified: -int256(swapAmount),
+                    sqrtPriceLimitX96: TickMath.MIN_SQRT_PRICE + 1
+                }),
+                ""
+            );
+            totalTokenOut += uint256(int256(d.amount1()));
+        }
+
+        uint256 totalNativeOwed = drained + (swapAmount * count);
+        require(drained + msgValue >= totalNativeOwed, "INSUFFICIENT_ETH");
+        poolManager.sync(CurrencyLibrary.ADDRESS_ZERO);
+        poolManager.settle{value: totalNativeOwed}();
+        poolManager.take(key.currency1, payer, totalTokenOut);
+
+        uint256 excess = (drained + msgValue) - totalNativeOwed;
+        if (excess > 0) {
+            (bool ok,) = payer.call{value: excess}("");
+            require(ok, "REFUND_FAIL");
+        }
+        return "";
+    }
+}
+
 contract DummyWHYPE is ERC20 {
     constructor() ERC20("Wrapped HYPE", "WHYPE") {}
 
@@ -397,6 +471,33 @@ contract LaunchHookTest is Test {
         );
     }
 
+    function _flushAllPending(PoolId poolId, address quoteAsset, address ref, uint256 epoch) internal {
+        if (hook.pendingPoolCreatorFees(poolId) > 0) {
+            hook.flushPoolCreatorFees(poolId);
+        }
+        if (hook.pendingProtoFees(quoteAsset) > 0 || hook.pendingTreasuryFees(quoteAsset) > 0) {
+            hook.flushProtocolFees(quoteAsset);
+        }
+        if (quoteAsset == address(0) && hook.pendingArenaPot(epoch) > 0) {
+            hook.flushArenaPot(epoch);
+        }
+        if (ref != address(0) && hook.pendingReferralFees(ref, quoteAsset) > 0) {
+            hook.flushReferralFees(ref, quoteAsset);
+        }
+    }
+
+    function _assertZeroPending(PoolId poolId, address quoteAsset, address ref, uint256 epoch) internal view {
+        assertEq(hook.pendingPoolCreatorFees(poolId), 0);
+        assertEq(hook.pendingProtoFees(quoteAsset), 0);
+        assertEq(hook.pendingTreasuryFees(quoteAsset), 0);
+        if (quoteAsset == address(0)) {
+            assertEq(hook.pendingArenaPot(epoch), 0);
+        }
+        if (ref != address(0)) {
+            assertEq(hook.pendingReferralFees(ref, quoteAsset), 0);
+        }
+    }
+
     function test_direct_pool_init_and_non_pool_manager_call_revert() public {
         address token = factory.deployCloneWithOrder(bytes32("direct-init"), address(0), false);
 
@@ -502,9 +603,11 @@ contract LaunchHookTest is Test {
         // Buyer volume & protocol fee are attributed immediately in the swap's UTC epoch even before flush.
         assertEq(dailyArena.epochTokenFees(epoch, token), 0.04 ether);
         assertEq(dailyArena.epochRefFees(epoch, referrer), 0.04 ether);
-        assertEq(hook.pendingFeesCount(), 1);
-        hook.flushPendingFees(10);
-        assertEq(hook.pendingFeesCount(), 0);
+        assertEq(hook.pendingPoolCreatorFees(key.toId()), 0.16 ether);
+        assertEq(hook.pendingArenaPot(epoch), 0.006 ether);
+        assertEq(hook.pendingReferralFees(referrer, address(0)), 0.01 ether);
+        _flushAllPending(key.toId(), address(0), referrer, epoch);
+        _assertZeroPending(key.toId(), address(0), referrer, epoch);
 
         // Exact 200 bps = 0.20 HYPE: 0.04 protocol (0.01 treasury, 0.01 ref, 0.006 arena, 0.014 proto) + 0.16 dividend.
         assertEq(hook.teamClaimable(treasury, address(0)), 0.01 ether);
@@ -536,7 +639,7 @@ contract LaunchHookTest is Test {
         );
         vm.stopPrank();
 
-        assertEq(hook.pendingFeesCount(), 0);
+        _assertZeroPending(key.toId(), address(0), referrer, epoch);
         assertEq(IERC20(token).balanceOf(address(hook)), 0);
         uint256 netHypeOut = uint256(int256(sellInDelta.amount0()));
         assertEq(trader.balance - traderEthBefore, netHypeOut);
@@ -707,9 +810,7 @@ contract LaunchHookTest is Test {
 
         uint256 bought = uint256(int256(tokenIsC0 ? d1.amount0() : d1.amount1()));
         assertGt(bought, 0);
-        if (hook.pendingFeesCount() > 0) {
-            hook.flushPendingFees(10);
-        }
+        _flushAllPending(key.toId(), quote, referrer, dailyArena.currentEpoch());
         assertEq(IERC20(token).balanceOf(address(hook)), 0);
         // 200 bps of 100 = 2 quote: 0.1 treasury, 0.1 ref, 0.2 proto (14+6 bps non-HYPE), 1.6 token buyback.
         assertEq(hook.teamClaimable(treasury, quote) - treasuryBefore, 0.1 ether);
@@ -777,7 +878,7 @@ contract LaunchHookTest is Test {
             }),
             ""
         );
-        hook.flushPendingFees(10);
+        _flushAllPending(key.toId(), address(0), address(0), epoch);
 
         // Protocol fee = 0.04 HYPE: treasury = 0.01 (10 bps), ref = 0 (unreferred 10 bps split 5+5),
         // arena = 0.006 + 0.005 = 0.011 (11 bps), proto = 0.014 + 0.005 = 0.019 (19 bps).
@@ -795,7 +896,7 @@ contract LaunchHookTest is Test {
             }),
             abi.encode(bytes32(type(uint256).max))
         );
-        assertEq(hook.pendingFeesCount(), 0);
+        _assertZeroPending(key.toId(), address(0), address(0), epoch);
         assertEq(dailyArena.epochPot(epoch), 0.022 ether);
         assertEq(protoBuybackVault.pendingHype(), 0.038 ether);
     }
@@ -816,7 +917,7 @@ contract LaunchHookTest is Test {
             }),
             abi.encode(referrer)
         );
-        hook.flushPendingFees(10);
+        _flushAllPending(key.toId(), address(0), referrer, epoch);
         assertEq(referralVault.claimable(referrer, address(0)), 0.01 ether);
         assertEq(dailyArena.epochRefFees(epoch, referrer), 0.04 ether);
 
@@ -865,7 +966,7 @@ contract LaunchHookTest is Test {
             ""
         );
         factory.setBypass(PoolId.unwrap(key.toId()), false);
-        hook.flushPendingFees(10);
+        _flushAllPending(key.toId(), address(0), address(0), epoch);
 
         (,,,, uint256 divPending,,,,,) = dividendVault.tokenStates(token);
         assertEq(divPending, 0.016 ether);
@@ -887,8 +988,8 @@ contract LaunchHookTest is Test {
             }),
             ""
         );
-        assertEq(hook.pendingFeesCount(), 1);
-        hook.flushPendingFees(10);
+        assertGt(hook.pendingArenaPot(epoch), 0);
+        _flushAllPending(key.toId(), address(0), address(0), epoch);
 
         (,,,, divPending,,,,,) = dividendVault.tokenStates(token);
         assertEq(divPending - divBefore, 0.16 ether);
@@ -909,9 +1010,7 @@ contract LaunchHookTest is Test {
         );
         uint256 exactOutSpent = ethBefore - trader.balance;
         assertEq(uint256(int256(exactOutSniper.amount1())), tinyOut);
-        if (hook.pendingFeesCount() > 0) {
-            hook.flushPendingFees(10);
-        }
+        _flushAllPending(key.toId(), address(0), address(0), epoch);
         // Net pool input ~0.05 HYPE -> 99% grossed up means total spent ~5 HYPE (> 4.5 HYPE).
         assertGt(exactOutSpent, 4.5 ether);
 
@@ -930,9 +1029,7 @@ contract LaunchHookTest is Test {
             }),
             ""
         );
-        if (hook.pendingFeesCount() > 0) {
-            hook.flushPendingFees(10);
-        }
+        _flushAllPending(key.toId(), address(0), address(0), epoch);
         (,,,, divPending,,,,,) = dividendVault.tokenStates(token);
         // Total fee = 5.05 HYPE; base = 0.20 (creator 0.16); excess = 4.85 -> 2.425 arena + 2.425 proto.
         assertEq(divPending - divBefore, 0.16 ether);
@@ -1019,7 +1116,7 @@ contract LaunchHookTest is Test {
             }),
             ""
         );
-        hook.flushPendingFees(10);
+        _flushAllPending(key.toId(), address(0), address(0), dailyArena.currentEpoch());
         assertEq(hook.tokenBuybackPending(token, address(0)), 0.06 ether);
         assertEq(hook.teamClaimable(treasury, address(0)), 0.01 ether);
 
@@ -1068,7 +1165,7 @@ contract LaunchHookTest is Test {
             }),
             ""
         );
-        hook.flushPendingFees(10);
+        _flushAllPending(keyA.toId(), address(0), address(0), dailyArena.currentEpoch());
         (,,,, uint256 divPendingA,,,,,) = dividendVault.tokenStates(tokenA);
         assertEq(divPendingA, 0.16 ether);
 
@@ -1083,7 +1180,7 @@ contract LaunchHookTest is Test {
             }),
             ""
         );
-        assertEq(hook.pendingFeesCount(), 0);
+        _assertZeroPending(keyB.toId(), address(0), address(0), dailyArena.currentEpoch());
         assertEq(socialFeeVault.unclaimed(tokenB, handleB, address(0)), 0.16 ether);
 
         uint256 warpStart = vm.getBlockTimestamp();
@@ -1224,7 +1321,7 @@ contract LaunchHookTest is Test {
             ""
         );
         vm.stopPrank();
-        hook.flushPendingFees(10);
+        _flushAllPending(keyErc.toId(), address(usdc), address(0), dailyArena.currentEpoch());
         assertEq(hook.tokenBuybackPending(tokenErc, address(usdc)), 1.6 ether);
 
         vm.prank(keeper);
@@ -1366,11 +1463,320 @@ contract LaunchHookTest is Test {
         vm.expectRevert(PourErrors.InvalidSplitBps.selector);
         factory.registerOnly(badKey, badSplitCfg, shortSplits);
 
-        // Unregistered token buyback accrual and empty flush revert cleanly.
+        // Unregistered token buyback accrual and empty isolated bucket flushes revert cleanly.
         vm.expectRevert(PourErrors.PoolNotAuthorized.selector);
         hook.accrueTokenBuyback{value: 1 ether}(badToken, address(0), 1 ether);
 
         vm.expectRevert(PourErrors.NothingToClaim.selector);
-        hook.flushPendingFees(5);
+        hook.flushPoolCreatorFees(badKey.toId());
+
+        vm.expectRevert(PourErrors.NothingToClaim.selector);
+        hook.flushProtocolFees(address(0));
+
+        uint256 epoch = dailyArena.currentEpoch();
+        vm.expectRevert(PourErrors.NothingToClaim.selector);
+        hook.flushArenaPot(epoch);
+
+        vm.expectRevert(PourErrors.NothingToClaim.selector);
+        hook.flushReferralFees(referrer, address(0));
+    }
+
+    function test_partial_fill_exact_in_buy_and_exact_out_sell_revert_insufficient_liquidity() public {
+        SplitRecipient[] memory noSplits = new SplitRecipient[](0);
+        (address token, PoolKey memory key) =
+            _launchNativePool(bytes32("partial-fill"), 200, false, VaultMode.BUYBACK_BURN, bytes32(0), noSplits);
+
+        // 1) Exact-In Buy hitting a tight sqrtPriceLimitX96 (partial fill) must revert InsufficientLiquidity.
+        uint160 tightBuyLimit = TickMath.getSqrtPriceAtTick(59_999);
+        vm.prank(trader, trader);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                CustomRevert.WrappedError.selector,
+                address(hook),
+                IHooks.afterSwap.selector,
+                abi.encodeWithSelector(PourErrors.InsufficientLiquidity.selector),
+                abi.encodeWithSelector(Hooks.HookCallFailed.selector)
+            )
+        );
+        swapRouter.swap{value: 100 ether}(
+            key,
+            IPoolManager.SwapParams({zeroForOne: true, amountSpecified: -100 ether, sqrtPriceLimitX96: tightBuyLimit}),
+            ""
+        );
+
+        // 2) Exact-In Buy exhausting the entire finite single-sided LP range must also revert InsufficientLiquidity.
+        vm.deal(trader, 50_000_000 ether);
+        vm.prank(trader, trader);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                CustomRevert.WrappedError.selector,
+                address(hook),
+                IHooks.afterSwap.selector,
+                abi.encodeWithSelector(PourErrors.InsufficientLiquidity.selector),
+                abi.encodeWithSelector(Hooks.HookCallFailed.selector)
+            )
+        );
+        swapRouter.swap{value: 50_000_000 ether}(
+            key,
+            IPoolManager.SwapParams({
+                zeroForOne: true, amountSpecified: -50_000_000 ether, sqrtPriceLimitX96: TickMath.MIN_SQRT_PRICE + 1
+            }),
+            ""
+        );
+
+        // Seed pool with 5 HYPE via a normal full-fill buy so trader holds tokens to attempt an Exact-Out Sell.
+        vm.prank(trader, trader);
+        swapRouter.swap{value: 5 ether}(
+            key,
+            IPoolManager.SwapParams({
+                zeroForOne: true, amountSpecified: -5 ether, sqrtPriceLimitX96: TickMath.MIN_SQRT_PRICE + 1
+            }),
+            ""
+        );
+        _flushAllPending(key.toId(), address(0), address(0), dailyArena.currentEpoch());
+
+        // 3) Exact-Out Sell requesting more HYPE (6 ether) than exists in the pool (~4.9 ether) must revert
+        //    InsufficientLiquidity instead of partially filling or inverting the swapper's quote delta.
+        vm.startPrank(trader, trader);
+        IERC20(token).approve(address(swapRouter), type(uint256).max);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                CustomRevert.WrappedError.selector,
+                address(hook),
+                IHooks.afterSwap.selector,
+                abi.encodeWithSelector(PourErrors.InsufficientLiquidity.selector),
+                abi.encodeWithSelector(Hooks.HookCallFailed.selector)
+            )
+        );
+        swapRouter.swap(
+            key,
+            IPoolManager.SwapParams({
+                zeroForOne: false, amountSpecified: 6 ether, sqrtPriceLimitX96: TickMath.MAX_SQRT_PRICE - 1
+            }),
+            ""
+        );
+        vm.stopPrank();
+    }
+
+    function test_cross_epoch_deferred_arena_flush_credits_exact_swap_epoch_and_finalized_fallback() public {
+        SplitRecipient[] memory noSplits = new SplitRecipient[](0);
+        (address token, PoolKey memory key) =
+            _launchNativePool(bytes32("cross-epoch"), 200, false, VaultMode.BUYBACK_BURN, bytes32(0), noSplits);
+
+        // Warp to 10 seconds before UTC midnight of epochN.
+        uint256 epochN = dailyArena.currentEpoch();
+        uint256 epochNEnd = (epochN + 1) * 1 days;
+        vm.warp(epochNEnd - 10);
+
+        // Deferred buy on empty PoolManager mints ERC-6909 claims and credits pendingArenaPot[epochN].
+        vm.prank(trader, trader);
+        swapRouter.swap{value: 10 ether}(
+            key,
+            IPoolManager.SwapParams({
+                zeroForOne: true, amountSpecified: -10 ether, sqrtPriceLimitX96: TickMath.MIN_SQRT_PRICE + 1
+            }),
+            ""
+        );
+        assertEq(hook.pendingArenaPot(epochN), 0.011 ether);
+        assertEq(dailyArena.epochTokenFees(epochN, token), 0.04 ether);
+        assertEq(dailyArena.epochPot(epochN), 0);
+
+        // Cross UTC midnight into epochN + 1 (inside epochN's 15-minute challenge window).
+        vm.warp(epochNEnd + 60);
+        assertEq(dailyArena.currentEpoch(), epochN + 1);
+
+        // Flush pendingArenaPot[epochN] after UTC midnight -> must still credit epochPot[epochN], NOT epochN + 1!
+        hook.flushArenaPot(epochN);
+        assertEq(hook.pendingArenaPot(epochN), 0);
+        assertEq(dailyArena.epochPot(epochN), 0.011 ether);
+        assertEq(dailyArena.epochPot(epochN + 1), 0);
+
+        // Non-hook callers cannot invoke creditEpochPot directly; hook with 0 value reverts ZeroAmount.
+        vm.prank(trader);
+        vm.expectRevert(PourErrors.Unauthorized.selector);
+        dailyArena.creditEpochPot{value: 1 ether}(epochN);
+
+        vm.prank(address(hook));
+        vm.expectRevert(PourErrors.ZeroAmount.selector);
+        dailyArena.creditEpochPot{value: 0}(epochN);
+
+        // Once epochN is finalized, any late creditEpochPot(epochN) rolls into currentEpoch() instead of stranding funds.
+        vm.warp(epochNEnd + 15 minutes + 1);
+        dailyArena.finalizeEpoch(epochN);
+        assertTrue(dailyArena.epochFinalized(epochN));
+        uint256 potNextBefore = dailyArena.epochPot(epochN + 1);
+
+        vm.deal(address(hook), 1 ether);
+        vm.prank(address(hook));
+        dailyArena.creditEpochPot{value: 0.5 ether}(epochN);
+        assertEq(dailyArena.epochPot(epochN + 1) - potNextBefore, 0.5 ether);
+    }
+
+    function test_100_dust_swaps_flash_drain_flush_in_o1_and_paused_erc20_cannot_block_peers() public {
+        SplitRecipient[] memory noSplits = new SplitRecipient[](0);
+        (, PoolKey memory hypeKey) =
+            _launchNativePool(bytes32("dust-hype"), 200, false, VaultMode.BUYBACK_BURN, bytes32(0), noSplits);
+
+        uint256 epoch = dailyArena.currentEpoch();
+
+        // 1) Execute 100 dust buys while FlashDrainDustRouter drains PoolManager to 0 HYPE (forcing 100 ERC-6909 deferrals).
+        FlashDrainDustRouter dustRouter = new FlashDrainDustRouter(poolManager);
+        vm.prank(trader, trader);
+        dustRouter.runDustAttack{value: 1 ether}(hypeKey, 0.01 ether, 100);
+
+        // Every single one of the 100 dust swaps folded into O(1) isolated buckets (total 1 HYPE -> 0.02 HYPE fee).
+        assertEq(hook.pendingPoolCreatorFees(hypeKey.toId()), 0.016 ether);
+        assertEq(hook.pendingTreasuryFees(address(0)), 0.001 ether);
+        assertEq(hook.pendingArenaPot(epoch), 0.0011 ether);
+        assertEq(hook.pendingProtoFees(address(0)), 0.0019 ether);
+
+        // 2) Launch a pool with a pausable ERC-20 quote, defer its fees, then PAUSE the token!
+        PausableQuoteERC20 badQuote = new PausableQuoteERC20();
+        badQuote.mint(trader, 1000 ether);
+        address badToken = factory.deployCloneWithOrder(bytes32("bad-erc20"), address(badQuote), false);
+        PoolKey memory badKey = PoolKey({
+            currency0: Currency.wrap(address(badQuote)),
+            currency1: Currency.wrap(badToken),
+            fee: 0,
+            tickSpacing: 60,
+            hooks: IHooks(address(hook))
+        });
+        PoolConfig memory badCfg = PoolConfig({
+            token: badToken,
+            quoteAsset: address(badQuote),
+            creator: creator,
+            launchedAt: uint40(vm.getBlockTimestamp()),
+            totalFeeBps: 200,
+            feeLocked: false,
+            antiSniperEnabled: false,
+            isCto: false,
+            tokenIsCurrency0: false,
+            vaultMode: VaultMode.BUYBACK_BURN,
+            dividendRewardAsset: address(0),
+            xHandleHash: bytes32(0)
+        });
+        factory.launchPool(
+            badToken, badKey, badCfg, noSplits, TickMath.getSqrtPriceAtTick(60_000), 0, 60_000, 10_000_000e18, false
+        );
+
+        vm.startPrank(trader, trader);
+        badQuote.approve(address(swapRouter), type(uint256).max);
+        swapRouter.swap(
+            badKey,
+            IPoolManager.SwapParams({
+                zeroForOne: true, amountSpecified: -100 ether, sqrtPriceLimitX96: TickMath.MIN_SQRT_PRICE + 1
+            }),
+            ""
+        );
+        vm.stopPrank();
+        assertGt(hook.pendingPoolCreatorFees(badKey.toId()), 0);
+
+        // Pause badQuote: flushing badKey reverts, proving it is broken.
+        badQuote.setPaused(true);
+        vm.expectRevert();
+        hook.flushPoolCreatorFees(badKey.toId());
+
+        // 3) Flushing the 100-dust-swap native HYPE pool succeeds in O(1) (1 call per bucket), completely unblocked!
+        hook.flushPoolCreatorFees(hypeKey.toId());
+        hook.flushProtocolFees(address(0));
+        hook.flushArenaPot(epoch);
+
+        _assertZeroPending(hypeKey.toId(), address(0), address(0), epoch);
+        assertEq(hook.teamClaimable(treasury, address(0)), 0.001 ether);
+        assertEq(dailyArena.epochPot(epoch), 0.0011 ether);
+        assertEq(protoBuybackVault.pendingHype(), 0.0019 ether);
+    }
+
+    function test_token0_ordering_buyback_burn_and_register_pool_hardening() public {
+        MockQuoteERC20 quote = new MockQuoteERC20("USD Coin", "USDC", 18);
+        vm.prank(governance);
+        registry.setAssetConfig(
+            address(quote),
+            AssetConfig({
+                directQuoteEnabled: true,
+                dividendRewardEnabled: true,
+                startTick: -60_000,
+                lpRangeTicks: 60_000,
+                maxImpactBps: 300,
+                cooldownSeconds: 300,
+                minConvertAmount: 1 ether,
+                maxClipQuote: 50 ether,
+                twapPool: address(0),
+                v3FeeTier: 3000
+            })
+        );
+        quote.mint(trader, 1000 ether);
+
+        SplitRecipient[] memory noSplits = new SplitRecipient[](0);
+        address token0Meme = factory.deployCloneWithOrder(bytes32("tok0-burn"), address(quote), true);
+        assertTrue(token0Meme < address(quote));
+
+        // Non-zero key.fee must be rejected by registerPool.
+        PoolKey memory nonZeroFeeKey = PoolKey({
+            currency0: Currency.wrap(token0Meme),
+            currency1: Currency.wrap(address(quote)),
+            fee: 3000,
+            tickSpacing: 60,
+            hooks: IHooks(address(hook))
+        });
+        PoolConfig memory cfg = PoolConfig({
+            token: token0Meme,
+            quoteAsset: address(quote),
+            creator: creator,
+            launchedAt: uint40(vm.getBlockTimestamp() + 10 days),
+            totalFeeBps: 200,
+            feeLocked: false,
+            antiSniperEnabled: true,
+            isCto: false,
+            tokenIsCurrency0: true,
+            vaultMode: VaultMode.BUYBACK_BURN,
+            dividendRewardAsset: address(0),
+            xHandleHash: bytes32(0)
+        });
+        vm.expectRevert(PourErrors.InvalidFeeTier.selector);
+        factory.registerOnly(nonZeroFeeKey, cfg, noSplits);
+
+        // Valid fee == 0 registers cleanly and overwrites future launchedAt with exact block.timestamp.
+        PoolKey memory key = PoolKey({
+            currency0: Currency.wrap(token0Meme),
+            currency1: Currency.wrap(address(quote)),
+            fee: 0,
+            tickSpacing: 60,
+            hooks: IHooks(address(hook))
+        });
+        uint256 launchTs = vm.getBlockTimestamp();
+        factory.launchPool(
+            token0Meme, key, cfg, noSplits, TickMath.getSqrtPriceAtTick(-60_000), -60_000, 0, 10_000_000e18, false
+        );
+        (,,, uint40 storedLaunchedAt,,,,,,,,) = hook.poolConfigs(key.toId());
+        assertEq(storedLaunchedAt, uint40(launchTs));
+
+        // Advance past sniper decay, buy with quote to accrue Mode D buyback balance, flush, and execute buyback burn.
+        vm.warp(launchTs + 900);
+        vm.startPrank(trader, trader);
+        quote.approve(address(swapRouter), type(uint256).max);
+        swapRouter.swap(
+            key,
+            IPoolManager.SwapParams({
+                zeroForOne: false, amountSpecified: -100 ether, sqrtPriceLimitX96: TickMath.MAX_SQRT_PRICE - 1
+            }),
+            ""
+        );
+        vm.stopPrank();
+        _flushAllPending(key.toId(), address(quote), address(0), dailyArena.currentEpoch());
+        assertEq(hook.tokenBuybackPending(token0Meme, address(quote)), 1.6 ether);
+
+        uint256 deadBefore = IERC20(token0Meme).balanceOf(hook.DEAD_ADDRESS());
+        uint256 treasuryBefore = hook.teamClaimable(treasury, address(quote));
+
+        vm.prank(keeper);
+        hook.executeTokenBuybackBurn(token0Meme, 1.6 ether, 1, vm.getBlockTimestamp() + 60);
+
+        uint256 burned = IERC20(token0Meme).balanceOf(hook.DEAD_ADDRESS()) - deadBefore;
+        assertGt(burned, 0);
+        assertEq(hook.totalTokenBurned(token0Meme), burned);
+        assertEq(hook.tokenBuybackPending(token0Meme, address(quote)), 0);
+        // Zero fees charged on internal token0 buyback burn.
+        assertEq(hook.teamClaimable(treasury, address(quote)), treasuryBefore);
     }
 }
