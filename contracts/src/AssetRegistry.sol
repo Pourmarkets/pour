@@ -19,6 +19,12 @@ contract AssetRegistry is IAssetRegistry {
     /// @dev Per-asset configuration keyed by token address (`address(0)` denotes native `HYPE`).
     mapping(address asset => AssetConfig config) private _configs;
 
+    /// @dev Tracks whether an asset has already been recorded in `_configuredAssets`.
+    mapping(address asset => bool tracked) private _isConfigured;
+
+    /// @dev Deduplicated list of all configured asset addresses for on-chain enumeration.
+    address[] private _configuredAssets;
+
     /// @notice Emitted whenever an asset's quote, reward, or slippage configuration is updated.
     event AssetConfigured(
         address indexed asset, bool directQuoteEnabled, bool dividendRewardEnabled, uint16 maxImpactBps
@@ -68,6 +74,17 @@ contract AssetRegistry is IAssetRegistry {
         _setAssetConfig(asset, cfg);
     }
 
+    /// @notice Configures multiple assets in a single governance transaction.
+    /// @param assets Token addresses (`address(0)` denotes native `HYPE`).
+    /// @param cfgs Matching array of validated asset configurations.
+    function setAssetConfigsBatch(address[] calldata assets, AssetConfig[] calldata cfgs) external onlyGovernance {
+        uint256 len = assets.length;
+        if (len != cfgs.length) revert PourErrors.InvalidClipConfig();
+        for (uint256 i; i < len; ++i) {
+            _setAssetConfig(assets[i], cfgs[i]);
+        }
+    }
+
     /// @inheritdoc IAssetRegistry
     function getAssetConfig(address asset) external view override returns (AssetConfig memory) {
         return _configs[asset];
@@ -83,6 +100,11 @@ contract AssetRegistry is IAssetRegistry {
         return _configs[asset].dividendRewardEnabled;
     }
 
+    /// @notice Returns every asset address that has been configured at least once.
+    function configuredAssets() external view returns (address[] memory) {
+        return _configuredAssets;
+    }
+
     /// @dev Validates and persists a single asset configuration.
     function _setAssetConfig(address asset, AssetConfig calldata cfg) internal {
         if (cfg.maxImpactBps == 0 || cfg.maxImpactBps > MAX_IMPACT_BPS) revert PourErrors.InvalidImpactCap();
@@ -92,6 +114,10 @@ contract AssetRegistry is IAssetRegistry {
         if (cfg.directQuoteEnabled && cfg.lpRangeTicks <= 0) revert PourErrors.InvalidClipConfig();
 
         _configs[asset] = cfg;
+        if (!_isConfigured[asset]) {
+            _isConfigured[asset] = true;
+            _configuredAssets.push(asset);
+        }
 
         emit AssetConfigured(asset, cfg.directQuoteEnabled, cfg.dividendRewardEnabled, cfg.maxImpactBps);
     }
