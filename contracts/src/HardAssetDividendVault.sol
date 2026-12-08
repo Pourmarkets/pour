@@ -1,0 +1,376 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.28;
+
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
+import {
+    AssetConfig,
+    IAssetRegistry,
+    IDividendHook,
+    IHardAssetDividendVault,
+    IHardAssetFiller,
+    ISwapRouter02,
+    IWHYPE
+} from "./interfaces/IPourInterfaces.sol";
+import {PourErrors} from "./libraries/PourErrors.sol";
+
+/// @title HardAssetDividendVault
+/// @notice Non-custodial `O(1)` pull-claim dividend vault distributing hard-asset rewards to eligible token holders.
+/// @dev Strictly omits any administrative withdraw or sweep function over user dividend balances.
+contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, ReentrancyGuard {
+    using SafeERC20 for IERC20;
+
+    /// @notice Fixed-point scaling factor for cumulative rewards per eligible token share (`1e18`).
+    uint256 public constant ACC_PRECISION = 1e18;
+
+    /// @notice Stall duration after which any caller may trigger TWAP-bounded emergency conversion (24 hours).
+    uint256 public constant EMERGENCY_STALL_WINDOW = 24 hours;
+
+    /// @notice Lookback window in seconds queried on the Uniswap V3 pool for emergency TWAP pricing (30 minutes).
+    uint32 public constant EMERGENCY_TWAP_SECONDS = 1800;
+
+    /// @notice Canonical burn address excluded from dividend eligibility on every registered token.
+    address public constant DEAD_ADDRESS = 0x000000000000000000000000000000000000dEaD;
+
+    /// @notice Per-token dividend accounting and conversion state.
+    struct TokenDividendState {
+        /// @notice Pool quote currency accrued from swap fees (`address(0)` denotes native `HYPE`).
+        address quoteAsset;
+        /// @notice Hard-asset reward currency distributed to holders (`address(0)` denotes native `HYPE`).
+        address rewardAsset;
+        /// @notice Cumulative reward distributed per eligible token unit, scaled by `ACC_PRECISION`.
+        uint256 accRewardPerShare;
+        /// @notice Total token supply currently held by non-excluded addresses.
+        uint256 eligibleSupply;
+        /// @notice Accrued quote fees awaiting conversion into `rewardAsset`.
+        uint256 pendingQuote;
+        /// @notice Cumulative reward units distributed into `accRewardPerShare`.
+        uint256 totalConverted;
+        /// @notice Cumulative reward units claimed by holders.
+        uint256 totalClaimed;
+        /// @notice Unix timestamp of the most recent conversion clip.
+        uint40 lastConvertAt;
+        /// @notice Timestamp when `pendingQuote` first crossed `minConvertAmount` since the last conversion.
+        uint40 firstPendingSince;
+        /// @notice True once the token has been registered by `launchFactory`.
+        bool registered;
+    }
+
+    /// @notice Immutable deployer authorized to bind `launchFactory` and `launchHook` exactly once.
+    address public immutable deployer;
+
+    /// @notice Canonical asset registry defining clip bounds, cooldowns, and TWAP pool configuration.
+    IAssetRegistry public immutable assetRegistry;
+
+    /// @notice Uniswap V3 `SwapRouter02` used for bounded quote-to-reward conversions.
+    ISwapRouter02 public immutable swapRouter;
+
+    /// @notice Wrapped native `HYPE` contract used when wrapping/unwrapping around V3 router swaps.
+    IWHYPE public immutable whype;
+
+    /// @notice Treasury-funded inventory filler for thin Tier-3 hard assets (Gold, Silver).
+    IHardAssetFiller public immutable filler;
+
+    /// @notice Active governance address authorized to rotate `keeper` and transfer governance.
+    address public governance;
+
+    /// @notice Pending governance address nominated for two-step ownership transfer.
+    address public pendingGovernance;
+
+    /// @notice Authorized keeper allowed to trigger bounded conversions (never permitted to withdraw funds).
+    address public keeper;
+
+    /// @notice Canonical `LaunchFactory` authorized to register newly launched tokens.
+    address public launchFactory;
+
+    /// @notice Canonical `LaunchHook` authorized to accrue swap quote fees.
+    address public launchHook;
+
+    /// @notice Dividend state tracked per registered `MemeToken` clone.
+    mapping(address token => TokenDividendState) public tokenStates;
+
+    /// @notice Addresses permanently excluded from earning dividends for a given `token`.
+    mapping(address token => mapping(address account => bool)) public isExcluded;
+
+    /// @notice Mirrored non-excluded holder balances synchronized exclusively via `onTokenTransfer`.
+    mapping(address token => mapping(address account => uint256)) public holderBalance;
+
+    /// @notice Frozen earned rewards banked prior to holder balance changes.
+    mapping(address token => mapping(address account => uint256)) public accruedRewards;
+
+    /// @notice MasterChef-style reward debt (`(holderBalance * accRewardPerShare) / ACC_PRECISION`).
+    mapping(address token => mapping(address account => uint256)) public rewardDebt;
+
+    /// @notice Emitted when governance initiates a two-step transfer to `pendingGovernance`.
+    event GovernanceTransferStarted(address indexed currentGovernance, address indexed pendingGovernance);
+
+    /// @notice Emitted when governance control transfers from `previousGovernance` to `newGovernance`.
+    event GovernanceTransferred(address indexed previousGovernance, address indexed newGovernance);
+
+    /// @notice Emitted when governance rotates the authorized conversion keeper.
+    event KeeperUpdated(address indexed previousKeeper, address indexed newKeeper);
+
+    /// @notice Emitted once when `launchFactory` and `launchHook` are permanently bound.
+    event FactoryAndHookSet(address indexed factory, address indexed hook);
+
+    /// @notice Emitted when `launchFactory` registers a newly launched token with its quote/reward pair.
+    event TokenRegistered(address indexed token, address indexed quoteAsset, address indexed rewardAsset);
+
+    /// @notice Emitted whenever `launchHook` deposits swap quote fees awaiting conversion.
+    event QuoteAccrued(address indexed token, address indexed quoteAsset, uint256 amount, uint256 pendingQuote);
+
+    /// @notice Emitted whenever a holder claims accrued hard-asset dividends.
+    event DividendClaimed(address indexed token, address indexed account, address indexed rewardAsset, uint256 amount);
+
+    modifier onlyGovernance() {
+        if (msg.sender != governance) revert PourErrors.Unauthorized();
+        _;
+    }
+
+    /// @notice Deploys the dividend vault with immutable protocol dependencies and initial roles.
+    /// @param governance_ Non-zero address granted governance authority over keeper rotation.
+    /// @param keeper_ Non-zero keeper address authorized to execute bounded conversions.
+    /// @param assetRegistry_ Non-zero `AssetRegistry` address.
+    /// @param swapRouter_ Non-zero Uniswap V3 `SwapRouter02` address.
+    /// @param whype_ Non-zero `WHYPE` contract address.
+    /// @param filler_ Non-zero `HardAssetFiller` address.
+    constructor(
+        address governance_,
+        address keeper_,
+        address assetRegistry_,
+        address swapRouter_,
+        address whype_,
+        address filler_
+    ) {
+        if (
+            governance_ == address(0) || keeper_ == address(0) || assetRegistry_ == address(0)
+                || swapRouter_ == address(0) || whype_ == address(0) || filler_ == address(0)
+        ) {
+            revert PourErrors.ZeroAddress();
+        }
+
+        deployer = msg.sender;
+        governance = governance_;
+        keeper = keeper_;
+        assetRegistry = IAssetRegistry(assetRegistry_);
+        swapRouter = ISwapRouter02(swapRouter_);
+        whype = IWHYPE(whype_);
+        filler = IHardAssetFiller(filler_);
+
+        emit GovernanceTransferred(address(0), governance_);
+        emit KeeperUpdated(address(0), keeper_);
+    }
+
+    /// @notice Accepts native `HYPE` strictly from `whype` during `WHYPE.withdraw()` unwraps.
+    receive() external payable {
+        if (msg.sender != address(whype)) revert PourErrors.Unauthorized();
+    }
+
+    /// @notice Starts a two-step governance transfer to `newGovernance`.
+    /// @param newGovernance Non-zero address that must call `acceptGovernance` to complete transfer.
+    function transferGovernance(address newGovernance) external onlyGovernance {
+        if (newGovernance == address(0)) revert PourErrors.ZeroAddress();
+        pendingGovernance = newGovernance;
+        emit GovernanceTransferStarted(governance, newGovernance);
+    }
+
+    /// @notice Completes a pending two-step governance transfer.
+    function acceptGovernance() external {
+        address newGovernance = pendingGovernance;
+        if (newGovernance == address(0) || msg.sender != newGovernance) revert PourErrors.Unauthorized();
+
+        address previousGovernance = governance;
+        governance = newGovernance;
+        delete pendingGovernance;
+
+        emit GovernanceTransferred(previousGovernance, newGovernance);
+    }
+
+    /// @notice Rotates the keeper address authorized to invoke bounded reward conversions.
+    /// @param newKeeper Non-zero replacement keeper address.
+    function setKeeper(address newKeeper) external onlyGovernance {
+        if (newKeeper == address(0)) revert PourErrors.ZeroAddress();
+        address previousKeeper = keeper;
+        keeper = newKeeper;
+        emit KeeperUpdated(previousKeeper, newKeeper);
+    }
+
+    /// @inheritdoc IHardAssetDividendVault
+    function setFactoryAndHookOnce(address factory, address hook) external override {
+        if (msg.sender != deployer) revert PourErrors.Unauthorized();
+        if (launchFactory != address(0) || launchHook != address(0)) revert PourErrors.ConfigLocked();
+        if (factory == address(0) || hook == address(0)) revert PourErrors.ZeroAddress();
+
+        launchFactory = factory;
+        launchHook = hook;
+
+        emit FactoryAndHookSet(factory, hook);
+    }
+
+    /// @inheritdoc IHardAssetDividendVault
+    function registerToken(address token, address quoteAsset, address rewardAsset, address[] calldata excludedAddresses)
+        external
+        override
+    {
+        address factory = launchFactory;
+        if (factory == address(0) || msg.sender != factory) revert PourErrors.Unauthorized();
+        if (token == address(0)) revert PourErrors.ZeroAddress();
+
+        TokenDividendState storage state = tokenStates[token];
+        if (state.registered) revert PourErrors.AlreadyInitialized();
+
+        state.quoteAsset = quoteAsset;
+        state.rewardAsset = rewardAsset;
+        state.registered = true;
+
+        isExcluded[token][address(0)] = true;
+        isExcluded[token][DEAD_ADDRESS] = true;
+        isExcluded[token][address(this)] = true;
+
+        uint256 len = excludedAddresses.length;
+        for (uint256 i; i < len; ++i) {
+            isExcluded[token][excludedAddresses[i]] = true;
+        }
+
+        emit TokenRegistered(token, quoteAsset, rewardAsset);
+    }
+
+    /// @inheritdoc IHardAssetDividendVault
+    function accrueQuote(address token, uint256 amount) external payable override nonReentrant {
+        address hook = launchHook;
+        if (hook == address(0) || msg.sender != hook) revert PourErrors.Unauthorized();
+
+        TokenDividendState storage state = tokenStates[token];
+        if (!state.registered) revert PourErrors.PoolNotAuthorized();
+        if (amount == 0) revert PourErrors.ZeroAmount();
+
+        address quoteAsset = state.quoteAsset;
+        if (quoteAsset == address(0)) {
+            if (msg.value != amount) revert PourErrors.ZeroAmount();
+        } else {
+            if (msg.value != 0) revert PourErrors.ZeroAmount();
+            IERC20(quoteAsset).safeTransferFrom(msg.sender, address(this), amount);
+        }
+
+        uint256 newPending = state.pendingQuote + amount;
+        state.pendingQuote = newPending;
+
+        AssetConfig memory cfg = assetRegistry.getAssetConfig(state.rewardAsset);
+        if (state.firstPendingSince == 0 && cfg.minConvertAmount > 0 && newPending >= cfg.minConvertAmount) {
+            state.firstPendingSince = uint40(block.timestamp);
+        }
+
+        emit QuoteAccrued(token, quoteAsset, amount, newPending);
+    }
+
+    /// @inheritdoc IHardAssetDividendVault
+    function onTokenTransfer(address from, address to, uint256 amount)
+        external
+        override(IDividendHook, IHardAssetDividendVault)
+    {
+        TokenDividendState storage state = tokenStates[msg.sender];
+        if (!state.registered) revert PourErrors.Unauthorized();
+        if (amount == 0 || from == to) return;
+
+        uint256 acc = state.accRewardPerShare;
+
+        if (!isExcluded[msg.sender][from]) {
+            uint256 fromBal = holderBalance[msg.sender][from];
+            uint256 accumulated = FullMath.mulDiv(fromBal, acc, ACC_PRECISION);
+            uint256 debt = rewardDebt[msg.sender][from];
+            if (accumulated > debt) {
+                accruedRewards[msg.sender][from] += accumulated - debt;
+            }
+
+            uint256 newFromBal = fromBal - amount;
+            holderBalance[msg.sender][from] = newFromBal;
+            state.eligibleSupply -= amount;
+            rewardDebt[msg.sender][from] = FullMath.mulDiv(newFromBal, acc, ACC_PRECISION);
+        }
+
+        if (!isExcluded[msg.sender][to]) {
+            uint256 toBal = holderBalance[msg.sender][to];
+            uint256 accumulated = FullMath.mulDiv(toBal, acc, ACC_PRECISION);
+            uint256 debt = rewardDebt[msg.sender][to];
+            if (accumulated > debt) {
+                accruedRewards[msg.sender][to] += accumulated - debt;
+            }
+
+            uint256 newToBal = toBal + amount;
+            holderBalance[msg.sender][to] = newToBal;
+            state.eligibleSupply += amount;
+            rewardDebt[msg.sender][to] = FullMath.mulDiv(newToBal, acc, ACC_PRECISION);
+        }
+    }
+
+    /// @notice Returns the total unclaimed hard-asset dividend owed to `account` for `token`.
+    /// @param token Registered `MemeToken` address.
+    /// @param account Holder wallet to query.
+    /// @return Pending claimable reward amount denominated in `tokenStates[token].rewardAsset`.
+    function pendingReward(address token, address account) public view returns (uint256) {
+        TokenDividendState storage state = tokenStates[token];
+        if (!state.registered || isExcluded[token][account]) return 0;
+
+        uint256 accumulated = FullMath.mulDiv(holderBalance[token][account], state.accRewardPerShare, ACC_PRECISION);
+        uint256 debt = rewardDebt[token][account];
+        uint256 unsettled = accumulated > debt ? accumulated - debt : 0;
+        return accruedRewards[token][account] + unsettled;
+    }
+
+    /// @notice Claims the caller's full pending hard-asset dividend for `token`.
+    /// @param token Registered `MemeToken` address.
+    function claim(address token) external nonReentrant {
+        uint256 owed = _claimSingle(token, msg.sender);
+        if (owed == 0) revert PourErrors.NothingToClaim();
+    }
+
+    /// @notice Claims the caller's pending hard-asset dividends across multiple tokens in one transaction.
+    /// @dev Safely skips empty or duplicate entries and reverts if nothing is claimable across `tokens`.
+    /// @param tokens Ordered list of registered `MemeToken` addresses.
+    function claimBatch(address[] calldata tokens) external nonReentrant {
+        uint256 len = tokens.length;
+        bool claimedAny;
+
+        for (uint256 i; i < len; ++i) {
+            uint256 owed = _claimSingle(tokens[i], msg.sender);
+            if (owed > 0) {
+                claimedAny = true;
+            }
+        }
+
+        if (!claimedAny) revert PourErrors.NothingToClaim();
+    }
+
+    /// @dev Settles and transfers `account`'s pending reward for `token` using strict CEI.
+    function _claimSingle(address token, address account) internal returns (uint256 owed) {
+        TokenDividendState storage state = tokenStates[token];
+        if (!state.registered || isExcluded[token][account]) return 0;
+
+        uint256 accumulated = FullMath.mulDiv(holderBalance[token][account], state.accRewardPerShare, ACC_PRECISION);
+        uint256 debt = rewardDebt[token][account];
+        uint256 unsettled = accumulated > debt ? accumulated - debt : 0;
+        owed = accruedRewards[token][account] + unsettled;
+        if (owed == 0) return 0;
+
+        accruedRewards[token][account] = 0;
+        rewardDebt[token][account] = accumulated;
+        state.totalClaimed += owed;
+
+        address rewardAsset = state.rewardAsset;
+        emit DividendClaimed(token, account, rewardAsset, owed);
+
+        _transferOut(rewardAsset, account, owed);
+    }
+
+    /// @dev Transfers `amount` of native `HYPE` (`address(0)`) or an ERC-20 token to `recipient`.
+    function _transferOut(address asset, address recipient, uint256 amount) internal {
+        if (asset == address(0)) {
+            (bool ok,) = recipient.call{value: amount}("");
+            if (!ok) revert PourErrors.NativeTransferFailed();
+        } else {
+            IERC20(asset).safeTransfer(recipient, amount);
+        }
+    }
+}
