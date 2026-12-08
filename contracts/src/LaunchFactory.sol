@@ -8,11 +8,14 @@ import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {IUnlockCallback} from "@uniswap/v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {FixedPoint96} from "@uniswap/v4-core/src/libraries/FixedPoint96.sol";
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {Pool} from "@uniswap/v4-core/src/libraries/Pool.sol";
+import {SafeCast} from "@uniswap/v4-core/src/libraries/SafeCast.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
-import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
+import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
+import {Currency, CurrencyLibrary} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {
@@ -31,9 +34,10 @@ import {VanityCloneLib} from "./libraries/VanityCloneLib.sol";
 
 /// @title LaunchFactory
 /// @notice Permissionless single-transaction launchpad deploying vanity `MemeToken` clones directly into locked V4 pools.
-contract LaunchFactory is EIP712, ReentrancyGuard {
+contract LaunchFactory is IUnlockCallback, EIP712, ReentrancyGuard {
     using SafeERC20 for IERC20;
     using PoolIdLibrary for PoolKey;
+
     /// @notice Canonical Uniswap V4 tick spacing enforced on every launched pool.
     int24 public constant POOL_TICK_SPACING = 200;
 
@@ -109,6 +113,9 @@ contract LaunchFactory is EIP712, ReentrancyGuard {
 
     /// @notice Cumulative count of successful launches executed through this factory.
     uint256 public totalLaunches;
+
+    /// @dev Transient guard authenticating `PoolManager.unlockCallback` strictly during an in-flight atomic dev buy.
+    bool private transient _devBuyInFlight;
 
     /// @notice Emitted when governance initiates a two-step transfer to `pendingGovernance`.
     event GovernanceTransferStarted(address indexed currentGovernance, address indexed pendingGovernance);
@@ -328,11 +335,58 @@ contract LaunchFactory is EIP712, ReentrancyGuard {
             IERC20(token).safeTransfer(DEAD_ADDRESS, dust);
         }
 
+        uint256 devTokensOut;
+        if (p.devBuyQuote > 0) {
+            devTokensOut =
+                _executeDevBuy(key, poolId, p.quoteAsset, token, tokenIsCurrency0, p.devBuyQuote, p.minDevTokensOut);
+        }
+
         unchecked {
             ++totalLaunches;
         }
 
-        emit TokenLaunched(token, poolId, msg.sender, p.quoteAsset, p.vaultMode, p.ctoOriginAddress, 0);
+        emit TokenLaunched(token, poolId, msg.sender, p.quoteAsset, p.vaultMode, p.ctoOriginAddress, devTokensOut);
+    }
+
+    /// @inheritdoc IUnlockCallback
+    function unlockCallback(bytes calldata data) external override returns (bytes memory) {
+        if (msg.sender != address(poolManager) || !_devBuyInFlight) revert PourErrors.Unauthorized();
+        _devBuyInFlight = false;
+
+        (PoolKey memory key, bool zeroForOne, uint256 quoteIn, address quoteAsset, address token, address recipient) =
+            abi.decode(data, (PoolKey, bool, uint256, address, address, address));
+
+        BalanceDelta swapDelta = poolManager.swap(
+            key,
+            IPoolManager.SwapParams({
+                zeroForOne: zeroForOne,
+                amountSpecified: -SafeCast.toInt256(quoteIn),
+                sqrtPriceLimitX96: zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
+            }),
+            ""
+        );
+
+        int128 quoteDelta = zeroForOne ? swapDelta.amount0() : swapDelta.amount1();
+        int128 tokenDelta = zeroForOne ? swapDelta.amount1() : swapDelta.amount0();
+        if (quoteDelta >= 0 || tokenDelta <= 0) revert PourErrors.InsufficientLiquidity();
+
+        uint256 quoteSpent = uint256(-int256(quoteDelta));
+        if (quoteSpent != quoteIn) revert PourErrors.InsufficientLiquidity();
+
+        if (quoteAsset == address(0)) {
+            poolManager.sync(CurrencyLibrary.ADDRESS_ZERO);
+            poolManager.settle{value: quoteSpent}();
+        } else {
+            Currency quoteCurrency = Currency.wrap(quoteAsset);
+            poolManager.sync(quoteCurrency);
+            IERC20(quoteAsset).safeTransfer(address(poolManager), quoteSpent);
+            poolManager.settle();
+        }
+
+        uint256 tokensOut = uint256(int256(tokenDelta));
+        poolManager.take(Currency.wrap(token), recipient, tokensOut);
+
+        return abi.encode(tokensOut);
     }
 
     /// @dev Validates static launch arguments, quote/reward eligibility, vault-mode fields, and native `msg.value`.
@@ -443,6 +497,36 @@ contract LaunchFactory is EIP712, ReentrancyGuard {
         uint128 maxLiquidity = Pool.tickSpacingToMaxLiquidityPerTick(POOL_TICK_SPACING);
         if (liquidity256 == 0 || liquidity256 > maxLiquidity) revert PourErrors.InvalidClipConfig();
         liquidity = uint128(liquidity256);
+    }
+
+    /// @dev Executes the optional atomic developer buy with anti-sniper bypass and strict 10% supply cap enforcement.
+    function _executeDevBuy(
+        PoolKey memory key,
+        bytes32 poolId,
+        address quoteAsset,
+        address token,
+        bool tokenIsCurrency0,
+        uint256 devBuyQuote,
+        uint256 minDevTokensOut
+    ) internal returns (uint256 devTokensOut) {
+        if (quoteAsset != address(0)) {
+            uint256 balBefore = IERC20(quoteAsset).balanceOf(address(this));
+            IERC20(quoteAsset).safeTransferFrom(msg.sender, address(this), devBuyQuote);
+            if (IERC20(quoteAsset).balanceOf(address(this)) - balBefore != devBuyQuote) {
+                revert PourErrors.ZeroAmount();
+            }
+        }
+
+        launchHook.setDevBuyBypass(poolId, true);
+        _devBuyInFlight = true;
+        bytes memory res =
+            poolManager.unlock(abi.encode(key, !tokenIsCurrency0, devBuyQuote, quoteAsset, token, msg.sender));
+        _devBuyInFlight = false;
+        launchHook.setDevBuyBypass(poolId, false);
+
+        devTokensOut = abi.decode(res, (uint256));
+        if (devTokensOut > MAX_DEV_BUY_TOKENS) revert PourErrors.DevBuyExceedsCap();
+        if (devTokensOut < minDevTokensOut) revert PourErrors.SlippageExceeded();
     }
 
     /// @dev Ensures a required protocol dependency address is non-zero and holds deployed bytecode.
