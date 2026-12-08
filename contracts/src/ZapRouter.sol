@@ -113,11 +113,15 @@ contract ZapRouter is IUnlockCallback, ReentrancyGuard {
         }
 
         (address token, address quoteAsset,,,,,,, bool tokenIsCurrency0,,,) = launchHook.poolConfigs(poolId);
-        if (quoteAsset != address(0)) revert PourErrors.PoolNotAuthorized();
-        v3FeeTier;
-
         bytes memory hookData = referrer == address(0) ? bytes("") : abi.encode(referrer);
-        memeOut = _executeV4Swap(key, !tokenIsCurrency0, msg.value, address(0), token, msg.sender, hookData);
+
+        if (quoteAsset == address(0)) {
+            memeOut = _executeV4Swap(key, !tokenIsCurrency0, msg.value, address(0), token, msg.sender, hookData);
+        } else {
+            uint256 quoteIn = _swapNativeToQuote(quoteAsset, msg.value, v3FeeTier);
+            memeOut = _executeV4Swap(key, !tokenIsCurrency0, quoteIn, quoteAsset, token, msg.sender, hookData);
+        }
+
         if (memeOut < minMemeOut) revert PourErrors.SlippageExceeded();
 
         emit ZapBuy(poolId, msg.sender, token, quoteAsset, msg.value, memeOut, referrer);
@@ -151,8 +155,6 @@ contract ZapRouter is IUnlockCallback, ReentrancyGuard {
         }
 
         (address token, address quoteAsset,,,,,,, bool tokenIsCurrency0,,,) = launchHook.poolConfigs(poolId);
-        if (quoteAsset != address(0)) revert PourErrors.PoolNotAuthorized();
-        v3FeeTier;
 
         uint256 memeBefore = IERC20(token).balanceOf(address(this));
         IERC20(token).safeTransferFrom(msg.sender, address(this), memeIn);
@@ -161,14 +163,35 @@ contract ZapRouter is IUnlockCallback, ReentrancyGuard {
         }
 
         bytes memory hookData = referrer == address(0) ? bytes("") : abi.encode(referrer);
-        uint256 nativeBefore = address(this).balance;
-        _executeV4Swap(key, tokenIsCurrency0, memeIn, token, address(0), address(this), hookData);
-        amountOut = address(this).balance - nativeBefore;
+
+        if (quoteAsset == address(0)) {
+            uint256 nativeBefore = address(this).balance;
+            _executeV4Swap(key, tokenIsCurrency0, memeIn, token, address(0), address(this), hookData);
+            amountOut = address(this).balance - nativeBefore;
+            if (amountOut < minOut) revert PourErrors.SlippageExceeded();
+
+            emit ZapSell(poolId, msg.sender, token, quoteAsset, memeIn, amountOut, keepQuote, referrer);
+            _sendNative(msg.sender, amountOut);
+            return amountOut;
+        }
+
+        uint256 quoteBefore = IERC20(quoteAsset).balanceOf(address(this));
+        _executeV4Swap(key, tokenIsCurrency0, memeIn, token, quoteAsset, address(this), hookData);
+        uint256 quoteOut = IERC20(quoteAsset).balanceOf(address(this)) - quoteBefore;
+
+        if (keepQuote) {
+            if (quoteOut < minOut) revert PourErrors.SlippageExceeded();
+            amountOut = quoteOut;
+            emit ZapSell(poolId, msg.sender, token, quoteAsset, memeIn, amountOut, keepQuote, referrer);
+            IERC20(quoteAsset).safeTransfer(msg.sender, amountOut);
+            return amountOut;
+        }
+
+        amountOut = _swapQuoteToNative(quoteAsset, quoteOut, v3FeeTier);
         if (amountOut < minOut) revert PourErrors.SlippageExceeded();
 
         emit ZapSell(poolId, msg.sender, token, quoteAsset, memeIn, amountOut, keepQuote, referrer);
-        (bool ok,) = msg.sender.call{value: amountOut}("");
-        if (!ok) revert PourErrors.NativeTransferFailed();
+        _sendNative(msg.sender, amountOut);
     }
 
     /// @inheritdoc IUnlockCallback
@@ -235,6 +258,76 @@ contract ZapRouter is IUnlockCallback, ReentrancyGuard {
             poolManager.unlock(abi.encode(key, zeroForOne, amountIn, inAsset, outAsset, recipient, hookData));
         _unlockInFlight = false;
         amountOut = abi.decode(res, (uint256));
+    }
+
+    /// @dev Wraps native `HYPE` to `WHYPE` and optionally swaps into `quoteAsset` via `SwapRouter02` with zero residual approval.
+    function _swapNativeToQuote(address quoteAsset, uint256 hypeIn, uint24 v3FeeTier)
+        internal
+        returns (uint256 quoteIn)
+    {
+        whype.deposit{value: hypeIn}();
+        if (quoteAsset == address(whype)) {
+            return hypeIn;
+        }
+        if (v3FeeTier == 0) revert PourErrors.InsufficientLiquidity();
+
+        uint256 quoteBefore = IERC20(quoteAsset).balanceOf(address(this));
+        IERC20(address(whype)).forceApprove(address(swapRouter), hypeIn);
+        swapRouter.exactInputSingle(
+            ISwapRouter02.ExactInputSingleParams({
+                tokenIn: address(whype),
+                tokenOut: quoteAsset,
+                fee: v3FeeTier,
+                recipient: address(this),
+                amountIn: hypeIn,
+                amountOutMinimum: 1,
+                sqrtPriceLimitX96: 0
+            })
+        );
+        IERC20(address(whype)).forceApprove(address(swapRouter), 0);
+
+        quoteIn = IERC20(quoteAsset).balanceOf(address(this)) - quoteBefore;
+        if (quoteIn == 0) revert PourErrors.InsufficientLiquidity();
+    }
+
+    /// @dev Converts `quoteOut` of `quoteAsset` into native `HYPE` via optional `SwapRouter02` swap and `WHYPE.withdraw`.
+    function _swapQuoteToNative(address quoteAsset, uint256 quoteOut, uint24 v3FeeTier)
+        internal
+        returns (uint256 nativeOut)
+    {
+        uint256 whypeOut;
+        if (quoteAsset == address(whype)) {
+            whypeOut = quoteOut;
+        } else {
+            if (v3FeeTier == 0) revert PourErrors.InsufficientLiquidity();
+            uint256 whypeBefore = IERC20(address(whype)).balanceOf(address(this));
+            IERC20(quoteAsset).forceApprove(address(swapRouter), quoteOut);
+            swapRouter.exactInputSingle(
+                ISwapRouter02.ExactInputSingleParams({
+                    tokenIn: quoteAsset,
+                    tokenOut: address(whype),
+                    fee: v3FeeTier,
+                    recipient: address(this),
+                    amountIn: quoteOut,
+                    amountOutMinimum: 1,
+                    sqrtPriceLimitX96: 0
+                })
+            );
+            IERC20(quoteAsset).forceApprove(address(swapRouter), 0);
+
+            whypeOut = IERC20(address(whype)).balanceOf(address(this)) - whypeBefore;
+            if (whypeOut == 0) revert PourErrors.InsufficientLiquidity();
+        }
+
+        uint256 nativeBefore = address(this).balance;
+        whype.withdraw(whypeOut);
+        nativeOut = address(this).balance - nativeBefore;
+    }
+
+    /// @dev Forwards native `HYPE` to `recipient`, reverting `NativeTransferFailed` on failure.
+    function _sendNative(address recipient, uint256 amount) internal {
+        (bool ok,) = recipient.call{value: amount}("");
+        if (!ok) revert PourErrors.NativeTransferFailed();
     }
 
     /// @dev Ensures a required protocol dependency address is non-zero and holds deployed bytecode.
