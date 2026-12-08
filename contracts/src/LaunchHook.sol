@@ -10,6 +10,7 @@ import {IUnlockCallback} from "@uniswap/v4-core/src/interfaces/callback/IUnlockC
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
 import {SafeCast} from "@uniswap/v4-core/src/libraries/SafeCast.sol";
+import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
 import {
     BeforeSwapDelta,
@@ -20,6 +21,7 @@ import {Currency, CurrencyLibrary} from "@uniswap/v4-core/src/types/Currency.sol
 import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {
+    AssetConfig,
     IAssetRegistry,
     IDailyArena,
     IHardAssetDividendVault,
@@ -234,6 +236,19 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
 
     /// @notice Emitted when deferred ERC-6909 fee claims are redeemed from `PoolManager` and routed to vaults.
     event PendingFeesFlushed(uint256 flushedCount);
+
+    /// @notice Emitted whenever quote funds are accrued for a token's keeper-clipped buyback-and-burn.
+    event TokenBuybackAccrued(
+        address indexed token, address indexed quoteAsset, address indexed sender, uint256 amount
+    );
+
+    /// @notice Emitted whenever a clipped token buyback-and-burn verifies delivery of tokens to `DEAD_ADDRESS`.
+    event TokenBuybackBurned(
+        address indexed token, address indexed quoteAsset, uint256 quoteSpent, uint256 tokenBurned
+    );
+
+    /// @notice Emitted whenever a team/CTO split recipient or treasury pull-claims accrued fees.
+    event TeamFeesClaimed(address indexed recipient, address indexed asset, uint256 amount);
 
     modifier onlyGovernance() {
         if (msg.sender != governance) revert PourErrors.Unauthorized();
@@ -538,8 +553,110 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
     }
 
     /// @inheritdoc ILaunchHook
-    function accrueTokenBuyback(address, address, uint256) external payable override {
-        revert PourErrors.Unauthorized();
+    function accrueTokenBuyback(address token, address quoteAsset, uint256 amount)
+        external
+        payable
+        override
+        nonReentrant
+    {
+        PoolId poolId = tokenToPoolId[token];
+        if (PoolId.unwrap(poolId) == bytes32(0) || !poolAuthorized[poolId]) revert PourErrors.PoolNotAuthorized();
+
+        PoolConfig storage cfg = poolConfigs[poolId];
+        if (cfg.quoteAsset != quoteAsset) revert PourErrors.PoolNotAuthorized();
+        if (amount == 0) revert PourErrors.ZeroAmount();
+
+        uint256 credited;
+        if (quoteAsset == address(0)) {
+            if (msg.value != amount) revert PourErrors.ZeroAmount();
+            tokenBuybackPending[token][address(0)] += amount;
+            credited = amount;
+        } else {
+            if (msg.value != 0) revert PourErrors.ZeroAmount();
+            uint256 balBefore = IERC20(quoteAsset).balanceOf(address(this));
+            IERC20(quoteAsset).safeTransferFrom(msg.sender, address(this), amount);
+            credited = IERC20(quoteAsset).balanceOf(address(this)) - balBefore;
+            if (credited == 0) revert PourErrors.ZeroAmount();
+            tokenBuybackPending[token][quoteAsset] += credited;
+        }
+
+        emit TokenBuybackAccrued(token, quoteAsset, msg.sender, credited);
+    }
+
+    /// @notice Executes a keeper-bounded token buyback-and-burn on `token`'s own pool, burning directly to `DEAD_ADDRESS`.
+    /// @dev Enforces deadline, `maxClipQuote`, `cooldownSeconds`, and exact verified `DEAD_ADDRESS` balance increase.
+    /// @param token Registered launched `MemeToken` address.
+    /// @param clipAmount Exact quote amount to spend in this clip (`0 < clipAmount <= min(pending, maxClipQuote)`).
+    /// @param minTokenOut Non-zero minimum `token` balance delta required at `DEAD_ADDRESS`.
+    /// @param deadline Unix timestamp after which execution reverts.
+    function executeTokenBuybackBurn(address token, uint256 clipAmount, uint256 minTokenOut, uint256 deadline)
+        external
+        onlyKeeper
+        nonReentrant
+    {
+        if (block.timestamp > deadline) revert PourErrors.SignatureExpired();
+
+        PoolId poolId = tokenToPoolId[token];
+        if (PoolId.unwrap(poolId) == bytes32(0) || !poolAuthorized[poolId]) revert PourErrors.PoolNotAuthorized();
+        if (clipAmount == 0) revert PourErrors.ZeroAmount();
+        if (minTokenOut == 0) revert PourErrors.SlippageExceeded();
+
+        PoolConfig storage cfg = poolConfigs[poolId];
+        address quoteAsset = cfg.quoteAsset;
+        uint256 pending = tokenBuybackPending[token][quoteAsset];
+        if (clipAmount > pending) revert PourErrors.ZeroAmount();
+
+        AssetConfig memory quoteCfg = assetRegistry.getAssetConfig(quoteAsset);
+        if (quoteCfg.maxClipQuote == 0) revert PourErrors.InvalidClipConfig();
+        if (clipAmount > quoteCfg.maxClipQuote) revert PourErrors.ExceedsMaxClip();
+
+        uint40 lastAt = lastTokenBuybackAt[token];
+        if (
+            lastAt != 0 && quoteCfg.cooldownSeconds != 0
+                && block.timestamp < uint256(lastAt) + uint256(quoteCfg.cooldownSeconds)
+        ) {
+            revert PourErrors.CooldownActive();
+        }
+
+        tokenBuybackPending[token][quoteAsset] = pending - clipAmount;
+        lastTokenBuybackAt[token] = uint40(block.timestamp);
+
+        uint256 deadBefore = IERC20(token).balanceOf(DEAD_ADDRESS);
+        PoolKey memory key = poolKeys[poolId];
+        bool zeroForOne = !cfg.tokenIsCurrency0;
+
+        bytes memory res = poolManager.unlock(
+            abi.encode(CallbackAction.TOKEN_BUYBACK, abi.encode(key, zeroForOne, clipAmount, quoteAsset, token))
+        );
+        (uint256 quoteSpent,) = abi.decode(res, (uint256, uint256));
+
+        // Return any unspent clip amount if the swap hit the pool's price boundary before consuming `clipAmount`.
+        if (quoteSpent < clipAmount) {
+            tokenBuybackPending[token][quoteAsset] += clipAmount - quoteSpent;
+        }
+
+        uint256 burned = IERC20(token).balanceOf(DEAD_ADDRESS) - deadBefore;
+        if (burned < minTokenOut) revert PourErrors.SlippageExceeded();
+
+        totalTokenBurned[token] += burned;
+        emit TokenBuybackBurned(token, quoteAsset, quoteSpent, burned);
+    }
+
+    /// @notice Pull-claims the caller's accrued team/CTO split or protocol treasury fees in `asset`.
+    /// @param asset Token address to claim, or `address(0)` for native `HYPE`.
+    function claimTeamFees(address asset) external nonReentrant {
+        uint256 amount = teamClaimable[msg.sender][asset];
+        if (amount == 0) revert PourErrors.NothingToClaim();
+
+        teamClaimable[msg.sender][asset] = 0;
+        emit TeamFeesClaimed(msg.sender, asset, amount);
+
+        if (asset == address(0)) {
+            (bool ok,) = msg.sender.call{value: amount}("");
+            if (!ok) revert PourErrors.NativeTransferFailed();
+        } else {
+            IERC20(asset).safeTransfer(msg.sender, amount);
+        }
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -719,10 +836,55 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         if (action == CallbackAction.ADD_LIQUIDITY) {
             return _handleAddLiquidity(payload);
         }
+        if (action == CallbackAction.TOKEN_BUYBACK) {
+            return _handleTokenBuyback(payload);
+        }
         if (action == CallbackAction.REDEEM_CLAIM) {
             return _handleRedeemClaim(payload);
         }
         revert PourErrors.Unauthorized();
+    }
+
+    /// @dev Swaps `clipAmount` of `quoteAsset` into `token` fee-free and delivers output straight to `DEAD_ADDRESS`.
+    function _handleTokenBuyback(bytes memory payload) internal returns (bytes memory) {
+        (PoolKey memory key, bool zeroForOne, uint256 clipAmount, address quoteAsset, address token) =
+            abi.decode(payload, (PoolKey, bool, uint256, address, address));
+
+        _internalBuybackActive = true;
+        BalanceDelta swapDelta = poolManager.swap(
+            key,
+            IPoolManager.SwapParams({
+                zeroForOne: zeroForOne,
+                amountSpecified: -SafeCast.toInt256(clipAmount),
+                sqrtPriceLimitX96: zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
+            }),
+            ""
+        );
+        _internalBuybackActive = false;
+
+        int128 quoteDelta = zeroForOne ? swapDelta.amount0() : swapDelta.amount1();
+        int128 tokenDelta = zeroForOne ? swapDelta.amount1() : swapDelta.amount0();
+
+        uint256 quoteSpent;
+        if (quoteDelta < 0) {
+            quoteSpent = uint256(-int256(quoteDelta));
+            Currency quoteCurrency = Currency.wrap(quoteAsset);
+            if (quoteCurrency.isAddressZero()) {
+                poolManager.settle{value: quoteSpent}();
+            } else {
+                poolManager.sync(quoteCurrency);
+                IERC20(quoteAsset).safeTransfer(address(poolManager), quoteSpent);
+                poolManager.settle();
+            }
+        }
+
+        uint256 tokenOut;
+        if (tokenDelta > 0) {
+            tokenOut = uint256(int256(tokenDelta));
+            poolManager.take(Currency.wrap(token), DEAD_ADDRESS, tokenOut);
+        }
+
+        return abi.encode(quoteSpent, tokenOut);
     }
 
     /// @dev Burns ERC-6909 claims held by this hook and withdraws the matching physical quote asset from `PoolManager`.
