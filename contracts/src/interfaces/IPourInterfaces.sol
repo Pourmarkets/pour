@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 
 /// @notice Fee distribution mode selected at token launch and immutable for the lifetime of the pool.
@@ -241,6 +242,12 @@ interface ILaunchHook {
 
     /// @notice Toggles the atomic developer-buy fee bypass flag for `poolId` during launch execution.
     function setDevBuyBypass(bytes32 poolId, bool active) external;
+
+    /// @notice Adds permanent initial liquidity owned by the hook for a newly registered pool.
+    function addInitialLiquidity(PoolKey calldata key, int24 tickLower, int24 tickUpper, int256 liquidityDelta)
+        external
+        payable
+        returns (BalanceDelta callerDelta);
 
     /// @notice Accrues `amount` of `quoteAsset` to buy back and burn `token`.
     function accrueTokenBuyback(address token, address quoteAsset, uint256 amount) external payable;

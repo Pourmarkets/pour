@@ -6,6 +6,7 @@ import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {AssetRegistry} from "../src/AssetRegistry.sol";
 import {DailyArena} from "../src/DailyArena.sol";
@@ -150,6 +151,15 @@ contract MockLaunchHook is ILaunchHook {
     function registerPool(PoolKey calldata, PoolConfig calldata, SplitRecipient[] calldata) external pure override {}
 
     function setDevBuyBypass(bytes32, bool) external pure override {}
+
+    function addInitialLiquidity(PoolKey calldata, int24, int24, int256)
+        external
+        payable
+        override
+        returns (BalanceDelta)
+    {
+        return BalanceDelta.wrap(0);
+    }
 
     function setLaunchFactoryOnce(address) external pure override {}
 
