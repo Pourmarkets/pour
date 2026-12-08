@@ -117,7 +117,8 @@ contract ZapRouter is IUnlockCallback, IProtoBuybackRouter, ReentrancyGuard {
         }
 
         (address token, address quoteAsset,,,,,,, bool tokenIsCurrency0,,,) = launchHook.poolConfigs(poolId);
-        bytes memory hookData = referrer == address(0) ? bytes("") : abi.encode(referrer);
+        address effectiveReferrer = _normalizeReferrer(referrer);
+        bytes memory hookData = effectiveReferrer == address(0) ? bytes("") : abi.encode(effectiveReferrer);
 
         if (quoteAsset == address(0)) {
             memeOut = _executeV4Swap(key, !tokenIsCurrency0, msg.value, address(0), token, msg.sender, hookData);
@@ -128,7 +129,7 @@ contract ZapRouter is IUnlockCallback, IProtoBuybackRouter, ReentrancyGuard {
 
         if (memeOut < minMemeOut) revert PourErrors.SlippageExceeded();
 
-        emit ZapBuy(poolId, msg.sender, token, quoteAsset, msg.value, memeOut, referrer);
+        emit ZapBuy(poolId, msg.sender, token, quoteAsset, msg.value, memeOut, effectiveReferrer);
     }
 
     /// @notice Sells exact meme token input on an authorized POUR pool for native `HYPE` or the pool quote asset.
@@ -166,7 +167,8 @@ contract ZapRouter is IUnlockCallback, IProtoBuybackRouter, ReentrancyGuard {
             revert PourErrors.ZeroAmount();
         }
 
-        bytes memory hookData = referrer == address(0) ? bytes("") : abi.encode(referrer);
+        address effectiveReferrer = _normalizeReferrer(referrer);
+        bytes memory hookData = effectiveReferrer == address(0) ? bytes("") : abi.encode(effectiveReferrer);
 
         if (quoteAsset == address(0)) {
             uint256 nativeBefore = address(this).balance;
@@ -174,7 +176,7 @@ contract ZapRouter is IUnlockCallback, IProtoBuybackRouter, ReentrancyGuard {
             amountOut = address(this).balance - nativeBefore;
             if (amountOut < minOut) revert PourErrors.SlippageExceeded();
 
-            emit ZapSell(poolId, msg.sender, token, quoteAsset, memeIn, amountOut, keepQuote, referrer);
+            emit ZapSell(poolId, msg.sender, token, quoteAsset, memeIn, amountOut, keepQuote, effectiveReferrer);
             _sendNative(msg.sender, amountOut);
             return amountOut;
         }
@@ -186,7 +188,7 @@ contract ZapRouter is IUnlockCallback, IProtoBuybackRouter, ReentrancyGuard {
         if (keepQuote) {
             if (quoteOut < minOut) revert PourErrors.SlippageExceeded();
             amountOut = quoteOut;
-            emit ZapSell(poolId, msg.sender, token, quoteAsset, memeIn, amountOut, keepQuote, referrer);
+            emit ZapSell(poolId, msg.sender, token, quoteAsset, memeIn, amountOut, keepQuote, effectiveReferrer);
             IERC20(quoteAsset).safeTransfer(msg.sender, amountOut);
             return amountOut;
         }
@@ -194,7 +196,7 @@ contract ZapRouter is IUnlockCallback, IProtoBuybackRouter, ReentrancyGuard {
         amountOut = _swapQuoteToNative(quoteAsset, quoteOut, v3FeeTier);
         if (amountOut < minOut) revert PourErrors.SlippageExceeded();
 
-        emit ZapSell(poolId, msg.sender, token, quoteAsset, memeIn, amountOut, keepQuote, referrer);
+        emit ZapSell(poolId, msg.sender, token, quoteAsset, memeIn, amountOut, keepQuote, effectiveReferrer);
         _sendNative(msg.sender, amountOut);
     }
 
@@ -298,6 +300,7 @@ contract ZapRouter is IUnlockCallback, IProtoBuybackRouter, ReentrancyGuard {
         internal
         returns (uint256 quoteIn)
     {
+        uint256 whypeBefore = IERC20(address(whype)).balanceOf(address(this));
         whype.deposit{value: hypeIn}();
         if (quoteAsset == address(whype)) {
             return hypeIn;
@@ -319,6 +322,9 @@ contract ZapRouter is IUnlockCallback, IProtoBuybackRouter, ReentrancyGuard {
         );
         IERC20(address(whype)).forceApprove(address(swapRouter), 0);
 
+        if (IERC20(address(whype)).balanceOf(address(this)) != whypeBefore) {
+            revert PourErrors.InsufficientLiquidity();
+        }
         quoteIn = IERC20(quoteAsset).balanceOf(address(this)) - quoteBefore;
         if (quoteIn == 0) revert PourErrors.InsufficientLiquidity();
     }
@@ -333,6 +339,7 @@ contract ZapRouter is IUnlockCallback, IProtoBuybackRouter, ReentrancyGuard {
             whypeOut = quoteOut;
         } else {
             if (v3FeeTier == 0) revert PourErrors.InsufficientLiquidity();
+            uint256 quoteBefore = IERC20(quoteAsset).balanceOf(address(this));
             uint256 whypeBefore = IERC20(address(whype)).balanceOf(address(this));
             IERC20(quoteAsset).forceApprove(address(swapRouter), quoteOut);
             swapRouter.exactInputSingle(
@@ -348,6 +355,9 @@ contract ZapRouter is IUnlockCallback, IProtoBuybackRouter, ReentrancyGuard {
             );
             IERC20(quoteAsset).forceApprove(address(swapRouter), 0);
 
+            if (quoteBefore - IERC20(quoteAsset).balanceOf(address(this)) != quoteOut) {
+                revert PourErrors.InsufficientLiquidity();
+            }
             whypeOut = IERC20(address(whype)).balanceOf(address(this)) - whypeBefore;
             if (whypeOut == 0) revert PourErrors.InsufficientLiquidity();
         }
@@ -355,6 +365,15 @@ contract ZapRouter is IUnlockCallback, IProtoBuybackRouter, ReentrancyGuard {
         uint256 nativeBefore = address(this).balance;
         whype.withdraw(whypeOut);
         nativeOut = address(this).balance - nativeBefore;
+    }
+
+    /// @dev Strips self-referrals from EOAs, smart-contract wallets, or this router before hook forwarding and logging.
+    function _normalizeReferrer(address referrer) internal view returns (address) {
+        // solhint-disable-next-line avoid-tx-origin
+        if (referrer == msg.sender || referrer == tx.origin || referrer == address(this)) {
+            return address(0);
+        }
+        return referrer;
     }
 
     /// @dev Forwards native `HYPE` to `recipient`, reverting `NativeTransferFailed` on failure.
