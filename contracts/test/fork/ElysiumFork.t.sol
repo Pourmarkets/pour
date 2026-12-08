@@ -1,0 +1,371 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.28;
+
+import {Test} from "forge-std/Test.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
+import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
+import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
+import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
+import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
+import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
+import {AssetRegistry} from "../../src/AssetRegistry.sol";
+import {DailyArena} from "../../src/DailyArena.sol";
+import {HardAssetDividendVault} from "../../src/HardAssetDividendVault.sol";
+import {HardAssetFiller} from "../../src/HardAssetFiller.sol";
+import {LaunchFactory} from "../../src/LaunchFactory.sol";
+import {LaunchHook} from "../../src/LaunchHook.sol";
+import {MemeToken} from "../../src/MemeToken.sol";
+import {ProtoBuybackVault} from "../../src/ProtoBuybackVault.sol";
+import {ReferralVault} from "../../src/ReferralVault.sol";
+import {SocialFeeVault} from "../../src/SocialFeeVault.sol";
+import {ZapRouter} from "../../src/ZapRouter.sol";
+import {
+    AssetConfig,
+    IMontraRegistry,
+    LaunchParams,
+    SplitRecipient,
+    VaultMode
+} from "../../src/interfaces/IPourInterfaces.sol";
+import {VanityCloneLib} from "../../src/libraries/VanityCloneLib.sol";
+
+/// @notice Minimal interface observed on Elysium's deployed Montra Protocol Registry (`0xF1E2...2aa7`).
+interface IMontraProtocolDirectory {
+    function FACTORY() external view returns (bytes32);
+    function POOL_MANAGER() external view returns (bytes32);
+    function LENS() external view returns (bytes32);
+    function QUOTE_REGISTRY() external view returns (bytes32);
+    function get(bytes32 key) external view returns (address);
+    function hooks() external view returns (address[] memory);
+    function isKnownHook(address hook) external view returns (bool);
+}
+
+/// @title ElysiumForkTest
+/// @notice Live Elysium (`99901`) mainnet fork verification of canonical infrastructure, tokens, and full POUR stack.
+/// @dev Skips cleanly when `ELYSIUM_RPC_URL` is unset so offline CI stays green without network access.
+contract ElysiumForkTest is Test {
+    using PoolIdLibrary for PoolKey;
+
+    uint256 internal constant ELYSIUM_MAINNET_CHAIN_ID = 99_901;
+
+    uint160 internal constant HOOK_FLAGS = Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.AFTER_SWAP_FLAG
+        | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG | Hooks.AFTER_SWAP_RETURNS_DELTA_FLAG;
+
+    // Canonical Elysium (99901) protocol infrastructure.
+    address internal constant POOL_MANAGER = 0xE2e105d3F7209A9DA11f83cCf3E7398a753823F1;
+    address internal constant UNISWAP_V3_FACTORY = 0x1707327F626496A7b5b3872e7E4d2879Df7d7a9f;
+    address internal constant SWAP_ROUTER_02 = 0x2d01411773c8C24805306E89A41F7855C3c4Fe65;
+    address internal constant MULTICALL3 = 0xcA11bde05977b3631167028862bE2a173976CA11;
+    address internal constant PERMIT2 = 0x000000000022D473030F116dDEE9F6B43aC78BA3;
+    address internal constant SAFE_L2 = 0x29fcB43b46531BcA003ddC8FCB67FFE91900C762;
+    address internal constant ARACHNID_CREATE2 = 0x4e59b44847b379578588920cA78FbF26c0B4956C;
+    address internal constant MONTRA_PROTOCOL_REGISTRY = 0xF1E2FA75422F889e565F3142bdbf60B28dce2aa7;
+
+    // Canonical Elysium (99901) bridged quotes and hard assets.
+    address internal constant WHYPE = 0xbA876237B0F021A6c6D852d6c26E107997cC5E81;
+    address internal constant USDC = 0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65;
+    address internal constant KHYPE = 0x248888D396A546A69A188f3Deb476964e581E9d0;
+    address internal constant WNVDAX = 0x11265018bF2d5a99fb71EFaE73aD670203C1dF44;
+    address internal constant EQSPCX = 0x8264c91CedFE6CC078116083d5a3e198c16B1898;
+    address internal constant EQTSLA = 0x7559191F12413d122493Fe43dE6d0B4544C6579F;
+    address internal constant WSPYX = 0x437c847644ff22Cbcf0eA56896aA25504Aad93b4;
+    address internal constant WQQQX = 0x9039Ebd84eE2a0e198EB265E692390762995872C;
+    address internal constant UBTC = 0xE9C29585EAe4B9a55b02a9605AEa892B40d972E8;
+
+    address internal governance = makeAddr("forkGovernance");
+    address internal keeper = makeAddr("forkKeeper");
+    address internal treasury = makeAddr("forkTreasury");
+    address internal oauthAttestor = makeAddr("forkOauthAttestor");
+    address internal creator = makeAddr("forkCreator");
+    address internal trader = makeAddr("forkTrader");
+    address internal referrer = makeAddr("forkReferrer");
+
+    function setUp() public {
+        string memory rpcUrl = vm.envOr("ELYSIUM_RPC_URL", string(""));
+        if (bytes(rpcUrl).length == 0) {
+            vm.skip(true);
+            return;
+        }
+
+        vm.createSelectFork(rpcUrl);
+        assertEq(block.chainid, ELYSIUM_MAINNET_CHAIN_ID, "unexpected fork chain id");
+    }
+
+    function test_canonicalElysiumInfrastructureAndHardAssetsHaveDeployedCode() public view {
+        assertGt(POOL_MANAGER.code.length, 0, "PoolManager missing bytecode");
+        assertGt(UNISWAP_V3_FACTORY.code.length, 0, "UniswapV3Factory missing bytecode");
+        assertGt(SWAP_ROUTER_02.code.length, 0, "SwapRouter02 missing bytecode");
+        assertGt(MULTICALL3.code.length, 0, "Multicall3 missing bytecode");
+        assertGt(PERMIT2.code.length, 0, "Permit2 missing bytecode");
+        assertGt(SAFE_L2.code.length, 0, "SafeL2 missing bytecode");
+        assertGt(ARACHNID_CREATE2.code.length, 0, "Arachnid CREATE2 deployer missing bytecode");
+        assertGt(MONTRA_PROTOCOL_REGISTRY.code.length, 0, "Montra registry missing bytecode");
+
+        assertGt(WHYPE.code.length, 0, "WHYPE missing bytecode");
+        assertGt(USDC.code.length, 0, "USDC missing bytecode");
+        assertGt(KHYPE.code.length, 0, "kHYPE missing bytecode");
+        assertGt(WNVDAX.code.length, 0, "wNVDAx missing bytecode");
+        assertGt(EQSPCX.code.length, 0, "EQSPCX missing bytecode");
+        assertGt(EQTSLA.code.length, 0, "EQTSLA missing bytecode");
+        assertGt(WSPYX.code.length, 0, "wSPYx missing bytecode");
+        assertGt(WQQQX.code.length, 0, "wQQQx missing bytecode");
+        assertGt(UBTC.code.length, 0, "UBTC missing bytecode");
+
+        assertEq(IERC20Metadata(WHYPE).decimals(), 18);
+        assertEq(IERC20Metadata(USDC).decimals(), 6);
+        assertEq(IERC20Metadata(KHYPE).decimals(), 18);
+        assertEq(IERC20Metadata(WNVDAX).decimals(), 18);
+        assertEq(IERC20Metadata(EQSPCX).decimals(), 8);
+        assertEq(IERC20Metadata(EQTSLA).decimals(), 8);
+        assertEq(IERC20Metadata(WSPYX).decimals(), 18);
+        assertEq(IERC20Metadata(WQQQX).decimals(), 18);
+        assertEq(IERC20Metadata(UBTC).decimals(), 8);
+    }
+
+    function test_montraProtocolRegistryLiveSelectorsAndAdapterRequirement() public view {
+        IMontraProtocolDirectory dir = IMontraProtocolDirectory(MONTRA_PROTOCOL_REGISTRY);
+
+        // Live 0xF1E2...2aa7 is Montra's Protocol Directory (key-value contract registry, not a token registry).
+        assertEq(dir.get(dir.POOL_MANAGER()), POOL_MANAGER, "Montra POOL_MANAGER mismatch");
+        address montraFactory = dir.get(dir.FACTORY());
+        address montraLens = dir.get(dir.LENS());
+        address montraQuoteRegistry = dir.get(dir.QUOTE_REGISTRY());
+        assertGt(montraFactory.code.length, 0, "Montra factory missing bytecode");
+        assertGt(montraLens.code.length, 0, "Montra lens missing bytecode");
+        assertGt(montraQuoteRegistry.code.length, 0, "Montra quote registry missing bytecode");
+
+        address[] memory montraHooks = dir.hooks();
+        assertGt(montraHooks.length, 0, "Montra hooks list empty");
+        assertTrue(dir.isKnownHook(montraHooks[0]), "Montra primary hook not marked known");
+
+        // Confirm raw 0xF1E2...2aa7 does NOT expose IMontraRegistry.isRegistered(address) (selector 0xc3c5a547).
+        // Mainnet CTO launches therefore require an IMontraRegistry adapter contract at deployment time.
+        (bool ok,) = MONTRA_PROTOCOL_REGISTRY.staticcall(abi.encodeCall(IMontraRegistry.isRegistered, (USDC)));
+        assertFalse(ok, "expected raw Montra Protocol Directory to revert on isRegistered(address)");
+    }
+
+    function test_fullPourStackEndToEndOnLiveElysiumPoolManager() public {
+        AssetRegistry registry = new AssetRegistry(governance);
+        ReferralVault referralVault = new ReferralVault();
+        SocialFeeVault socialFeeVault = new SocialFeeVault(governance, oauthAttestor);
+        HardAssetFiller filler = new HardAssetFiller(governance, treasury, keeper);
+        HardAssetDividendVault dividendVault =
+            new HardAssetDividendVault(governance, keeper, address(registry), SWAP_ROUTER_02, WHYPE, address(filler));
+        DailyArena dailyArena = new DailyArena();
+        ProtoBuybackVault protoBuybackVault =
+            new ProtoBuybackVault(governance, keeper, address(registry), SWAP_ROUTER_02, WHYPE, 50 ether, 300);
+        MemeToken memeImpl = new MemeToken();
+
+        // Deploy LaunchHook through Elysium's live Arachnid Deterministic Deployer with exact 0x20CC flag bits.
+        bytes memory hookCreationCode = abi.encodePacked(
+            type(LaunchHook).creationCode,
+            abi.encode(
+                POOL_MANAGER,
+                address(registry),
+                address(referralVault),
+                address(socialFeeVault),
+                address(dividendVault),
+                address(dailyArena),
+                address(protoBuybackVault),
+                treasury,
+                governance,
+                keeper,
+                address(this)
+            )
+        );
+        (bytes32 hookSalt, address predictedHook) = _mineHookSalt(ARACHNID_CREATE2, keccak256(hookCreationCode));
+        (bool deployedOk, bytes memory deployRet) = ARACHNID_CREATE2.call(abi.encodePacked(hookSalt, hookCreationCode));
+        require(deployedOk && deployRet.length == 20, "ARACHNID_HOOK_DEPLOY_FAILED");
+        address deployedHook = address(bytes20(deployRet));
+        assertEq(deployedHook, predictedHook, "CREATE2 predicted hook mismatch");
+        assertEq(uint160(deployedHook) & Hooks.ALL_HOOK_MASK, HOOK_FLAGS, "hook flag mask mismatch");
+        LaunchHook hook = LaunchHook(payable(deployedHook));
+
+        ZapRouter zapRouter = new ZapRouter(POOL_MANAGER, address(hook), SWAP_ROUTER_02, WHYPE);
+        LaunchFactory factory = new LaunchFactory(
+            POOL_MANAGER,
+            address(registry),
+            address(hook),
+            address(dividendVault),
+            address(memeImpl),
+            WHYPE,
+            MONTRA_PROTOCOL_REGISTRY,
+            governance,
+            address(0)
+        );
+
+        factory.setZapRouterOnce(address(zapRouter));
+        hook.setLaunchFactoryOnce(address(factory));
+        referralVault.setHookOnce(address(hook));
+        socialFeeVault.setHookOnce(address(hook));
+        dividendVault.setFactoryAndHookOnce(address(factory), address(hook));
+        dailyArena.setHookOnce(address(hook));
+        filler.setDividendVaultOnce(address(dividendVault));
+
+        vm.startPrank(governance);
+        registry.setAssetConfig(
+            address(0),
+            AssetConfig({
+                directQuoteEnabled: true,
+                dividendRewardEnabled: true,
+                startTick: 60_000,
+                lpRangeTicks: 60_000,
+                maxImpactBps: 300,
+                cooldownSeconds: 300,
+                minConvertAmount: 0.05 ether,
+                maxClipQuote: 10 ether,
+                twapPool: address(0),
+                v3FeeTier: 3000
+            })
+        );
+        registry.setAssetConfig(
+            WNVDAX,
+            AssetConfig({
+                directQuoteEnabled: true,
+                dividendRewardEnabled: true,
+                startTick: 60_000,
+                lpRangeTicks: 60_000,
+                maxImpactBps: 300,
+                cooldownSeconds: 300,
+                minConvertAmount: 0.05 ether,
+                maxClipQuote: 10 ether,
+                twapPool: address(0),
+                v3FeeTier: 3000
+            })
+        );
+        vm.stopPrank();
+
+        vm.deal(creator, 100 ether);
+        vm.deal(trader, 100 ether);
+
+        // Launch a real 0x...901d vanity token paying wNVDAx Hard-Asset Dividends with atomic devBuy.
+        (bytes32 userSalt, address predictedToken) = _mineClientSalt(address(memeImpl), address(factory), creator, 1);
+        LaunchParams memory params = LaunchParams({
+            name: "Elysium Nvidia",
+            symbol: "ENVDA",
+            quoteAsset: address(0),
+            totalFeeBps: 200,
+            antiSniperEnabled: false,
+            vaultMode: VaultMode.HARD_ASSET_DIVIDEND,
+            dividendRewardAsset: WNVDAX,
+            xHandleHash: bytes32(0),
+            teamSplits: new SplitRecipient[](0),
+            ctoOriginAddress: address(0),
+            userSalt: userSalt,
+            saltSig: "",
+            saltDeadline: 0,
+            devBuyQuote: 2 ether,
+            minDevTokensOut: 1
+        });
+
+        vm.prank(creator);
+        (address token, bytes32 rawPoolId) = factory.launch{value: 2 ether}(params);
+        PoolId poolId = PoolId.wrap(rawPoolId);
+
+        assertEq(token, predictedToken, "vanity token address mismatch");
+        assertEq(uint256(uint160(token)) & 0xffff, 0x901d, "vanity suffix 0x901d mismatch");
+        assertGt(IERC20(token).balanceOf(creator), 0, "devBuy must deliver tokens");
+        assertEq(address(factory).balance, 0, "factory must hold 0 HYPE");
+        assertEq(IERC20(token).balanceOf(address(factory)), 0, "factory must hold 0 tokens");
+
+        (Currency c0, Currency c1, uint24 fee, int24 tickSpacing, IHooks hooks_) = hook.poolKeys(poolId);
+        PoolKey memory key = PoolKey({currency0: c0, currency1: c1, fee: fee, tickSpacing: tickSpacing, hooks: hooks_});
+
+        uint256 epoch = dailyArena.currentEpoch();
+        uint256 buyIn = 5 ether;
+
+        // Real ZapRouter.buyExactHype on live Elysium PoolManager with referrer.
+        vm.prank(trader, trader);
+        uint256 memeOut = zapRouter.buyExactHype{value: buyIn}(key, 1, referrer, 0, block.timestamp + 60);
+        assertGt(memeOut, 0, "buyExactHype must deliver meme tokens");
+        assertEq(IERC20(token).balanceOf(trader), memeOut);
+
+        if (hook.pendingReferralFees(referrer, address(0)) > 0) {
+            hook.flushReferralFees(referrer, address(0));
+        }
+        uint256 expectedBuyRef = (buyIn * 10) / 10_000;
+        assertEq(referralVault.claimable(referrer, address(0)), expectedBuyRef, "referrer must receive exact 10 bps");
+
+        if (hook.pendingArenaPot(epoch) > 0) {
+            hook.flushArenaPot(epoch);
+        }
+        uint256 arenaFeesAfterBuy = dailyArena.epochTokenFees(epoch, token);
+        assertGt(arenaFeesAfterBuy, 0, "DailyArena must record protocol fees");
+        assertGe(dailyArena.epochTokenUniqueBuyers(epoch, token), 1, "DailyArena must count unique buyer");
+        assertEq(dailyArena.epochRefUniqueUsers(epoch, referrer), 1, "DailyArena must count unique referred buyer");
+        assertGt(dailyArena.epochPot(epoch), 0, "DailyArena must accrue HYPE pot");
+
+        // Real ZapRouter.sellExactMeme on live Elysium PoolManager with referrer.
+        uint256 sellIn = memeOut / 2;
+        uint256 traderHypeBefore = trader.balance;
+        uint256 refBeforeSell = referralVault.claimable(referrer, address(0));
+
+        vm.startPrank(trader, trader);
+        IERC20(token).approve(address(zapRouter), sellIn);
+        uint256 hypeOut = zapRouter.sellExactMeme(key, sellIn, 1, referrer, false, 0, block.timestamp + 60);
+        vm.stopPrank();
+
+        assertGt(hypeOut, 0, "sellExactMeme must return native HYPE");
+        assertEq(trader.balance - traderHypeBefore, hypeOut);
+
+        if (hook.pendingReferralFees(referrer, address(0)) > 0) {
+            hook.flushReferralFees(referrer, address(0));
+        }
+        assertGt(referralVault.claimable(referrer, address(0)), refBeforeSell, "sell must credit 10 bps referral");
+        assertGt(dailyArena.epochTokenFees(epoch, token), arenaFeesAfterBuy, "sell must record arena fees");
+
+        if (hook.pendingPoolCreatorFees(poolId) > 0) {
+            hook.flushPoolCreatorFees(poolId);
+        }
+        (address quoteAsset, address rewardAsset,,, uint256 pendingQuote,,,,, bool registered) =
+            dividendVault.tokenStates(token);
+        assertTrue(registered, "token must be registered in dividendVault");
+        assertEq(quoteAsset, address(0), "quoteAsset must be native HYPE");
+        assertEq(rewardAsset, WNVDAX, "rewardAsset must be wNVDAx");
+        assertGt(pendingQuote, 0, "dividendVault must hold accrued HYPE ready for conversion");
+        assertGe(address(dividendVault).balance, pendingQuote, "dividendVault HYPE balance must cover pendingQuote");
+
+        assertEq(address(zapRouter).balance, 0, "ZapRouter must hold 0 stranded HYPE");
+        assertEq(IERC20(token).balanceOf(address(zapRouter)), 0, "ZapRouter must hold 0 stranded MemeToken");
+    }
+
+    function _mineHookSalt(address create2Deployer, bytes32 initCodeHash)
+        internal
+        pure
+        returns (bytes32 salt, address predicted)
+    {
+        for (uint256 i; i < 200_000; ++i) {
+            salt = bytes32(i);
+            predicted = address(
+                uint160(uint256(keccak256(abi.encodePacked(bytes1(0xff), create2Deployer, salt, initCodeHash))))
+            );
+            if ((uint160(predicted) & Hooks.ALL_HOOK_MASK) == HOOK_FLAGS) {
+                return (salt, predicted);
+            }
+        }
+        revert("HOOK_SALT_NOT_FOUND");
+    }
+
+    function _mineClientSalt(address impl, address factoryAddr, address who, uint256 startNonce)
+        internal
+        pure
+        returns (bytes32 userSalt, address predicted)
+    {
+        for (uint256 i = startNonce; i < startNonce + 500_000; ++i) {
+            userSalt = bytes32(i);
+            bytes32 effectiveSalt;
+            assembly ("memory-safe") {
+                let ptr := mload(0x40)
+                mstore(ptr, shl(96, who))
+                mstore(add(ptr, 20), userSalt)
+                effectiveSalt := keccak256(ptr, 52)
+            }
+            predicted = VanityCloneLib.predictClone(impl, effectiveSalt, factoryAddr);
+            if ((uint160(predicted) & VanityCloneLib.DEFAULT_VANITY_MASK) == VanityCloneLib.DEFAULT_VANITY_SUFFIX) {
+                return (userSalt, predicted);
+            }
+        }
+        revert("VANITY_SALT_NOT_FOUND");
+    }
+}
