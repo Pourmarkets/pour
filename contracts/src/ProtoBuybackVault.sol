@@ -74,6 +74,9 @@ contract ProtoBuybackVault is IProtoBuybackVault, ReentrancyGuard {
     /// @notice Accrued ERC-20 protocol fees awaiting keeper conversion into native `HYPE`.
     mapping(address asset => uint256) public pendingErc20;
 
+    /// @notice Unix timestamp of the most recent non-`WHYPE` ERC-20 conversion clip per asset (`0` prior to first clip).
+    mapping(address asset => uint40) public lastConvertAt;
+
     /// @notice Emitted when governance initiates a two-step transfer to `pendingGovernance`.
     event GovernanceTransferStarted(address indexed currentGovernance, address indexed pendingGovernance);
 
@@ -196,10 +199,10 @@ contract ProtoBuybackVault is IProtoBuybackVault, ReentrancyGuard {
     }
 
     /// @notice Configures the V4 buyback swap router prior to permanent lock via `setProtoPoolOnce`.
-    /// @param router_ Non-zero contract implementing `IProtoBuybackRouter`.
+    /// @param router_ Non-zero deployed contract implementing `IProtoBuybackRouter`.
     function setBuybackRouter(address router_) external onlyGovernance {
         if (configLocked) revert PourErrors.ConfigLocked();
-        if (router_ == address(0)) revert PourErrors.ZeroAddress();
+        if (router_ == address(0) || router_.code.length == 0) revert PourErrors.ZeroAddress();
 
         address previousRouter = buybackRouter;
         buybackRouter = router_;
@@ -209,7 +212,10 @@ contract ProtoBuybackVault is IProtoBuybackVault, ReentrancyGuard {
     /// @inheritdoc IProtoBuybackVault
     function setProtoPoolOnce(address protoToken_, bytes32 poolId_) external override onlyGovernance {
         if (configLocked) revert PourErrors.ConfigLocked();
-        if (protoToken_ == address(0) || poolId_ == bytes32(0) || buybackRouter == address(0)) {
+        if (
+            protoToken_ == address(0) || protoToken_.code.length == 0 || poolId_ == bytes32(0)
+                || buybackRouter == address(0)
+        ) {
             revert PourErrors.ZeroAddress();
         }
 
@@ -242,8 +248,9 @@ contract ProtoBuybackVault is IProtoBuybackVault, ReentrancyGuard {
     }
 
     /// @notice Converts a bounded clip of accrued ERC-20 fees into native `HYPE` via `SwapRouter02` and `WHYPE`.
+    /// @dev Direct `WHYPE` 1:1 unwraps have zero price impact and bypass `AssetRegistry` clip and cooldown gates.
     /// @param asset Non-zero ERC-20 fee asset address.
-    /// @param clipAmount Exact ERC-20 clip amount (`0 < clipAmount <= min(pendingErc20[asset], maxClipQuote)`).
+    /// @param clipAmount Exact ERC-20 clip amount (`0 < clipAmount <= pendingErc20[asset]`, plus `maxClipQuote` for swaps).
     /// @param minHypeOut Minimum native `HYPE` received after swap and unwrap (strictly non-zero).
     /// @param deadline Unix timestamp after which the conversion reverts.
     function convertErc20ToHype(address asset, uint256 clipAmount, uint256 minHypeOut, uint256 deadline)
@@ -255,23 +262,33 @@ contract ProtoBuybackVault is IProtoBuybackVault, ReentrancyGuard {
         if (asset == address(0)) revert PourErrors.ZeroAddress();
         if (clipAmount == 0) revert PourErrors.ZeroAmount();
         if (clipAmount > pendingErc20[asset]) revert PourErrors.InvalidClipConfig();
-
-        AssetConfig memory assetCfg = assetRegistry.getAssetConfig(asset);
-        if (assetCfg.maxClipQuote == 0) revert PourErrors.InvalidClipConfig();
-        if (clipAmount > assetCfg.maxClipQuote) revert PourErrors.ExceedsMaxClip();
         if (minHypeOut == 0) revert PourErrors.SlippageExceeded();
-
-        pendingErc20[asset] -= clipAmount;
 
         uint256 whypeToUnwrap;
         if (asset == address(whype)) {
+            pendingErc20[asset] -= clipAmount;
             whypeToUnwrap = clipAmount;
         } else {
+            AssetConfig memory assetCfg = assetRegistry.getAssetConfig(asset);
+            if (assetCfg.maxClipQuote == 0) revert PourErrors.InvalidClipConfig();
+            if (clipAmount > assetCfg.maxClipQuote) revert PourErrors.ExceedsMaxClip();
+
+            uint40 lastConvert = lastConvertAt[asset];
+            if (
+                lastConvert != 0 && assetCfg.cooldownSeconds != 0
+                    && block.timestamp < uint256(lastConvert) + uint256(assetCfg.cooldownSeconds)
+            ) {
+                revert PourErrors.CooldownActive();
+            }
+
             (, uint24 v3FeeTier) = assetRegistry.getPairRoute(asset, address(0));
             if (v3FeeTier == 0) {
                 v3FeeTier = assetCfg.v3FeeTier;
             }
             if (v3FeeTier == 0) revert PourErrors.InsufficientLiquidity();
+
+            pendingErc20[asset] -= clipAmount;
+            lastConvertAt[asset] = uint40(block.timestamp);
 
             uint256 whypeBefore = IERC20(address(whype)).balanceOf(address(this));
             IERC20(asset).forceApprove(address(swapRouter), clipAmount);

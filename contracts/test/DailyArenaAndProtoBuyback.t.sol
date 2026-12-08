@@ -867,34 +867,64 @@ contract DailyArenaAndProtoBuybackTest is Test {
         assertEq(vault.maxClipHype(), 50 ether);
         assertEq(vault.cooldownSeconds(), 5 minutes);
 
-        // Configure WHYPE in AssetRegistry and verify direct WHYPE unwrap without calling SwapRouter02.
-        vm.prank(governance);
-        registry.setAssetConfig(
-            address(whype),
-            AssetConfig({
-                directQuoteEnabled: false,
-                dividendRewardEnabled: false,
-                startTick: 0,
-                lpRangeTicks: 0,
-                maxImpactBps: 200,
-                cooldownSeconds: 60,
-                minConvertAmount: 1 ether,
-                maxClipQuote: 20 ether,
-                twapPool: address(0),
-                v3FeeTier: 0
-            })
-        );
-
+        // Direct 1:1 WHYPE unwrap succeeds even when WHYPE is not registered in AssetRegistry, with no cooldown.
         whype.deposit{value: 5 ether}();
         whype.approve(address(vault), 5 ether);
         vault.accrueFee(address(whype), 5 ether);
 
         uint256 swapsBefore = swapRouter.swapCount();
+        uint256 tNow = block.timestamp;
         vm.prank(newKeeper);
-        vault.convertErc20ToHype(address(whype), 5 ether, 5 ether, block.timestamp + 100);
+        vault.convertErc20ToHype(address(whype), 2 ether, 2 ether, tNow + 100);
+        vm.prank(newKeeper);
+        vault.convertErc20ToHype(address(whype), 3 ether, 3 ether, tNow + 100);
 
         assertEq(swapRouter.swapCount(), swapsBefore);
         assertEq(vault.pendingErc20(address(whype)), 0);
         assertEq(vault.pendingHype(), 5 ether);
+    }
+
+    function test_protoBuyback_erc20_conversion_cooldown_and_eoa_lock_rejection() public {
+        // EOA typos for buybackRouter or protoToken MUST revert ZeroAddress before permanent lock.
+        vm.prank(governance);
+        vm.expectRevert(PourErrors.ZeroAddress.selector);
+        vault.setBuybackRouter(makeAddr("eoaRouter"));
+
+        vm.prank(governance);
+        vault.setBuybackRouter(address(buybackRouter));
+
+        vm.prank(governance);
+        vm.expectRevert(PourErrors.ZeroAddress.selector);
+        vault.setProtoPoolOnce(makeAddr("eoaProtoToken"), protoPoolId);
+
+        // Accrue 4,000 USDC (configured cooldownSeconds = 300 in setUp).
+        usdc.mint(address(this), 4000e6);
+        usdc.approve(address(vault), 4000e6);
+        vault.accrueFee(address(usdc), 4000e6);
+
+        uint256 t0 = block.timestamp;
+        swapRouter.setNextAmountOut(10 ether, true);
+        vm.prank(keeper);
+        vault.convertErc20ToHype(address(usdc), 2000e6, 9 ether, t0 + 100);
+        assertEq(vault.lastConvertAt(address(usdc)), t0);
+        assertEq(vault.pendingErc20(address(usdc)), 2000e6);
+        assertEq(vault.pendingHype(), 10 ether);
+
+        // Consecutive non-WHYPE conversion inside cooldown (t0 + 299s) MUST revert CooldownActive.
+        uint256 tBefore = t0 + 299;
+        vm.warp(tBefore);
+        vm.prank(keeper);
+        vm.expectRevert(PourErrors.CooldownActive.selector);
+        vault.convertErc20ToHype(address(usdc), 2000e6, 9 ether, tBefore + 100);
+
+        // At exact cooldown boundary (t0 + 300s), second conversion succeeds.
+        uint256 tAtCooldown = t0 + 300;
+        vm.warp(tAtCooldown);
+        swapRouter.setNextAmountOut(10 ether, true);
+        vm.prank(keeper);
+        vault.convertErc20ToHype(address(usdc), 2000e6, 9 ether, tAtCooldown + 100);
+        assertEq(vault.lastConvertAt(address(usdc)), tAtCooldown);
+        assertEq(vault.pendingErc20(address(usdc)), 0);
+        assertEq(vault.pendingHype(), 20 ether);
     }
 }
