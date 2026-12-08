@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.28;
+
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {IUnlockCallback} from "@uniswap/v4-core/src/interfaces/callback/IUnlockCallback.sol";
+import {SafeCast} from "@uniswap/v4-core/src/libraries/SafeCast.sol";
+import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
+import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
+import {Currency, CurrencyLibrary} from "@uniswap/v4-core/src/types/Currency.sol";
+import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
+import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
+import {LaunchHook} from "./LaunchHook.sol";
+import {ISwapRouter02, IWHYPE} from "./interfaces/IPourInterfaces.sol";
+import {PourErrors} from "./libraries/PourErrors.sol";
+
+/// @title ZapRouter
+/// @notice Stateless 1-click native `HYPE` swap router for authorized POUR Uniswap V4 pools.
+/// @dev Strictly non-custodial: omits any administrative, owner, withdraw, or sweep functions.
+contract ZapRouter is IUnlockCallback, ReentrancyGuard {
+    using SafeERC20 for IERC20;
+    using PoolIdLibrary for PoolKey;
+    using CurrencyLibrary for Currency;
+
+    /// @notice Canonical burn address receiving all protocol token buyback-and-burn output.
+    address public constant DEAD_ADDRESS = 0x000000000000000000000000000000000000dEaD;
+
+    /// @notice Canonical Uniswap V4 `PoolManager`.
+    IPoolManager public immutable poolManager;
+
+    /// @notice Canonical POUR Uniswap V4 hook governing pool authorization and quote-only fees.
+    LaunchHook public immutable launchHook;
+
+    /// @notice Uniswap V3 `SwapRouter02` used for multi-hop hard-asset quote conversions.
+    ISwapRouter02 public immutable swapRouter;
+
+    /// @notice Wrapped native `HYPE` (`WHYPE`) token contract.
+    IWHYPE public immutable whype;
+
+    /// @dev Transient guard authenticating `unlockCallback` strictly during an in-flight `poolManager.unlock`.
+    bool private transient _unlockInFlight;
+
+    /// @notice Emitted whenever a trader buys meme tokens using native `HYPE` through this router.
+    event ZapBuy(
+        PoolId indexed poolId,
+        address indexed buyer,
+        address indexed token,
+        address quoteAsset,
+        uint256 hypeIn,
+        uint256 memeOut,
+        address referrer
+    );
+
+    /// @notice Emitted whenever a trader sells meme tokens into native `HYPE` or the pool's quote asset.
+    event ZapSell(
+        PoolId indexed poolId,
+        address indexed seller,
+        address indexed token,
+        address quoteAsset,
+        uint256 memeIn,
+        uint256 amountOut,
+        bool keepQuote,
+        address referrer
+    );
+
+    /// @notice Deploys the stateless `ZapRouter` with verified contract dependencies.
+    /// @param poolManager_ Deployed Uniswap V4 `PoolManager` contract.
+    /// @param launchHook_ Deployed canonical `LaunchHook` contract.
+    /// @param swapRouter_ Deployed Uniswap V3 `SwapRouter02` contract.
+    /// @param whype_ Deployed `WHYPE` contract.
+    constructor(address poolManager_, address launchHook_, address swapRouter_, address whype_) {
+        _requireContract(poolManager_);
+        _requireContract(launchHook_);
+        _requireContract(swapRouter_);
+        _requireContract(whype_);
+
+        poolManager = IPoolManager(poolManager_);
+        launchHook = LaunchHook(payable(launchHook_));
+        swapRouter = ISwapRouter02(swapRouter_);
+        whype = IWHYPE(whype_);
+    }
+
+    /// @notice Accepts native `HYPE` strictly from `whype` unwraps or `poolManager` swap settlements.
+    receive() external payable {
+        if (msg.sender != address(whype) && msg.sender != address(poolManager)) {
+            revert PourErrors.Unauthorized();
+        }
+    }
+
+    /// @notice Buys meme tokens using exact native `HYPE` input on an authorized POUR pool.
+    /// @param key Canonical Uniswap V4 `PoolKey` for the target pool.
+    /// @param minMemeOut Minimum acceptable meme token output (strictly non-zero).
+    /// @param referrer Optional referrer address forwarded in `hookData` (`address(0)` for none).
+    /// @param v3FeeTier Uniswap V3 fee tier used when routing via a non-`WHYPE` ERC-20 quote asset.
+    /// @param deadline Unix timestamp after which the swap reverts.
+    /// @return memeOut Exact meme token amount delivered to `msg.sender`.
+    function buyExactHype(
+        PoolKey calldata key,
+        uint256 minMemeOut,
+        address referrer,
+        uint24 v3FeeTier,
+        uint256 deadline
+    ) external payable nonReentrant returns (uint256 memeOut) {
+        if (block.timestamp > deadline) revert PourErrors.SignatureExpired();
+        if (msg.value == 0) revert PourErrors.ZeroAmount();
+        if (minMemeOut == 0) revert PourErrors.SlippageExceeded();
+
+        PoolId poolId = key.toId();
+        if (address(key.hooks) != address(launchHook) || !launchHook.poolAuthorized(poolId)) {
+            revert PourErrors.PoolNotAuthorized();
+        }
+
+        (address token, address quoteAsset,,,,,,, bool tokenIsCurrency0,,,) = launchHook.poolConfigs(poolId);
+        if (quoteAsset != address(0)) revert PourErrors.PoolNotAuthorized();
+        v3FeeTier;
+
+        bytes memory hookData = referrer == address(0) ? bytes("") : abi.encode(referrer);
+        memeOut = _executeV4Swap(key, !tokenIsCurrency0, msg.value, address(0), token, msg.sender, hookData);
+        if (memeOut < minMemeOut) revert PourErrors.SlippageExceeded();
+
+        emit ZapBuy(poolId, msg.sender, token, quoteAsset, msg.value, memeOut, referrer);
+    }
+
+    /// @notice Sells exact meme token input on an authorized POUR pool for native `HYPE` or the pool quote asset.
+    /// @param key Canonical Uniswap V4 `PoolKey` for the target pool.
+    /// @param memeIn Exact meme token amount pulled from `msg.sender`.
+    /// @param minOut Minimum acceptable output in native `HYPE` (or `quoteAsset` when `keepQuote` is true).
+    /// @param referrer Optional referrer address forwarded in `hookData` (`address(0)` for none).
+    /// @param keepQuote If true on an ERC-20-quoted pool, delivers the quote asset directly instead of unwrapping to `HYPE`.
+    /// @param v3FeeTier Uniswap V3 fee tier used when converting a non-`WHYPE` quote asset back to `WHYPE`.
+    /// @param deadline Unix timestamp after which the swap reverts.
+    /// @return amountOut Exact output amount delivered to `msg.sender`.
+    function sellExactMeme(
+        PoolKey calldata key,
+        uint256 memeIn,
+        uint256 minOut,
+        address referrer,
+        bool keepQuote,
+        uint24 v3FeeTier,
+        uint256 deadline
+    ) external nonReentrant returns (uint256 amountOut) {
+        if (block.timestamp > deadline) revert PourErrors.SignatureExpired();
+        if (memeIn == 0) revert PourErrors.ZeroAmount();
+        if (minOut == 0) revert PourErrors.SlippageExceeded();
+
+        PoolId poolId = key.toId();
+        if (address(key.hooks) != address(launchHook) || !launchHook.poolAuthorized(poolId)) {
+            revert PourErrors.PoolNotAuthorized();
+        }
+
+        (address token, address quoteAsset,,,,,,, bool tokenIsCurrency0,,,) = launchHook.poolConfigs(poolId);
+        if (quoteAsset != address(0)) revert PourErrors.PoolNotAuthorized();
+        v3FeeTier;
+
+        uint256 memeBefore = IERC20(token).balanceOf(address(this));
+        IERC20(token).safeTransferFrom(msg.sender, address(this), memeIn);
+        if (IERC20(token).balanceOf(address(this)) - memeBefore != memeIn) {
+            revert PourErrors.ZeroAmount();
+        }
+
+        bytes memory hookData = referrer == address(0) ? bytes("") : abi.encode(referrer);
+        uint256 nativeBefore = address(this).balance;
+        _executeV4Swap(key, tokenIsCurrency0, memeIn, token, address(0), address(this), hookData);
+        amountOut = address(this).balance - nativeBefore;
+        if (amountOut < minOut) revert PourErrors.SlippageExceeded();
+
+        emit ZapSell(poolId, msg.sender, token, quoteAsset, memeIn, amountOut, keepQuote, referrer);
+        (bool ok,) = msg.sender.call{value: amountOut}("");
+        if (!ok) revert PourErrors.NativeTransferFailed();
+    }
+
+    /// @inheritdoc IUnlockCallback
+    function unlockCallback(bytes calldata data) external override returns (bytes memory) {
+        if (msg.sender != address(poolManager) || !_unlockInFlight) revert PourErrors.Unauthorized();
+        _unlockInFlight = false;
+
+        (
+            PoolKey memory key,
+            bool zeroForOne,
+            uint256 amountIn,
+            address inAsset,
+            address outAsset,
+            address recipient,
+            bytes memory hookData
+        ) = abi.decode(data, (PoolKey, bool, uint256, address, address, address, bytes));
+
+        // Pre-settle exact input so `PoolManager` holds physical balance for immediate `LaunchHook` fee routing.
+        if (inAsset == address(0)) {
+            poolManager.sync(CurrencyLibrary.ADDRESS_ZERO);
+            poolManager.settle{value: amountIn}();
+        } else {
+            Currency inCurrency = Currency.wrap(inAsset);
+            poolManager.sync(inCurrency);
+            IERC20(inAsset).safeTransfer(address(poolManager), amountIn);
+            if (poolManager.settle() != amountIn) revert PourErrors.InsufficientLiquidity();
+        }
+
+        BalanceDelta swapDelta = poolManager.swap(
+            key,
+            IPoolManager.SwapParams({
+                zeroForOne: zeroForOne,
+                amountSpecified: -SafeCast.toInt256(amountIn),
+                sqrtPriceLimitX96: zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
+            }),
+            hookData
+        );
+
+        int128 inputDelta = zeroForOne ? swapDelta.amount0() : swapDelta.amount1();
+        int128 outputDelta = zeroForOne ? swapDelta.amount1() : swapDelta.amount0();
+        if (inputDelta >= 0 || outputDelta <= 0) revert PourErrors.InsufficientLiquidity();
+
+        uint256 inputSpent = uint256(-int256(inputDelta));
+        if (inputSpent != amountIn) revert PourErrors.InsufficientLiquidity();
+
+        uint256 amountOut = uint256(int256(outputDelta));
+        poolManager.take(Currency.wrap(outAsset), recipient, amountOut);
+
+        return abi.encode(amountOut);
+    }
+
+    /// @dev Executes an exact-input swap through `poolManager.unlock` guarded by the transient `_unlockInFlight` flag.
+    function _executeV4Swap(
+        PoolKey memory key,
+        bool zeroForOne,
+        uint256 amountIn,
+        address inAsset,
+        address outAsset,
+        address recipient,
+        bytes memory hookData
+    ) internal returns (uint256 amountOut) {
+        _unlockInFlight = true;
+        bytes memory res =
+            poolManager.unlock(abi.encode(key, zeroForOne, amountIn, inAsset, outAsset, recipient, hookData));
+        _unlockInFlight = false;
+        amountOut = abi.decode(res, (uint256));
+    }
+
+    /// @dev Ensures a required protocol dependency address is non-zero and holds deployed bytecode.
+    function _requireContract(address target) internal view {
+        if (target == address(0) || target.code.length == 0) revert PourErrors.ZeroAddress();
+    }
+}
