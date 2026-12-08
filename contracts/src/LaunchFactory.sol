@@ -1,0 +1,349 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.28;
+
+import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
+import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
+import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {
+    IAssetRegistry,
+    IHardAssetDividendVault,
+    ILaunchHook,
+    IMemeToken,
+    IMontraRegistry,
+    LaunchParams,
+    VaultMode
+} from "./interfaces/IPourInterfaces.sol";
+import {PourErrors} from "./libraries/PourErrors.sol";
+import {VanityCloneLib} from "./libraries/VanityCloneLib.sol";
+
+/// @title LaunchFactory
+/// @notice Permissionless single-transaction launchpad deploying vanity `MemeToken` clones directly into locked V4 pools.
+contract LaunchFactory is EIP712, ReentrancyGuard {
+    /// @notice Canonical Uniswap V4 tick spacing enforced on every launched pool.
+    int24 public constant POOL_TICK_SPACING = 200;
+
+    /// @notice Immutable fixed supply minted per `MemeToken` clone (`1,000,000,000` tokens).
+    uint256 public constant FIXED_SUPPLY = 1_000_000_000 ether;
+
+    /// @notice Hard ceiling on atomic developer buy token output (`10%` of fixed supply).
+    uint256 public constant MAX_DEV_BUY_TOKENS = 100_000_000 ether;
+
+    /// @notice Canonical burn address receiving negligible single-sided LP rounding dust.
+    address public constant DEAD_ADDRESS = 0x000000000000000000000000000000000000dEaD;
+
+    /// @notice EIP-712 typehash authorizing a pre-mined vanity salt reservation for a specific creator.
+    bytes32 public constant SALT_RESERVATION_TYPEHASH =
+        keccak256("SaltReservation(bytes32 userSalt,address creator,uint256 deadline)");
+
+    /// @dev Basis points denominator (`100%`).
+    uint256 private constant BPS_DENOMINATOR = 10_000;
+
+    /// @dev Maximum recipient count permitted for `VaultMode.TEAM_CTO_SPLIT`.
+    uint256 private constant MAX_TEAM_SPLITS = 5;
+
+    /// @notice Canonical Uniswap V4 `PoolManager`.
+    IPoolManager public immutable poolManager;
+
+    /// @notice Canonical `AssetRegistry` defining quote eligibility, reward eligibility, and tick ranges.
+    IAssetRegistry public immutable assetRegistry;
+
+    /// @notice Canonical POUR Uniswap V4 hook owning all permanent initial LP positions.
+    ILaunchHook public immutable launchHook;
+
+    /// @notice Canonical `HardAssetDividendVault` tracking holder dividends for Mode A and Mode C launches.
+    IHardAssetDividendVault public immutable dividendVault;
+
+    /// @notice Canonical `MemeToken` EIP-1167 implementation contract.
+    address public immutable memeTokenImpl;
+
+    /// @notice Canonical wrapped native `HYPE` (`WHYPE`) token contract.
+    address public immutable whype;
+
+    /// @notice External Montra token registry verifying eligible CTO origin addresses.
+    address public immutable montraRegistry;
+
+    /// @notice Immutable deployer authorized to bind `zapRouter` strictly once.
+    address public immutable deployer;
+
+    /// @notice Canonical `ZapRouter` permanently excluded from dividend accrual on every launched token.
+    address public zapRouter;
+
+    /// @notice Active governance address authorized to rotate `saltSigner`, update vanity pattern, and transfer control.
+    address public governance;
+
+    /// @notice Pending governance address nominated for two-step ownership transfer.
+    address public pendingGovernance;
+
+    /// @notice Optional EIP-712 signer authorizing pre-mined vanity salt reservations.
+    address public saltSigner;
+
+    /// @notice Required trailing bit pattern enforced on every launched `MemeToken` clone address.
+    uint256 public vanitySuffix;
+
+    /// @notice Bitmask isolating the vanity suffix bits verified prior to `CREATE2` clone deployment.
+    uint256 public vanityMask;
+
+    /// @notice Tracks consumed effective `CREATE2` salts to prevent replay across launches.
+    mapping(bytes32 effectiveSalt => bool) public usedSalts;
+
+    /// @notice Tracks Montra origin token addresses that have already been claimed for a CTO launch.
+    mapping(address origin => bool) public ctoUsed;
+
+    /// @notice Maps a launched CTO `MemeToken` address back to its verified Montra origin token address.
+    mapping(address token => address) public tokenCtoOrigin;
+
+    /// @notice Cumulative count of successful launches executed through this factory.
+    uint256 public totalLaunches;
+
+    /// @notice Emitted when governance initiates a two-step transfer to `pendingGovernance`.
+    event GovernanceTransferStarted(address indexed currentGovernance, address indexed pendingGovernance);
+
+    /// @notice Emitted when governance control transfers from `previousGovernance` to `newGovernance`.
+    event GovernanceTransferred(address indexed previousGovernance, address indexed newGovernance);
+
+    /// @notice Emitted once when the canonical `ZapRouter` is permanently bound.
+    event ZapRouterSet(address indexed zapRouter);
+
+    /// @notice Emitted when governance rotates the EIP-712 vanity salt reservation signer.
+    event SaltSignerUpdated(address indexed previousSigner, address indexed newSigner);
+
+    /// @notice Emitted when governance updates the required vanity clone suffix and bitmask.
+    event VanityPatternUpdated(uint256 suffix, uint256 mask);
+
+    /// @notice Emitted on every successful token and Uniswap V4 pool launch.
+    event TokenLaunched(
+        address indexed token,
+        bytes32 indexed poolId,
+        address indexed creator,
+        address quoteAsset,
+        VaultMode vaultMode,
+        address ctoOriginAddress,
+        uint256 devTokensOut
+    );
+
+    modifier onlyGovernance() {
+        if (msg.sender != governance) revert PourErrors.Unauthorized();
+        _;
+    }
+
+    /// @notice Deploys `LaunchFactory` with verified immutable protocol contracts and initial governance configuration.
+    /// @param poolManager_ Deployed Uniswap V4 `PoolManager` contract.
+    /// @param assetRegistry_ Deployed `AssetRegistry` contract.
+    /// @param launchHook_ Deployed `LaunchHook` contract.
+    /// @param dividendVault_ Deployed `HardAssetDividendVault` contract.
+    /// @param memeTokenImpl_ Deployed `MemeToken` implementation contract.
+    /// @param whype_ Deployed `WHYPE` token contract.
+    /// @param montraRegistry_ Deployed `IMontraRegistry` contract.
+    /// @param governance_ Non-zero initial governance address.
+    /// @param saltSigner_ Optional initial EIP-712 signer for pre-mined vanity salt reservations.
+    constructor(
+        address poolManager_,
+        address assetRegistry_,
+        address launchHook_,
+        address dividendVault_,
+        address memeTokenImpl_,
+        address whype_,
+        address montraRegistry_,
+        address governance_,
+        address saltSigner_
+    ) EIP712("POUR LaunchFactory", "1") {
+        _requireContract(poolManager_);
+        _requireContract(assetRegistry_);
+        _requireContract(launchHook_);
+        _requireContract(dividendVault_);
+        _requireContract(memeTokenImpl_);
+        _requireContract(whype_);
+        _requireContract(montraRegistry_);
+        if (governance_ == address(0)) revert PourErrors.ZeroAddress();
+
+        poolManager = IPoolManager(poolManager_);
+        assetRegistry = IAssetRegistry(assetRegistry_);
+        launchHook = ILaunchHook(launchHook_);
+        dividendVault = IHardAssetDividendVault(dividendVault_);
+        memeTokenImpl = memeTokenImpl_;
+        whype = whype_;
+        montraRegistry = montraRegistry_;
+        deployer = msg.sender;
+        governance = governance_;
+        saltSigner = saltSigner_;
+        vanitySuffix = VanityCloneLib.DEFAULT_VANITY_SUFFIX;
+        vanityMask = VanityCloneLib.DEFAULT_VANITY_MASK;
+
+        emit GovernanceTransferred(address(0), governance_);
+        if (saltSigner_ != address(0)) {
+            emit SaltSignerUpdated(address(0), saltSigner_);
+        }
+    }
+
+    /// @notice Returns the EIP-712 domain separator for off-chain salt reservation signing.
+    function domainSeparator() external view returns (bytes32) {
+        return _domainSeparatorV4();
+    }
+
+    /// @notice Starts a two-step governance transfer to `newGovernance`.
+    /// @param newGovernance Non-zero address that must call `acceptGovernance` to complete transfer.
+    function transferGovernance(address newGovernance) external onlyGovernance {
+        if (newGovernance == address(0)) revert PourErrors.ZeroAddress();
+        pendingGovernance = newGovernance;
+        emit GovernanceTransferStarted(governance, newGovernance);
+    }
+
+    /// @notice Completes a pending two-step governance transfer.
+    function acceptGovernance() external {
+        address newGovernance = pendingGovernance;
+        if (newGovernance == address(0) || msg.sender != newGovernance) revert PourErrors.Unauthorized();
+
+        address previousGovernance = governance;
+        governance = newGovernance;
+        delete pendingGovernance;
+
+        emit GovernanceTransferred(previousGovernance, newGovernance);
+    }
+
+    /// @notice Rotates the EIP-712 signer authorized to issue pre-mined vanity salt reservations.
+    /// @param newSaltSigner Replacement signer address (`address(0)` disables pre-mined reservations).
+    function setSaltSigner(address newSaltSigner) external onlyGovernance {
+        address previousSigner = saltSigner;
+        saltSigner = newSaltSigner;
+        emit SaltSignerUpdated(previousSigner, newSaltSigner);
+    }
+
+    /// @notice Updates the required vanity clone address suffix and bitmask.
+    /// @param newSuffix Trailing bit pattern required on deployed clones.
+    /// @param newMask Non-zero bitmask (`<= type(uint160).max`) isolating the suffix bits.
+    function setVanityPattern(uint256 newSuffix, uint256 newMask) external onlyGovernance {
+        if (newMask == 0 || newMask > type(uint160).max) revert PourErrors.InvalidVanitySuffix();
+        vanitySuffix = newSuffix & newMask;
+        vanityMask = newMask;
+        emit VanityPatternUpdated(vanitySuffix, newMask);
+    }
+
+    /// @notice One-time wiring setter binding the canonical `ZapRouter` for mandatory dividend exclusions.
+    /// @param router Deployed `ZapRouter` contract address.
+    function setZapRouterOnce(address router) external {
+        if (msg.sender != deployer) revert PourErrors.Unauthorized();
+        if (zapRouter != address(0)) revert PourErrors.ConfigLocked();
+        _requireContract(router);
+
+        zapRouter = router;
+        emit ZapRouterSet(router);
+    }
+
+    /// @notice Deploys a vanity `MemeToken` clone, initializes its locked V4 pool, and runs an optional atomic dev buy.
+    /// @param p Validated launch parameters, vanity salt proof, and optional atomic developer buy bounds.
+    /// @return token Deployed vanity `MemeToken` clone address.
+    /// @return poolId Canonical Uniswap V4 `PoolId` encoded as `bytes32`.
+    function launch(LaunchParams calldata p) external payable nonReentrant returns (address token, bytes32 poolId) {
+        address router = zapRouter;
+        if (router == address(0)) revert PourErrors.ZeroAddress();
+
+        _validateLaunchParams(p);
+
+        bool isCto = p.ctoOriginAddress != address(0);
+        if (isCto) {
+            if (!IMontraRegistry(montraRegistry).isRegistered(p.ctoOriginAddress)) {
+                revert PourErrors.InvalidMontraOrigin();
+            }
+            if (ctoUsed[p.ctoOriginAddress]) revert PourErrors.CtoAlreadyClaimed();
+            ctoUsed[p.ctoOriginAddress] = true;
+        }
+
+        bytes32 effectiveSalt = _resolveEffectiveSalt(p);
+        if (usedSalts[effectiveSalt]) revert PourErrors.SaltAlreadyUsed();
+        usedSalts[effectiveSalt] = true;
+
+        token = VanityCloneLib.deployVanityClone(memeTokenImpl, effectiveSalt, vanitySuffix, vanityMask);
+        if (isCto) {
+            tokenCtoOrigin[token] = p.ctoOriginAddress;
+        }
+
+        address activeDivVault = (p.vaultMode == VaultMode.HARD_ASSET_DIVIDEND || p.vaultMode == VaultMode.COMBO_50_50)
+            ? address(dividendVault)
+            : address(0);
+        if (activeDivVault != address(0)) {
+            address[] memory excluded = new address[](4);
+            excluded[0] = address(poolManager);
+            excluded[1] = address(launchHook);
+            excluded[2] = address(this);
+            excluded[3] = router;
+            dividendVault.registerToken(token, p.quoteAsset, p.dividendRewardAsset, excluded);
+        }
+
+        IMemeToken(token).initialize(p.name, p.symbol, address(this), activeDivVault);
+
+        unchecked {
+            ++totalLaunches;
+        }
+
+        emit TokenLaunched(token, poolId, msg.sender, p.quoteAsset, p.vaultMode, p.ctoOriginAddress, 0);
+    }
+
+    /// @dev Validates static launch arguments, quote/reward eligibility, vault-mode fields, and native `msg.value`.
+    function _validateLaunchParams(LaunchParams calldata p) internal view {
+        if (bytes(p.name).length == 0 || bytes(p.symbol).length == 0) revert PourErrors.ZeroAmount();
+        if (p.totalFeeBps != 100 && p.totalFeeBps != 200 && p.totalFeeBps != 300 && p.totalFeeBps != 500) {
+            revert PourErrors.InvalidFeeTier();
+        }
+        if (!assetRegistry.isDirectQuoteEnabled(p.quoteAsset)) revert PourErrors.AssetNotQuoteEnabled();
+
+        if (p.vaultMode == VaultMode.HARD_ASSET_DIVIDEND || p.vaultMode == VaultMode.COMBO_50_50) {
+            if (!assetRegistry.isDividendRewardEnabled(p.dividendRewardAsset)) {
+                revert PourErrors.AssetNotRewardEnabled();
+            }
+            if (
+                (p.quoteAsset == address(0) && p.dividendRewardAsset == whype)
+                    || (p.quoteAsset == whype && p.dividendRewardAsset == address(0))
+            ) {
+                revert PourErrors.AssetNotRewardEnabled();
+            }
+        }
+
+        if (p.vaultMode == VaultMode.X_HANDLE_SOCIAL || p.vaultMode == VaultMode.COMBO_50_50) {
+            if (p.xHandleHash == bytes32(0)) revert PourErrors.ZeroAmount();
+        }
+
+        if (p.vaultMode == VaultMode.TEAM_CTO_SPLIT) {
+            uint256 len = p.teamSplits.length;
+            if (len == 0 || len > MAX_TEAM_SPLITS) revert PourErrors.InvalidSplitBps();
+
+            uint256 sumBps;
+            for (uint256 i; i < len; ++i) {
+                if (p.teamSplits[i].account == address(0)) revert PourErrors.ZeroAddress();
+                if (p.teamSplits[i].bps == 0) revert PourErrors.InvalidSplitBps();
+                sumBps += p.teamSplits[i].bps;
+            }
+            if (sumBps != BPS_DENOMINATOR) revert PourErrors.InvalidSplitBps();
+        }
+
+        if (p.quoteAsset == address(0)) {
+            if (msg.value != p.devBuyQuote) revert PourErrors.ZeroAmount();
+        } else {
+            if (msg.value != 0) revert PourErrors.ZeroAmount();
+        }
+
+        if (p.devBuyQuote == 0 && p.minDevTokensOut > 0) revert PourErrors.SlippageExceeded();
+    }
+
+    /// @dev Resolves the creator-bound or EIP-712 signed pre-mined `CREATE2` salt.
+    function _resolveEffectiveSalt(LaunchParams calldata p) internal view returns (bytes32) {
+        if (p.saltSig.length > 0) {
+            address signer = saltSigner;
+            if (signer == address(0)) revert PourErrors.ZeroAddress();
+            if (block.timestamp > p.saltDeadline) revert PourErrors.SignatureExpired();
+
+            bytes32 structHash =
+                keccak256(abi.encode(SALT_RESERVATION_TYPEHASH, p.userSalt, msg.sender, p.saltDeadline));
+            (address recovered, ECDSA.RecoverError err,) = ECDSA.tryRecover(_hashTypedDataV4(structHash), p.saltSig);
+            if (err != ECDSA.RecoverError.NoError || recovered != signer) revert PourErrors.InvalidSignature();
+
+            return p.userSalt;
+        }
+        return keccak256(abi.encodePacked(msg.sender, p.userSalt));
+    }
+
+    /// @dev Ensures a required protocol dependency address is non-zero and holds deployed bytecode.
+    function _requireContract(address target) internal view {
+        if (target == address(0) || target.code.length == 0) revert PourErrors.ZeroAddress();
+    }
+}
