@@ -35,17 +35,25 @@ contract HardAssetFiller is IHardAssetFiller, ReentrancyGuard {
         uint16 spreadBps;
     }
 
+    /// @notice Governance-enforced `[minRateE18, maxRateE18]` safety collar for keeper rate updates.
+    struct RateBounds {
+        /// @notice Minimum permitted `rewardPerQuoteE18` exchange rate.
+        uint256 minRateE18;
+        /// @notice Maximum permitted `rewardPerQuoteE18` exchange rate.
+        uint256 maxRateE18;
+    }
+
     /// @notice Immutable deployer authorized to perform one-time `dividendVault` binding.
     address public immutable deployer;
+
+    /// @notice Immutable Treasury address receiving all swapped quote proceeds and managing idle inventory.
+    address public immutable treasury;
 
     /// @notice Active governance address authorized to manage keeper rotation and two-step governance transfers.
     address public governance;
 
     /// @notice Pending governance address nominated for two-step ownership transfer.
     address public pendingGovernance;
-
-    /// @notice Treasury address receiving all swapped quote proceeds and authorized to rebalance idle inventory.
-    address public treasury;
 
     /// @notice Keeper address authorized to refresh bounded reference exchange rates.
     address public keeper;
@@ -55,6 +63,9 @@ contract HardAssetFiller is IHardAssetFiller, ReentrancyGuard {
 
     /// @notice Configured exchange rate per `(quoteAsset, rewardAsset)` pair (`address(0)` denotes native `HYPE`).
     mapping(address quoteAsset => mapping(address rewardAsset => RateConfig)) public rates;
+
+    /// @notice Governance-configured rate bounds per `(quoteAsset, rewardAsset)` pair.
+    mapping(address quoteAsset => mapping(address rewardAsset => RateBounds)) public rateBounds;
 
     /// @notice Emitted when governance initiates a two-step transfer to `pendingGovernance`.
     event GovernanceTransferStarted(address indexed currentGovernance, address indexed pendingGovernance);
@@ -67,6 +78,11 @@ contract HardAssetFiller is IHardAssetFiller, ReentrancyGuard {
 
     /// @notice Emitted once when the canonical `HardAssetDividendVault` is permanently bound.
     event DividendVaultSet(address indexed vault);
+
+    /// @notice Emitted whenever governance configures or updates keeper rate bounds for a pair.
+    event RateBoundsUpdated(
+        address indexed quoteAsset, address indexed rewardAsset, uint256 minRateE18, uint256 maxRateE18
+    );
 
     /// @notice Emitted whenever a pair's reference exchange rate and spread are refreshed.
     event RateUpdated(
@@ -146,6 +162,23 @@ contract HardAssetFiller is IHardAssetFiller, ReentrancyGuard {
         emit DividendVaultSet(vault);
     }
 
+    /// @notice Configures the governance-enforced `[minRateE18, maxRateE18]` collar for keeper rate updates.
+    /// @param quoteAsset Quote currency address (`address(0)` denotes native `HYPE`).
+    /// @param rewardAsset ERC-20 hard-asset reward token address.
+    /// @param minRateE18 Minimum allowed `rewardPerQuoteE18` value (non-zero).
+    /// @param maxRateE18 Maximum allowed `rewardPerQuoteE18` value (`>= minRateE18`).
+    function setRateBounds(address quoteAsset, address rewardAsset, uint256 minRateE18, uint256 maxRateE18)
+        external
+        onlyGovernance
+    {
+        if (rewardAsset == address(0)) revert PourErrors.ZeroAddress();
+        if (minRateE18 == 0 || maxRateE18 < minRateE18) revert PourErrors.InvalidImpactCap();
+
+        rateBounds[quoteAsset][rewardAsset] = RateBounds({minRateE18: minRateE18, maxRateE18: maxRateE18});
+
+        emit RateBoundsUpdated(quoteAsset, rewardAsset, minRateE18, maxRateE18);
+    }
+
     /// @notice Publishes a fresh bounded exchange rate for converting `quoteAsset` into `rewardAsset`.
     /// @param quoteAsset Quote currency address (`address(0)` denotes native `HYPE`).
     /// @param rewardAsset ERC-20 hard-asset reward token address.
@@ -163,6 +196,15 @@ contract HardAssetFiller is IHardAssetFiller, ReentrancyGuard {
         if (rewardAsset == address(0)) revert PourErrors.ZeroAddress();
         if (rewardPerQuoteE18 == 0 || maxAge == 0) revert PourErrors.ZeroAmount();
         if (spreadBps > MAX_SPREAD_BPS) revert PourErrors.InvalidImpactCap();
+
+        if (msg.sender != governance) {
+            RateBounds memory bounds = rateBounds[quoteAsset][rewardAsset];
+            if (
+                bounds.minRateE18 == 0 || rewardPerQuoteE18 < bounds.minRateE18 || rewardPerQuoteE18 > bounds.maxRateE18
+            ) {
+                revert PourErrors.InvalidImpactCap();
+            }
+        }
 
         rates[quoteAsset][rewardAsset] = RateConfig({
             rewardPerQuoteE18: rewardPerQuoteE18,
@@ -189,6 +231,14 @@ contract HardAssetFiller is IHardAssetFiller, ReentrancyGuard {
         RateConfig memory rate = rates[quoteAsset][rewardAsset];
         if (rate.rewardPerQuoteE18 == 0 || block.timestamp > uint256(rate.updatedAt) + uint256(rate.maxAge)) {
             revert PourErrors.InsufficientLiquidity();
+        }
+
+        RateBounds memory bounds = rateBounds[quoteAsset][rewardAsset];
+        if (
+            bounds.minRateE18 != 0
+                && (rate.rewardPerQuoteE18 < bounds.minRateE18 || rate.rewardPerQuoteE18 > bounds.maxRateE18)
+        ) {
+            revert PourErrors.InvalidImpactCap();
         }
 
         uint256 netFactor = BPS_DENOMINATOR - uint256(rate.spreadBps);
