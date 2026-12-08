@@ -36,6 +36,14 @@ struct AssetConfig {
     uint24 v3FeeTier;
 }
 
+/// @notice Uniswap V3 swap fee tier and TWAP oracle pool for a `(quoteAsset, rewardAsset)` pair.
+struct PairRoute {
+    /// @notice Optional Uniswap V3 pool used for 30-minute emergency TWAP observations.
+    address twapPool;
+    /// @notice Uniswap V3 fee tier used to swap `quoteAsset` into `rewardAsset`.
+    uint24 v3FeeTier;
+}
+
 /// @notice Recipient allocation entry used when `VaultMode.TEAM_CTO_SPLIT` is active.
 struct SplitRecipient {
     /// @notice Beneficiary wallet receiving a share of creator fees.
@@ -117,6 +125,12 @@ interface IAssetRegistry {
 
     /// @notice Returns true if `asset` is enabled as a hard-asset dividend reward currency.
     function isDividendRewardEnabled(address asset) external view returns (bool);
+
+    /// @notice Returns the Uniswap V3 TWAP oracle pool and fee tier for swapping `quoteAsset` into `rewardAsset`.
+    function getPairRoute(address quoteAsset, address rewardAsset)
+        external
+        view
+        returns (address twapPool, uint24 v3FeeTier);
 }
 
 /// @title IDividendHook

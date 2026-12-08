@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.28;
 
-import {AssetConfig, IAssetRegistry} from "./interfaces/IPourInterfaces.sol";
+import {AssetConfig, IAssetRegistry, PairRoute} from "./interfaces/IPourInterfaces.sol";
 import {PourErrors} from "./libraries/PourErrors.sol";
 
 /// @title AssetRegistry
@@ -25,9 +25,17 @@ contract AssetRegistry is IAssetRegistry {
     /// @dev Deduplicated list of all configured asset addresses for on-chain enumeration.
     address[] private _configuredAssets;
 
+    /// @dev Per-pair Uniswap V3 routing configuration keyed by `(quoteAsset, rewardAsset)`.
+    mapping(address quoteAsset => mapping(address rewardAsset => PairRoute route)) private _pairRoutes;
+
     /// @notice Emitted whenever an asset's quote, reward, or slippage configuration is updated.
     event AssetConfigured(
         address indexed asset, bool directQuoteEnabled, bool dividendRewardEnabled, uint16 maxImpactBps
+    );
+
+    /// @notice Emitted whenever a `(quoteAsset, rewardAsset)` Uniswap V3 pair route is updated.
+    event PairRouteConfigured(
+        address indexed quoteAsset, address indexed rewardAsset, address twapPool, uint24 v3FeeTier
     );
 
     /// @notice Emitted when governance initiates a two-step transfer to `pendingGovernance`.
@@ -85,9 +93,41 @@ contract AssetRegistry is IAssetRegistry {
         }
     }
 
+    /// @notice Configures the Uniswap V3 TWAP pool and swap fee tier for a `(quoteAsset, rewardAsset)` pair.
+    /// @param quoteAsset Launch quote currency (`address(0)` denotes native `HYPE`).
+    /// @param rewardAsset Hard-asset dividend reward currency (`address(0)` denotes native `HYPE`).
+    /// @param twapPool Optional Uniswap V3 pool used for 30-minute emergency TWAP observations.
+    /// @param v3FeeTier Uniswap V3 fee tier used to route swaps for this pair.
+    function setPairRoute(address quoteAsset, address rewardAsset, address twapPool, uint24 v3FeeTier)
+        external
+        onlyGovernance
+    {
+        _pairRoutes[quoteAsset][rewardAsset] = PairRoute({twapPool: twapPool, v3FeeTier: v3FeeTier});
+        emit PairRouteConfigured(quoteAsset, rewardAsset, twapPool, v3FeeTier);
+    }
+
     /// @inheritdoc IAssetRegistry
     function getAssetConfig(address asset) external view override returns (AssetConfig memory) {
         return _configs[asset];
+    }
+
+    /// @inheritdoc IAssetRegistry
+    function getPairRoute(address quoteAsset, address rewardAsset)
+        external
+        view
+        override
+        returns (address twapPool, uint24 v3FeeTier)
+    {
+        PairRoute memory route = _pairRoutes[quoteAsset][rewardAsset];
+        if (route.twapPool != address(0) || route.v3FeeTier != 0) {
+            return (route.twapPool, route.v3FeeTier);
+        }
+        // Only native `HYPE` (`address(0)`) falls back to `rewardAsset`'s default V3 configuration.
+        if (quoteAsset == address(0)) {
+            AssetConfig storage rewardCfg = _configs[rewardAsset];
+            return (rewardCfg.twapPool, rewardCfg.v3FeeTier);
+        }
+        return (address(0), 0);
     }
 
     /// @inheritdoc IAssetRegistry
