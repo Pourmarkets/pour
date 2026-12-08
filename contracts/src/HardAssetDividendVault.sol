@@ -3,6 +3,7 @@ pragma solidity 0.8.28;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
@@ -33,8 +34,8 @@ interface IUniswapV3PoolMinimal {
 contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, ReentrancyGuard {
     using SafeERC20 for IERC20;
 
-    /// @notice Fixed-point scaling factor for cumulative rewards per eligible token share (`1e18`).
-    uint256 public constant ACC_PRECISION = 1e18;
+    /// @notice Fixed-point scaling factor for cumulative rewards per eligible token share (`1e36`).
+    uint256 public constant ACC_PRECISION = 1e36;
 
     /// @notice Stall duration after which any caller may trigger TWAP-bounded emergency conversion (24 hours).
     uint256 public constant EMERGENCY_STALL_WINDOW = 24 hours;
@@ -256,6 +257,7 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, Reent
         isExcluded[token][address(0)] = true;
         isExcluded[token][DEAD_ADDRESS] = true;
         isExcluded[token][address(this)] = true;
+        isExcluded[token][token] = true;
 
         uint256 len = excludedAddresses.length;
         for (uint256 i; i < len; ++i) {
@@ -285,8 +287,8 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, Reent
         uint256 newPending = state.pendingQuote + amount;
         state.pendingQuote = newPending;
 
-        AssetConfig memory cfg = assetRegistry.getAssetConfig(state.rewardAsset);
-        if (state.firstPendingSince == 0 && cfg.minConvertAmount > 0 && newPending >= cfg.minConvertAmount) {
+        AssetConfig memory quoteCfg = assetRegistry.getAssetConfig(quoteAsset);
+        if (state.firstPendingSince == 0 && quoteCfg.minConvertAmount > 0 && newPending >= quoteCfg.minConvertAmount) {
             state.firstPendingSince = uint40(block.timestamp);
         }
 
@@ -315,7 +317,7 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, Reent
             uint256 newFromBal = fromBal - amount;
             holderBalance[msg.sender][from] = newFromBal;
             state.eligibleSupply -= amount;
-            rewardDebt[msg.sender][from] = FullMath.mulDiv(newFromBal, acc, ACC_PRECISION);
+            rewardDebt[msg.sender][from] = FullMath.mulDivRoundingUp(newFromBal, acc, ACC_PRECISION);
         }
 
         if (!isExcluded[msg.sender][to]) {
@@ -329,7 +331,7 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, Reent
             uint256 newToBal = toBal + amount;
             holderBalance[msg.sender][to] = newToBal;
             state.eligibleSupply += amount;
-            rewardDebt[msg.sender][to] = FullMath.mulDiv(newToBal, acc, ACC_PRECISION);
+            rewardDebt[msg.sender][to] = FullMath.mulDivRoundingUp(newToBal, acc, ACC_PRECISION);
         }
     }
 
@@ -337,29 +339,38 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, Reent
     /// @param token Registered `MemeToken` address whose pending quote fees are being converted.
     /// @param clipAmount Quote amount to convert (`minConvertAmount <= clipAmount <= maxClipQuote`).
     /// @param minRewardOut Non-zero minimum reward tokens required from conversion.
+    /// @param deadline Unix timestamp after which this keeper execution expires.
     /// @param useFiller Routes conversion through `HardAssetFiller` when true, or `swapRouter` when false.
-    function convertAndDistribute(address token, uint256 clipAmount, uint256 minRewardOut, bool useFiller)
-        external
-        nonReentrant
-    {
+    function convertAndDistribute(
+        address token,
+        uint256 clipAmount,
+        uint256 minRewardOut,
+        uint256 deadline,
+        bool useFiller
+    ) external nonReentrant {
         if (msg.sender != keeper) revert PourErrors.Unauthorized();
+        if (block.timestamp > deadline) revert PourErrors.SignatureExpired();
 
         TokenDividendState storage state = tokenStates[token];
         if (!state.registered) revert PourErrors.PoolNotAuthorized();
         if (state.eligibleSupply == 0) revert PourErrors.ZeroEligibleSupply();
 
-        AssetConfig memory cfg = assetRegistry.getAssetConfig(state.rewardAsset);
-        _validateClip(state, cfg, clipAmount);
+        address quoteAsset = state.quoteAsset;
+        address rewardAsset = state.rewardAsset;
+        AssetConfig memory quoteCfg = assetRegistry.getAssetConfig(quoteAsset);
+        AssetConfig memory rewardCfg = assetRegistry.getAssetConfig(rewardAsset);
+        _validateClip(state, quoteCfg, clipAmount);
 
-        if (state.lastConvertAt != 0 && block.timestamp < uint256(state.lastConvertAt) + uint256(cfg.cooldownSeconds)) {
+        if (
+            state.lastConvertAt != 0
+                && block.timestamp < uint256(state.lastConvertAt) + uint256(rewardCfg.cooldownSeconds)
+        ) {
             revert PourErrors.CooldownActive();
         }
         if (minRewardOut == 0) revert PourErrors.SlippageExceeded();
 
-        _consumePendingClip(state, cfg.minConvertAmount, clipAmount);
+        _consumePendingClip(state, quoteCfg.minConvertAmount, clipAmount, true);
 
-        address quoteAsset = state.quoteAsset;
-        address rewardAsset = state.rewardAsset;
         uint256 received;
         if (quoteAsset == rewardAsset) {
             if (clipAmount < minRewardOut) revert PourErrors.SlippageExceeded();
@@ -367,16 +378,18 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, Reent
         } else if (useFiller) {
             received = _fillViaFiller(quoteAsset, rewardAsset, clipAmount, minRewardOut);
         } else {
-            received = _swapViaRouter(quoteAsset, rewardAsset, cfg.v3FeeTier, clipAmount, minRewardOut);
+            (, uint24 v3FeeTier) = assetRegistry.getPairRoute(quoteAsset, rewardAsset);
+            received = _swapViaRouter(quoteAsset, rewardAsset, v3FeeTier, clipAmount, minRewardOut);
         }
 
         _distribute(token, state, clipAmount, received, false);
     }
 
     /// @notice Permissionless fallback conversion using a 30-minute Uniswap V3 TWAP bound after a 24-hour keeper stall.
+    /// @dev Always converts the full `min(pendingQuote, maxClipQuote)` clip and enforces `cooldownSeconds` without
+    ///      resetting `firstPendingSince` until remaining pending quote drops below `minConvertAmount`.
     /// @param token Registered `MemeToken` address with stalled pending quote fees.
-    /// @param clipAmount Quote amount to convert (`minConvertAmount <= clipAmount <= maxClipQuote`).
-    function emergencyConvertWithTwap(address token, uint256 clipAmount) external nonReentrant {
+    function emergencyConvertWithTwap(address token) external nonReentrant {
         TokenDividendState storage state = tokenStates[token];
         if (!state.registered) revert PourErrors.PoolNotAuthorized();
         if (state.eligibleSupply == 0) revert PourErrors.ZeroEligibleSupply();
@@ -386,22 +399,39 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, Reent
             revert PourErrors.EmergencyNotReady();
         }
 
-        AssetConfig memory cfg = assetRegistry.getAssetConfig(state.rewardAsset);
-        _validateClip(state, cfg, clipAmount);
-
-        _consumePendingClip(state, cfg.minConvertAmount, clipAmount);
-
         address quoteAsset = state.quoteAsset;
         address rewardAsset = state.rewardAsset;
+        AssetConfig memory quoteCfg = assetRegistry.getAssetConfig(quoteAsset);
+        AssetConfig memory rewardCfg = assetRegistry.getAssetConfig(rewardAsset);
+
+        if (quoteCfg.minConvertAmount == 0 || quoteCfg.maxClipQuote < quoteCfg.minConvertAmount) {
+            revert PourErrors.InvalidClipConfig();
+        }
+        if (
+            state.lastConvertAt != 0
+                && block.timestamp < uint256(state.lastConvertAt) + uint256(rewardCfg.cooldownSeconds)
+        ) {
+            revert PourErrors.CooldownActive();
+        }
+
+        uint256 clipAmount = Math.min(state.pendingQuote, uint256(quoteCfg.maxClipQuote));
+        if (clipAmount < quoteCfg.minConvertAmount) revert PourErrors.InvalidClipConfig();
+
+        _consumePendingClip(state, quoteCfg.minConvertAmount, clipAmount, false);
+
         uint256 received;
         if (quoteAsset == rewardAsset) {
             received = clipAmount;
         } else {
-            if (cfg.twapPool == address(0)) revert PourErrors.InsufficientLiquidity();
-            if (cfg.maxImpactBps == 0 || cfg.maxImpactBps > MAX_IMPACT_BPS) revert PourErrors.InvalidImpactCap();
+            (address twapPool, uint24 v3FeeTier) = assetRegistry.getPairRoute(quoteAsset, rewardAsset);
+            if (twapPool == address(0)) revert PourErrors.InsufficientLiquidity();
+            if (rewardCfg.maxImpactBps == 0 || rewardCfg.maxImpactBps > MAX_IMPACT_BPS) {
+                revert PourErrors.InvalidImpactCap();
+            }
 
-            uint256 minRewardOut = _quoteTwapMinOut(cfg.twapPool, quoteAsset, rewardAsset, clipAmount, cfg.maxImpactBps);
-            received = _swapViaRouter(quoteAsset, rewardAsset, cfg.v3FeeTier, clipAmount, minRewardOut);
+            uint256 minRewardOut =
+                _quoteTwapMinOut(twapPool, quoteAsset, rewardAsset, clipAmount, rewardCfg.maxImpactBps);
+            received = _swapViaRouter(quoteAsset, rewardAsset, v3FeeTier, clipAmount, minRewardOut);
         }
 
         _distribute(token, state, clipAmount, received, true);
@@ -418,7 +448,9 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, Reent
         uint256 accumulated = FullMath.mulDiv(holderBalance[token][account], state.accRewardPerShare, ACC_PRECISION);
         uint256 debt = rewardDebt[token][account];
         uint256 unsettled = accumulated > debt ? accumulated - debt : 0;
-        return accruedRewards[token][account] + unsettled;
+        uint256 owed = accruedRewards[token][account] + unsettled;
+        uint256 remainingBudget = state.totalConverted - state.totalClaimed;
+        return owed > remainingBudget ? remainingBudget : owed;
     }
 
     /// @notice Claims the caller's full pending hard-asset dividend for `token`.
@@ -445,7 +477,7 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, Reent
         if (!claimedAny) revert PourErrors.NothingToClaim();
     }
 
-    /// @dev Settles and transfers `account`'s pending reward for `token` using strict CEI.
+    /// @dev Settles and transfers `account`'s pending reward for `token` using strict CEI and per-token solvency cap.
     function _claimSingle(address token, address account) internal returns (uint256 owed) {
         TokenDividendState storage state = tokenStates[token];
         if (!state.registered || isExcluded[token][account]) return 0;
@@ -456,8 +488,16 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, Reent
         owed = accruedRewards[token][account] + unsettled;
         if (owed == 0) return 0;
 
+        uint256 remainingBudget = state.totalConverted - state.totalClaimed;
+        if (owed > remainingBudget) {
+            owed = remainingBudget;
+        }
+        if (owed == 0) return 0;
+
         accruedRewards[token][account] = 0;
-        rewardDebt[token][account] = accumulated;
+        if (accumulated > debt) {
+            rewardDebt[token][account] = accumulated;
+        }
         state.totalClaimed += owed;
 
         address rewardAsset = state.rewardAsset;
@@ -466,26 +506,36 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, Reent
         _transferOut(rewardAsset, account, owed);
     }
 
-    /// @dev Validates clip bounds against `AssetRegistry` configuration and accrued `pendingQuote`.
-    function _validateClip(TokenDividendState storage state, AssetConfig memory cfg, uint256 clipAmount) internal view {
-        if (cfg.minConvertAmount == 0 || cfg.maxClipQuote < cfg.minConvertAmount) {
+    /// @dev Validates clip bounds against the quote asset's `AssetRegistry` configuration and accrued `pendingQuote`.
+    function _validateClip(TokenDividendState storage state, AssetConfig memory quoteCfg, uint256 clipAmount)
+        internal
+        view
+    {
+        if (quoteCfg.minConvertAmount == 0 || quoteCfg.maxClipQuote < quoteCfg.minConvertAmount) {
             revert PourErrors.InvalidClipConfig();
         }
         if (clipAmount == 0) revert PourErrors.ZeroAmount();
-        if (clipAmount > cfg.maxClipQuote) revert PourErrors.ExceedsMaxClip();
-        if (clipAmount < cfg.minConvertAmount || clipAmount > state.pendingQuote) {
+        if (clipAmount > quoteCfg.maxClipQuote) revert PourErrors.ExceedsMaxClip();
+        if (clipAmount < quoteCfg.minConvertAmount || clipAmount > state.pendingQuote) {
             revert PourErrors.InvalidClipConfig();
         }
     }
 
     /// @dev Deducts `clipAmount` from `pendingQuote` and updates conversion timestamps prior to external calls (CEI).
-    function _consumePendingClip(TokenDividendState storage state, uint128 minConvertAmount, uint256 clipAmount)
-        internal
-    {
+    function _consumePendingClip(
+        TokenDividendState storage state,
+        uint128 minConvertAmount,
+        uint256 clipAmount,
+        bool refreshStallClock
+    ) internal {
         uint256 remainingPending = state.pendingQuote - clipAmount;
         state.pendingQuote = remainingPending;
         state.lastConvertAt = uint40(block.timestamp);
-        state.firstPendingSince = remainingPending >= minConvertAmount ? uint40(block.timestamp) : 0;
+        if (remainingPending < minConvertAmount) {
+            state.firstPendingSince = 0;
+        } else if (refreshStallClock) {
+            state.firstPendingSince = uint40(block.timestamp);
+        }
     }
 
     /// @dev Converts `clipAmount` via `HardAssetFiller`, measuring exact received ERC-20 reward balance.
@@ -623,7 +673,10 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, Reent
         uint256 supply = state.eligibleSupply;
         if (supply == 0) revert PourErrors.ZeroEligibleSupply();
 
-        uint256 newAcc = state.accRewardPerShare + FullMath.mulDiv(received, ACC_PRECISION, supply);
+        uint256 deltaAcc = FullMath.mulDiv(received, ACC_PRECISION, supply);
+        if (deltaAcc == 0) revert PourErrors.ZeroAmount();
+
+        uint256 newAcc = state.accRewardPerShare + deltaAcc;
         state.accRewardPerShare = newAcc;
         state.totalConverted += received;
 
