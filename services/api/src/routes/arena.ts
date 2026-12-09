@@ -1,0 +1,35 @@
+import { ArenaLeaderboardSchema } from '@pour/shared';
+import type { FastifyInstance } from 'fastify';
+import { ApiError } from '../errors.js';
+import type { PourApiRepository } from '../store.js';
+
+export interface ArenaRouteDeps {
+  readonly repo: PourApiRepository;
+}
+
+const EPOCH_PATTERN = /^\d+$/;
+
+function parseEpochParam(raw: string): number {
+  if (!EPOCH_PATTERN.test(raw)) {
+    throw new ApiError(400, 'INVALID_EPOCH', 'Arena epoch must be a non-negative integer');
+  }
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) {
+    throw new ApiError(400, 'INVALID_EPOCH', 'Arena epoch exceeds safe integer bounds');
+  }
+  return parsed;
+}
+
+/** Registers Daily Arena leaderboard routes (`/v1/arena/current` and `/v1/arena/:epoch`). */
+export function registerArenaRoutes(app: FastifyInstance, deps: ArenaRouteDeps): void {
+  app.get('/v1/arena/current', async (_request, reply) => {
+    const leaderboard = await deps.repo.getArenaLeaderboard();
+    return reply.code(200).send(ArenaLeaderboardSchema.parse(leaderboard));
+  });
+
+  app.get<{ Params: { epoch: string } }>('/v1/arena/:epoch', async (request, reply) => {
+    const epoch = parseEpochParam(request.params.epoch);
+    const leaderboard = await deps.repo.getArenaLeaderboard(epoch);
+    return reply.code(200).send(ArenaLeaderboardSchema.parse(leaderboard));
+  });
+}
