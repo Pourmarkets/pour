@@ -1,7 +1,10 @@
 import { EventEmitter } from 'node:events';
 import { describe, expect, it } from 'vitest';
 import { getAddress } from 'viem';
-import type { WebSocket } from 'ws';
+import WebSocketClient, { type WebSocket } from 'ws';
+import { buildApiApp } from '../app.js';
+import { loadApiConfig } from '../config.js';
+import { InMemoryApiRepository } from '../store.js';
 import { MAX_WS_MESSAGE_BYTES, MAX_WS_SUBSCRIPTIONS_PER_CLIENT, createWsHub } from '../ws.js';
 
 class MockWebSocket extends EventEmitter {
@@ -73,5 +76,78 @@ describe('WsHub unit protocol, caps & cleanup', () => {
     sock.emit('message', Buffer.from(JSON.stringify({ type: 'subscribe', channel: 'stats' })));
     const lastMsg = sock.sent[sock.sent.length - 1];
     expect(lastMsg).toMatchObject({ type: 'error', code: 'SUBSCRIPTION_LIMIT_EXCEEDED' });
+  });
+});
+
+function connectWs(url: string): Promise<WebSocketClient> {
+  return new Promise((resolve, reject) => {
+    const client = new WebSocketClient(url);
+    client.once('open', () => resolve(client));
+    client.once('error', reject);
+  });
+}
+
+function nextWsJson(client: WebSocketClient): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    client.once('message', (data) => {
+      try {
+        resolve(JSON.parse(data.toString('utf8')) as Record<string, unknown>);
+      } catch (err) {
+        reject(err);
+      }
+    });
+  });
+}
+
+describe('Live Fastify /ws WebSocket server integration', () => {
+  it('routes live broadcasts with targeted token:<addr> isolation and enforces payload/subscription bounds', async () => {
+    const config = loadApiConfig({
+      NODE_ENV: 'test',
+      HOST: '127.0.0.1',
+      DATABASE_URL: 'postgres://pour:pour@localhost:5432/pour',
+    });
+    const repo = new InMemoryApiRepository();
+    const { app, wsHub } = buildApiApp({ config, repo });
+
+    const address = await app.listen({ port: 0, host: '127.0.0.1' });
+    const wsUrl = address.replace(/^http/, 'ws') + '/ws';
+
+    const clientA = await connectWs(wsUrl);
+    const clientB = await connectWs(wsUrl);
+    const tokenA = getAddress('0x100000000000000000000000000000000000901d');
+    const tokenB = getAddress('0x200000000000000000000000000000000000901d');
+
+    const subAckA = nextWsJson(clientA);
+    clientA.send(JSON.stringify({ type: 'subscribe', channel: `token:${tokenA}` }));
+    expect(await subAckA).toEqual({ type: 'subscribed', channel: `token:${tokenA}` });
+
+    const subAckB = nextWsJson(clientB);
+    clientB.send(JSON.stringify({ type: 'subscribe', channel: `token:${tokenB}` }));
+    expect(await subAckB).toEqual({ type: 'subscribed', channel: `token:${tokenB}` });
+
+    // Broadcast swap for tokenA: only clientA receives it
+    const receivedByB: Array<Record<string, unknown>> = [];
+    clientB.on('message', (d) => receivedByB.push(JSON.parse(d.toString('utf8')) as Record<string, unknown>));
+
+    const swapPromiseA = nextWsJson(clientA);
+    wsHub.broadcastTokenSwap(tokenA, { id: 'live-swap-1' });
+    expect(await swapPromiseA).toEqual({
+      type: 'swap',
+      channel: `token:${tokenA}`,
+      data: { id: 'live-swap-1' },
+    });
+
+    // Oversized message (> 4096 bytes) returns structured error
+    const errPromise = nextWsJson(clientA);
+    clientA.send('x'.repeat(MAX_WS_MESSAGE_BYTES + 1));
+    expect(await errPromise).toMatchObject({ type: 'error', code: 'MESSAGE_TOO_LARGE' });
+    expect(receivedByB).toHaveLength(0);
+
+    clientA.close();
+    clientB.close();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(wsHub.getClientCount()).toBe(0);
+
+    await app.close();
   });
 });

@@ -252,6 +252,17 @@ describe('PostgresApiRepository against real PostgreSQL (PGlite)', () => {
     const searchPage = await repo.listTokens({ limit: 10, filter: 'all', sort: 'newest', q: 'elon' });
     expect(searchPage.items.map((i) => i.symbol)).toEqual(['SPCX']);
 
+    // Trending tie-break: SPCX & NVDAX both have volume24hUsd = 30000; NVDAX launched later so NVDAX precedes SPCX
+    const trendingP1 = await repo.listTokens({ limit: 3, filter: 'all', sort: 'trending' });
+    expect(trendingP1.items.map((i) => i.symbol)).toEqual(['SLVB', 'GLDR', 'NVDAX']);
+    const trendingP2 = await repo.listTokens({
+      cursor: trendingP1.nextCursor!,
+      limit: 3,
+      filter: 'all',
+      sort: 'trending',
+    });
+    expect(trendingP2.items.map((i) => i.symbol)).toEqual(['SPCX', 'SLVS']);
+
     const literalPercentPage = await repo.listTokens({ limit: 10, filter: 'all', sort: 'newest', q: '%' });
     expect(literalPercentPage.items).toHaveLength(0);
 
@@ -407,25 +418,42 @@ describe('PostgresApiRepository against real PostgreSQL (PGlite)', () => {
     ]);
 
     const handleHash = keccak256(toBytes('kol_alpha'));
-    await db.insert(schema.xVaultBalances).values({
-      handleHash,
-      tokenAddress: tokAddr(1),
-      quoteAsset: zeroAddress,
-      xHandle: 'kol_alpha',
-      boundWallet: null,
-      boundXUserId: null,
-      unclaimedAmount: (4n * 10n ** 18n).toString(), // 4 HYPE * $25 = $100
-      claimedAmount: '0',
-      expiredBurnedAmount: '0',
-      firstAccruedAt: now - 1000,
-      expiresAt: now + 86_400,
-      lastBlockNumber: 900n,
-    });
+    const handleHashBeta = keccak256(toBytes('kol_beta'));
+    await db.insert(schema.xVaultBalances).values([
+      {
+        handleHash,
+        tokenAddress: tokAddr(1),
+        quoteAsset: zeroAddress,
+        xHandle: 'kol_alpha',
+        boundWallet: null,
+        boundXUserId: null,
+        unclaimedAmount: (4n * 10n ** 18n).toString(), // 4 HYPE * $25 = $100
+        claimedAmount: '0',
+        expiredBurnedAmount: '0',
+        firstAccruedAt: now - 1000,
+        expiresAt: now + 86_400,
+        lastBlockNumber: 900n,
+      },
+      {
+        handleHash: handleHashBeta,
+        tokenAddress: tokAddr(1),
+        quoteAsset: ELYSIUM_ADDRESSES.USDC,
+        xHandle: 'kol_beta',
+        boundWallet: null,
+        boundXUserId: null,
+        unclaimedAmount: (10n * 10n ** 6n).toString(), // 10 USDC ($10), raw integer 10_000_000 < 4e18
+        claimedAmount: '0',
+        expiredBurnedAmount: '0',
+        firstAccruedAt: now - 800,
+        expiresAt: now + 43_200,
+        lastBlockNumber: 900n,
+      },
+    ]);
 
     const stats = await repo.getCanonicalStats();
     expect(stats.dailyPotHype).toBe(potHype.toString());
     expect(stats.dailyPotUsd).toBe('2500');
-    expect(stats.totalUnclaimedXUsd).toBe('100');
+    expect(stats.totalUnclaimedXUsd).toBe('110');
     expect(stats.totalDividendsPaidUsd).toBe('300');
     expect(stats.totalPourBurned).toBe('10');
     expect(stats.totalLaunches).toBe(1);
@@ -439,10 +467,25 @@ describe('PostgresApiRepository against real PostgreSQL (PGlite)', () => {
     expect(arena.referrers[0]?.projectedPrizeHype).toBe((5n * 10n ** 18n).toString());
     expect(arena.referrers[1]?.projectedPrizeHype).toBe('7500000000000000000');
 
-    const vaults = await repo.listUnclaimedXVaults({ limit: 10, includeExpired: false, sort: 'amount' });
-    expect(vaults.items).toHaveLength(1);
-    expect(vaults.items[0]?.unclaimedUsd).toBe('100');
-    expect(vaults.items[0]?.tokenSymbol).toBe('PGOLD');
+    const vaultsP1 = await repo.listUnclaimedXVaults({ limit: 1, includeExpired: false, sort: 'amount' });
+    expect(vaultsP1.items).toHaveLength(1);
+    expect(vaultsP1.items[0]?.unclaimedUsd).toBe('100');
+    expect(vaultsP1.items[0]?.tokenSymbol).toBe('PGOLD');
+    expect(vaultsP1.hasMore).toBe(true);
+
+    const vaultsP2 = await repo.listUnclaimedXVaults({
+      cursor: vaultsP1.nextCursor!,
+      limit: 1,
+      includeExpired: false,
+      sort: 'amount',
+    });
+    expect(vaultsP2.items).toHaveLength(1);
+    expect(vaultsP2.items[0]?.xHandle).toBe('kol_beta');
+    expect(vaultsP2.items[0]?.unclaimedUsd).toBe('10');
+    expect(vaultsP2.hasMore).toBe(false);
+
+    const expiringSort = await repo.listUnclaimedXVaults({ limit: 10, includeExpired: false, sort: 'expiring' });
+    expect(expiringSort.items.map((v) => v.xHandle)).toEqual(['kol_beta', 'kol_alpha']);
 
     // Image persistence + hasImage toggle
     const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
@@ -459,7 +502,7 @@ describe('PostgresApiRepository against real PostgreSQL (PGlite)', () => {
     const updatedDetail = await repo.getTokenDetail(tokAddr(1));
     expect(updatedDetail?.token.imageUrl).toBe(`/v1/tokens/${tokAddr(1)}/image`);
 
-    // Salt reservation + stats
+    // Salt reservation, expiry-pool claiming, and stats
     await repo.upsertReservedSalt({
       userSalt: b32(777),
       predictedAddress: tokAddr(1),
@@ -472,6 +515,17 @@ describe('PostgresApiRepository against real PostgreSQL (PGlite)', () => {
     const reused = await repo.getReservedSaltForCreator(CREATOR, now + 50);
     expect(reused?.userSalt).toBe(b32(777));
     expect(await repo.getSaltPoolStats(now + 50)).toEqual({
+      available: 0,
+      reserved: 1,
+      consumed: 0,
+      suffix: '901d',
+    });
+
+    // Claim expired salt cleanly for a different creator
+    const claimed = await repo.claimAvailableSalt(REF_1, now + 350, now + 650);
+    expect(claimed?.userSalt).toBe(b32(777));
+    expect(claimed?.creatorAddress).toBe(REF_1);
+    expect(await repo.getSaltPoolStats(now + 360)).toEqual({
       available: 0,
       reserved: 1,
       consumed: 0,
