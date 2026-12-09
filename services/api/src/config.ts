@@ -1,6 +1,9 @@
+import { isIP } from 'node:net';
+import { normalizeDecimalString } from '@pour/indexer/candles';
 import {
   AddressSchema,
   DecimalStringSchema,
+  ELYSIUM_ADDRESSES,
   ELYSIUM_MAINNET,
   ELYSIUM_TESTNET,
 } from '@pour/shared';
@@ -82,6 +85,100 @@ function parseCorsOrigins(raw: string | undefined, nodeEnv: 'development' | 'tes
   return origins;
 }
 
+const TRUST_PROXY_KEYWORDS = new Set(['loopback', 'linklocal', 'uniquelocal']);
+
+export type TrustProxyConfig = boolean | number | string | readonly string[];
+
+function isValidIpOrCidr(entry: string): boolean {
+  if (TRUST_PROXY_KEYWORDS.has(entry.toLowerCase())) {
+    return true;
+  }
+  const slashIdx = entry.indexOf('/');
+  if (slashIdx === -1) {
+    return isIP(entry) !== 0;
+  }
+  const ip = entry.slice(0, slashIdx);
+  const prefixRaw = entry.slice(slashIdx + 1);
+  if (!/^\d+$/.test(prefixRaw)) return false;
+  const ipVersion = isIP(ip);
+  const prefix = Number(prefixRaw);
+  if (ipVersion === 4) return prefix >= 0 && prefix <= 32;
+  if (ipVersion === 6) return prefix >= 0 && prefix <= 128;
+  return false;
+}
+
+function parseTrustProxy(raw: string | undefined): TrustProxyConfig {
+  const trimmed = optionalNonEmpty(raw);
+  if (!trimmed) return false;
+
+  const lower = trimmed.toLowerCase();
+  if (lower === 'false') return false;
+  if (lower === 'true') return true;
+  if (TRUST_PROXY_KEYWORDS.has(lower)) return lower;
+
+  if (/^\d+$/.test(trimmed)) {
+    const hops = Number(trimmed);
+    if (!Number.isSafeInteger(hops) || hops < 1 || hops > 32) {
+      throw new Error('TRUST_PROXY hop count must be an integer between 1 and 32');
+    }
+    return hops;
+  }
+
+  const entries = trimmed
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  if (entries.length === 0) {
+    throw new Error('TRUST_PROXY cannot be empty');
+  }
+
+  for (const entry of entries) {
+    if (!isValidIpOrCidr(entry)) {
+      throw new Error(`Invalid TRUST_PROXY entry: "${entry}"`);
+    }
+  }
+
+  return entries.length === 1 ? entries[0]! : entries;
+}
+
+function parseQuoteUsdPrices(
+  raw: string | undefined,
+  hypeUsdPrice: string,
+): ReadonlyMap<Address, string> {
+  const normalizedHype = normalizeDecimalString(DecimalStringSchema.parse(hypeUsdPrice));
+  const prices = new Map<Address, string>([
+    [zeroAddress, normalizedHype],
+    [ELYSIUM_ADDRESSES.WHYPE, normalizedHype],
+    [ELYSIUM_ADDRESSES.KHYPE, normalizedHype],
+    [ELYSIUM_ADDRESSES.USDC, '1'],
+  ]);
+
+  const trimmed = optionalNonEmpty(raw);
+  if (!trimmed) {
+    return prices;
+  }
+
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(trimmed);
+  } catch {
+    throw new Error('QUOTE_USD_PRICES_JSON must be a valid JSON object mapping EVM addresses to decimal prices');
+  }
+
+  if (typeof parsedJson !== 'object' || parsedJson === null || Array.isArray(parsedJson)) {
+    throw new Error('QUOTE_USD_PRICES_JSON must be a JSON object mapping EVM addresses to decimal prices');
+  }
+
+  for (const [rawAddr, rawPrice] of Object.entries(parsedJson as Record<string, unknown>)) {
+    const addr = getAddress(AddressSchema.parse(rawAddr));
+    const priceStr = typeof rawPrice === 'number' ? String(rawPrice) : rawPrice;
+    const validatedPrice = normalizeDecimalString(DecimalStringSchema.parse(priceStr));
+    prices.set(addr, validatedPrice);
+  }
+
+  return prices;
+}
+
 function parseOptionalAddressList(raw: string | undefined): readonly Address[] {
   const trimmed = optionalNonEmpty(raw);
   if (!trimmed) return [];
@@ -135,7 +232,9 @@ const RawEnvSchema = z.object({
   X_REDIRECT_URI: z.string().optional(),
   RATE_LIMIT_MAX: z.coerce.number().int().min(1).max(100_000).default(120),
   RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1_000).max(3_600_000).default(60_000),
+  TRUST_PROXY: z.string().optional(),
   HYPE_USD_PRICE: DecimalStringSchema.default('25'),
+  QUOTE_USD_PRICES_JSON: z.string().optional(),
 });
 
 export interface ApiContractAddresses {
@@ -168,7 +267,9 @@ export interface ApiConfig {
   readonly xRedirectUri: string | null;
   readonly rateLimitMax: number;
   readonly rateLimitWindowMs: number;
+  readonly trustProxy: TrustProxyConfig;
   readonly hypeUsdPrice: string;
+  readonly quoteUsdPrices: ReadonlyMap<Address, string>;
 }
 
 /** Validates API environment configuration and enforces fail-closed production CORS, RPC, and signer checks. */
@@ -241,6 +342,10 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
   const rawRedirect = optionalNonEmpty(parsed.X_REDIRECT_URI);
   const xRedirectUri = rawRedirect ? parseHttpUrl(rawRedirect, 'X_REDIRECT_URI').toString() : null;
 
+  const trustProxy = parseTrustProxy(parsed.TRUST_PROXY);
+  const hypeUsdPrice = normalizeDecimalString(parsed.HYPE_USD_PRICE);
+  const quoteUsdPrices = parseQuoteUsdPrices(parsed.QUOTE_USD_PRICES_JSON, hypeUsdPrice);
+
   return {
     nodeEnv: parsed.NODE_ENV,
     host,
@@ -267,6 +372,8 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     xRedirectUri,
     rateLimitMax: parsed.RATE_LIMIT_MAX,
     rateLimitWindowMs: parsed.RATE_LIMIT_WINDOW_MS,
-    hypeUsdPrice: parsed.HYPE_USD_PRICE,
+    trustProxy,
+    hypeUsdPrice,
+    quoteUsdPrices,
   };
 }

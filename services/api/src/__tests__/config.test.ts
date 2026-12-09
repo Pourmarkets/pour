@@ -135,4 +135,36 @@ describe('loadApiConfig', () => {
       loadApiConfig(createValidEnv({ CHAIN_ID: '1' })),
     ).toThrow();
   });
+
+  it('defaults trustProxy to false and validates TRUST_PROXY and QUOTE_USD_PRICES_JSON', () => {
+    const def = loadApiConfig(createValidEnv());
+    expect(def.trustProxy).toBe(false);
+    expect(def.quoteUsdPrices.get(zeroAddress)).toBe('25');
+
+    expect(loadApiConfig(createValidEnv({ TRUST_PROXY: 'true' })).trustProxy).toBe(true);
+    expect(loadApiConfig(createValidEnv({ TRUST_PROXY: 'loopback' })).trustProxy).toBe('loopback');
+    expect(loadApiConfig(createValidEnv({ TRUST_PROXY: '2' })).trustProxy).toBe(2);
+    expect(loadApiConfig(createValidEnv({ TRUST_PROXY: '10.0.0.0/8, 192.168.1.1' })).trustProxy).toEqual([
+      '10.0.0.0/8',
+      '192.168.1.1',
+    ]);
+
+    expect(() => loadApiConfig(createValidEnv({ TRUST_PROXY: '0' }))).toThrow(/trust_proxy/i);
+    expect(() => loadApiConfig(createValidEnv({ TRUST_PROXY: 'not-an-ip' }))).toThrow(/trust_proxy/i);
+
+    const customAsset = '0x8264c91cedfe6cc078116083d5a3e198c16b1898';
+    const priced = loadApiConfig(
+      createValidEnv({
+        QUOTE_USD_PRICES_JSON: JSON.stringify({ [customAsset]: '145.50' }),
+      }),
+    );
+    expect(priced.quoteUsdPrices.get('0x8264c91CedFE6CC078116083d5a3e198c16B1898')).toBe('145.5');
+
+    expect(() =>
+      loadApiConfig(createValidEnv({ QUOTE_USD_PRICES_JSON: '{bad-json' })),
+    ).toThrow(/quote_usd_prices_json/i);
+    expect(() =>
+      loadApiConfig(createValidEnv({ QUOTE_USD_PRICES_JSON: JSON.stringify({ '0xbad': '10' }) })),
+    ).toThrow();
+  });
 });
