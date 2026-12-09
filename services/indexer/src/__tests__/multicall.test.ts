@@ -60,6 +60,30 @@ describe('Multicall3 batched state reader', () => {
           if (calls.length === 35 && idx === 10) {
             return { success: false, returnData: '0x' as Hex };
           }
+          if (calls.length === 35 && idx === 11) {
+            // Unregistered pool returns token = zeroAddress and must map to null
+            return {
+              success: true,
+              returnData: encodeFunctionResult({
+                abi: LAUNCH_HOOK_ABI,
+                functionName: 'poolConfigs',
+                result: [
+                  zeroAddress,
+                  zeroAddress,
+                  zeroAddress,
+                  0,
+                  0,
+                  false,
+                  false,
+                  false,
+                  false,
+                  0,
+                  zeroAddress,
+                  zeroHash,
+                ],
+              }),
+            };
+          }
           return {
             success: true,
             returnData: encodeFunctionResult({
@@ -100,6 +124,7 @@ describe('Multicall3 batched state reader', () => {
     expect(result.get(poolIds[0]!)?.token).toBe(TOKEN_A);
     expect(result.get(poolIds[0]!)?.antiSniperEnabled).toBe(true);
     expect(result.get(poolIds[210]!)).toBeNull();
+    expect(result.get(poolIds[211]!)).toBeNull();
   });
 
   it('strictly bounds concurrent aggregate3 RPC calls to <= 3 and retries transient 429 errors', async () => {

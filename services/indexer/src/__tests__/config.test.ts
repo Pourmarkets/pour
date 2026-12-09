@@ -34,33 +34,48 @@ describe('loadIndexerConfig', () => {
     expect(config.startBlock).toBe(0n);
   });
 
-  it('rejects public Elysium RPC URLs in production unless explicitly opted in', () => {
+  it('rejects public Elysium RPC hostnames across scheme, port, case, and path in production unless opted in', () => {
+    const publicVariants = [
+      'https://rpc.elysium.kinetiq.xyz',
+      'https://rpc.elysium.kinetiq.xyz/',
+      'http://rpc.elysium.kinetiq.xyz',
+      'https://rpc.elysium.kinetiq.xyz:443',
+      'https://rpc.elysium.kinetiq.xyz/rpc',
+      'https://RPC.ELYSIUM.KINETIQ.XYZ/v1',
+      'https://testnet-rpc.elysium.kinetiq.xyz/rpc',
+      'https://rpc.elysium.network:8443/rpc',
+      'http://testnet-rpc.elysium.network',
+    ];
+
+    for (const url of publicVariants) {
+      expect(() =>
+        loadIndexerConfig(
+          createValidEnv({
+            NODE_ENV: 'production',
+            ELYSIUM_RPC_URL: url,
+          }),
+        ),
+      ).toThrow(/public.*rpc/i);
+    }
+  });
+
+  it('rejects non-HTTP(S) RPC URL schemes like ws:// or wss://', () => {
     expect(() =>
       loadIndexerConfig(
         createValidEnv({
-          NODE_ENV: 'production',
-          ELYSIUM_RPC_URL: 'https://rpc.elysium.kinetiq.xyz',
+          ELYSIUM_RPC_URL: 'ws://rpc.keyed.provider.invalid/v1/abc123',
         }),
       ),
-    ).toThrow(/public.*rpc/i);
+    ).toThrow(/http/i);
 
     expect(() =>
       loadIndexerConfig(
         createValidEnv({
           NODE_ENV: 'production',
-          ELYSIUM_RPC_URL: 'https://rpc.elysium.kinetiq.xyz/',
+          ELYSIUM_RPC_URL: 'wss://rpc.elysium.kinetiq.xyz/ws',
         }),
       ),
-    ).toThrow(/public.*rpc/i);
-
-    expect(() =>
-      loadIndexerConfig(
-        createValidEnv({
-          NODE_ENV: 'production',
-          ELYSIUM_RPC_URL: 'https://rpc.elysium.network',
-        }),
-      ),
-    ).toThrow(/public.*rpc/i);
+    ).toThrow(/http/i);
   });
 
   it('allows public Elysium RPC in production when ALLOW_PUBLIC_RPC=true', () => {
