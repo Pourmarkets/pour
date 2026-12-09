@@ -1,0 +1,205 @@
+import {
+  ArenaLeaderboardSchema,
+  CanonicalStatsSchema,
+  EPOCH_DURATION,
+  computeArenaPayouts,
+} from '@pour/shared';
+import { describe, expect, it } from 'vitest';
+import { getAddress, zeroAddress } from 'viem';
+import { buildApiApp } from '../app.js';
+import { loadApiConfig } from '../config.js';
+import { InMemoryApiRepository } from '../store.js';
+
+const TOKEN_A = getAddress('0x100000000000000000000000000000000000901d');
+const TOKEN_B = getAddress('0x200000000000000000000000000000000000901d');
+const REF_1 = getAddress('0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
+const REF_2 = getAddress('0xcccccccccccccccccccccccccccccccccccccccc');
+
+describe('Stats, Daily Arena, Health, Version, and CORS routes', () => {
+  it('returns canonical KPIs on /v1/stats and anti-wash-capped payouts on /v1/arena/*', async () => {
+    const now = 1_700_000_100;
+    const activeEpoch = Math.floor(now / Number(EPOCH_DURATION));
+    const config = loadApiConfig({
+      NODE_ENV: 'test',
+      DATABASE_URL: 'postgres://pour:pour@localhost:5432/pour',
+      CORS_ORIGINS: 'https://pour.sh',
+      APP_VERSION: '1.2.3',
+      GIT_SHA: 'abc1234',
+    });
+
+    const repo = new InMemoryApiRepository({ hypeUsdPrice: '25', now: () => now });
+    repo.indexedBlock = 42_000;
+    repo.freshnessState = 'live';
+    repo.totalPourBurnedWei = (500n * 10n ** 18n).toString();
+    repo.seedToken({
+      address: TOKEN_A,
+      poolId: `0x${'01'.repeat(32)}`,
+      name: 'Alpha',
+      symbol: 'ALPH',
+      volume24hUsd: '12000',
+      totalDividendsUsd: '450',
+    });
+    repo.xVaults.push({
+      handleHash: `0x${'aa'.repeat(32)}`,
+      xHandle: 'creator',
+      boundWallet: null,
+      boundXUserId: null,
+      tokenAddress: TOKEN_A,
+      quoteAsset: zeroAddress,
+      unclaimedAmount: (4n * 10n ** 18n).toString(),
+      firstAccruedAt: now - 100,
+      expiresAt: now + 50_000,
+    });
+
+    const potHype = 100n * 10n ** 18n;
+    repo.arenaEpochs.set(activeEpoch, {
+      epoch: activeEpoch,
+      potHype: potHype.toString(),
+      finalized: false,
+      leadingToken: TOKEN_A,
+      leadingTokenScore: (480n * 10n ** 18n).toString(),
+      winnerToken: null,
+      tokens: [
+        {
+          address: TOKEN_A,
+          symbol: 'ALPH',
+          feesHype: (40n * 10n ** 18n).toString(), // 50% cap = 20 HYPE (< 70 HYPE)
+          uniqueParticipants: 16,
+          isCtoBoost: true,
+          score: (192n * 10n ** 18n).toString(),
+        },
+        {
+          address: TOKEN_B,
+          symbol: 'BETA',
+          feesHype: (10n * 10n ** 18n).toString(),
+          uniqueParticipants: 8, // < 15 buyers => ineligible
+          isCtoBoost: false,
+          score: '0',
+        },
+      ],
+      referrers: [
+        {
+          address: REF_1,
+          feesHype: (25n * 10n ** 18n).toString(), // 20% cap = 5 HYPE (< 12 HYPE)
+          uniqueParticipants: 256,
+          score: (400n * 10n ** 18n).toString(),
+          proposedRank: 0,
+        },
+        {
+          address: REF_2,
+          feesHype: (100n * 10n ** 18n).toString(), // slot share 7.5 HYPE (< 20% * 100 = 20 HYPE)
+          uniqueParticipants: 9,
+          score: (300n * 10n ** 18n).toString(),
+          proposedRank: 1,
+        },
+      ],
+    });
+
+    const { app } = buildApiApp({ config, repo, now: () => now });
+
+    const statsRes = await app.inject({
+      method: 'GET',
+      url: '/v1/stats',
+      headers: { origin: 'https://pour.sh' },
+    });
+    expect(statsRes.statusCode).toBe(200);
+    expect(statsRes.headers['access-control-allow-origin']).toBe('https://pour.sh');
+    const stats = CanonicalStatsSchema.parse(statsRes.json());
+    expect(stats).toEqual({
+      dailyPotUsd: '2500',
+      dailyPotHype: potHype.toString(),
+      totalUnclaimedXUsd: '100',
+      totalDividendsPaidUsd: '450',
+      totalPourBurned: '500',
+      totalLaunches: 1,
+      totalVolume24hUsd: '12000',
+      freshnessState: 'live',
+      indexedBlock: 42_000,
+    });
+
+    // Disallowed origin does not receive ACAO header
+    const disallowedCors = await app.inject({
+      method: 'GET',
+      url: '/v1/stats',
+      headers: { origin: 'https://evil.invalid' },
+    });
+    expect(disallowedCors.headers['access-control-allow-origin']).toBeUndefined();
+
+    const currentArena = await app.inject({ method: 'GET', url: '/v1/arena/current' });
+    expect(currentArena.statusCode).toBe(200);
+    const board = ArenaLeaderboardSchema.parse(currentArena.json());
+    const expectedPayout = computeArenaPayouts({
+      epochPot: potHype,
+      winningTokenFees: 40n * 10n ** 18n,
+      topReferrers: [
+        { referrer: REF_1, epochRefFees: 25n * 10n ** 18n },
+        { referrer: REF_2, epochRefFees: 100n * 10n ** 18n },
+      ],
+    });
+    expect(board.tokens[0]?.projectedBuybackHype).toBe(expectedPayout.buybackAmount.toString());
+    expect(board.tokens[1]?.projectedBuybackHype).toBe('0');
+    expect(board.referrers.map((r) => r.projectedPrizeHype)).toEqual(
+      expectedPayout.referrerAwards.map((a) => a.award.toString()),
+    );
+
+    const byEpoch = await app.inject({ method: 'GET', url: `/v1/arena/${activeEpoch}` });
+    expect(byEpoch.statusCode).toBe(200);
+    expect(byEpoch.json()).toEqual(board);
+
+    const badEpoch = await app.inject({ method: 'GET', url: '/v1/arena/-1' });
+    expect(badEpoch.statusCode).toBe(400);
+
+    const badEpochStr = await app.inject({ method: 'GET', url: '/v1/arena/abc' });
+    expect(badEpochStr.statusCode).toBe(400);
+
+    // /health (200 & 503) and /version
+    const healthy = await app.inject({ method: 'GET', url: '/health' });
+    expect(healthy.statusCode).toBe(200);
+    expect(healthy.json()).toEqual({
+      ok: true,
+      db: 'up',
+      freshnessState: 'live',
+      indexedBlock: 42_000,
+    });
+
+    repo.dbDown = true;
+    const unhealthy = await app.inject({ method: 'GET', url: '/health' });
+    expect(unhealthy.statusCode).toBe(503);
+    expect(unhealthy.json()).toEqual({
+      ok: false,
+      db: 'down',
+      freshnessState: 'stale',
+      indexedBlock: 0,
+    });
+
+    const versionRes = await app.inject({ method: 'GET', url: '/version' });
+    expect(versionRes.statusCode).toBe(200);
+    expect(versionRes.json()).toEqual({
+      name: 'pour-api',
+      version: '1.2.3',
+      gitSha: 'abc1234',
+      chainId: 99901,
+    });
+
+    await app.close();
+  });
+
+  it('enforces global rate limit with structured 429 error responses', async () => {
+    const config = loadApiConfig({
+      NODE_ENV: 'test',
+      DATABASE_URL: 'postgres://pour:pour@localhost:5432/pour',
+      RATE_LIMIT_MAX: '2',
+      RATE_LIMIT_WINDOW_MS: '60000',
+    });
+    const repo = new InMemoryApiRepository();
+    const { app } = buildApiApp({ config, repo });
+
+    expect((await app.inject({ method: 'GET', url: '/version' })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'GET', url: '/version' })).statusCode).toBe(200);
+    const limited = await app.inject({ method: 'GET', url: '/version' });
+    expect(limited.statusCode).toBe(429);
+    expect(limited.json<{ error: { code: string } }>().error.code).toBe('RATE_LIMIT_EXCEEDED');
+
+    await app.close();
+  });
+});

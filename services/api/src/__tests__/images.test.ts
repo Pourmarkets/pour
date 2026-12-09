@@ -2,12 +2,15 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { getAddress } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
+import { buildApiApp } from '../app.js';
+import { loadApiConfig } from '../config.js';
 import {
   MAX_TOKEN_IMAGE_BYTES,
   buildImageUploadMessage,
   validateImageBuffer,
   verifyImageUploadSignature,
 } from '../images.js';
+import { InMemoryApiRepository } from '../store.js';
 
 const CREATOR_ACCOUNT = privateKeyToAccount(
   '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80',
@@ -137,5 +140,203 @@ describe('Magic-byte image guard & EIP-191 creator upload auth', () => {
         nowSeconds: now,
       }),
     ).rejects.toMatchObject({ statusCode: 403 });
+  });
+});
+
+describe('PUT/GET /v1/tokens/:addr/image HTTP routes', () => {
+  function createImageApp(nowSeconds: number = 1_700_000_000) {
+    let ts = nowSeconds;
+    const config = loadApiConfig({
+      NODE_ENV: 'test',
+      DATABASE_URL: 'postgres://pour:pour@localhost:5432/pour',
+    });
+    const repo = new InMemoryApiRepository({ now: () => ts });
+    repo.seedToken({
+      address: TOKEN_ADDR,
+      poolId: `0x${'01'.repeat(32)}`,
+      name: 'Pour Gold',
+      symbol: 'PGOLD',
+      creator: CREATOR_ACCOUNT.address,
+    });
+    const { app } = buildApiApp({ config, repo, now: () => ts });
+    return {
+      app,
+      setNow: (next: number) => {
+        ts = next;
+      },
+    };
+  }
+
+  it('uploads PNG/JPEG/WebP with EIP-191 creator sig and serves immutable ETag + 304 + nosniff CSP', async () => {
+    const now = 1_700_000_000;
+    const { app } = createImageApp(now);
+
+    for (const [label, buf, expectedMime] of [
+      ['png', VALID_PNG, 'image/png'],
+      ['jpeg', VALID_JPEG, 'image/jpeg'],
+      ['webp', VALID_WEBP, 'image/webp'],
+    ] as const) {
+      const sha256 = createHash('sha256').update(buf).digest('hex');
+      const message = buildImageUploadMessage({
+        chainId: 99901,
+        tokenAddress: TOKEN_ADDR,
+        sha256,
+        timestamp: now,
+      });
+      const sig = await CREATOR_ACCOUNT.signMessage({ message });
+
+      const putRes = await app.inject({
+        method: 'PUT',
+        url: `/v1/tokens/${TOKEN_ADDR}/image`,
+        headers: {
+          'content-type': 'application/octet-stream',
+          'x-pour-signature': sig,
+          'x-pour-timestamp': String(now),
+        },
+        payload: buf,
+      });
+      expect(putRes.statusCode, label).toBe(200);
+      expect(putRes.json()).toEqual({
+        token: TOKEN_ADDR,
+        imageUrl: `/v1/tokens/${TOKEN_ADDR}/image`,
+        mimeType: expectedMime,
+        sha256,
+        byteSize: buf.length,
+      });
+
+      const getRes = await app.inject({
+        method: 'GET',
+        url: `/v1/tokens/${TOKEN_ADDR}/image`,
+      });
+      expect(getRes.statusCode).toBe(200);
+      expect(getRes.headers['content-type']).toBe(expectedMime);
+      expect(getRes.headers['x-content-type-options']).toBe('nosniff');
+      expect(getRes.headers['content-security-policy']).toBe("default-src 'none'; sandbox");
+      expect(getRes.headers['cache-control']).toBe('public, max-age=31536000, immutable');
+      expect(getRes.headers['etag']).toBe(`"${sha256}"`);
+      expect(Buffer.from(getRes.rawPayload).equals(buf)).toBe(true);
+
+      const notModified = await app.inject({
+        method: 'GET',
+        url: `/v1/tokens/${TOKEN_ADDR}/image`,
+        headers: { 'if-none-match': `"${sha256}"` },
+      });
+      expect(notModified.statusCode).toBe(304);
+      expect(notModified.rawPayload.length).toBe(0);
+    }
+
+    const detail = await app.inject({ method: 'GET', url: `/v1/tokens/${TOKEN_ADDR}` });
+    expect(detail.json<{ token: { imageUrl: string | null } }>().token.imageUrl).toBe(
+      `/v1/tokens/${TOKEN_ADDR}/image`,
+    );
+    await app.close();
+  });
+
+  it('rejects SVG/HTML XSS, spoofed PNG headers, > 2MB, and missing/wrong/expired signatures', async () => {
+    const now = 1_700_000_000;
+    const { app, setNow } = createImageApp(now);
+
+    const xssCases = [
+      { contentType: 'image/svg+xml', buf: Buffer.from('<svg onload="alert(1)"></svg>') },
+      { contentType: 'image/png', buf: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>') },
+      { contentType: 'text/html', buf: Buffer.from('<!doctype html><script>alert(1)</script>') },
+      { contentType: 'application/octet-stream', buf: Buffer.from('<html><script>alert(1)</script></html>') },
+      {
+        contentType: 'image/png',
+        buf: Buffer.concat([
+          Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+          Buffer.from('<script>alert(1)</script>'),
+        ]),
+      },
+    ];
+
+    for (const c of xssCases) {
+      const sha256 = createHash('sha256').update(c.buf).digest('hex');
+      const sig = await CREATOR_ACCOUNT.signMessage({
+        message: buildImageUploadMessage({
+          chainId: 99901,
+          tokenAddress: TOKEN_ADDR,
+          sha256,
+          timestamp: now,
+        }),
+      });
+      const res = await app.inject({
+        method: 'PUT',
+        url: `/v1/tokens/${TOKEN_ADDR}/image`,
+        headers: {
+          'content-type': c.contentType,
+          'x-pour-signature': sig,
+          'x-pour-timestamp': String(now),
+        },
+        payload: c.buf,
+      });
+      expect(res.statusCode).toBe(415);
+    }
+
+    // JSON payload rejected with 415
+    const jsonRes = await app.inject({
+      method: 'PUT',
+      url: `/v1/tokens/${TOKEN_ADDR}/image`,
+      headers: { 'content-type': 'application/json' },
+      payload: { svg: '<svg onload=alert(1)>' },
+    });
+    expect(jsonRes.statusCode).toBe(415);
+
+    // > 2 MB rejected with 413
+    const oversized = Buffer.concat([VALID_PNG, Buffer.alloc(MAX_TOKEN_IMAGE_BYTES + 1 - VALID_PNG.length)]);
+    const overRes = await app.inject({
+      method: 'PUT',
+      url: `/v1/tokens/${TOKEN_ADDR}/image`,
+      headers: { 'content-type': 'image/png' },
+      payload: oversized,
+    });
+    expect(overRes.statusCode).toBe(413);
+
+    // Missing signature -> 401
+    const missingSig = await app.inject({
+      method: 'PUT',
+      url: `/v1/tokens/${TOKEN_ADDR}/image`,
+      headers: { 'content-type': 'image/png' },
+      payload: VALID_PNG,
+    });
+    expect(missingSig.statusCode).toBe(401);
+
+    // Wrong signer -> 403
+    const pngHash = createHash('sha256').update(VALID_PNG).digest('hex');
+    const msg = buildImageUploadMessage({
+      chainId: 99901,
+      tokenAddress: TOKEN_ADDR,
+      sha256: pngHash,
+      timestamp: now,
+    });
+    const wrongSig = await ATTACKER_ACCOUNT.signMessage({ message: msg });
+    const wrongRes = await app.inject({
+      method: 'PUT',
+      url: `/v1/tokens/${TOKEN_ADDR}/image`,
+      headers: {
+        'content-type': 'image/png',
+        'x-pour-signature': wrongSig,
+        'x-pour-timestamp': String(now),
+      },
+      payload: VALID_PNG,
+    });
+    expect(wrongRes.statusCode).toBe(403);
+
+    // Expired signature (> 300s) -> 401
+    const validSig = await CREATOR_ACCOUNT.signMessage({ message: msg });
+    setNow(now + 305);
+    const expiredRes = await app.inject({
+      method: 'PUT',
+      url: `/v1/tokens/${TOKEN_ADDR}/image`,
+      headers: {
+        'content-type': 'image/png',
+        'x-pour-signature': validSig,
+        'x-pour-timestamp': String(now),
+      },
+      payload: VALID_PNG,
+    });
+    expect(expiredRes.statusCode).toBe(401);
+
+    await app.close();
   });
 });
