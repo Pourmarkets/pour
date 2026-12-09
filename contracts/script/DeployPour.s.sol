@@ -15,12 +15,13 @@ import {ProtoBuybackVault} from "../src/ProtoBuybackVault.sol";
 import {ReferralVault} from "../src/ReferralVault.sol";
 import {SocialFeeVault} from "../src/SocialFeeVault.sol";
 import {ZapRouter} from "../src/ZapRouter.sol";
-import {AssetConfig} from "../src/interfaces/IPourInterfaces.sol";
+import {AssetConfig, IMontraRegistry} from "../src/interfaces/IPourInterfaces.sol";
 import {PourErrors} from "../src/libraries/PourErrors.sol";
 
-/// @notice Minimal Safe v1.4.1 threshold interface enforced for mainnet governance and treasury wallets.
-interface ISafeThreshold {
+/// @notice Minimal Safe v1.4.1 multisig interface enforced for mainnet governance and treasury wallets.
+interface ISafeMultisig {
     function getThreshold() external view returns (uint256);
+    function getOwners() external view returns (address[] memory);
 }
 
 /// @title DeployPour
@@ -41,7 +42,6 @@ contract DeployPour is Script {
     address public constant ELYSIUM_POOL_MANAGER = 0xE2e105d3F7209A9DA11f83cCf3E7398a753823F1;
     address public constant ELYSIUM_SWAP_ROUTER_02 = 0x2d01411773c8C24805306E89A41F7855C3c4Fe65;
     address public constant ELYSIUM_WHYPE = 0xbA876237B0F021A6c6D852d6c26E107997cC5E81;
-    address public constant ELYSIUM_MONTRA_REGISTRY = 0xF1E2FA75422F889e565F3142bdbf60B28dce2aa7;
 
     // Canonical Elysium Mainnet (99901) Tier 1 / Tier 2 / Tier 3 hard assets.
     address public constant ELYSIUM_USDC = 0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65;
@@ -170,8 +170,8 @@ contract DeployPour is Script {
         // 5. Post-deploy wiring assertions guaranteeing zero unwired dependencies.
         _verifyWiring(factory, hook, referralVault, socialFeeVault, dividendVault, dailyArena, filler, zapRouter);
 
-        // 6. Seed canonical Elysium Tier 1/2/3 AssetRegistry configs (direct if deployer == governance, else Safe calldata).
-        _seedOrLogGovernanceSetup(cfg, registry, protoBuybackVault, address(zapRouter));
+        // 6. Seed AssetRegistry configs (mainnet/local canonical presets; native HYPE only on testnet 99801).
+        _seedOrLogGovernanceSetup(cfg, registry, filler, protoBuybackVault, address(zapRouter));
 
         vm.stopBroadcast();
 
@@ -206,13 +206,13 @@ contract DeployPour is Script {
             cfg.poolManager = vm.envOr("POUR_POOL_MANAGER", ELYSIUM_POOL_MANAGER);
             cfg.swapRouter02 = vm.envOr("POUR_SWAP_ROUTER_02", ELYSIUM_SWAP_ROUTER_02);
             cfg.whype = vm.envOr("POUR_WHYPE", ELYSIUM_WHYPE);
-            // Note: raw Elysium 0xF1E2...2aa7 is Montra's Protocol Directory; override with an IMontraRegistry adapter
-            // via POUR_MONTRA_REGISTRY before enabling mainnet Montra CTO launches.
-            cfg.montraRegistry = vm.envOr("POUR_MONTRA_REGISTRY", ELYSIUM_MONTRA_REGISTRY);
+            // Mainnet MUST explicitly specify an IMontraRegistry-compliant adapter (never default to raw 0xF1E2...2aa7).
+            cfg.montraRegistry = vm.envAddress("POUR_MONTRA_REGISTRY");
 
-            // Enforce >= 2-of-3 Safe multisig threshold on both Governance and Treasury on Elysium Mainnet (99901).
+            // Enforce >= 2-of-3 Safe multisig threshold and owner count on both Governance and Treasury on Mainnet (99901).
             _requireSafeThreshold(cfg.governance);
             _requireSafeThreshold(cfg.treasury);
+            _requireMontraRegistryInterface(cfg.montraRegistry);
         } else if (block.chainid == ELYSIUM_TESTNET_CHAIN_ID) {
             cfg.governance = vm.envOr("POUR_GOVERNANCE", deployer);
             cfg.treasury = vm.envOr("POUR_TREASURY", deployer);
@@ -258,10 +258,22 @@ contract DeployPour is Script {
 
     function _requireSafeThreshold(address safeAddr) internal view {
         if (safeAddr.code.length == 0) revert PourErrors.Unauthorized();
-        (bool ok, bytes memory ret) = safeAddr.staticcall(abi.encodeCall(ISafeThreshold.getThreshold, ()));
-        if (!ok || ret.length < 32) revert PourErrors.Unauthorized();
+        (bool ok, bytes memory ret) = safeAddr.staticcall(abi.encodeCall(ISafeMultisig.getThreshold, ()));
+        if (!ok || ret.length != 32) revert PourErrors.Unauthorized();
         uint256 threshold = abi.decode(ret, (uint256));
         if (threshold < 2) revert PourErrors.Unauthorized();
+
+        (bool ownersOk, bytes memory ownersRet) = safeAddr.staticcall(abi.encodeCall(ISafeMultisig.getOwners, ()));
+        if (!ownersOk || ownersRet.length < 160) revert PourErrors.Unauthorized();
+        address[] memory owners = abi.decode(ownersRet, (address[]));
+        if (owners.length < 3 || threshold > owners.length) revert PourErrors.Unauthorized();
+    }
+
+    function _requireMontraRegistryInterface(address montraRegistryAddr) internal view {
+        if (montraRegistryAddr.code.length == 0) revert PourErrors.InvalidMontraOrigin();
+        (bool ok, bytes memory ret) =
+            montraRegistryAddr.staticcall(abi.encodeCall(IMontraRegistry.isRegistered, (address(1))));
+        if (!ok || ret.length != 32) revert PourErrors.InvalidMontraOrigin();
     }
 
     function _deployLaunchHookDeterministic(
@@ -341,10 +353,14 @@ contract DeployPour is Script {
     function _seedOrLogGovernanceSetup(
         DeployConfig memory cfg,
         AssetRegistry registry,
+        HardAssetFiller filler,
         ProtoBuybackVault protoBuybackVault,
         address zapRouter
     ) internal {
-        (address[] memory assets, AssetConfig[] memory configs) = _canonicalElysiumAssetConfigs(cfg.whype);
+        (address[] memory assets, AssetConfig[] memory configs) = block.chainid == ELYSIUM_MAINNET_CHAIN_ID
+            || block.chainid == LOCAL_ANVIL_CHAIN_ID
+            ? _canonicalElysiumAssetConfigs()
+            : _testnetAssetConfigs();
 
         if (cfg.deployer == cfg.governance) {
             registry.setAssetConfigsBatch(assets, configs);
@@ -361,66 +377,89 @@ contract DeployPour is Script {
             console2.log("  Tx 2 target (ProtoBuybackVault):", address(protoBuybackVault));
             console2.logBytes(routerCalldata);
         }
+
+        if (block.chainid == ELYSIUM_TESTNET_CHAIN_ID) {
+            console2.log("Testnet 99801: omitted mainnet ERC-20 presets; register testnet tokens via AssetRegistry.");
+        }
+
+        console2.log("=== Post-Deploy Governance Safe Checklist ===");
+        console2.log(
+            "  1. Call AssetRegistry.setPairRoute(quote, reward, twapPool, v3FeeTier) on",
+            address(registry),
+            "for each active Uniswap V3 TWAP pool."
+        );
+        console2.log(
+            "  2. Call HardAssetFiller.setRateBounds(quote, hardAsset, minRateE18, maxRateE18) on",
+            address(filler),
+            "for Gold/Silver hard assets before keeper setRate() and inventory funding."
+        );
     }
 
-    function _canonicalElysiumAssetConfigs(address whypeAddr)
+    function _testnetAssetConfigs() internal pure returns (address[] memory assets, AssetConfig[] memory configs) {
+        assets = new address[](1);
+        configs = new AssetConfig[](1);
+
+        // Native HYPE (`address(0)`) only; mainnet ERC-20 addresses must never be seeded on testnet 99801.
+        assets[0] = address(0);
+        configs[0] = _quoteAndRewardCfg(169_800, 49_600, 0.1 ether, 10 ether, 3000);
+    }
+
+    function _canonicalElysiumAssetConfigs()
         internal
         pure
         returns (address[] memory assets, AssetConfig[] memory configs)
     {
-        assets = new address[](16);
-        configs = new AssetConfig[](16);
+        assets = new address[](15);
+        configs = new AssetConfig[](15);
 
-        // Tier 1: Core liquid quote & dividend assets.
-        assets[0] = address(0); // Native HYPE (canonical)
-        configs[0] = _quoteAndRewardCfg(60_000, 60_000, 0.1 ether, 10 ether, 3000);
+        // Tier 1: Core liquid quote & dividend assets (WHYPE is internal wrap only; native HYPE address(0) is canonical).
+        // Opening FDV formula for 1e27 (1B 18-dec) supply: FDV_quote = 10^(27 - decimals) * 1.0001^(-startTick).
+        assets[0] = address(0); // Native HYPE (18 dec): startTick 169_800 ~= 42.3 HYPE (~$2.6K FDV)
+        configs[0] = _quoteAndRewardCfg(169_800, 49_600, 0.1 ether, 10 ether, 3000);
 
-        assets[1] = whypeAddr; // WHYPE
-        configs[1] = _quoteAndRewardCfg(60_000, 60_000, 0.1 ether, 10 ether, 3000);
+        assets[1] = ELYSIUM_USDC; // USDC (6 dec): startTick 403_400 ~= $3,030 FDV
+        configs[1] = _quoteAndRewardCfg(403_400, 49_600, 5e6, 2500e6, 500);
 
-        assets[2] = ELYSIUM_USDC; // USDC (6 decimals)
-        configs[2] = _quoteAndRewardCfg(276_200, 60_000, 5e6, 2500e6, 500);
+        assets[2] = ELYSIUM_KHYPE; // kHYPE (18 dec): startTick 169_800 ~= 42.3 kHYPE (~$2.6K FDV)
+        configs[2] = _quoteAndRewardCfg(169_800, 49_600, 0.1 ether, 10 ether, 500);
 
-        assets[3] = ELYSIUM_KHYPE; // kHYPE (18 decimals)
-        configs[3] = _quoteAndRewardCfg(60_000, 60_000, 0.1 ether, 10 ether, 500);
+        assets[3] = ELYSIUM_UBTC; // UBTC (8 dec): startTick 460_000 ~= 0.105 BTC (~$9.5K FDV)
+        configs[3] = _quoteAndRewardCfg(460_000, 49_600, 1e4, 0.05e8, 3000);
 
-        assets[4] = ELYSIUM_UBTC; // UBTC (8 decimals)
-        configs[4] = _quoteAndRewardCfg(368_400, 60_000, 1e4, 0.05e8, 3000);
+        // Tier 2: Liquid tokenized equities & pre-IPO assets (quote + dividend enabled, ~$3.5K opening FDV).
+        assets[4] = ELYSIUM_WNVDAX; // wNVDAx (18 dec): startTick 175_000 ~= 25.1 shares
+        configs[4] = _quoteAndRewardCfg(175_000, 49_600, 0.05 ether, 25 ether, 3000);
 
-        // Tier 2: Liquid tokenized equities & pre-IPO assets (quote + dividend enabled).
-        assets[5] = ELYSIUM_WNVDAX; // wNVDAx (18 decimals)
-        configs[5] = _quoteAndRewardCfg(60_000, 60_000, 0.05 ether, 25 ether, 3000);
+        assets[5] = ELYSIUM_EQSPCX; // EQSPCX (8 dec): startTick 408_800 ~= 17.7 shares
+        configs[5] = _quoteAndRewardCfg(408_800, 49_600, 1e6, 100e8, 3000);
 
-        assets[6] = ELYSIUM_EQSPCX; // EQSPCX (8 decimals)
-        configs[6] = _quoteAndRewardCfg(368_400, 60_000, 1e6, 100e8, 3000);
+        assets[6] = ELYSIUM_WSPYX; // wSPYx (18 dec): startTick 189_200 ~= 6.08 shares
+        configs[6] = _quoteAndRewardCfg(189_200, 49_600, 0.05 ether, 10 ether, 3000);
 
-        assets[7] = ELYSIUM_WSPYX; // wSPYx (18 decimals)
-        configs[7] = _quoteAndRewardCfg(60_000, 60_000, 0.05 ether, 10 ether, 3000);
+        assets[7] = ELYSIUM_EQTSLA; // EQTSLA (8 dec): startTick 413_000 ~= 11.6 shares
+        configs[7] = _quoteAndRewardCfg(413_000, 49_600, 1e6, 100e8, 3000);
 
-        assets[8] = ELYSIUM_EQTSLA; // EQTSLA (8 decimals)
-        configs[8] = _quoteAndRewardCfg(368_400, 60_000, 1e6, 100e8, 3000);
-
-        assets[9] = ELYSIUM_WQQQX; // wQQQx (18 decimals)
-        configs[9] = _quoteAndRewardCfg(60_000, 60_000, 0.05 ether, 10 ether, 3000);
+        assets[8] = ELYSIUM_WQQQX; // wQQQx (18 dec): startTick 187_800 ~= 6.99 shares
+        configs[8] = _quoteAndRewardCfg(187_800, 49_600, 0.05 ether, 10 ether, 3000);
 
         // Tier 3: Extended tokenized equities (dividend-reward enabled; direct quote gated on pool depth).
-        assets[10] = ELYSIUM_EQAAPL;
+        assets[9] = ELYSIUM_EQAAPL;
+        configs[9] = _rewardOnlyCfg(1e6, 100e8, 3000);
+
+        assets[10] = ELYSIUM_EQAMZN;
         configs[10] = _rewardOnlyCfg(1e6, 100e8, 3000);
 
-        assets[11] = ELYSIUM_EQAMZN;
+        assets[11] = ELYSIUM_EQGOOG;
         configs[11] = _rewardOnlyCfg(1e6, 100e8, 3000);
 
-        assets[12] = ELYSIUM_EQGOOG;
+        assets[12] = ELYSIUM_EQMETA;
         configs[12] = _rewardOnlyCfg(1e6, 100e8, 3000);
 
-        assets[13] = ELYSIUM_EQMETA;
+        assets[13] = ELYSIUM_EQMSFT;
         configs[13] = _rewardOnlyCfg(1e6, 100e8, 3000);
 
-        assets[14] = ELYSIUM_EQMSFT;
+        assets[14] = ELYSIUM_EQMU;
         configs[14] = _rewardOnlyCfg(1e6, 100e8, 3000);
-
-        assets[15] = ELYSIUM_EQMU;
-        configs[15] = _rewardOnlyCfg(1e6, 100e8, 3000);
     }
 
     function _quoteAndRewardCfg(
@@ -430,6 +469,11 @@ contract DeployPour is Script {
         uint128 maxClipQuote,
         uint24 v3FeeTier
     ) internal pure returns (AssetConfig memory) {
+        require(
+            startTick > 0 && startTick <= 500_000 && startTick % 200 == 0 && lpRangeTicks > 0
+                && lpRangeTicks % 200 == 0,
+            "INVALID_TICK_PRESET"
+        );
         return AssetConfig({
             directQuoteEnabled: true,
             dividendRewardEnabled: true,
