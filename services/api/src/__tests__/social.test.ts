@@ -187,6 +187,7 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
     expect(claimBody.handleHash).toBe(hashXHandle('pour_kol'));
     expect(claimBody.xUserId).toBe('144291883101');
     expect(claimBody.nonce).toBe('7');
+    expect(claimBody.deadline).toBe(now + MAX_CLAIM_ATTESTATION_TTL_SECONDS - 15);
     expect(claimBody.deadline).toBeLessThanOrEqual(now + MAX_CLAIM_ATTESTATION_TTL_SECONDS);
 
     const typedData = buildClaimAttestationTypedData({
@@ -261,11 +262,55 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
     });
     expect(expiredRes.statusCode).toBe(401);
 
-    // Capacity bound check on OAuthStateStore
-    const cappedStore = new OAuthStateStore({ maxEntries: 2, now: () => now });
+    // Per-recipient and global capacity bound checks on OAuthStateStore
+    const cappedStore = new OAuthStateStore({ maxEntries: 2, maxPerRecipient: 2, now: () => now });
     cappedStore.create(RECIPIENT);
     cappedStore.create(RECIPIENT);
     expect(() => cappedStore.create(RECIPIENT)).toThrowError(/too many pending oauth/i);
+
+    const perWalletStore = new OAuthStateStore({ maxEntries: 100, maxPerRecipient: 1, now: () => now });
+    perWalletStore.create(RECIPIENT);
+    expect(() => perWalletStore.create(RECIPIENT)).toThrowError(/wallet/i);
+    // Different wallet is unaffected by per-recipient cap
+    expect(perWalletStore.create(ATTACKER).state).toHaveLength(64);
+    await app.close();
+  });
+
+  it('rejects out-of-range uint256 xUserId with 502 and RPC nonce failures with 503', async () => {
+    const now = 1_700_000_000;
+    const { app, xOAuthClient, socialNonceReader } = createSocialTestHarness(now);
+
+    const start1 = await app.inject({
+      method: 'POST',
+      url: '/v1/social/oauth/start',
+      payload: { recipient: RECIPIENT },
+    });
+    const state1 = start1.json<{ state: string }>().state;
+    xOAuthClient.exchangeCode.mockResolvedValueOnce({
+      handle: 'pour_kol',
+      xUserId: (1n << 256n).toString(),
+    });
+    const overflowRes = await app.inject({
+      method: 'POST',
+      url: '/v1/social/claim-attestation',
+      payload: { state: state1, code: 'c1', recipient: RECIPIENT },
+    });
+    expect(overflowRes.statusCode).toBe(502);
+
+    const start2 = await app.inject({
+      method: 'POST',
+      url: '/v1/social/oauth/start',
+      payload: { recipient: RECIPIENT },
+    });
+    const state2 = start2.json<{ state: string }>().state;
+    socialNonceReader.getNonce.mockRejectedValueOnce(new Error('rpc down'));
+    const rpcErrRes = await app.inject({
+      method: 'POST',
+      url: '/v1/social/claim-attestation',
+      payload: { state: state2, code: 'c2', recipient: RECIPIENT },
+    });
+    expect(rpcErrRes.statusCode).toBe(503);
+
     await app.close();
   });
 

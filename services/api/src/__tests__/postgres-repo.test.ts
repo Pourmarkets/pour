@@ -484,14 +484,33 @@ describe('PostgresApiRepository against real PostgreSQL (PGlite)', () => {
     expect(vaultsP2.items[0]?.unclaimedUsd).toBe('10');
     expect(vaultsP2.hasMore).toBe(false);
 
-    const expiringSort = await repo.listUnclaimedXVaults({ limit: 10, includeExpired: false, sort: 'expiring' });
-    expect(expiringSort.items.map((v) => v.xHandle)).toEqual(['kol_beta', 'kol_alpha']);
+    const expiringPage1 = await repo.listUnclaimedXVaults({ limit: 1, includeExpired: false, sort: 'expiring' });
+    expect(expiringPage1.items.map((v) => v.xHandle)).toEqual(['kol_beta']);
+    expect(expiringPage1.hasMore).toBe(true);
+    const expiringPage2 = await repo.listUnclaimedXVaults({
+      limit: 1,
+      cursor: expiringPage1.nextCursor!,
+      includeExpired: false,
+      sort: 'expiring',
+    });
+    expect(expiringPage2.items.map((v) => v.xHandle)).toEqual(['kol_alpha']);
+    expect(expiringPage2.hasMore).toBe(false);
 
-    // Image persistence + hasImage toggle
+    // Leading @ is stripped cleanly when searching unclaimed X vaults
+    const atSearch = await repo.listUnclaimedXVaults({
+      limit: 10,
+      q: '@kol_alpha',
+      includeExpired: false,
+      sort: 'amount',
+    });
+    expect(atSearch.items.map((v) => v.xHandle)).toEqual(['kol_alpha']);
+
+    // Image persistence + hasImage toggle + versioned ?v= URL + lightweight auth meta
     const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+    const pngSha = 'abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890';
     await repo.putTokenImage(tokAddr(1), {
       mimeType: 'image/png',
-      sha256: 'abc123',
+      sha256: pngSha,
       byteSize: pngBytes.length,
       data: pngBytes,
       updatedAt: now,
@@ -499,36 +518,53 @@ describe('PostgresApiRepository against real PostgreSQL (PGlite)', () => {
     const storedImg = await repo.getTokenImage(tokAddr(1));
     expect(storedImg?.mimeType).toBe('image/png');
     expect(storedImg?.data.equals(pngBytes)).toBe(true);
+    const authMeta = await repo.getTokenImageAuthMeta(tokAddr(1));
+    expect(authMeta).toEqual({ creator: CREATOR, lastImageUpdatedAt: now });
     const updatedDetail = await repo.getTokenDetail(tokAddr(1));
-    expect(updatedDetail?.token.imageUrl).toBe(`/v1/tokens/${tokAddr(1)}/image`);
+    expect(updatedDetail?.token.imageUrl).toBe(`/v1/tokens/${tokAddr(1)}/image?v=${pngSha.slice(0, 12)}`);
 
-    // Salt reservation, expiry-pool claiming, and stats
+    // Salt reservation, launched-token exclusion (C2), 30s reclaim buffer, and FOR UPDATE SKIP LOCKED
+    const unlaunchedAddr = tokAddr(99);
     await repo.upsertReservedSalt({
       userSalt: b32(777),
-      predictedAddress: tokAddr(1),
+      predictedAddress: unlaunchedAddr,
       creatorAddress: CREATOR,
       reservedAt: now,
       reservationExpiresAt: now + 300,
       consumedTxHash: null,
       createdAt: now,
     });
+    // Also insert a salt whose predictedAddress is already launched in `tokens` (tokAddr(1)): MUST NEVER be re-issued
+    await repo.upsertReservedSalt({
+      userSalt: b32(778),
+      predictedAddress: tokAddr(1),
+      creatorAddress: CREATOR,
+      reservedAt: now - 500,
+      reservationExpiresAt: now - 200,
+      consumedTxHash: null,
+      createdAt: now - 500,
+    });
+
     const reused = await repo.getReservedSaltForCreator(CREATOR, now + 50);
     expect(reused?.userSalt).toBe(b32(777));
     expect(await repo.getSaltPoolStats(now + 50)).toEqual({
       available: 0,
       reserved: 1,
-      consumed: 0,
+      consumed: 1,
       suffix: '901d',
     });
 
-    // Claim expired salt cleanly for a different creator
-    const claimed = await repo.claimAvailableSalt(REF_1, now + 350, now + 650);
+    // At expiry boundary (now + 300), 30s safety buffer prevents premature reclaim
+    expect(await repo.claimAvailableSalt(REF_1, now + 300, now + 585)).toBeNull();
+
+    // After expiry + 30s buffer (now + 331), unlaunched salt is reclaimed atomically; launched salt (778) stays skipped
+    const claimed = await repo.claimAvailableSalt(REF_1, now + 331, now + 616);
     expect(claimed?.userSalt).toBe(b32(777));
     expect(claimed?.creatorAddress).toBe(REF_1);
-    expect(await repo.getSaltPoolStats(now + 360)).toEqual({
+    expect(await repo.getSaltPoolStats(now + 340)).toEqual({
       available: 0,
       reserved: 1,
-      consumed: 0,
+      consumed: 1,
       suffix: '901d',
     });
   });
