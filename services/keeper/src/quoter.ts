@@ -108,20 +108,23 @@ export function createOnChainQuoteProvider(options: OnChainQuoterOptions): Keepe
 
   async function quoteV3Pair(tokenInRaw: Address, tokenOutRaw: Address, amountIn: bigint): Promise<bigint> {
     if (amountIn <= 0n || options.assetRegistry === zeroAddress) return 0n;
-    const tokenIn = getAddress(tokenInRaw) === zeroAddress ? whype : getAddress(tokenInRaw);
-    const tokenOut = getAddress(tokenOutRaw) === zeroAddress ? whype : getAddress(tokenOutRaw);
-    if (tokenIn === tokenOut) return amountIn;
+    const rawIn = getAddress(tokenInRaw);
+    const rawOut = getAddress(tokenOutRaw);
+    const poolTokenIn = rawIn === zeroAddress ? whype : rawIn;
+    const poolTokenOut = rawOut === zeroAddress ? whype : rawOut;
+    if (poolTokenIn === poolTokenOut) return amountIn;
 
     try {
+      // AssetRegistry keys native HYPE routes under address(0) (not WHYPE)
       const [twapPool, feeTier] = await boundedRead(() =>
         options.publicClient.readContract({
           address: options.assetRegistry,
           abi: ASSET_REGISTRY_ABI,
           functionName: 'getPairRoute',
-          args: [tokenIn, tokenOut],
+          args: [rawIn, rawOut],
         }),
       );
-      if (getAddress(twapPool) === zeroAddress) return 0n;
+      if (getAddress(twapPool) === zeroAddress || Number(feeTier) === 0) return 0n;
 
       const [token0, slot0] = await Promise.all([
         boundedRead(() =>
@@ -142,7 +145,7 @@ export function createOnChainQuoteProvider(options: OnChainQuoterOptions): Keepe
 
       const sqrtPriceX96 = slot0[0];
       if (sqrtPriceX96 === 0n) return 0n;
-      const zeroForOne = getAddress(token0) === tokenIn;
+      const zeroForOne = getAddress(token0) === poolTokenIn;
       return quoteFromSqrtPriceX96({
         amountIn,
         sqrtPriceX96,
@@ -214,7 +217,7 @@ export function createOnChainQuoteProvider(options: OnChainQuoterOptions): Keepe
     quoteDexSwap: ({ quoteAsset, rewardAsset, clipAmount }) =>
       quoteV3Pair(quoteAsset, rewardAsset, clipAmount),
     quoteTokenBuybackOut: ({ token, clipAmount }) => quoteV4PoolBuy(token, clipAmount),
-    quoteErc20ToHypeOut: (asset, clipAmount) => quoteV3Pair(asset, whype, clipAmount),
+    quoteErc20ToHypeOut: (asset, clipAmount) => quoteV3Pair(asset, zeroAddress, clipAmount),
     quoteHypeToProtoOut: (protoToken, clipAmount) => quoteV4PoolBuy(protoToken, clipAmount),
   };
 }
