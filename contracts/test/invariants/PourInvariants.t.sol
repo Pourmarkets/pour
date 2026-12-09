@@ -116,6 +116,8 @@ contract PourHandler is Test {
 
     address[] public actors;
     address[] public referrers;
+    address[] public activeHolders;
+    mapping(address account => uint256 indexPlusOne) internal holderIndexPlusOne;
 
     uint256 public ghostBuys;
     uint256 public ghostSells;
@@ -123,8 +125,12 @@ contract PourHandler is Test {
     uint256 public ghostConversions;
     uint256 public ghostDividendClaims;
     uint256 public ghostReferralClaims;
+    uint256 public ghostEpochBursts;
+    uint256 public ghostTokenWinnerProposals;
+    uint256 public ghostTopReferrerProposals;
     uint256 public ghostArenaPrizeClaims;
     uint256 public ghostArenaSettlements;
+    uint256 public ghostQualifyingArenaSettlements;
 
     constructor(
         IPoolManager poolManager_,
@@ -162,6 +168,7 @@ contract PourHandler is Test {
         uint256 actorLen = actors_.length;
         for (uint256 i; i < actorLen; ++i) {
             actors.push(actors_[i]);
+            _syncHolder(actors_[i]);
         }
         uint256 refLen = referrers_.length;
         for (uint256 i; i < refLen; ++i) {
@@ -169,29 +176,57 @@ contract PourHandler is Test {
         }
     }
 
+    function actorCount() external view returns (uint256) {
+        return actors.length;
+    }
+
+    function activeHolderCount() external view returns (uint256) {
+        return activeHolders.length;
+    }
+
     function buyHype(uint256 actorSeed, uint256 refSeed, uint256 amountSeed) external {
         address actor = actors[actorSeed % actors.length];
         address ref = _pickReferrer(actor, refSeed);
         uint256 amount = bound(amountSeed, 0.3 ether, 5 ether);
 
-        if (actor.balance < amount) {
-            vm.deal(actor, actor.balance + 50 ether);
+        _executeBuy(actor, ref, amount);
+    }
+
+    function runQualifyingEpochBurst(uint256 amountSeed, uint256 refSeed) external {
+        uint256 actorLen = actors.length;
+        uint256 burstBuyers = dailyArena.MIN_UNIQUE_BUYERS_TOKEN();
+        require(actorLen >= burstBuyers, "INSUFFICIENT_ACTORS");
+
+        uint256 startIdx = amountSeed % actorLen;
+        uint256 buyAmt = bound(amountSeed, 0.26 ether, 0.5 ether);
+        uint256 refLen = referrers.length;
+        uint256 refBase = refSeed % refLen;
+        address refPrimary = referrers[refBase];
+        address refSecondary = referrers[(refBase + 1) % refLen];
+        address refTertiary = referrers[(refBase + 2) % refLen];
+
+        // 15 distinct buyers (>= 0.25 HYPE each) with 6 on refPrimary and 5 on refSecondary
+        // guarantees token + top-referrer qualification inside the active DailyArena epoch.
+        for (uint256 i; i < burstBuyers; ++i) {
+            address actor = actors[(startIdx + i) % actorLen];
+            address ref = i < 6 ? refPrimary : (i < 11 ? refSecondary : refTertiary);
+            _executeBuy(actor, ref, buyAmt);
         }
 
-        vm.prank(actor, actor);
-        zapRouter.buyExactHype{value: amount}(_poolKey, 1, ref, 0, block.timestamp + 60);
-
         unchecked {
-            ++ghostBuys;
+            ++ghostEpochBursts;
         }
     }
 
-    function sellMeme(uint256 actorSeed, uint256 refSeed, uint256 bpsSeed) external {
-        address actor = actors[actorSeed % actors.length];
+    function sellMeme(uint256 holderSeed, uint256 refSeed, uint256 bpsSeed) external {
+        uint256 holderLen = activeHolders.length;
+        if (holderLen == 0) return;
+
+        address actor = activeHolders[holderSeed % holderLen];
         uint256 balance = IERC20(memeToken).balanceOf(actor);
         if (balance < 1e15) return;
 
-        uint256 bps = bound(bpsSeed, 100, 9000);
+        uint256 bps = bound(bpsSeed, 100, 7500);
         uint256 sellAmt = (balance * bps) / 10_000;
         if (sellAmt < 1e15) return;
 
@@ -205,13 +240,18 @@ contract PourHandler is Test {
         zapRouter.sellExactMeme(_poolKey, sellAmt, 1, ref, false, 0, block.timestamp + 60);
         vm.stopPrank();
 
+        _syncHolder(actor);
+
         unchecked {
             ++ghostSells;
         }
     }
 
-    function transferMeme(uint256 fromSeed, uint256 toSeed, uint256 bpsSeed) external {
-        address from = actors[fromSeed % actors.length];
+    function transferMeme(uint256 fromHolderSeed, uint256 toSeed, uint256 bpsSeed) external {
+        uint256 holderLen = activeHolders.length;
+        if (holderLen == 0) return;
+
+        address from = activeHolders[fromHolderSeed % holderLen];
         address to = actors[toSeed % actors.length]; // Deliberately includes self-transfers (`from == to`).
         uint256 balance = IERC20(memeToken).balanceOf(from);
         if (balance == 0) return;
@@ -222,6 +262,9 @@ contract PourHandler is Test {
 
         vm.prank(from);
         require(IERC20(memeToken).transfer(to, amount), "TRANSFER_FAILED");
+
+        _syncHolder(from);
+        _syncHolder(to);
 
         unchecked {
             ++ghostTransfers;
@@ -258,11 +301,31 @@ contract PourHandler is Test {
         }
     }
 
-    function claimDividends(uint256 actorSeed) external {
-        address actor = actors[actorSeed % actors.length];
-        if (dividendVault.pendingReward(memeToken, actor) == 0) return;
+    function claimDividends(uint256 holderSeed) external {
+        address target;
+        uint256 holderLen = activeHolders.length;
+        if (holderLen > 0) {
+            address candidate = activeHolders[holderSeed % holderLen];
+            if (dividendVault.pendingReward(memeToken, candidate) > 0) {
+                target = candidate;
+            }
+        }
 
-        vm.prank(actor);
+        if (target == address(0)) {
+            uint256 actorLen = actors.length;
+            uint256 start = holderSeed % actorLen;
+            for (uint256 i; i < actorLen; ++i) {
+                address candidate = actors[(start + i) % actorLen];
+                if (dividendVault.pendingReward(memeToken, candidate) > 0) {
+                    target = candidate;
+                    break;
+                }
+            }
+        }
+
+        if (target == address(0)) return;
+
+        vm.prank(target);
         dividendVault.claim(memeToken);
 
         unchecked {
@@ -271,23 +334,38 @@ contract PourHandler is Test {
     }
 
     function claimReferrals(uint256 refSeed) external {
-        address ref = referrers[refSeed % referrers.length];
+        uint256 refLen = referrers.length;
+        uint256 start = refSeed % refLen;
 
-        if (hook.pendingReferralFees(ref, address(0)) > 0) {
-            hook.flushReferralFees(ref, address(0));
-        }
-        if (referralVault.claimable(ref, address(0)) > 0) {
-            vm.prank(ref);
-            referralVault.claim(address(0));
-            unchecked {
-                ++ghostReferralClaims;
+        for (uint256 i; i < refLen; ++i) {
+            address ref = referrers[(start + i) % refLen];
+            if (hook.pendingReferralFees(ref, address(0)) > 0) {
+                hook.flushReferralFees(ref, address(0));
+            }
+            if (referralVault.claimable(ref, address(0)) > 0) {
+                vm.prank(ref);
+                referralVault.claim(address(0));
+                unchecked {
+                    ++ghostReferralClaims;
+                }
+                return;
             }
         }
-        if (dailyArena.claimablePrizes(ref) > 0) {
-            vm.prank(ref);
-            dailyArena.claimPrize();
-            unchecked {
-                ++ghostArenaPrizeClaims;
+    }
+
+    function claimArenaPrizes(uint256 refSeed) external {
+        uint256 refLen = referrers.length;
+        uint256 start = refSeed % refLen;
+
+        for (uint256 i; i < refLen; ++i) {
+            address ref = referrers[(start + i) % refLen];
+            if (dailyArena.claimablePrizes(ref) > 0) {
+                vm.prank(ref);
+                dailyArena.claimPrize();
+                unchecked {
+                    ++ghostArenaPrizeClaims;
+                }
+                return;
             }
         }
     }
@@ -299,27 +377,81 @@ contract PourHandler is Test {
             hook.flushArenaPot(epoch);
         }
 
+        if (dailyArena.epochPot(epoch) == 0 && dailyArena.epochTokenFees(epoch, memeToken) == 0) {
+            return;
+        }
+
         uint256 epochEnd = (epoch + 1) * dailyArena.EPOCH_DURATION();
         vm.warp(epochEnd + 1);
 
         if (dailyArena.tokenScore(epoch, memeToken) > dailyArena.leadingTokenScore(epoch)) {
             dailyArena.proposeTokenWinner(epoch, memeToken);
+            unchecked {
+                ++ghostTokenWinnerProposals;
+            }
         }
 
         uint256 refLen = referrers.length;
         for (uint256 i; i < refLen; ++i) {
             address ref = referrers[i];
             if (dailyArena.referrerScore(epoch, ref) > 0) {
-                try dailyArena.proposeTopReferrer(epoch, ref) {} catch {}
+                try dailyArena.proposeTopReferrer(epoch, ref) {
+                    unchecked {
+                        ++ghostTopReferrerProposals;
+                    }
+                } catch {}
             }
         }
 
         vm.warp(epochEnd + dailyArena.CHALLENGE_WINDOW() + 1);
         if (!dailyArena.epochFinalized(epoch)) {
+            uint256 buybackBefore = hook.tokenBuybackPending(memeToken, address(0));
+            uint256 claimableBefore = dailyArena.totalClaimablePrizes();
             dailyArena.finalizeEpoch(epoch);
             unchecked {
                 ++ghostArenaSettlements;
+                if (
+                    hook.tokenBuybackPending(memeToken, address(0)) > buybackBefore
+                        && dailyArena.totalClaimablePrizes() > claimableBefore
+                ) {
+                    ++ghostQualifyingArenaSettlements;
+                }
             }
+        }
+    }
+
+    function _executeBuy(address actor, address ref, uint256 amount) internal {
+        if (actor.balance < amount) {
+            vm.deal(actor, actor.balance + 50 ether);
+        }
+
+        vm.prank(actor, actor);
+        zapRouter.buyExactHype{value: amount}(_poolKey, 1, ref, 0, block.timestamp + 60);
+
+        _syncHolder(actor);
+
+        unchecked {
+            ++ghostBuys;
+        }
+    }
+
+    function _syncHolder(address account) internal {
+        uint256 bal = IERC20(memeToken).balanceOf(account);
+        uint256 idxPlusOne = holderIndexPlusOne[account];
+
+        if (bal > 0 && idxPlusOne == 0) {
+            activeHolders.push(account);
+            holderIndexPlusOne[account] = activeHolders.length;
+        } else if (bal == 0 && idxPlusOne != 0) {
+            uint256 removeIdx = idxPlusOne - 1;
+            uint256 lastIdx = activeHolders.length - 1;
+            if (removeIdx != lastIdx) {
+                address moved = activeHolders[lastIdx];
+                activeHolders[removeIdx] = moved;
+                holderIndexPlusOne[moved] = idxPlusOne;
+            }
+            activeHolders.pop();
+            delete holderIndexPlusOne[account];
         }
     }
 
@@ -505,10 +637,12 @@ contract PourInvariantsTest is StdInvariant, Test {
         PoolKey memory poolKey =
             PoolKey({currency0: c0, currency1: c1, fee: fee, tickSpacing: tickSpacing, hooks: hooks_});
 
-        address[] memory actors = new address[](18);
+        address[] memory actors = new address[](19);
+        actors[0] = creator;
+        vm.deal(creator, 10_000 ether);
         for (uint256 i; i < 18; ++i) {
-            actors[i] = makeAddr(string.concat("actor", vm.toString(i)));
-            vm.deal(actors[i], 10_000 ether);
+            actors[i + 1] = makeAddr(string.concat("actor", vm.toString(i)));
+            vm.deal(actors[i + 1], 10_000 ether);
         }
 
         address[] memory referrers = new address[](6);
@@ -535,7 +669,19 @@ contract PourInvariantsTest is StdInvariant, Test {
             referrers
         );
 
+        bytes4[] memory selectors = new bytes4[](9);
+        selectors[0] = PourHandler.buyHype.selector;
+        selectors[1] = PourHandler.runQualifyingEpochBurst.selector;
+        selectors[2] = PourHandler.sellMeme.selector;
+        selectors[3] = PourHandler.transferMeme.selector;
+        selectors[4] = PourHandler.convertDividends.selector;
+        selectors[5] = PourHandler.claimDividends.selector;
+        selectors[6] = PourHandler.claimReferrals.selector;
+        selectors[7] = PourHandler.warpAndSettleArena.selector;
+        selectors[8] = PourHandler.claimArenaPrizes.selector;
+
         targetContract(address(handler));
+        targetSelector(FuzzSelector({addr: address(handler), selectors: selectors}));
     }
 
     function _hashCreatorSalt(address who, bytes32 userSalt) internal pure returns (bytes32 effectiveSalt) {
@@ -568,7 +714,8 @@ contract PourInvariantsTest is StdInvariant, Test {
     //////////////////////////////////////////////////////////////*/
 
     function invariant_dividendVaultSolvencyAndExclusions() public view {
-        (,,,,, uint256 totalConverted, uint256 totalClaimed,,,) = dividendVault.tokenStates(memeToken);
+        (,,, uint256 eligibleSupply, uint256 pendingQuote, uint256 totalConverted, uint256 totalClaimed,,,) =
+            dividendVault.tokenStates(memeToken);
 
         assertLe(totalClaimed, totalConverted, "totalClaimed exceeded totalConverted");
         assertGe(
@@ -576,6 +723,16 @@ contract PourInvariantsTest is StdInvariant, Test {
             totalConverted - totalClaimed,
             "dividend vault reward balance undercollateralized"
         );
+        assertGe(address(dividendVault).balance, pendingQuote, "dividend vault HYPE balance below pendingQuote");
+
+        uint256 sumHolderBalances;
+        uint256 actorCount = handler.actorCount();
+        for (uint256 i; i < actorCount; ++i) {
+            address actor = handler.actors(i);
+            sumHolderBalances += dividendVault.holderBalance(memeToken, actor);
+        }
+        assertEq(eligibleSupply, sumHolderBalances, "eligibleSupply drifted from sum of tracked holder balances");
+
         assertEq(dividendVault.pendingReward(memeToken, address(poolManager)), 0, "PoolManager must earn 0 dividends");
         assertEq(dividendVault.pendingReward(memeToken, address(hook)), 0, "LaunchHook must earn 0 dividends");
         assertEq(dividendVault.pendingReward(memeToken, address(factory)), 0, "LaunchFactory must earn 0 dividends");
@@ -591,10 +748,11 @@ contract PourInvariantsTest is StdInvariant, Test {
     }
 
     function invariant_dailyArenaSolvency() public view {
+        uint256 currentEpochPot = dailyArena.epochPot(dailyArena.currentEpoch());
         assertGe(
             address(dailyArena).balance,
-            dailyArena.totalClaimablePrizes(),
-            "daily arena HYPE balance below totalClaimablePrizes"
+            dailyArena.totalClaimablePrizes() + currentEpochPot,
+            "daily arena HYPE balance below totalClaimablePrizes + currentEpochPot"
         );
     }
 
@@ -607,5 +765,36 @@ contract PourInvariantsTest is StdInvariant, Test {
 
     function invariant_memeTokenFixedSupplyConserved() public view {
         assertEq(IERC20(memeToken).totalSupply(), 1_000_000_000 ether, "MemeToken fixed supply drifted");
+    }
+
+    /// @notice Non-vacuity verification confirming the handler genuinely exercises every conversion, claim, and arena path.
+    function test_handlerExercisesFullVaultAndArenaLifecycle() public {
+        handler.runQualifyingEpochBurst(1, 0);
+        handler.sellMeme(0, 2, 2500);
+        handler.transferMeme(0, 3, 2000);
+        handler.convertDividends();
+        handler.claimDividends(0);
+        handler.claimReferrals(0);
+        handler.warpAndSettleArena();
+        handler.claimArenaPrizes(0);
+
+        assertGt(handler.ghostBuys(), 0, "expected buys > 0");
+        assertGt(handler.ghostSells(), 0, "expected sells > 0");
+        assertGt(handler.ghostTransfers(), 0, "expected transfers > 0");
+        assertGt(handler.ghostConversions(), 0, "expected dividend conversions > 0");
+        assertGt(handler.ghostDividendClaims(), 0, "expected dividend claims > 0");
+        assertGt(handler.ghostReferralClaims(), 0, "expected referral claims > 0");
+        assertGt(handler.ghostTokenWinnerProposals(), 0, "expected token winner proposals > 0");
+        assertGt(handler.ghostTopReferrerProposals(), 0, "expected top referrer proposals > 0");
+        assertGt(handler.ghostArenaSettlements(), 0, "expected arena settlements > 0");
+        assertGt(handler.ghostQualifyingArenaSettlements(), 0, "expected qualifying arena settlements > 0");
+        assertGt(handler.ghostArenaPrizeClaims(), 0, "expected arena prize claims > 0");
+        assertGt(hook.tokenBuybackPending(memeToken, address(0)), 0, "expected arena buyback routed to LaunchHook");
+
+        invariant_dividendVaultSolvencyAndExclusions();
+        invariant_referralVaultSolvency();
+        invariant_dailyArenaSolvency();
+        invariant_factoryAndRouterHoldZeroStrandedAssets();
+        invariant_memeTokenFixedSupplyConserved();
     }
 }
