@@ -108,5 +108,22 @@ describe('EIP-1167 CREATE2 vanity predictor & salt miner', () => {
         mask: 0n,
       }),
     ).toThrow(RangeError);
+
+    const zeroAddr = '0x0000000000000000000000000000000000000000';
+    expect(() => predictCloneAddress(implementation, toHex(1n, { size: 32 }), zeroAddr)).toThrow(RangeError);
+    expect(() => deriveCreatorBoundSalt(zeroAddr, toHex(1n, { size: 32 }))).toThrow(RangeError);
+    expect(() =>
+      mineVanitySalt({
+        implementation,
+        deployer: zeroAddr,
+      }),
+    ).toThrow(RangeError);
+    expect(() =>
+      mineVanitySalt({
+        implementation,
+        deployer,
+        creator: zeroAddr,
+      }),
+    ).toThrow(RangeError);
   });
 });

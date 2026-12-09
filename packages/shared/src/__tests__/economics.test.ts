@@ -271,5 +271,31 @@ describe('POUR protocol economics & DailyArena math', () => {
     expect(noWinner.buybackAmount).toBe(0n);
     expect(noWinner.referrerTotalAwarded).toBe(0n);
     expect(noWinner.surplusRolledOver).toBe(pot);
+
+    // Zero-address referrer sentinel stops leaderboard traversal matching DailyArena.sol
+    const withZeroRef = computeArenaPayouts({
+      epochPot: pot,
+      winningTokenFees: 0n,
+      topReferrers: [
+        { referrer: refAddrs[0], epochRefFees: 200n * 10n ** 18n },
+        { referrer: '0x0000000000000000000000000000000000000000', epochRefFees: 200n * 10n ** 18n },
+        { referrer: refAddrs[1], epochRefFees: 200n * 10n ** 18n },
+      ],
+    });
+    expect(withZeroRef.referrerAwards).toHaveLength(1);
+    expect(withZeroRef.referrerAwards[0]?.referrer).toBe(refAddrs[0]);
+    expect(withZeroRef.referrerTotalAwarded).toBe(12n * 10n ** 18n);
+  });
+
+  it('rejects baseFeeBps above SNIPER_START_FEE_BPS to prevent negative decay deltas', () => {
+    expect(() =>
+      computeEffectiveFeeBps({
+        baseFeeBps: SNIPER_START_FEE_BPS + 1n,
+        antiSniperEnabled: true,
+        isBuyingMeme: true,
+        launchedAt: 1_700_000_000n,
+        timestamp: 1_700_000_100n,
+      }),
+    ).toThrow(RangeError);
   });
 });

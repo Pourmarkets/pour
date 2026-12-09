@@ -96,4 +96,52 @@ describe('bounded concurrency limiter & 429/5xx exponential retry', () => {
 
     expect(attempts).toBe(3);
   });
+
+  it('recurses into viem-style nested error.cause for HTTP 500 retry and HTTP 400 fail-fast', async () => {
+    let attempts = 0;
+    const retried = await withRetry(
+      async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          throw new Error('RpcRequestError', { cause: new HttpStatusError(500, 'Upstream 500') });
+        }
+        return 'recovered';
+      },
+      { maxAttempts: 3, baseDelayMs: 2, maxDelayMs: 5 },
+    );
+    expect(retried).toBe('recovered');
+    expect(attempts).toBe(2);
+
+    let failFastAttempts = 0;
+    await expect(
+      withRetry(
+        async () => {
+          failFastAttempts += 1;
+          throw new Error('ContractFunctionExecutionError', {
+            cause: new Error('RpcRequestError', { cause: new HttpStatusError(400, 'Invalid params') }),
+          });
+        },
+        { maxAttempts: 4, baseDelayMs: 2, maxDelayMs: 5 },
+      ),
+    ).rejects.toThrow('ContractFunctionExecutionError');
+    expect(failFastAttempts).toBe(1);
+  });
+
+  it('handles circular error.cause graphs safely without stack overflow and retries -32017 RPC code', () => {
+    const circular: Error & { cause?: unknown } = new Error('Circular RPC failure');
+    circular.cause = circular;
+    expect(defaultShouldRetry(circular)).toBe(false);
+
+    const rateLimited = Object.assign(new Error('Wrapped Elysium rate limit'), {
+      cause: { code: -32017 },
+    });
+    expect(defaultShouldRetry(rateLimited)).toBe(true);
+  });
+
+  it('rejects NaN and Infinity delay bounds in withRetry', async () => {
+    await expect(withRetry(async () => 'x', { baseDelayMs: Number.NaN })).rejects.toThrow(RangeError);
+    await expect(
+      withRetry(async () => 'x', { maxDelayMs: Number.POSITIVE_INFINITY }),
+    ).rejects.toThrow(RangeError);
+  });
 });
