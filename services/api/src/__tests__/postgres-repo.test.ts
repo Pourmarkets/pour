@@ -1,0 +1,481 @@
+import { PGlite } from '@electric-sql/pglite';
+import { ELYSIUM_ADDRESSES } from '@pour/shared';
+import * as schema from '@pour/indexer/schema';
+import { drizzle, type PgliteQueryResultHKT } from 'drizzle-orm/pglite';
+import { createRequire } from 'node:module';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { type Address, type Hex, getAddress, keccak256, toBytes, zeroAddress } from 'viem';
+import { PostgresApiRepository } from '../store.js';
+
+const require = createRequire(import.meta.url);
+const { pushSchema } = require('drizzle-kit/api') as typeof import('drizzle-kit/api');
+
+const CREATOR = getAddress('0x8888888888888888888888888888888888888888');
+const TRADER = getAddress('0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+const REF_1 = getAddress('0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
+const REF_2 = getAddress('0xcccccccccccccccccccccccccccccccccccccccc');
+const GOLD_ADDR = getAddress('0x9000000000000000000000000000000000000001');
+const SILVER_ADDR = getAddress('0x9000000000000000000000000000000000000002');
+
+function tokAddr(n: number): Address {
+  return getAddress(`0x${n.toString(16).padStart(36, '0')}901d`);
+}
+
+function b32(n: number): Hex {
+  return `0x${n.toString(16).padStart(64, '0')}` as Hex;
+}
+
+describe('PostgresApiRepository against real PostgreSQL (PGlite)', () => {
+  let pg: PGlite;
+  let db: ReturnType<typeof drizzle<typeof schema>>;
+  let repo: PostgresApiRepository<PgliteQueryResultHKT>;
+
+  const now = 1_700_000_100;
+  const activeEpoch = Math.floor(now / 86_400);
+
+  beforeAll(async () => {
+    pg = new PGlite();
+    db = drizzle(pg, { schema });
+    const { apply } = await pushSchema(schema, drizzle(pg));
+    await apply();
+    repo = new PostgresApiRepository(db, {
+      hypeUsdPrice: '25',
+      assetFilters: {
+        gold: [GOLD_ADDR],
+        silver: [SILVER_ADDR],
+      },
+      now: () => now,
+    });
+  });
+
+  afterAll(async () => {
+    await pg.close();
+  });
+
+  beforeEach(async () => {
+    await pg.exec(`
+      TRUNCATE TABLE
+        indexer_state, indexed_blocks, tokens, swaps, candles_1m,
+        dividend_conversions, x_vault_balances, daily_arena_epochs,
+        daily_arena_entries, token_images, premined_salts, indexed_events
+      RESTART IDENTITY;
+    `);
+  });
+
+  it('executes cursor pagination, multi-filter, ILIKE search, detail, and candles in Postgres', async () => {
+    await db.insert(schema.indexerState).values({
+      id: 1,
+      chainId: 99901,
+      lastIndexedBlock: 500n,
+      lastIndexedHash: b32(500),
+      finalizedBlock: 450n,
+      headBlock: 505n,
+      freshnessState: 'live',
+      totalPourBurned: (150n * 10n ** 18n).toString(),
+      totalLaunches: 5,
+      updatedAt: now,
+    });
+
+    const tokenRows: schema.NewTokenRow[] = [
+      {
+        address: tokAddr(1),
+        poolId: b32(1),
+        name: 'Gold Rush',
+        symbol: 'GLDR',
+        creator: CREATOR,
+        quoteAsset: zeroAddress,
+        vaultMode: 0,
+        dividendRewardAsset: GOLD_ADDR,
+        xHandleHash: b32(0),
+        xHandle: null,
+        isCto: false,
+        ctoOriginAddress: null,
+        totalFeeBps: 200,
+        feeLocked: false,
+        antiSniperEnabled: true,
+        tokenIsCurrency0: true,
+        launchedAt: now - 100,
+        launchBlock: 100n,
+        launchTxHash: b32(101),
+        priceUsd: '0.01',
+        marketCapUsd: '10000000',
+        volume24hUsd: '50000',
+        totalDividendsUsd: '1200',
+        hasImage: true,
+      },
+      {
+        address: tokAddr(2),
+        poolId: b32(2),
+        name: 'Silver Bullet',
+        symbol: 'SLVB',
+        creator: CREATOR,
+        quoteAsset: zeroAddress,
+        vaultMode: 1,
+        dividendRewardAsset: zeroAddress,
+        xHandleHash: keccak256(toBytes('silverkol')),
+        xHandle: 'silverkol',
+        isCto: false,
+        ctoOriginAddress: null,
+        totalFeeBps: 200,
+        feeLocked: true,
+        antiSniperEnabled: false,
+        tokenIsCurrency0: true,
+        launchedAt: now - 80,
+        launchBlock: 110n,
+        launchTxHash: b32(102),
+        priceUsd: '0.005',
+        marketCapUsd: '5000000',
+        volume24hUsd: '90000',
+        totalDividendsUsd: '0',
+        hasImage: false,
+      },
+      {
+        address: tokAddr(3),
+        poolId: b32(3),
+        name: 'SpaceX Rocket',
+        symbol: 'SPCX',
+        creator: CREATOR,
+        quoteAsset: zeroAddress,
+        vaultMode: 2,
+        dividendRewardAsset: ELYSIUM_ADDRESSES.EQSPCX,
+        xHandleHash: keccak256(toBytes('elonfan')),
+        xHandle: 'elonfan',
+        isCto: true,
+        ctoOriginAddress: getAddress('0x7777777777777777777777777777777777777777'),
+        totalFeeBps: 300,
+        feeLocked: false,
+        antiSniperEnabled: true,
+        tokenIsCurrency0: false,
+        launchedAt: now - 60,
+        launchBlock: 120n,
+        launchTxHash: b32(103),
+        priceUsd: '0.02',
+        marketCapUsd: '20000000',
+        volume24hUsd: '30000',
+        totalDividendsUsd: '4500',
+        hasImage: false,
+      },
+      {
+        address: tokAddr(4),
+        poolId: b32(4),
+        name: 'Nvidia AI',
+        symbol: 'NVDAX',
+        creator: CREATOR,
+        quoteAsset: zeroAddress,
+        vaultMode: 0,
+        dividendRewardAsset: ELYSIUM_ADDRESSES.WNVDAX,
+        xHandleHash: b32(0),
+        xHandle: null,
+        isCto: false,
+        ctoOriginAddress: null,
+        totalFeeBps: 100,
+        feeLocked: false,
+        antiSniperEnabled: false,
+        tokenIsCurrency0: true,
+        launchedAt: now - 40,
+        launchBlock: 130n,
+        launchTxHash: b32(104),
+        priceUsd: '0.015',
+        marketCapUsd: '15000000',
+        volume24hUsd: '30000',
+        totalDividendsUsd: '800',
+        hasImage: false,
+      },
+      {
+        address: tokAddr(5),
+        poolId: b32(5),
+        name: 'Silver Star',
+        symbol: 'SLVS',
+        creator: CREATOR,
+        quoteAsset: SILVER_ADDR,
+        vaultMode: 3,
+        dividendRewardAsset: zeroAddress,
+        xHandleHash: b32(0),
+        xHandle: null,
+        isCto: false,
+        ctoOriginAddress: null,
+        totalFeeBps: 200,
+        feeLocked: false,
+        antiSniperEnabled: false,
+        tokenIsCurrency0: true,
+        launchedAt: now - 20,
+        launchBlock: 140n,
+        launchTxHash: b32(105),
+        priceUsd: '0.001',
+        marketCapUsd: '1000000',
+        volume24hUsd: '10000',
+        totalDividendsUsd: '100',
+        hasImage: false,
+      },
+    ];
+    await db.insert(schema.tokens).values(tokenRows);
+
+    // Multi-page cursor pagination with sort=volume24h (limit=2)
+    const page1 = await repo.listTokens({ limit: 2, filter: 'all', sort: 'volume24h' });
+    expect(page1.items.map((i) => i.symbol)).toEqual(['SLVB', 'GLDR']);
+    expect(page1.items[1]?.imageUrl).toBe(`/v1/tokens/${tokAddr(1)}/image`);
+    expect(page1.hasMore).toBe(true);
+    expect(page1.nextCursor).not.toBeNull();
+
+    const page2 = await repo.listTokens({
+      cursor: page1.nextCursor!,
+      limit: 2,
+      filter: 'all',
+      sort: 'volume24h',
+    });
+    expect(page2.items.map((i) => i.symbol)).toEqual(['SPCX', 'NVDAX']);
+    expect(page2.hasMore).toBe(true);
+
+    const page3 = await repo.listTokens({
+      cursor: page2.nextCursor!,
+      limit: 2,
+      filter: 'all',
+      sort: 'volume24h',
+    });
+    expect(page3.items.map((i) => i.symbol)).toEqual(['SLVS']);
+    expect(page3.hasMore).toBe(false);
+    expect(page3.nextCursor).toBeNull();
+
+    // Filters + parameterized search (including SQL wildcard literal safety)
+    const goldPage = await repo.listTokens({ limit: 10, filter: 'gold', sort: 'newest' });
+    expect(goldPage.items.map((i) => i.symbol)).toEqual(['GLDR']);
+
+    const silverPage = await repo.listTokens({ limit: 10, filter: 'silver', sort: 'newest' });
+    expect(silverPage.items.map((i) => i.symbol)).toEqual(['SLVS']);
+
+    const xClaimPage = await repo.listTokens({ limit: 10, filter: 'x-claimable', sort: 'newest' });
+    expect(xClaimPage.items.map((i) => i.symbol)).toEqual(['SPCX', 'SLVB']);
+
+    const ctoPage = await repo.listTokens({ limit: 10, filter: 'cto', sort: 'newest' });
+    expect(ctoPage.items.map((i) => i.symbol)).toEqual(['SPCX']);
+
+    const searchPage = await repo.listTokens({ limit: 10, filter: 'all', sort: 'newest', q: 'elon' });
+    expect(searchPage.items.map((i) => i.symbol)).toEqual(['SPCX']);
+
+    const literalPercentPage = await repo.listTokens({ limit: 10, filter: 'all', sort: 'newest', q: '%' });
+    expect(literalPercentPage.items).toHaveLength(0);
+
+    // Candles & token detail
+    await db.insert(schema.swaps).values({
+      id: `${b32(99)}:0`,
+      blockNumber: 125n,
+      blockTimestamp: now - 30,
+      txHash: b32(99),
+      logIndex: 0,
+      poolId: b32(1),
+      tokenAddress: tokAddr(1),
+      quoteAsset: zeroAddress,
+      trader: TRADER,
+      referrer: REF_1,
+      isBuy: true,
+      amountToken: (1000n * 10n ** 18n).toString(),
+      amountQuote: (2n * 10n ** 18n).toString(),
+      priceQuote: '0.0004',
+      priceUsd: '0.01',
+      volumeUsd: '50',
+      protocolFee: '8000000000000000',
+      creatorFee: '32000000000000000',
+      referrerFee: '2000000000000000',
+      effectiveFeeBps: 200,
+    });
+    await db.insert(schema.candles1m).values([
+      {
+        tokenAddress: tokAddr(1),
+        bucket: 1_699_999_980,
+        open: '0.008',
+        high: '0.012',
+        low: '0.007',
+        close: '0.01',
+        volumeQuote: '2',
+        volumeUsd: '50',
+        trades: 3,
+        lastBlockNumber: 125n,
+      },
+      {
+        tokenAddress: tokAddr(1),
+        bucket: 1_700_000_040,
+        open: '0.01',
+        high: '0.015',
+        low: '0.009',
+        close: '0.014',
+        volumeQuote: '4',
+        volumeUsd: '100',
+        trades: 5,
+        lastBlockNumber: 126n,
+      },
+    ]);
+
+    const detail = await repo.getTokenDetail(tokAddr(1));
+    expect(detail?.token.symbol).toBe('GLDR');
+    expect(detail?.recentSwaps).toHaveLength(1);
+
+    const candles = await repo.getTokenCandles(tokAddr(1), { limit: 10 });
+    expect(candles?.candles.map((c) => c.bucket)).toEqual([1_699_999_980, 1_700_000_040]);
+  });
+
+  it('computes canonical stats, arena payouts (50%/20% caps), unclaimed X vaults, images, and salt pool in Postgres', async () => {
+    await db.insert(schema.indexerState).values({
+      id: 1,
+      chainId: 99901,
+      lastIndexedBlock: 900n,
+      lastIndexedHash: b32(900),
+      finalizedBlock: 850n,
+      headBlock: 900n,
+      freshnessState: 'live',
+      totalPourBurned: (10n * 10n ** 18n).toString(),
+      totalLaunches: 1,
+      updatedAt: now,
+    });
+
+    await db.insert(schema.tokens).values({
+      address: tokAddr(1),
+      poolId: b32(1),
+      name: 'Pour Gold',
+      symbol: 'PGOLD',
+      creator: CREATOR,
+      quoteAsset: zeroAddress,
+      vaultMode: 2,
+      dividendRewardAsset: GOLD_ADDR,
+      xHandleHash: keccak256(toBytes('kol_alpha')),
+      xHandle: 'kol_alpha',
+      isCto: false,
+      ctoOriginAddress: null,
+      totalFeeBps: 200,
+      feeLocked: false,
+      antiSniperEnabled: true,
+      tokenIsCurrency0: true,
+      launchedAt: now - 200,
+      launchBlock: 100n,
+      launchTxHash: b32(101),
+      priceUsd: '1',
+      marketCapUsd: '1000000',
+      volume24hUsd: '5000',
+      totalDividendsUsd: '300',
+      hasImage: false,
+    });
+
+    const potHype = 100n * 10n ** 18n;
+    await db.insert(schema.dailyArenaEpochs).values({
+      epoch: activeEpoch.toString(),
+      potHype: potHype.toString(),
+      finalized: false,
+      leadingToken: tokAddr(1),
+      leadingTokenScore: (160n * 10n ** 18n).toString(),
+      winnerToken: null,
+      buybackAmount: '0',
+      referrerTotalAwarded: '0',
+      rolloverAmount: '0',
+      challengeWindowEnd: ((activeEpoch + 1) * 86_400 + 900).toString(),
+      finalizedBlock: null,
+      updatedAt: now,
+    });
+
+    await db.insert(schema.dailyArenaEntries).values([
+      {
+        epoch: activeEpoch.toString(),
+        entryType: 'token',
+        address: tokAddr(1),
+        feesHype: (40n * 10n ** 18n).toString(), // 50% cap = 20 HYPE (< 70% * 100)
+        uniqueParticipants: 16,
+        isCtoBoost: false,
+        score: (160n * 10n ** 18n).toString(),
+        proposedRank: null,
+        lastBlockNumber: 900n,
+      },
+      {
+        epoch: activeEpoch.toString(),
+        entryType: 'referrer',
+        address: REF_1,
+        feesHype: (25n * 10n ** 18n).toString(), // 20% cap = 5 HYPE (< 40% * 30 = 12 HYPE)
+        uniqueParticipants: 256,
+        isCtoBoost: false,
+        score: (400n * 10n ** 18n).toString(),
+        proposedRank: 0,
+        lastBlockNumber: 900n,
+      },
+      {
+        epoch: activeEpoch.toString(),
+        entryType: 'referrer',
+        address: REF_2,
+        feesHype: (100n * 10n ** 18n).toString(), // 25% * 30 = 7.5 HYPE (< 20% * 100 = 20 HYPE)
+        uniqueParticipants: 9,
+        isCtoBoost: false,
+        score: (300n * 10n ** 18n).toString(),
+        proposedRank: 1,
+        lastBlockNumber: 900n,
+      },
+    ]);
+
+    const handleHash = keccak256(toBytes('kol_alpha'));
+    await db.insert(schema.xVaultBalances).values({
+      handleHash,
+      tokenAddress: tokAddr(1),
+      quoteAsset: zeroAddress,
+      xHandle: 'kol_alpha',
+      boundWallet: null,
+      boundXUserId: null,
+      unclaimedAmount: (4n * 10n ** 18n).toString(), // 4 HYPE * $25 = $100
+      claimedAmount: '0',
+      expiredBurnedAmount: '0',
+      firstAccruedAt: now - 1000,
+      expiresAt: now + 86_400,
+      lastBlockNumber: 900n,
+    });
+
+    const stats = await repo.getCanonicalStats();
+    expect(stats.dailyPotHype).toBe(potHype.toString());
+    expect(stats.dailyPotUsd).toBe('2500');
+    expect(stats.totalUnclaimedXUsd).toBe('100');
+    expect(stats.totalDividendsPaidUsd).toBe('300');
+    expect(stats.totalPourBurned).toBe('10');
+    expect(stats.totalLaunches).toBe(1);
+    expect(stats.totalVolume24hUsd).toBe('5000');
+    expect(stats.indexedBlock).toBe(900);
+
+    const arena = await repo.getArenaLeaderboard();
+    expect(arena.epoch).toBe(activeEpoch);
+    expect(arena.potUsd).toBe('2500');
+    expect(arena.tokens[0]?.projectedBuybackHype).toBe((20n * 10n ** 18n).toString());
+    expect(arena.referrers[0]?.projectedPrizeHype).toBe((5n * 10n ** 18n).toString());
+    expect(arena.referrers[1]?.projectedPrizeHype).toBe('7500000000000000000');
+
+    const vaults = await repo.listUnclaimedXVaults({ limit: 10, includeExpired: false, sort: 'amount' });
+    expect(vaults.items).toHaveLength(1);
+    expect(vaults.items[0]?.unclaimedUsd).toBe('100');
+    expect(vaults.items[0]?.tokenSymbol).toBe('PGOLD');
+
+    // Image persistence + hasImage toggle
+    const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+    await repo.putTokenImage(tokAddr(1), {
+      mimeType: 'image/png',
+      sha256: 'abc123',
+      byteSize: pngBytes.length,
+      data: pngBytes,
+      updatedAt: now,
+    });
+    const storedImg = await repo.getTokenImage(tokAddr(1));
+    expect(storedImg?.mimeType).toBe('image/png');
+    expect(storedImg?.data.equals(pngBytes)).toBe(true);
+    const updatedDetail = await repo.getTokenDetail(tokAddr(1));
+    expect(updatedDetail?.token.imageUrl).toBe(`/v1/tokens/${tokAddr(1)}/image`);
+
+    // Salt reservation + stats
+    await repo.upsertReservedSalt({
+      userSalt: b32(777),
+      predictedAddress: tokAddr(1),
+      creatorAddress: CREATOR,
+      reservedAt: now,
+      reservationExpiresAt: now + 300,
+      consumedTxHash: null,
+      createdAt: now,
+    });
+    const reused = await repo.getReservedSaltForCreator(CREATOR, now + 50);
+    expect(reused?.userSalt).toBe(b32(777));
+    expect(await repo.getSaltPoolStats(now + 50)).toEqual({
+      available: 0,
+      reserved: 1,
+      consumed: 0,
+      suffix: '901d',
+    });
+  });
+});
