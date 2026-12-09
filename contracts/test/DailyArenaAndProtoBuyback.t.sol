@@ -60,6 +60,8 @@ contract MockArenaSwapRouter02 is ISwapRouter02 {
     using SafeERC20 for IERC20;
 
     uint256 public nextAmountOut;
+    uint256 public nextAmountInConsumed;
+    bool public usePartialFill;
     bool public enforceMinOut;
     uint256 public swapCount;
     uint256 public lastAmountIn;
@@ -67,7 +69,16 @@ contract MockArenaSwapRouter02 is ISwapRouter02 {
 
     function setNextAmountOut(uint256 amountOut, bool enforceMinOut_) external {
         nextAmountOut = amountOut;
+        usePartialFill = false;
+        nextAmountInConsumed = 0;
         enforceMinOut = enforceMinOut_;
+    }
+
+    function setPartialFill(uint256 amountInConsumed, uint256 amountOut) external {
+        nextAmountInConsumed = amountInConsumed;
+        usePartialFill = true;
+        nextAmountOut = amountOut;
+        enforceMinOut = true;
     }
 
     function exactInputSingle(ExactInputSingleParams calldata params)
@@ -76,14 +87,15 @@ contract MockArenaSwapRouter02 is ISwapRouter02 {
         override
         returns (uint256 amountOut)
     {
-        IERC20(params.tokenIn).safeTransferFrom(msg.sender, address(this), params.amountIn);
+        uint256 consumed = usePartialFill ? nextAmountInConsumed : params.amountIn;
+        IERC20(params.tokenIn).safeTransferFrom(msg.sender, address(this), consumed);
 
         amountOut = nextAmountOut;
         if (enforceMinOut && amountOut < params.amountOutMinimum) {
             revert("ROUTER_SLIPPAGE");
         }
 
-        lastAmountIn = params.amountIn;
+        lastAmountIn = consumed;
         lastFeeTier = params.fee;
 
         IERC20(params.tokenOut).safeTransfer(params.recipient, amountOut);
@@ -936,5 +948,33 @@ contract DailyArenaAndProtoBuybackTest is Test {
         assertEq(vault.lastConvertAt(address(usdc)), tAtCooldown);
         assertEq(vault.pendingErc20(address(usdc)), 0);
         assertEq(vault.pendingHype(), 20 ether);
+    }
+
+    function test_protoBuyback_v3_partial_fill_reverts_without_stranding_erc20() public {
+        usdc.mint(address(this), 2000e6);
+        usdc.approve(address(vault), 2000e6);
+        vault.accrueFee(address(usdc), 2000e6);
+
+        // Simulate a Uniswap V3 partial fill consuming only 1,200 of 2,000 USDC while meeting minHypeOut.
+        swapRouter.setPartialFill(1200e6, 10 ether);
+        vm.prank(keeper);
+        vm.expectRevert(PourErrors.InsufficientLiquidity.selector);
+        vault.convertErc20ToHype(address(usdc), 2000e6, 9.5 ether, block.timestamp + 100);
+
+        // Revert restores state cleanly with zero stranded USDC or dangling allowance.
+        assertEq(vault.pendingErc20(address(usdc)), 2000e6);
+        assertEq(usdc.balanceOf(address(vault)), 2000e6);
+        assertEq(usdc.allowance(address(vault), address(swapRouter)), 0);
+        assertEq(vault.pendingHype(), 0);
+        assertEq(vault.lastConvertAt(address(usdc)), 0);
+
+        // Subsequent full fill consumes the exact 2,000 USDC clip and credits native HYPE.
+        swapRouter.setNextAmountOut(10 ether, true);
+        vm.prank(keeper);
+        vault.convertErc20ToHype(address(usdc), 2000e6, 9.5 ether, block.timestamp + 100);
+
+        assertEq(vault.pendingErc20(address(usdc)), 0);
+        assertEq(usdc.balanceOf(address(vault)), 0);
+        assertEq(vault.pendingHype(), 10 ether);
     }
 }

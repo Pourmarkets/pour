@@ -54,6 +54,8 @@ contract MockSwapRouter02 is ISwapRouter02 {
     using SafeERC20 for IERC20;
 
     uint256 public nextAmountOut;
+    uint256 public nextAmountInConsumed;
+    bool public usePartialFill;
     bool public enforceMinOut;
     uint256 public swapCount;
     uint256 public lastAmountIn;
@@ -61,7 +63,16 @@ contract MockSwapRouter02 is ISwapRouter02 {
 
     function setNextAmountOut(uint256 amountOut, bool enforceMinOut_) external {
         nextAmountOut = amountOut;
+        usePartialFill = false;
+        nextAmountInConsumed = 0;
         enforceMinOut = enforceMinOut_;
+    }
+
+    function setPartialFill(uint256 amountInConsumed, uint256 amountOut) external {
+        nextAmountInConsumed = amountInConsumed;
+        usePartialFill = true;
+        nextAmountOut = amountOut;
+        enforceMinOut = true;
     }
 
     function exactInputSingle(ExactInputSingleParams calldata params)
@@ -70,14 +81,15 @@ contract MockSwapRouter02 is ISwapRouter02 {
         override
         returns (uint256 amountOut)
     {
-        IERC20(params.tokenIn).safeTransferFrom(msg.sender, address(this), params.amountIn);
+        uint256 consumed = usePartialFill ? nextAmountInConsumed : params.amountIn;
+        IERC20(params.tokenIn).safeTransferFrom(msg.sender, address(this), consumed);
 
         amountOut = nextAmountOut;
         if (enforceMinOut && amountOut < params.amountOutMinimum) {
             revert("ROUTER_TOO_LITTLE_RECEIVED");
         }
 
-        lastAmountIn = params.amountIn;
+        lastAmountIn = consumed;
         lastFeeTier = params.fee;
 
         IERC20(params.tokenOut).safeTransfer(params.recipient, amountOut);
@@ -1142,5 +1154,61 @@ contract HardAssetDividendVaultTest is Test {
         vm.prank(stranger);
         vm.expectRevert(PourErrors.Unauthorized.selector);
         vault.onTokenTransfer(alice, bob, 1 ether);
+    }
+
+    function test_v3_partial_fill_reverts_without_stranding_whype_or_erc20_quote() public {
+        // Case A: Native HYPE quote wrapped into WHYPE -> partial fill consuming 6 of 10 WHYPE must revert.
+        MemeToken hypeQuoteToken = _deployAndRegisterToken("Partial HYPE", "PHYPE", address(0), address(wNVDAx));
+        vm.prank(poolManager);
+        hypeQuoteToken.transfer(alice, 100_000_000 ether);
+        _accrueNative(address(hypeQuoteToken), 10 ether);
+
+        uint256 vaultNativeBefore = address(vault).balance;
+        router.setPartialFill(6 ether, 100 ether);
+        vm.prank(keeper);
+        vm.expectRevert(PourErrors.InsufficientLiquidity.selector);
+        vault.convertAndDistribute(address(hypeQuoteToken), 10 ether, 95 ether, block.timestamp + 60, false);
+
+        (,,,, uint256 hypePending,,,,,) = vault.tokenStates(address(hypeQuoteToken));
+        assertEq(whype.balanceOf(address(vault)), 0);
+        assertEq(whype.allowance(address(vault), address(router)), 0);
+        assertEq(address(vault).balance, vaultNativeBefore);
+        assertEq(hypePending, 10 ether);
+
+        // Full fill succeeds cleanly with zero WHYPE left in the vault.
+        router.setNextAmountOut(100 ether, true);
+        vm.prank(keeper);
+        vault.convertAndDistribute(address(hypeQuoteToken), 10 ether, 95 ether, block.timestamp + 60, false);
+        assertEq(whype.balanceOf(address(vault)), 0);
+        assertEq(vault.pendingReward(address(hypeQuoteToken), alice), 100 ether);
+
+        // Case B: ERC-20 USDC quote -> partial fill consuming 200 of 250 USDC must revert without stranding USDC.
+        MemeToken usdcQuoteToken = _deployAndRegisterToken("Partial USDC", "PUSDC", address(usdc), address(eqspcx));
+        vm.prank(poolManager);
+        usdcQuoteToken.transfer(bob, 100_000_000 ether);
+
+        vm.prank(governance);
+        registry.setPairRoute(address(usdc), address(eqspcx), address(0), 500);
+        _accrueERC20(address(usdcQuoteToken), usdc, 500e6);
+
+        uint256 vaultUsdcBefore = usdc.balanceOf(address(vault));
+        router.setPartialFill(200e6, 5e8);
+        vm.prank(keeper);
+        vm.expectRevert(PourErrors.InsufficientLiquidity.selector);
+        vault.convertAndDistribute(address(usdcQuoteToken), 250e6, 5e8, block.timestamp + 60, false);
+
+        (,,,, uint256 usdcPending,,,,,) = vault.tokenStates(address(usdcQuoteToken));
+        assertEq(usdc.balanceOf(address(vault)), vaultUsdcBefore);
+        assertEq(usdc.allowance(address(vault), address(router)), 0);
+        assertEq(usdcPending, 500e6);
+
+        // Full fill succeeds cleanly and consumes the exact 250 USDC clip.
+        router.setNextAmountOut(5e8, true);
+        vm.prank(keeper);
+        vault.convertAndDistribute(address(usdcQuoteToken), 250e6, 5e8, block.timestamp + 60, false);
+        (,,,, uint256 usdcPendingAfter,,,,,) = vault.tokenStates(address(usdcQuoteToken));
+        assertEq(usdcPendingAfter, 250e6);
+        assertEq(usdc.balanceOf(address(vault)), vaultUsdcBefore - 250e6);
+        assertEq(vault.pendingReward(address(usdcQuoteToken), bob), 5e8);
     }
 }
