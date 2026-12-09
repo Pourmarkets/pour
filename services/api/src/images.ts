@@ -36,8 +36,9 @@ const HEX_SIGNATURE_PATTERN = /^0x[0-9a-fA-F]+$/;
 const XSS_POLYGLOT_PATTERN = /<(?:svg|script|html|iframe|object|embed|foreignobject)\b|<!doctype\b|<\?xml\b/i;
 
 function isPngBuffer(buf: Buffer): boolean {
-  if (buf.length < 29) return false;
+  if (buf.length < 33) return false;
   if (!buf.subarray(0, 8).equals(PNG_MAGIC)) return false;
+  if (buf.readUInt32BE(8) !== 13) return false;
   if (buf.subarray(12, 16).toString('ascii') !== 'IHDR') return false;
   const width = buf.readUInt32BE(16);
   const height = buf.readUInt32BE(20);
@@ -46,16 +47,20 @@ function isPngBuffer(buf: Buffer): boolean {
 
 function isJpegBuffer(buf: Buffer): boolean {
   if (buf.length < 16) return false;
-  return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff && (buf[3] ?? 0) >= 0xc0;
+  if (buf[0] !== 0xff || buf[1] !== 0xd8 || buf[2] !== 0xff || (buf[3] ?? 0) < 0xc0) {
+    return false;
+  }
+  return buf[buf.length - 2] === 0xff && buf[buf.length - 1] === 0xd9;
 }
 
 function isWebpBuffer(buf: Buffer): boolean {
   if (buf.length < 20) return false;
-  return (
-    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
-    buf.subarray(8, 12).toString('ascii') === 'WEBP' &&
-    buf.subarray(12, 15).toString('ascii') === 'VP8'
-  );
+  if (buf.subarray(0, 4).toString('ascii') !== 'RIFF') return false;
+  const riffSize = buf.readUInt32LE(4);
+  if (riffSize < 12 || riffSize > buf.length - 8) return false;
+  if (buf.subarray(8, 12).toString('ascii') !== 'WEBP') return false;
+  const chunkTag = buf.subarray(12, 16).toString('ascii');
+  return chunkTag === 'VP8 ' || chunkTag === 'VP8L' || chunkTag === 'VP8X';
 }
 
 /** Validates raw binary bytes as PNG, JPEG, or WebP while rejecting XSS polyglots and >2MB payloads. */
@@ -103,8 +108,8 @@ export function buildImageUploadMessage(input: ImageUploadMessageInput): string 
 /** Verifies fresh EIP-191 creator signature for a token image upload. */
 export async function verifyImageUploadSignature(input: VerifyImageUploadSignatureInput): Promise<void> {
   const nowSeconds = input.nowSeconds ?? Math.floor(Date.now() / 1000);
-  if (!Number.isInteger(input.timestamp) || input.timestamp < 0) {
-    throw new ApiError(401, 'INVALID_SIGNATURE_TIMESTAMP', 'Upload timestamp must be a non-negative integer');
+  if (!Number.isSafeInteger(input.timestamp) || input.timestamp < 0) {
+    throw new ApiError(401, 'INVALID_SIGNATURE_TIMESTAMP', 'Upload timestamp must be a safe non-negative integer');
   }
   if (Math.abs(nowSeconds - input.timestamp) > IMAGE_UPLOAD_SIGNATURE_TTL_SECONDS) {
     throw new ApiError(401, 'STALE_UPLOAD_SIGNATURE', 'Image upload signature timestamp is expired');
