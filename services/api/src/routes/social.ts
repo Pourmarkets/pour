@@ -24,7 +24,12 @@ import { ApiError } from '../errors.js';
 import type { PourApiRepository } from '../store.js';
 
 export const MAX_CLAIM_ATTESTATION_TTL_SECONDS = Number(MAX_CLAIM_DEADLINE_WINDOW);
+export const CLAIM_ATTESTATION_CLOCK_SKEW_BUFFER_SECONDS = 15;
+export const CLAIM_ATTESTATION_DEADLINE_SECONDS =
+  MAX_CLAIM_ATTESTATION_TTL_SECONDS - CLAIM_ATTESTATION_CLOCK_SKEW_BUFFER_SECONDS;
+export const MAX_OAUTH_STATES_PER_RECIPIENT = 5;
 const DEFAULT_MAX_OAUTH_STATES = 10_000;
+const MAX_UINT256 = (1n << 256n) - 1n;
 const X_AUTHORIZE_URL = 'https://x.com/i/oauth2/authorize';
 const X_TOKEN_URL = 'https://api.x.com/2/oauth2/token';
 const X_ME_URL = 'https://api.x.com/2/users/me';
@@ -45,6 +50,7 @@ export interface CreatedOAuthState {
 export interface OAuthStateStoreOptions {
   readonly ttlSeconds?: number;
   readonly maxEntries?: number;
+  readonly maxPerRecipient?: number;
   readonly now?: () => number;
 }
 
@@ -52,12 +58,14 @@ export interface OAuthStateStoreOptions {
 export class OAuthStateStore {
   private readonly ttlSeconds: number;
   private readonly maxEntries: number;
+  private readonly maxPerRecipient: number;
   private readonly now: () => number;
   private readonly entries = new Map<string, OAuthStateRecord>();
 
   constructor(options: OAuthStateStoreOptions = {}) {
     this.ttlSeconds = options.ttlSeconds ?? MAX_CLAIM_ATTESTATION_TTL_SECONDS;
     this.maxEntries = options.maxEntries ?? DEFAULT_MAX_OAUTH_STATES;
+    this.maxPerRecipient = options.maxPerRecipient ?? MAX_OAUTH_STATES_PER_RECIPIENT;
     this.now = options.now ?? (() => Math.floor(Date.now() / 1000));
   }
 
@@ -72,6 +80,22 @@ export class OAuthStateStore {
   create(recipient: Address): CreatedOAuthState {
     const nowSeconds = this.now();
     this.pruneExpired(nowSeconds);
+    const normalizedRecipient = getAddress(recipient);
+
+    let recipientActive = 0;
+    for (const entry of this.entries.values()) {
+      if (entry.recipient === normalizedRecipient) {
+        recipientActive += 1;
+      }
+    }
+    if (recipientActive >= this.maxPerRecipient) {
+      throw new ApiError(
+        429,
+        'OAUTH_RECIPIENT_LIMIT_EXCEEDED',
+        'Too many pending OAuth sessions for this wallet; complete or wait for existing session',
+      );
+    }
+
     if (this.entries.size >= this.maxEntries) {
       throw new ApiError(429, 'OAUTH_STATE_CAPACITY_EXCEEDED', 'Too many pending OAuth sessions; retry shortly');
     }
@@ -82,7 +106,7 @@ export class OAuthStateStore {
     const expiresAt = nowSeconds + this.ttlSeconds;
 
     this.entries.set(state, {
-      recipient: getAddress(recipient),
+      recipient: normalizedRecipient,
       codeVerifier,
       expiresAt,
     });
@@ -140,10 +164,21 @@ const XTokenResponseSchema = z.object({
 
 const XUserMeResponseSchema = z.object({
   data: z.object({
-    id: UintStringSchema,
+    id: UintStringSchema.max(78),
     username: z.string().min(1),
   }),
 });
+
+function parseBoundedXUserId(raw: string): bigint {
+  if (!/^\d{1,78}$/.test(raw)) {
+    throw new ApiError(502, 'INVALID_X_IDENTITY', 'X returned an invalid numeric user ID');
+  }
+  const value = BigInt(raw);
+  if (value <= 0n || value > MAX_UINT256) {
+    throw new ApiError(502, 'INVALID_X_IDENTITY', 'X numeric user ID is out of uint256 range');
+  }
+  return value;
+}
 
 function createHttpError(message: string, status: number): Error {
   return Object.assign(new Error(message), { status });
@@ -194,11 +229,13 @@ export function createXOAuthClient(options: CreateXOAuthClientOptions): XOAuthCl
         return XUserMeResponseSchema.parse(await res.json());
       });
 
-      const handle = normalizeXHandle(userData.data.username);
-      const xUserId = BigInt(userData.data.id);
-      if (xUserId <= 0n) {
-        throw new ApiError(502, 'INVALID_X_IDENTITY', 'X returned an invalid numeric user ID');
+      let handle: string;
+      try {
+        handle = normalizeXHandle(userData.data.username);
+      } catch {
+        throw new ApiError(502, 'INVALID_X_IDENTITY', 'X returned an invalid handle format');
       }
+      const xUserId = parseBoundedXUserId(userData.data.id);
       return {
         handle,
         xUserId: xUserId.toString(),
@@ -288,8 +325,16 @@ export function registerSocialRoutes(app: FastifyInstance, deps: SocialRouteDeps
         throw new ApiError(400, 'INVALID_RECIPIENT', 'Recipient cannot be the zero address');
       }
 
-      if (!deps.config.xClientId || !deps.config.xRedirectUri) {
-        throw new ApiError(503, 'OAUTH_NOT_CONFIGURED', 'X OAuth2 client credentials are not configured');
+      if (
+        !deps.config.xClientId ||
+        !deps.config.xClientSecret ||
+        !deps.config.xRedirectUri ||
+        !deps.config.attestorPrivateKey ||
+        deps.config.contracts.socialFeeVault === zeroAddress ||
+        !deps.xOAuthClient ||
+        !deps.socialNonceReader
+      ) {
+        throw new ApiError(503, 'OAUTH_NOT_CONFIGURED', 'X OAuth2 claim attestor is not fully configured');
       }
 
       const { state, codeChallenge, expiresAt } = deps.oauthStateStore.create(recipient);
@@ -356,16 +401,24 @@ export function registerSocialRoutes(app: FastifyInstance, deps: SocialRouteDeps
         throw new ApiError(502, 'OAUTH_UPSTREAM_ERROR', 'Failed to verify X OAuth session');
       }
 
-      const handle = normalizeXHandle(identity.handle);
+      let handle: string;
+      try {
+        handle = normalizeXHandle(identity.handle);
+      } catch {
+        throw new ApiError(502, 'INVALID_X_IDENTITY', 'X returned an invalid handle format');
+      }
       const handleHash = hashXHandle(handle);
-      const xUserIdBig = BigInt(identity.xUserId);
-      if (xUserIdBig <= 0n) {
-        throw new ApiError(502, 'INVALID_X_IDENTITY', 'Invalid numeric X user ID');
+      const xUserIdBig = parseBoundedXUserId(identity.xUserId);
+
+      let nonce: bigint;
+      try {
+        nonce = await deps.socialNonceReader.getNonce(handleHash);
+      } catch {
+        throw new ApiError(503, 'NONCE_READ_UNAVAILABLE', 'Failed to read SocialFeeVault nonce from chain');
       }
 
-      const nonce = await deps.socialNonceReader.getNonce(handleHash);
       const nowSeconds = deps.now();
-      const deadline = nowSeconds + MAX_CLAIM_ATTESTATION_TTL_SECONDS;
+      const deadline = nowSeconds + CLAIM_ATTESTATION_DEADLINE_SECONDS;
 
       const typedData = buildClaimAttestationTypedData({
         chainId: deps.config.chainId,
