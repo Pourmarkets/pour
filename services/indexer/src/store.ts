@@ -283,6 +283,7 @@ function resolveEventTokenAddress(
       return getAddress(event.args.token);
     case 'PoolFeeLowered':
     case 'PoolFeeLocked':
+    case 'DevBuyBypassUpdated':
     case 'SwapFeeRouted':
     case 'SwapFeeDeferred':
     case 'ZapBuy':
@@ -405,37 +406,49 @@ function applyTokenMetadataEvent(
   tokensByAddress: Map<Address, TokenRecord>,
   poolToToken: Map<Hex, Address>,
   tokenMetadata: ReadonlyMap<Hex, TokenMetadataInput>,
+  pendingDividendRewards: Map<Address, Address>,
+  devBuyBypassByPool: Map<Hex, boolean>,
 ): void {
   if (event.kind === 'PoolRegistered') {
     const poolId = event.args.poolId.toLowerCase() as Hex;
     const token = getAddress(event.args.token);
     poolToToken.set(poolId, token);
     const meta = tokenMetadata.get(poolId);
+    const stashedReward = pendingDividendRewards.get(token);
+    if (stashedReward) {
+      pendingDividendRewards.delete(token);
+    }
     const existing = tokensByAddress.get(token);
     if (!existing) {
-      tokensByAddress.set(
+      const created = createInitialTokenRecord(
+        poolId,
         token,
-        createInitialTokenRecord(
-          poolId,
-          token,
-          event.args.quoteAsset,
-          event.args.creator,
-          event.args.totalFeeBps,
-          event.args.vaultMode,
-          event.blockNumber,
-          event.blockTimestamp,
-          event.txHash,
-          meta,
-        ),
+        event.args.quoteAsset,
+        event.args.creator,
+        event.args.totalFeeBps,
+        event.args.vaultMode,
+        event.blockNumber,
+        event.blockTimestamp,
+        event.txHash,
+        meta,
       );
-    } else if (meta) {
-      existing.name = meta.name;
-      existing.symbol = meta.symbol;
-      if (meta.dividendRewardAsset) existing.dividendRewardAsset = getAddress(meta.dividendRewardAsset);
-      if (meta.xHandleHash) existing.xHandleHash = meta.xHandleHash.toLowerCase() as Hex;
-      if (meta.antiSniperEnabled !== undefined) existing.antiSniperEnabled = meta.antiSniperEnabled;
-      if (meta.feeLocked !== undefined) existing.feeLocked = meta.feeLocked;
-      if (meta.isCto !== undefined) existing.isCto = meta.isCto;
+      if (stashedReward && created.dividendRewardAsset === zeroAddress) {
+        created.dividendRewardAsset = stashedReward;
+      }
+      tokensByAddress.set(token, created);
+    } else {
+      if (meta) {
+        existing.name = meta.name;
+        existing.symbol = meta.symbol;
+        if (meta.dividendRewardAsset) existing.dividendRewardAsset = getAddress(meta.dividendRewardAsset);
+        if (meta.xHandleHash) existing.xHandleHash = meta.xHandleHash.toLowerCase() as Hex;
+        if (meta.antiSniperEnabled !== undefined) existing.antiSniperEnabled = meta.antiSniperEnabled;
+        if (meta.feeLocked !== undefined) existing.feeLocked = meta.feeLocked;
+        if (meta.isCto !== undefined) existing.isCto = meta.isCto;
+      }
+      if (stashedReward && existing.dividendRewardAsset === zeroAddress) {
+        existing.dividendRewardAsset = stashedReward;
+      }
     }
     return;
   }
@@ -445,6 +458,10 @@ function applyTokenMetadataEvent(
     const token = getAddress(event.args.token);
     poolToToken.set(poolId, token);
     const meta = tokenMetadata.get(poolId);
+    const stashedReward = pendingDividendRewards.get(token);
+    if (stashedReward) {
+      pendingDividendRewards.delete(token);
+    }
     let existing = tokensByAddress.get(token);
     if (!existing) {
       existing = createInitialTokenRecord(
@@ -461,6 +478,9 @@ function applyTokenMetadataEvent(
       );
       tokensByAddress.set(token, existing);
     }
+    if (stashedReward && existing.dividendRewardAsset === zeroAddress) {
+      existing.dividendRewardAsset = stashedReward;
+    }
     const cto = event.args.ctoOriginAddress !== zeroAddress ? getAddress(event.args.ctoOriginAddress) : null;
     existing.ctoOriginAddress = cto;
     existing.isCto = cto !== null || existing.isCto;
@@ -471,10 +491,19 @@ function applyTokenMetadataEvent(
   }
 
   if (event.kind === 'DividendTokenRegistered') {
-    const token = tokensByAddress.get(getAddress(event.args.token));
+    const tokenAddr = getAddress(event.args.token);
+    const reward = getAddress(event.args.rewardAsset);
+    const token = tokensByAddress.get(tokenAddr);
     if (token) {
-      token.dividendRewardAsset = getAddress(event.args.rewardAsset);
+      token.dividendRewardAsset = reward;
+    } else {
+      pendingDividendRewards.set(tokenAddr, reward);
     }
+    return;
+  }
+
+  if (event.kind === 'DevBuyBypassUpdated') {
+    devBuyBypassByPool.set(event.args.poolId.toLowerCase() as Hex, event.args.active);
     return;
   }
 
@@ -515,36 +544,263 @@ function applyTokenMetadataEvent(
   }
 }
 
-function correlateSwapsAndDividends(
-  sortedEvents: readonly DecodedPourEvent[],
+function isSwapBuy(swap: Extract<DecodedPourEvent, { kind: 'PoolSwap' }>, token: TokenRecord): boolean {
+  const tokenDelta = token.tokenIsCurrency0 ? swap.args.amount0 : swap.args.amount1;
+  return tokenDelta > 0n;
+}
+
+function hasTrailingBuybackBurn(
+  txEvents: readonly DecodedPourEvent[],
+  swapIndex: number,
+  poolId: Hex,
+  tokenAddress: Address,
+): number {
+  for (let j = swapIndex + 1; j < txEvents.length; j += 1) {
+    const ev = txEvents[j]!;
+    if (ev.kind === 'PoolSwap' && ev.args.id.toLowerCase() === poolId) return -1;
+    if (
+      (ev.kind === 'SwapFeeRouted' || ev.kind === 'SwapFeeDeferred') &&
+      ev.args.poolId.toLowerCase() === poolId
+    ) {
+      return -1;
+    }
+    if (ev.kind === 'TokenBuybackBurned' && getAddress(ev.args.token) === tokenAddress) {
+      return j;
+    }
+  }
+  return -1;
+}
+
+function matchFramedSwapEvents(
+  txEvents: readonly DecodedPourEvent[],
+  swapIndex: number,
+  poolId: Hex,
+  token: TokenRecord,
+  lastConsumedEnd: number,
+  usedEventIds: Set<string>,
+): {
+  readonly feeEvent: Extract<DecodedPourEvent, { kind: 'SwapFeeRouted' | 'SwapFeeDeferred' }> | undefined;
+  readonly arenaEvent: Extract<DecodedPourEvent, { kind: 'HypeSwapRecorded' }> | undefined;
+  readonly zapEvent: Extract<DecodedPourEvent, { kind: 'ZapBuy' | 'ZapSell' }> | undefined;
+  readonly nextConsumedEnd: number;
+} {
+  const burnIdx = hasTrailingBuybackBurn(txEvents, swapIndex, poolId, token.address);
+  if (burnIdx !== -1) {
+    return {
+      feeEvent: undefined,
+      arenaEvent: undefined,
+      zapEvent: undefined,
+      nextConsumedEnd: Math.max(lastConsumedEnd, burnIdx),
+    };
+  }
+
+  let prevSamePoolIdx = -1;
+  for (let j = swapIndex - 1; j >= 0; j -= 1) {
+    const ev = txEvents[j]!;
+    if (ev.kind === 'PoolSwap' && ev.args.id.toLowerCase() === poolId) {
+      prevSamePoolIdx = j;
+      break;
+    }
+  }
+
+  let nextSamePoolIdx = txEvents.length;
+  for (let j = swapIndex + 1; j < txEvents.length; j += 1) {
+    const ev = txEvents[j]!;
+    if (ev.kind === 'PoolSwap' && ev.args.id.toLowerCase() === poolId) {
+      nextSamePoolIdx = j;
+      break;
+    }
+  }
+
+  const lowerBound = Math.max(lastConsumedEnd, prevSamePoolIdx);
+
+  let feeIdx = -1;
+  let feeEvent: Extract<DecodedPourEvent, { kind: 'SwapFeeRouted' | 'SwapFeeDeferred' }> | undefined;
+  let arenaIdx = -1;
+  let arenaEvent: Extract<DecodedPourEvent, { kind: 'HypeSwapRecorded' }> | undefined;
+  let zapIdx = -1;
+  let zapEvent: Extract<DecodedPourEvent, { kind: 'ZapBuy' | 'ZapSell' }> | undefined;
+
+  // 1. Check beforeSwap window strictly inside (lowerBound, swapIndex)
+  for (let j = lowerBound + 1; j < swapIndex; j += 1) {
+    const ev = txEvents[j]!;
+    if (usedEventIds.has(ev.id)) continue;
+    if ((ev.kind === 'SwapFeeRouted' || ev.kind === 'SwapFeeDeferred') && ev.args.poolId.toLowerCase() === poolId) {
+      feeIdx = j;
+      feeEvent = ev;
+      break;
+    }
+  }
+
+  if (feeEvent) {
+    usedEventIds.add(feeEvent.id);
+    for (let j = lowerBound + 1; j < swapIndex; j += 1) {
+      const ev = txEvents[j]!;
+      if (!usedEventIds.has(ev.id) && ev.kind === 'HypeSwapRecorded' && getAddress(ev.args.token) === token.address) {
+        arenaIdx = j;
+        arenaEvent = ev;
+        usedEventIds.add(ev.id);
+        break;
+      }
+    }
+    if (!arenaEvent) {
+      for (let j = swapIndex + 1; j < nextSamePoolIdx; j += 1) {
+        const ev = txEvents[j]!;
+        if ((ev.kind === 'SwapFeeRouted' || ev.kind === 'SwapFeeDeferred') && ev.args.poolId.toLowerCase() === poolId) {
+          break;
+        }
+        if (ev.kind === 'TokenBuybackBurned' && getAddress(ev.args.token) === token.address) {
+          break;
+        }
+        if (!usedEventIds.has(ev.id) && ev.kind === 'HypeSwapRecorded' && getAddress(ev.args.token) === token.address) {
+          arenaIdx = j;
+          arenaEvent = ev;
+          usedEventIds.add(ev.id);
+          break;
+        }
+      }
+    }
+  } else {
+    // 2. Otherwise inspect afterSwap window (swapIndex, nextSamePoolIdx), ensuring we do not steal nextSwap's beforeSwap fee
+    const candidateFeeIndices: number[] = [];
+    for (let j = swapIndex + 1; j < nextSamePoolIdx; j += 1) {
+      const ev = txEvents[j]!;
+      if (usedEventIds.has(ev.id)) continue;
+      if ((ev.kind === 'SwapFeeRouted' || ev.kind === 'SwapFeeDeferred') && ev.args.poolId.toLowerCase() === poolId) {
+        candidateFeeIndices.push(j);
+      }
+    }
+
+    let allowFirstAfterFee = candidateFeeIndices.length > 0;
+    if (candidateFeeIndices.length === 1 && nextSamePoolIdx < txEvents.length) {
+      const nextSwap = txEvents[nextSamePoolIdx] as Extract<DecodedPourEvent, { kind: 'PoolSwap' }>;
+      const nextIsBuyback = hasTrailingBuybackBurn(txEvents, nextSamePoolIdx, poolId, token.address) !== -1;
+      if (!nextIsBuyback) {
+        const feePos = candidateFeeIndices[0]!;
+        let matchingArena: Extract<DecodedPourEvent, { kind: 'HypeSwapRecorded' }> | undefined;
+        for (let j = swapIndex + 1; j < feePos; j += 1) {
+          const ev = txEvents[j]!;
+          if (!usedEventIds.has(ev.id) && ev.kind === 'HypeSwapRecorded' && getAddress(ev.args.token) === token.address) {
+            matchingArena = ev;
+          }
+        }
+        const currSwap = txEvents[swapIndex] as Extract<DecodedPourEvent, { kind: 'PoolSwap' }>;
+        if (
+          matchingArena &&
+          matchingArena.args.buyHypeVolume > 0n &&
+          !isSwapBuy(currSwap, token) &&
+          isSwapBuy(nextSwap, token)
+        ) {
+          allowFirstAfterFee = false;
+        }
+      }
+    }
+
+    if (allowFirstAfterFee) {
+      feeIdx = candidateFeeIndices[0]!;
+      feeEvent = txEvents[feeIdx] as Extract<DecodedPourEvent, { kind: 'SwapFeeRouted' | 'SwapFeeDeferred' }>;
+      usedEventIds.add(feeEvent.id);
+
+      for (let j = swapIndex + 1; j < feeIdx; j += 1) {
+        const ev = txEvents[j]!;
+        if (!usedEventIds.has(ev.id) && ev.kind === 'HypeSwapRecorded' && getAddress(ev.args.token) === token.address) {
+          arenaIdx = j;
+          arenaEvent = ev;
+          usedEventIds.add(ev.id);
+          break;
+        }
+      }
+    }
+  }
+
+  // ZapBuy / ZapSell is emitted by ZapRouter immediately after its PoolManager.swap executes
+  const zapEnd = feeIdx > swapIndex ? Math.min(nextSamePoolIdx, feeIdx + 2) : nextSamePoolIdx;
+  for (let j = swapIndex + 1; j < zapEnd; j += 1) {
+    const ev = txEvents[j]!;
+    if (
+      !usedEventIds.has(ev.id) &&
+      (ev.kind === 'ZapBuy' || ev.kind === 'ZapSell') &&
+      ev.args.poolId.toLowerCase() === poolId
+    ) {
+      zapIdx = j;
+      zapEvent = ev;
+      usedEventIds.add(ev.id);
+      break;
+    }
+  }
+
+  const nextConsumedEnd = Math.max(lastConsumedEnd, swapIndex, feeIdx, arenaIdx, zapIdx);
+  return { feeEvent, arenaEvent, zapEvent, nextConsumedEnd };
+}
+
+function processIncomingBatchEvents(
+  sortedIncoming: readonly DecodedPourEvent[],
+  existingIds: ReadonlySet<string>,
   tokensByAddress: Map<Address, TokenRecord>,
   poolToToken: Map<Hex, Address>,
+  tokenMetadata: ReadonlyMap<Hex, TokenMetadataInput>,
   quoteUsdPrices: ReadonlyMap<Address, string>,
   defaultQuoteUsdPrice: string,
 ): {
+  readonly acceptedEvents: DecodedPourEvent[];
   readonly newSwaps: SwapRecord[];
   readonly newDividends: DividendConversionRecord[];
+  readonly dirtyTokens: Set<Address>;
 } {
+  const acceptedEvents: DecodedPourEvent[] = [];
   const newSwaps: SwapRecord[] = [];
   const newDividends: DividendConversionRecord[] = [];
+  const dirtyTokens = new Set<Address>();
+  const pendingDividendRewards = new Map<Address, Address>();
+  const devBuyBypassByPool = new Map<Hex, boolean>();
 
-  // Group events by txHash so each PoolManager.Swap matches adjacent fee/zap/arena logs inside the same tx.
-  const eventsByTx = new Map<Hex, DecodedPourEvent[]>();
-  for (const event of sortedEvents) {
-    const txKey = event.txHash.toLowerCase() as Hex;
-    let bucket = eventsByTx.get(txKey);
-    if (!bucket) {
-      bucket = [];
-      eventsByTx.set(txKey, bucket);
+  // Group non-duplicate events into contiguous chronological (blockNumber, txHash) slices
+  const txGroups: DecodedPourEvent[][] = [];
+  let currentKey = '';
+  let currentGroup: DecodedPourEvent[] = [];
+
+  for (const event of sortedIncoming) {
+    if (existingIds.has(event.id)) continue;
+    const key = `${event.blockNumber.toString()}:${event.txHash.toLowerCase()}`;
+    if (key !== currentKey) {
+      if (currentGroup.length > 0) {
+        txGroups.push(currentGroup);
+      }
+      currentKey = key;
+      currentGroup = [event];
+    } else {
+      currentGroup.push(event);
     }
-    bucket.push(event);
+  }
+  if (currentGroup.length > 0) {
+    txGroups.push(currentGroup);
   }
 
-  for (const txEvents of eventsByTx.values()) {
+  for (const txEvents of txGroups) {
     const usedEventIds = new Set<string>();
+    let lastConsumedEnd = -1;
 
     for (let i = 0; i < txEvents.length; i += 1) {
       const event = txEvents[i]!;
+      applyTokenMetadataEvent(
+        event,
+        tokensByAddress,
+        poolToToken,
+        tokenMetadata,
+        pendingDividendRewards,
+        devBuyBypassByPool,
+      );
+
+      if (event.kind === 'PoolSwap' && !poolToToken.has(event.args.id.toLowerCase() as Hex)) {
+        continue; // Ignore foreign Uniswap V4 pool swaps unrelated to POUR
+      }
+
+      const meta = extractEventIndexMeta(event, poolToToken);
+      if (meta.tokenAddress) {
+        dirtyTokens.add(meta.tokenAddress);
+      }
+      acceptedEvents.push(event);
+
       if (event.kind === 'DividendsDistributed') {
         const tokenAddr = getAddress(event.args.token);
         const quoteDecimals = getAssetDecimals(event.args.quoteAsset);
@@ -570,6 +826,7 @@ function correlateSwapsAndDividends(
         const token = tokensByAddress.get(tokenAddr);
         if (token) {
           token.totalDividendsUsd = addDecimals(token.totalDividendsUsd, amountUsd);
+          dirtyTokens.add(tokenAddr);
         }
         continue;
       }
@@ -580,43 +837,20 @@ function correlateSwapsAndDividends(
 
       const poolId = event.args.id.toLowerCase() as Hex;
       const tokenAddr = poolToToken.get(poolId);
-      if (!tokenAddr) {
-        continue; // Foreign Uniswap V4 pool unrelated to POUR
-      }
-      const token = tokensByAddress.get(tokenAddr);
+      const token = tokenAddr ? tokensByAddress.get(tokenAddr) : undefined;
       if (!token) {
         continue;
       }
 
-      const feeEvent = txEvents.find(
-        (candidate) =>
-          !usedEventIds.has(candidate.id) &&
-          (candidate.kind === 'SwapFeeRouted' || candidate.kind === 'SwapFeeDeferred') &&
-          candidate.args.poolId.toLowerCase() === poolId,
+      const { feeEvent, arenaEvent, zapEvent, nextConsumedEnd } = matchFramedSwapEvents(
+        txEvents,
+        i,
+        poolId,
+        token,
+        lastConsumedEnd,
+        usedEventIds,
       );
-      if (feeEvent) {
-        usedEventIds.add(feeEvent.id);
-      }
-
-      const arenaEvent = txEvents.find(
-        (candidate) =>
-          !usedEventIds.has(candidate.id) &&
-          candidate.kind === 'HypeSwapRecorded' &&
-          getAddress(candidate.args.token) === tokenAddr,
-      );
-      if (arenaEvent) {
-        usedEventIds.add(arenaEvent.id);
-      }
-
-      const zapEvent = txEvents.find(
-        (candidate) =>
-          !usedEventIds.has(candidate.id) &&
-          (candidate.kind === 'ZapBuy' || candidate.kind === 'ZapSell') &&
-          candidate.args.poolId.toLowerCase() === poolId,
-      );
-      if (zapEvent) {
-        usedEventIds.add(zapEvent.id);
-      }
+      lastConsumedEnd = nextConsumedEnd;
 
       const tokenDelta = token.tokenIsCurrency0 ? event.args.amount0 : event.args.amount1;
       const quoteDelta = token.tokenIsCurrency0 ? event.args.amount1 : event.args.amount0;
@@ -637,6 +871,7 @@ function correlateSwapsAndDividends(
       const volumeQuoteFormatted = formatDecimalFromBigInt(amountQuote, quoteDecimals, 18);
       const volumeUsd = multiplyDecimals(volumeQuoteFormatted, quotePriceUsd, 18);
 
+      const devBuyBypass = devBuyBypassByPool.get(poolId) ?? false;
       let protocolFee = 0n;
       let creatorFee = 0n;
       let rawReferrer: Address = zeroAddress;
@@ -647,7 +882,7 @@ function correlateSwapsAndDividends(
         creatorFee = feeEvent.args.creatorFee;
         rawReferrer = feeEvent.args.referrer;
         effectiveFeeBps =
-          feeEvent.args.sniperExcess > 0n
+          feeEvent.args.sniperExcess > 0n && !devBuyBypass
             ? Number(
                 computeEffectiveFeeBps({
                   baseFeeBps: BigInt(token.totalFeeBps),
@@ -655,6 +890,7 @@ function correlateSwapsAndDividends(
                   isBuyingMeme: isBuy,
                   launchedAt: BigInt(token.launchedAt),
                   timestamp: BigInt(event.blockTimestamp),
+                  devBuyBypass,
                 }),
               )
             : token.totalFeeBps;
@@ -667,6 +903,7 @@ function correlateSwapsAndDividends(
             isBuyingMeme: isBuy,
             launchedAt: BigInt(token.launchedAt),
             timestamp: BigInt(event.blockTimestamp),
+            devBuyBypass,
           }),
         );
         const baseFee = (feeEvent.args.totalFee * BigInt(token.totalFeeBps)) / BigInt(effectiveFeeBps);
@@ -693,7 +930,7 @@ function correlateSwapsAndDividends(
         trader = zapEvent.args.seller;
       }
 
-      const swapRecord: SwapRecord = {
+      newSwaps.push({
         id: event.id,
         blockNumber: event.blockNumber,
         blockTimestamp: event.blockTimestamp,
@@ -714,18 +951,78 @@ function correlateSwapsAndDividends(
         creatorFee: creatorFee.toString(),
         referrerFee: referrerFee.toString(),
         effectiveFeeBps,
-      };
-      newSwaps.push(swapRecord);
+      });
 
       token.sqrtPriceX96 = event.args.sqrtPriceX96.toString();
       token.currentTick = event.args.tick;
       token.priceQuote = priceQuote;
       token.priceUsd = priceUsd;
       token.marketCapUsd = multiplyDecimals(priceUsd, FIXED_SUPPLY_WHOLE_TOKENS, 18);
+      dirtyTokens.add(token.address);
     }
   }
 
-  return { newSwaps, newDividends };
+  return { acceptedEvents, newSwaps, newDividends, dirtyTokens };
+}
+
+function reconstructTokenStateFromEvents(
+  initialFeeBps: number,
+  tokenEvents: readonly DecodedPourEvent[],
+): {
+  readonly totalFeeBps: number;
+  readonly feeLocked: boolean;
+  readonly isCto: boolean;
+  readonly ctoOriginAddress: Address | null;
+  readonly dividendRewardAsset: Address;
+  readonly devTokensOut: string;
+  readonly totalBurnedTokens: string;
+  readonly sqrtPriceX96: string;
+  readonly currentTick: number;
+} {
+  let totalFeeBps = initialFeeBps;
+  let feeLocked = false;
+  let isCto = false;
+  let ctoOriginAddress: Address | null = null;
+  let dividendRewardAsset: Address = zeroAddress;
+  let devTokensOut = '0';
+  let totalBurnedTokens = 0n;
+  let sqrtPriceX96 = '0';
+  let currentTick = 0;
+
+  for (const ev of tokenEvents) {
+    if (ev.kind === 'PoolRegistered') {
+      totalFeeBps = ev.args.totalFeeBps;
+    } else if (ev.kind === 'TokenLaunched') {
+      const cto = ev.args.ctoOriginAddress !== zeroAddress ? getAddress(ev.args.ctoOriginAddress) : null;
+      ctoOriginAddress = cto;
+      isCto = cto !== null;
+      devTokensOut = ev.args.devTokensOut.toString();
+    } else if (ev.kind === 'DividendTokenRegistered') {
+      dividendRewardAsset = getAddress(ev.args.rewardAsset);
+    } else if (ev.kind === 'PoolFeeLowered') {
+      totalFeeBps = ev.args.newFeeBps;
+    } else if (ev.kind === 'PoolFeeLocked') {
+      feeLocked = true;
+      totalFeeBps = ev.args.lockedFeeBps;
+    } else if (ev.kind === 'TokenBuybackBurned') {
+      totalBurnedTokens += ev.args.tokenBurned;
+    } else if (ev.kind === 'PoolInitialized' || ev.kind === 'PoolSwap') {
+      sqrtPriceX96 = ev.args.sqrtPriceX96.toString();
+      currentTick = ev.args.tick;
+    }
+  }
+
+  return {
+    totalFeeBps,
+    feeLocked,
+    isCto,
+    ctoOriginAddress,
+    dividendRewardAsset,
+    devTokensOut,
+    totalBurnedTokens: totalBurnedTokens.toString(),
+    sqrtPriceX96,
+    currentTick,
+  };
 }
 
 function reduceSocialEvents(events: readonly DecodedPourEvent[]): XVaultBalanceRecord[] {
@@ -859,6 +1156,7 @@ function reduceArenaEvents(
   const countedBuyers = new Set<string>();
   const refBuyerVolumes = new Map<string, bigint>();
   const countedRefBuyers = new Set<string>();
+  const topBoards = new Map<string, Address[]>();
 
   const shouldInclude = (epochId: string): boolean => !targetEpochs || targetEpochs.has(epochId);
 
@@ -1008,10 +1306,35 @@ function reduceArenaEvents(
         const epochId = event.args.epoch.toString();
         if (!shouldInclude(epochId)) break;
         ensureEpoch(epochId, event.blockTimestamp);
-        const refEntry = ensureEntry(epochId, 'referrer', getAddress(event.args.referrer), event.blockNumber);
-        refEntry.proposedRank = Number(event.args.rank);
+        const refAddr = getAddress(event.args.referrer);
+        const rank = Number(event.args.rank);
+        const refEntry = ensureEntry(epochId, 'referrer', refAddr, event.blockNumber);
         refEntry.score = event.args.score.toString();
         refEntry.lastBlockNumber = event.blockNumber;
+
+        if (rank >= 0 && rank < 5) {
+          let board = topBoards.get(epochId);
+          if (!board) {
+            board = [zeroAddress, zeroAddress, zeroAddress, zeroAddress, zeroAddress];
+            topBoards.set(epochId, board);
+          }
+          const existingIdx = board.indexOf(refAddr);
+          if (existingIdx !== -1) {
+            board.splice(existingIdx, 1);
+            board.push(zeroAddress);
+          }
+          for (let j = 4; j > rank; j -= 1) {
+            board[j] = board[j - 1]!;
+          }
+          board[rank] = refAddr;
+
+          for (const entry of entries.values()) {
+            if (entry.epoch === epochId && entry.entryType === 'referrer') {
+              const slotIdx = board.indexOf(entry.address);
+              entry.proposedRank = slotIdx !== -1 ? slotIdx : null;
+            }
+          }
+        }
         break;
       }
 
@@ -1162,29 +1485,20 @@ export class InMemoryIndexerStore implements IndexerStore {
     }
 
     const sortedIncoming = [...batch.events].sort(compareEvents);
-    const newEvents: DecodedPourEvent[] = [];
-
-    for (const event of sortedIncoming) {
-      if (this.events.has(event.id)) {
-        continue;
-      }
-      applyTokenMetadataEvent(event, this.tokens, this.poolToToken, batch.tokenMetadata);
-      if (event.kind === 'PoolSwap' && !this.poolToToken.has(event.args.id.toLowerCase() as Hex)) {
-        continue; // Ignore non-POUR Uniswap V4 pool swaps
-      }
-      const meta = extractEventIndexMeta(event, this.poolToToken);
-      this.events.set(event.id, { event, meta });
-      newEvents.push(event);
-    }
-
-    const defaultQuoteUsd = batch.defaultQuoteUsdPrice ?? '0';
-    const { newSwaps, newDividends } = correlateSwapsAndDividends(
-      newEvents,
+    const existingIds = new Set<string>(this.events.keys());
+    const { acceptedEvents: newEvents, newSwaps, newDividends } = processIncomingBatchEvents(
+      sortedIncoming,
+      existingIds,
       this.tokens,
       this.poolToToken,
+      batch.tokenMetadata,
       batch.quoteUsdPrices,
-      defaultQuoteUsd,
+      batch.defaultQuoteUsdPrice ?? '0',
     );
+    for (const event of newEvents) {
+      const meta = extractEventIndexMeta(event, this.poolToToken);
+      this.events.set(event.id, { event, meta });
+    }
 
     for (const swap of newSwaps) {
       this.swaps.set(swap.id, swap);
@@ -1424,17 +1738,6 @@ export class InMemoryIndexerStore implements IndexerStore {
       const token = this.tokens.get(tokenAddr);
       if (!token) continue;
 
-      // Reset mutable counters/configs before replaying remaining token events
-      token.feeLocked = false;
-      token.totalBurnedTokens = '0';
-      token.priceQuote = '0';
-      token.priceUsd = '0';
-      token.marketCapUsd = '0';
-      token.volume24hUsd = '0';
-      token.totalDividendsUsd = '0';
-      token.sqrtPriceX96 = '0';
-      token.currentTick = 0;
-
       const tokenEvents: DecodedPourEvent[] = [];
       for (const entry of this.events.values()) {
         if (entry.meta.tokenAddress === tokenAddr) {
@@ -1442,13 +1745,16 @@ export class InMemoryIndexerStore implements IndexerStore {
         }
       }
       tokenEvents.sort(compareEvents);
-      for (const ev of tokenEvents) {
-        if (ev.kind === 'PoolRegistered') {
-          token.totalFeeBps = ev.args.totalFeeBps;
-        } else {
-          applyTokenMetadataEvent(ev, this.tokens, this.poolToToken, new Map());
-        }
-      }
+      const rebuiltState = reconstructTokenStateFromEvents(token.totalFeeBps, tokenEvents);
+      token.totalFeeBps = rebuiltState.totalFeeBps;
+      token.feeLocked = rebuiltState.feeLocked;
+      token.isCto = rebuiltState.isCto;
+      token.ctoOriginAddress = rebuiltState.ctoOriginAddress;
+      token.dividendRewardAsset = rebuiltState.dividendRewardAsset;
+      token.devTokensOut = rebuiltState.devTokensOut;
+      token.totalBurnedTokens = rebuiltState.totalBurnedTokens;
+      token.sqrtPriceX96 = rebuiltState.sqrtPriceX96;
+      token.currentTick = rebuiltState.currentTick;
 
       const tokenSwaps = [...this.swaps.values()]
         .filter((s) => s.tokenAddress === tokenAddr)
@@ -1459,11 +1765,10 @@ export class InMemoryIndexerStore implements IndexerStore {
         token.priceQuote = latestSwap.priceQuote;
         token.priceUsd = latestSwap.priceUsd;
         token.marketCapUsd = multiplyDecimals(latestSwap.priceUsd, FIXED_SUPPLY_WHOLE_TOKENS, 18);
-        const lastSwapEv = tokenEvents.filter((e) => e.kind === 'PoolSwap').pop();
-        if (lastSwapEv?.kind === 'PoolSwap') {
-          token.sqrtPriceX96 = lastSwapEv.args.sqrtPriceX96.toString();
-          token.currentTick = lastSwapEv.args.tick;
-        }
+      } else {
+        token.priceQuote = '0';
+        token.priceUsd = '0';
+        token.marketCapUsd = '0';
       }
 
       const cutoff24h = newHeadTs - 86_400;
@@ -1666,34 +1971,19 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
         });
       }
 
-      const newEvents: DecodedPourEvent[] = [];
-      const dirtyTokens = new Set<Address>();
-      const journalRows: Array<{
-        id: string;
-        blockNumber: bigint;
-        blockTimestamp: number;
-        txHash: string;
-        logIndex: number;
-        kind: string;
-        tokenAddress: string | null;
-        handleHash: string | null;
-        epoch: string | null;
-        rolloverEpoch: string | null;
-        payloadJson: string;
-      }> = [];
+      const { acceptedEvents: newEvents, newSwaps, newDividends, dirtyTokens } = processIncomingBatchEvents(
+        sortedIncoming,
+        existingIds,
+        tokensByAddress,
+        poolToToken,
+        batch.tokenMetadata,
+        batch.quoteUsdPrices,
+        batch.defaultQuoteUsdPrice ?? '0',
+      );
 
-      for (const event of sortedIncoming) {
-        if (existingIds.has(event.id)) continue;
-        applyTokenMetadataEvent(event, tokensByAddress, poolToToken, batch.tokenMetadata);
-        if (event.kind === 'PoolSwap' && !poolToToken.has(event.args.id.toLowerCase() as Hex)) {
-          continue;
-        }
+      const journalRows = newEvents.map((event) => {
         const meta = extractEventIndexMeta(event, poolToToken);
-        if (meta.tokenAddress) {
-          dirtyTokens.add(meta.tokenAddress);
-        }
-        newEvents.push(event);
-        journalRows.push({
+        return {
           id: event.id,
           blockNumber: event.blockNumber,
           blockTimestamp: event.blockTimestamp,
@@ -1705,20 +1995,12 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
           epoch: meta.epoch,
           rolloverEpoch: meta.rolloverEpoch,
           payloadJson: serializeEvent(event),
-        });
-      }
+        };
+      });
 
       for (const journalChunk of chunkArray(journalRows)) {
         await tx.insert(indexedEvents).values(journalChunk).onConflictDoNothing();
       }
-
-      const { newSwaps, newDividends } = correlateSwapsAndDividends(
-        newEvents,
-        tokensByAddress,
-        poolToToken,
-        batch.quoteUsdPrices,
-        batch.defaultQuoteUsdPrice ?? '0',
-      );
 
       for (const swapChunk of chunkArray(newSwaps)) {
         await tx.insert(swaps).values(swapChunk).onConflictDoNothing();
@@ -2040,33 +2322,7 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
           .orderBy(asc(indexedEvents.blockNumber), asc(indexedEvents.logIndex));
         const tokenEvents = tokenEventRows.map((r) => deserializeEvent(r.payloadJson));
 
-        let totalFeeBps = row.totalFeeBps;
-        let feeLocked = false;
-        let totalBurnedTokens = 0n;
-        let dividendRewardAsset = row.dividendRewardAsset;
-        let sqrtPriceX96 = '0';
-        let currentTick = 0;
-
-        for (const ev of tokenEvents) {
-          if (ev.kind === 'PoolRegistered') {
-            totalFeeBps = ev.args.totalFeeBps;
-          } else if (ev.kind === 'PoolFeeLowered') {
-            totalFeeBps = ev.args.newFeeBps;
-          } else if (ev.kind === 'PoolFeeLocked') {
-            feeLocked = true;
-            totalFeeBps = ev.args.lockedFeeBps;
-          } else if (ev.kind === 'DividendTokenRegistered') {
-            dividendRewardAsset = getAddress(ev.args.rewardAsset);
-          } else if (ev.kind === 'TokenBuybackBurned') {
-            totalBurnedTokens += ev.args.tokenBurned;
-          } else if (ev.kind === 'PoolInitialized') {
-            sqrtPriceX96 = ev.args.sqrtPriceX96.toString();
-            currentTick = ev.args.tick;
-          } else if (ev.kind === 'PoolSwap') {
-            sqrtPriceX96 = ev.args.sqrtPriceX96.toString();
-            currentTick = ev.args.tick;
-          }
-        }
+        const rebuiltState = reconstructTokenStateFromEvents(row.totalFeeBps, tokenEvents);
 
         const [latestSwap] = await tx
           .select()
@@ -2101,12 +2357,15 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
         await tx
           .update(tokens)
           .set({
-            totalFeeBps,
-            feeLocked,
-            totalBurnedTokens: totalBurnedTokens.toString(),
-            dividendRewardAsset,
-            sqrtPriceX96,
-            currentTick,
+            totalFeeBps: rebuiltState.totalFeeBps,
+            feeLocked: rebuiltState.feeLocked,
+            isCto: rebuiltState.isCto,
+            ctoOriginAddress: rebuiltState.ctoOriginAddress,
+            dividendRewardAsset: rebuiltState.dividendRewardAsset,
+            devTokensOut: rebuiltState.devTokensOut,
+            totalBurnedTokens: rebuiltState.totalBurnedTokens,
+            sqrtPriceX96: rebuiltState.sqrtPriceX96,
+            currentTick: rebuiltState.currentTick,
             priceQuote,
             priceUsd,
             marketCapUsd,
