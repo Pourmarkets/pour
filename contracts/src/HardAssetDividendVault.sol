@@ -1,0 +1,705 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.28;
+
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
+import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
+import {
+    AssetConfig,
+    IAssetRegistry,
+    IDividendHook,
+    IHardAssetDividendVault,
+    IHardAssetFiller,
+    ISwapRouter02,
+    IWHYPE
+} from "./interfaces/IPourInterfaces.sol";
+import {PourErrors} from "./libraries/PourErrors.sol";
+
+/// @notice Minimal Uniswap V3 pool interface required for 30-minute emergency TWAP observations.
+interface IUniswapV3PoolMinimal {
+    function token0() external view returns (address);
+    function token1() external view returns (address);
+    function observe(uint32[] calldata secondsAgos)
+        external
+        view
+        returns (int56[] memory tickCumulatives, uint160[] memory secondsPerLiquidityCumulativeX128s);
+}
+
+/// @title HardAssetDividendVault
+/// @notice Non-custodial `O(1)` pull-claim dividend vault distributing hard-asset rewards to eligible token holders.
+/// @dev Strictly omits any administrative withdraw or sweep function over user dividend balances.
+contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, ReentrancyGuard {
+    using SafeERC20 for IERC20;
+
+    /// @notice Fixed-point scaling factor for cumulative rewards per eligible token share (`1e36`).
+    uint256 public constant ACC_PRECISION = 1e36;
+
+    /// @notice Stall duration after which any caller may trigger TWAP-bounded emergency conversion (24 hours).
+    uint256 public constant EMERGENCY_STALL_WINDOW = 24 hours;
+
+    /// @notice Lookback window in seconds queried on the Uniswap V3 pool for emergency TWAP pricing (30 minutes).
+    uint32 public constant EMERGENCY_TWAP_SECONDS = 1800;
+
+    /// @notice Canonical burn address excluded from dividend eligibility on every registered token.
+    address public constant DEAD_ADDRESS = 0x000000000000000000000000000000000000dEaD;
+
+    /// @dev Basis points denominator (100%).
+    uint256 private constant BPS_DENOMINATOR = 10_000;
+
+    /// @dev Hard protocol ceiling on TWAP price impact tolerance (3%).
+    uint16 private constant MAX_IMPACT_BPS = 300;
+
+    /// @notice Per-token dividend accounting and conversion state.
+    struct TokenDividendState {
+        /// @notice Pool quote currency accrued from swap fees (`address(0)` denotes native `HYPE`).
+        address quoteAsset;
+        /// @notice Hard-asset reward currency distributed to holders (`address(0)` denotes native `HYPE`).
+        address rewardAsset;
+        /// @notice Cumulative reward distributed per eligible token unit, scaled by `ACC_PRECISION`.
+        uint256 accRewardPerShare;
+        /// @notice Total token supply currently held by non-excluded addresses.
+        uint256 eligibleSupply;
+        /// @notice Accrued quote fees awaiting conversion into `rewardAsset`.
+        uint256 pendingQuote;
+        /// @notice Cumulative reward units distributed into `accRewardPerShare`.
+        uint256 totalConverted;
+        /// @notice Cumulative reward units claimed by holders.
+        uint256 totalClaimed;
+        /// @notice Unix timestamp of the most recent conversion clip.
+        uint40 lastConvertAt;
+        /// @notice Timestamp when `pendingQuote` first crossed `minConvertAmount` since the last conversion.
+        uint40 firstPendingSince;
+        /// @notice True once the token has been registered by `launchFactory`.
+        bool registered;
+    }
+
+    /// @notice Immutable deployer authorized to bind `launchFactory` and `launchHook` exactly once.
+    address public immutable deployer;
+
+    /// @notice Canonical asset registry defining clip bounds, cooldowns, and TWAP pool configuration.
+    IAssetRegistry public immutable assetRegistry;
+
+    /// @notice Uniswap V3 `SwapRouter02` used for bounded quote-to-reward conversions.
+    ISwapRouter02 public immutable swapRouter;
+
+    /// @notice Wrapped native `HYPE` contract used when wrapping/unwrapping around V3 router swaps.
+    IWHYPE public immutable whype;
+
+    /// @notice Treasury-funded inventory filler for thin Tier-3 hard assets (Gold, Silver).
+    IHardAssetFiller public immutable filler;
+
+    /// @notice Active governance address authorized to rotate `keeper` and transfer governance.
+    address public governance;
+
+    /// @notice Pending governance address nominated for two-step ownership transfer.
+    address public pendingGovernance;
+
+    /// @notice Authorized keeper allowed to trigger bounded conversions (never permitted to withdraw funds).
+    address public keeper;
+
+    /// @notice Canonical `LaunchFactory` authorized to register newly launched tokens.
+    address public launchFactory;
+
+    /// @notice Canonical `LaunchHook` authorized to accrue swap quote fees.
+    address public launchHook;
+
+    /// @notice Dividend state tracked per registered `MemeToken` clone.
+    mapping(address token => TokenDividendState) public tokenStates;
+
+    /// @notice Addresses permanently excluded from earning dividends for a given `token`.
+    mapping(address token => mapping(address account => bool)) public isExcluded;
+
+    /// @notice Mirrored non-excluded holder balances synchronized exclusively via `onTokenTransfer`.
+    mapping(address token => mapping(address account => uint256)) public holderBalance;
+
+    /// @notice Frozen earned rewards banked prior to holder balance changes.
+    mapping(address token => mapping(address account => uint256)) public accruedRewards;
+
+    /// @notice MasterChef-style reward debt (`(holderBalance * accRewardPerShare) / ACC_PRECISION`).
+    mapping(address token => mapping(address account => uint256)) public rewardDebt;
+
+    /// @notice Emitted when governance initiates a two-step transfer to `pendingGovernance`.
+    event GovernanceTransferStarted(address indexed currentGovernance, address indexed pendingGovernance);
+
+    /// @notice Emitted when governance control transfers from `previousGovernance` to `newGovernance`.
+    event GovernanceTransferred(address indexed previousGovernance, address indexed newGovernance);
+
+    /// @notice Emitted when governance rotates the authorized conversion keeper.
+    event KeeperUpdated(address indexed previousKeeper, address indexed newKeeper);
+
+    /// @notice Emitted once when `launchFactory` and `launchHook` are permanently bound.
+    event FactoryAndHookSet(address indexed factory, address indexed hook);
+
+    /// @notice Emitted when `launchFactory` registers a newly launched token with its quote/reward pair.
+    event TokenRegistered(address indexed token, address indexed quoteAsset, address indexed rewardAsset);
+
+    /// @notice Emitted whenever `launchHook` deposits swap quote fees awaiting conversion.
+    event QuoteAccrued(address indexed token, address indexed quoteAsset, uint256 amount, uint256 pendingQuote);
+
+    /// @notice Emitted whenever accrued quote fees are converted and distributed to eligible holders.
+    event DividendsDistributed(
+        address indexed token,
+        address indexed quoteAsset,
+        address indexed rewardAsset,
+        uint256 quoteClip,
+        uint256 rewardDistributed,
+        uint256 accRewardPerShare,
+        bool isEmergency
+    );
+
+    /// @notice Emitted whenever a holder claims accrued hard-asset dividends.
+    event DividendClaimed(address indexed token, address indexed account, address indexed rewardAsset, uint256 amount);
+
+    modifier onlyGovernance() {
+        if (msg.sender != governance) revert PourErrors.Unauthorized();
+        _;
+    }
+
+    /// @notice Deploys the dividend vault with immutable protocol dependencies and initial roles.
+    /// @param governance_ Non-zero address granted governance authority over keeper rotation.
+    /// @param keeper_ Non-zero keeper address authorized to execute bounded conversions.
+    /// @param assetRegistry_ Non-zero `AssetRegistry` address.
+    /// @param swapRouter_ Non-zero Uniswap V3 `SwapRouter02` address.
+    /// @param whype_ Non-zero `WHYPE` contract address.
+    /// @param filler_ Non-zero `HardAssetFiller` address.
+    constructor(
+        address governance_,
+        address keeper_,
+        address assetRegistry_,
+        address swapRouter_,
+        address whype_,
+        address filler_
+    ) {
+        if (
+            governance_ == address(0) || keeper_ == address(0) || assetRegistry_ == address(0)
+                || swapRouter_ == address(0) || whype_ == address(0) || filler_ == address(0)
+        ) {
+            revert PourErrors.ZeroAddress();
+        }
+
+        deployer = msg.sender;
+        governance = governance_;
+        keeper = keeper_;
+        assetRegistry = IAssetRegistry(assetRegistry_);
+        swapRouter = ISwapRouter02(swapRouter_);
+        whype = IWHYPE(whype_);
+        filler = IHardAssetFiller(filler_);
+
+        emit GovernanceTransferred(address(0), governance_);
+        emit KeeperUpdated(address(0), keeper_);
+    }
+
+    /// @notice Accepts native `HYPE` strictly from `whype` during `WHYPE.withdraw()` unwraps.
+    receive() external payable {
+        if (msg.sender != address(whype)) revert PourErrors.Unauthorized();
+    }
+
+    /// @notice Starts a two-step governance transfer to `newGovernance`.
+    /// @param newGovernance Non-zero address that must call `acceptGovernance` to complete transfer.
+    function transferGovernance(address newGovernance) external onlyGovernance {
+        if (newGovernance == address(0)) revert PourErrors.ZeroAddress();
+        pendingGovernance = newGovernance;
+        emit GovernanceTransferStarted(governance, newGovernance);
+    }
+
+    /// @notice Completes a pending two-step governance transfer.
+    function acceptGovernance() external {
+        address newGovernance = pendingGovernance;
+        if (newGovernance == address(0) || msg.sender != newGovernance) revert PourErrors.Unauthorized();
+
+        address previousGovernance = governance;
+        governance = newGovernance;
+        delete pendingGovernance;
+
+        emit GovernanceTransferred(previousGovernance, newGovernance);
+    }
+
+    /// @notice Rotates the keeper address authorized to invoke bounded reward conversions.
+    /// @param newKeeper Non-zero replacement keeper address.
+    function setKeeper(address newKeeper) external onlyGovernance {
+        if (newKeeper == address(0)) revert PourErrors.ZeroAddress();
+        address previousKeeper = keeper;
+        keeper = newKeeper;
+        emit KeeperUpdated(previousKeeper, newKeeper);
+    }
+
+    /// @inheritdoc IHardAssetDividendVault
+    function setFactoryAndHookOnce(address factory, address hook) external override {
+        if (msg.sender != deployer) revert PourErrors.Unauthorized();
+        if (launchFactory != address(0) || launchHook != address(0)) revert PourErrors.ConfigLocked();
+        if (factory == address(0) || hook == address(0)) revert PourErrors.ZeroAddress();
+
+        launchFactory = factory;
+        launchHook = hook;
+
+        emit FactoryAndHookSet(factory, hook);
+    }
+
+    /// @inheritdoc IHardAssetDividendVault
+    function registerToken(address token, address quoteAsset, address rewardAsset, address[] calldata excludedAddresses)
+        external
+        override
+    {
+        address factory = launchFactory;
+        if (factory == address(0) || msg.sender != factory) revert PourErrors.Unauthorized();
+        if (token == address(0)) revert PourErrors.ZeroAddress();
+
+        TokenDividendState storage state = tokenStates[token];
+        if (state.registered) revert PourErrors.AlreadyInitialized();
+
+        state.quoteAsset = quoteAsset;
+        state.rewardAsset = rewardAsset;
+        state.registered = true;
+
+        isExcluded[token][address(0)] = true;
+        isExcluded[token][DEAD_ADDRESS] = true;
+        isExcluded[token][address(this)] = true;
+        isExcluded[token][token] = true;
+
+        uint256 len = excludedAddresses.length;
+        for (uint256 i; i < len; ++i) {
+            isExcluded[token][excludedAddresses[i]] = true;
+        }
+
+        emit TokenRegistered(token, quoteAsset, rewardAsset);
+    }
+
+    /// @inheritdoc IHardAssetDividendVault
+    function accrueQuote(address token, uint256 amount) external payable override nonReentrant {
+        address hook = launchHook;
+        if (hook == address(0) || msg.sender != hook) revert PourErrors.Unauthorized();
+
+        TokenDividendState storage state = tokenStates[token];
+        if (!state.registered) revert PourErrors.PoolNotAuthorized();
+        if (amount == 0) revert PourErrors.ZeroAmount();
+
+        address quoteAsset = state.quoteAsset;
+        if (quoteAsset == address(0)) {
+            if (msg.value != amount) revert PourErrors.ZeroAmount();
+        } else {
+            if (msg.value != 0) revert PourErrors.ZeroAmount();
+            IERC20(quoteAsset).safeTransferFrom(msg.sender, address(this), amount);
+        }
+
+        uint256 newPending = state.pendingQuote + amount;
+        state.pendingQuote = newPending;
+
+        AssetConfig memory quoteCfg = assetRegistry.getAssetConfig(quoteAsset);
+        if (state.firstPendingSince == 0 && quoteCfg.minConvertAmount > 0 && newPending >= quoteCfg.minConvertAmount) {
+            state.firstPendingSince = uint40(block.timestamp);
+        }
+
+        emit QuoteAccrued(token, quoteAsset, amount, newPending);
+    }
+
+    /// @inheritdoc IHardAssetDividendVault
+    function onTokenTransfer(address from, address to, uint256 amount)
+        external
+        override(IDividendHook, IHardAssetDividendVault)
+    {
+        TokenDividendState storage state = tokenStates[msg.sender];
+        if (!state.registered) revert PourErrors.Unauthorized();
+        if (amount == 0 || from == to) return;
+
+        uint256 acc = state.accRewardPerShare;
+
+        if (!isExcluded[msg.sender][from]) {
+            uint256 fromBal = holderBalance[msg.sender][from];
+            uint256 accumulated = FullMath.mulDiv(fromBal, acc, ACC_PRECISION);
+            uint256 debt = rewardDebt[msg.sender][from];
+            if (accumulated > debt) {
+                accruedRewards[msg.sender][from] += accumulated - debt;
+            }
+
+            uint256 newFromBal = fromBal - amount;
+            holderBalance[msg.sender][from] = newFromBal;
+            state.eligibleSupply -= amount;
+            rewardDebt[msg.sender][from] = FullMath.mulDivRoundingUp(newFromBal, acc, ACC_PRECISION);
+        }
+
+        if (!isExcluded[msg.sender][to]) {
+            uint256 toBal = holderBalance[msg.sender][to];
+            uint256 accumulated = FullMath.mulDiv(toBal, acc, ACC_PRECISION);
+            uint256 debt = rewardDebt[msg.sender][to];
+            if (accumulated > debt) {
+                accruedRewards[msg.sender][to] += accumulated - debt;
+            }
+
+            uint256 newToBal = toBal + amount;
+            holderBalance[msg.sender][to] = newToBal;
+            state.eligibleSupply += amount;
+            rewardDebt[msg.sender][to] = FullMath.mulDivRoundingUp(newToBal, acc, ACC_PRECISION);
+        }
+    }
+
+    /// @notice Converts a keeper-bounded clip of accrued quote fees into `rewardAsset` and distributes to eligible holders.
+    /// @param token Registered `MemeToken` address whose pending quote fees are being converted.
+    /// @param clipAmount Quote amount to convert (`minConvertAmount <= clipAmount <= maxClipQuote`).
+    /// @param minRewardOut Non-zero minimum reward tokens required from conversion.
+    /// @param deadline Unix timestamp after which this keeper execution expires.
+    /// @param useFiller Routes conversion through `HardAssetFiller` when true, or `swapRouter` when false.
+    function convertAndDistribute(
+        address token,
+        uint256 clipAmount,
+        uint256 minRewardOut,
+        uint256 deadline,
+        bool useFiller
+    ) external nonReentrant {
+        if (msg.sender != keeper) revert PourErrors.Unauthorized();
+        if (block.timestamp > deadline) revert PourErrors.SignatureExpired();
+
+        TokenDividendState storage state = tokenStates[token];
+        if (!state.registered) revert PourErrors.PoolNotAuthorized();
+        if (state.eligibleSupply == 0) revert PourErrors.ZeroEligibleSupply();
+
+        address quoteAsset = state.quoteAsset;
+        address rewardAsset = state.rewardAsset;
+        AssetConfig memory quoteCfg = assetRegistry.getAssetConfig(quoteAsset);
+        AssetConfig memory rewardCfg = assetRegistry.getAssetConfig(rewardAsset);
+        _validateClip(state, quoteCfg, clipAmount);
+
+        if (
+            state.lastConvertAt != 0
+                && block.timestamp < uint256(state.lastConvertAt) + uint256(rewardCfg.cooldownSeconds)
+        ) {
+            revert PourErrors.CooldownActive();
+        }
+        if (minRewardOut == 0) revert PourErrors.SlippageExceeded();
+
+        _consumePendingClip(state, quoteCfg.minConvertAmount, clipAmount, true);
+
+        uint256 received;
+        if (quoteAsset == rewardAsset) {
+            if (clipAmount < minRewardOut) revert PourErrors.SlippageExceeded();
+            received = clipAmount;
+        } else if (useFiller) {
+            received = _fillViaFiller(quoteAsset, rewardAsset, clipAmount, minRewardOut);
+        } else {
+            (, uint24 v3FeeTier) = assetRegistry.getPairRoute(quoteAsset, rewardAsset);
+            received = _swapViaRouter(quoteAsset, rewardAsset, v3FeeTier, clipAmount, minRewardOut);
+        }
+
+        _distribute(token, state, clipAmount, received, false);
+    }
+
+    /// @notice Permissionless fallback conversion using a 30-minute Uniswap V3 TWAP bound after a 24-hour keeper stall.
+    /// @dev Always converts the full `min(pendingQuote, maxClipQuote)` clip and enforces `cooldownSeconds` without
+    ///      resetting `firstPendingSince` until remaining pending quote drops below `minConvertAmount`.
+    /// @param token Registered `MemeToken` address with stalled pending quote fees.
+    function emergencyConvertWithTwap(address token) external nonReentrant {
+        TokenDividendState storage state = tokenStates[token];
+        if (!state.registered) revert PourErrors.PoolNotAuthorized();
+        if (state.eligibleSupply == 0) revert PourErrors.ZeroEligibleSupply();
+
+        uint40 pendingSince = state.firstPendingSince;
+        if (pendingSince == 0 || block.timestamp < uint256(pendingSince) + EMERGENCY_STALL_WINDOW) {
+            revert PourErrors.EmergencyNotReady();
+        }
+
+        address quoteAsset = state.quoteAsset;
+        address rewardAsset = state.rewardAsset;
+        AssetConfig memory quoteCfg = assetRegistry.getAssetConfig(quoteAsset);
+        AssetConfig memory rewardCfg = assetRegistry.getAssetConfig(rewardAsset);
+
+        if (quoteCfg.minConvertAmount == 0 || quoteCfg.maxClipQuote < quoteCfg.minConvertAmount) {
+            revert PourErrors.InvalidClipConfig();
+        }
+        if (
+            state.lastConvertAt != 0
+                && block.timestamp < uint256(state.lastConvertAt) + uint256(rewardCfg.cooldownSeconds)
+        ) {
+            revert PourErrors.CooldownActive();
+        }
+
+        uint256 clipAmount = Math.min(state.pendingQuote, uint256(quoteCfg.maxClipQuote));
+        if (clipAmount < quoteCfg.minConvertAmount) revert PourErrors.InvalidClipConfig();
+
+        _consumePendingClip(state, quoteCfg.minConvertAmount, clipAmount, false);
+
+        uint256 received;
+        if (quoteAsset == rewardAsset) {
+            received = clipAmount;
+        } else {
+            (address twapPool, uint24 v3FeeTier) = assetRegistry.getPairRoute(quoteAsset, rewardAsset);
+            if (twapPool == address(0)) revert PourErrors.InsufficientLiquidity();
+            if (rewardCfg.maxImpactBps == 0 || rewardCfg.maxImpactBps > MAX_IMPACT_BPS) {
+                revert PourErrors.InvalidImpactCap();
+            }
+
+            uint256 minRewardOut =
+                _quoteTwapMinOut(twapPool, quoteAsset, rewardAsset, clipAmount, rewardCfg.maxImpactBps);
+            received = _swapViaRouter(quoteAsset, rewardAsset, v3FeeTier, clipAmount, minRewardOut);
+        }
+
+        _distribute(token, state, clipAmount, received, true);
+    }
+
+    /// @notice Returns the total unclaimed hard-asset dividend owed to `account` for `token`.
+    /// @param token Registered `MemeToken` address.
+    /// @param account Holder wallet to query.
+    /// @return Pending claimable reward amount denominated in `tokenStates[token].rewardAsset`.
+    function pendingReward(address token, address account) public view returns (uint256) {
+        TokenDividendState storage state = tokenStates[token];
+        if (!state.registered || isExcluded[token][account]) return 0;
+
+        uint256 accumulated = FullMath.mulDiv(holderBalance[token][account], state.accRewardPerShare, ACC_PRECISION);
+        uint256 debt = rewardDebt[token][account];
+        uint256 unsettled = accumulated > debt ? accumulated - debt : 0;
+        uint256 owed = accruedRewards[token][account] + unsettled;
+        uint256 remainingBudget = state.totalConverted - state.totalClaimed;
+        return owed > remainingBudget ? remainingBudget : owed;
+    }
+
+    /// @notice Claims the caller's full pending hard-asset dividend for `token`.
+    /// @param token Registered `MemeToken` address.
+    function claim(address token) external nonReentrant {
+        uint256 owed = _claimSingle(token, msg.sender);
+        if (owed == 0) revert PourErrors.NothingToClaim();
+    }
+
+    /// @notice Claims the caller's pending hard-asset dividends across multiple tokens in one transaction.
+    /// @dev Safely skips empty or duplicate entries and reverts if nothing is claimable across `tokens`.
+    /// @param tokens Ordered list of registered `MemeToken` addresses.
+    function claimBatch(address[] calldata tokens) external nonReentrant {
+        uint256 len = tokens.length;
+        bool claimedAny;
+
+        for (uint256 i; i < len; ++i) {
+            uint256 owed = _claimSingle(tokens[i], msg.sender);
+            if (owed > 0) {
+                claimedAny = true;
+            }
+        }
+
+        if (!claimedAny) revert PourErrors.NothingToClaim();
+    }
+
+    /// @dev Settles and transfers `account`'s pending reward for `token` using strict CEI and per-token solvency cap.
+    function _claimSingle(address token, address account) internal returns (uint256 owed) {
+        TokenDividendState storage state = tokenStates[token];
+        if (!state.registered || isExcluded[token][account]) return 0;
+
+        uint256 accumulated = FullMath.mulDiv(holderBalance[token][account], state.accRewardPerShare, ACC_PRECISION);
+        uint256 debt = rewardDebt[token][account];
+        uint256 unsettled = accumulated > debt ? accumulated - debt : 0;
+        owed = accruedRewards[token][account] + unsettled;
+        if (owed == 0) return 0;
+
+        uint256 remainingBudget = state.totalConverted - state.totalClaimed;
+        if (owed > remainingBudget) {
+            owed = remainingBudget;
+        }
+        if (owed == 0) return 0;
+
+        accruedRewards[token][account] = 0;
+        if (accumulated > debt) {
+            rewardDebt[token][account] = accumulated;
+        }
+        state.totalClaimed += owed;
+
+        address rewardAsset = state.rewardAsset;
+        emit DividendClaimed(token, account, rewardAsset, owed);
+
+        _transferOut(rewardAsset, account, owed);
+    }
+
+    /// @dev Validates clip bounds against the quote asset's `AssetRegistry` configuration and accrued `pendingQuote`.
+    function _validateClip(TokenDividendState storage state, AssetConfig memory quoteCfg, uint256 clipAmount)
+        internal
+        view
+    {
+        if (quoteCfg.minConvertAmount == 0 || quoteCfg.maxClipQuote < quoteCfg.minConvertAmount) {
+            revert PourErrors.InvalidClipConfig();
+        }
+        if (clipAmount == 0) revert PourErrors.ZeroAmount();
+        if (clipAmount > quoteCfg.maxClipQuote) revert PourErrors.ExceedsMaxClip();
+        if (clipAmount < quoteCfg.minConvertAmount || clipAmount > state.pendingQuote) {
+            revert PourErrors.InvalidClipConfig();
+        }
+    }
+
+    /// @dev Deducts `clipAmount` from `pendingQuote` and updates conversion timestamps prior to external calls (CEI).
+    function _consumePendingClip(
+        TokenDividendState storage state,
+        uint128 minConvertAmount,
+        uint256 clipAmount,
+        bool refreshStallClock
+    ) internal {
+        uint256 remainingPending = state.pendingQuote - clipAmount;
+        state.pendingQuote = remainingPending;
+        state.lastConvertAt = uint40(block.timestamp);
+        if (remainingPending < minConvertAmount) {
+            state.firstPendingSince = 0;
+        } else if (refreshStallClock) {
+            state.firstPendingSince = uint40(block.timestamp);
+        }
+    }
+
+    /// @dev Converts `clipAmount` via `HardAssetFiller`, measuring exact received ERC-20 reward balance.
+    function _fillViaFiller(address quoteAsset, address rewardAsset, uint256 clipAmount, uint256 minRewardOut)
+        internal
+        returns (uint256 received)
+    {
+        if (rewardAsset == address(0)) revert PourErrors.InsufficientLiquidity();
+
+        uint256 balanceBefore = IERC20(rewardAsset).balanceOf(address(this));
+
+        if (quoteAsset == address(0)) {
+            filler.fillQuoteToAsset{value: clipAmount}(address(0), rewardAsset, clipAmount, minRewardOut);
+        } else {
+            IERC20(quoteAsset).forceApprove(address(filler), clipAmount);
+            filler.fillQuoteToAsset(quoteAsset, rewardAsset, clipAmount, minRewardOut);
+            IERC20(quoteAsset).forceApprove(address(filler), 0);
+        }
+
+        received = IERC20(rewardAsset).balanceOf(address(this)) - balanceBefore;
+        if (received < minRewardOut) revert PourErrors.SlippageExceeded();
+    }
+
+    /// @dev Converts `clipAmount` via Uniswap V3 `SwapRouter02`, wrapping/unwrapping `WHYPE` for native `HYPE`.
+    function _swapViaRouter(
+        address quoteAsset,
+        address rewardAsset,
+        uint24 v3FeeTier,
+        uint256 clipAmount,
+        uint256 minRewardOut
+    ) internal returns (uint256 received) {
+        if (v3FeeTier == 0) revert PourErrors.InsufficientLiquidity();
+
+        address tokenIn = quoteAsset == address(0) ? address(whype) : quoteAsset;
+        address tokenOut = rewardAsset == address(0) ? address(whype) : rewardAsset;
+
+        uint256 inBefore = IERC20(tokenIn).balanceOf(address(this));
+
+        if (quoteAsset == address(0)) {
+            whype.deposit{value: clipAmount}();
+        }
+
+        uint256 outBefore = IERC20(tokenOut).balanceOf(address(this));
+
+        IERC20(tokenIn).forceApprove(address(swapRouter), clipAmount);
+        swapRouter.exactInputSingle(
+            ISwapRouter02.ExactInputSingleParams({
+                tokenIn: tokenIn,
+                tokenOut: tokenOut,
+                fee: v3FeeTier,
+                recipient: address(this),
+                amountIn: clipAmount,
+                amountOutMinimum: minRewardOut,
+                sqrtPriceLimitX96: 0
+            })
+        );
+        IERC20(tokenIn).forceApprove(address(swapRouter), 0);
+
+        // Guard against Uniswap V3 partial fills stranding unconsumed input tokens in the vault.
+        uint256 inAfter = IERC20(tokenIn).balanceOf(address(this));
+        if (quoteAsset == address(0)) {
+            if (inAfter != inBefore) revert PourErrors.InsufficientLiquidity();
+        } else {
+            if (inAfter > inBefore || inBefore - inAfter != clipAmount) revert PourErrors.InsufficientLiquidity();
+        }
+
+        uint256 tokenOutReceived = IERC20(tokenOut).balanceOf(address(this)) - outBefore;
+        if (tokenOutReceived < minRewardOut) revert PourErrors.SlippageExceeded();
+
+        if (rewardAsset == address(0)) {
+            uint256 nativeBefore = address(this).balance;
+            whype.withdraw(tokenOutReceived);
+            received = address(this).balance - nativeBefore;
+            if (received < minRewardOut) revert PourErrors.SlippageExceeded();
+        } else {
+            received = tokenOutReceived;
+        }
+    }
+
+    /// @dev Queries a 30-minute Uniswap V3 TWAP on `twapPool` and returns the slippage-bounded minimum reward output.
+    function _quoteTwapMinOut(
+        address twapPool,
+        address quoteAsset,
+        address rewardAsset,
+        uint256 clipAmount,
+        uint16 maxImpactBps
+    ) internal view returns (uint256 minRewardOut) {
+        address tokenIn = quoteAsset == address(0) ? address(whype) : quoteAsset;
+        address tokenOut = rewardAsset == address(0) ? address(whype) : rewardAsset;
+
+        address poolToken0 = IUniswapV3PoolMinimal(twapPool).token0();
+        address poolToken1 = IUniswapV3PoolMinimal(twapPool).token1();
+
+        bool zeroForOne;
+        if (tokenIn == poolToken0 && tokenOut == poolToken1) {
+            zeroForOne = true;
+        } else if (tokenIn == poolToken1 && tokenOut == poolToken0) {
+            zeroForOne = false;
+        } else {
+            revert PourErrors.InsufficientLiquidity();
+        }
+
+        uint32[] memory secondsAgos = new uint32[](2);
+        secondsAgos[0] = EMERGENCY_TWAP_SECONDS;
+        secondsAgos[1] = 0;
+
+        (int56[] memory tickCumulatives,) = IUniswapV3PoolMinimal(twapPool).observe(secondsAgos);
+        int56 tickCumulativesDelta = tickCumulatives[1] - tickCumulatives[0];
+        int56 window = int56(uint56(EMERGENCY_TWAP_SECONDS));
+        int56 arithmeticMeanTick = tickCumulativesDelta / window;
+        // Round negative ticks toward negative infinity to match Uniswap V3 OracleLibrary semantics.
+        if (tickCumulativesDelta < 0 && (tickCumulativesDelta % window != 0)) {
+            arithmeticMeanTick--;
+        }
+        if (arithmeticMeanTick < int56(TickMath.MIN_TICK) || arithmeticMeanTick > int56(TickMath.MAX_TICK)) {
+            revert PourErrors.InsufficientLiquidity();
+        }
+
+        uint160 sqrtPriceX96 = TickMath.getSqrtPriceAtTick(int24(arithmeticMeanTick));
+        uint256 expectedOut;
+        if (sqrtPriceX96 <= type(uint128).max) {
+            uint256 ratioX192 = uint256(sqrtPriceX96) * uint256(sqrtPriceX96);
+            expectedOut = zeroForOne
+                ? FullMath.mulDiv(clipAmount, ratioX192, uint256(1) << 192)
+                : FullMath.mulDiv(clipAmount, uint256(1) << 192, ratioX192);
+        } else {
+            uint256 ratioX128 = FullMath.mulDiv(sqrtPriceX96, sqrtPriceX96, uint256(1) << 64);
+            expectedOut = zeroForOne
+                ? FullMath.mulDiv(clipAmount, ratioX128, uint256(1) << 128)
+                : FullMath.mulDiv(clipAmount, uint256(1) << 128, ratioX128);
+        }
+
+        minRewardOut = FullMath.mulDiv(expectedOut, BPS_DENOMINATOR - uint256(maxImpactBps), BPS_DENOMINATOR);
+        if (minRewardOut == 0) revert PourErrors.SlippageExceeded();
+    }
+
+    /// @dev Credits `received` reward units across `state.eligibleSupply` and emits `DividendsDistributed`.
+    function _distribute(
+        address token,
+        TokenDividendState storage state,
+        uint256 clipAmount,
+        uint256 received,
+        bool isEmergency
+    ) internal {
+        uint256 supply = state.eligibleSupply;
+        if (supply == 0) revert PourErrors.ZeroEligibleSupply();
+
+        uint256 deltaAcc = FullMath.mulDiv(received, ACC_PRECISION, supply);
+        if (deltaAcc == 0) revert PourErrors.ZeroAmount();
+
+        uint256 newAcc = state.accRewardPerShare + deltaAcc;
+        state.accRewardPerShare = newAcc;
+        state.totalConverted += received;
+
+        emit DividendsDistributed(token, state.quoteAsset, state.rewardAsset, clipAmount, received, newAcc, isEmergency);
+    }
+
+    /// @dev Transfers `amount` of native `HYPE` (`address(0)`) or an ERC-20 token to `recipient`.
+    function _transferOut(address asset, address recipient, uint256 amount) internal {
+        if (asset == address(0)) {
+            (bool ok,) = recipient.call{value: amount}("");
+            if (!ok) revert PourErrors.NativeTransferFailed();
+        } else {
+            IERC20(asset).safeTransfer(recipient, amount);
+        }
+    }
+}
