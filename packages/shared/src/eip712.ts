@@ -1,0 +1,139 @@
+import { type Address, type Hex, getAddress, keccak256, padHex, toBytes, zeroAddress, zeroHash } from 'viem';
+
+export const SOCIAL_FEE_VAULT_EIP712_DOMAIN = {
+  name: 'POUR SocialFeeVault',
+  version: '1',
+} as const;
+
+export const LAUNCH_FACTORY_EIP712_DOMAIN = {
+  name: 'POUR LaunchFactory',
+  version: '1',
+} as const;
+
+export const MAX_CLAIM_DEADLINE_WINDOW = 300n;
+
+export const CLAIM_TYPEHASH: Hex = keccak256(
+  toBytes('ClaimAttestation(bytes32 handleHash,uint256 xUserId,address recipient,uint256 nonce,uint256 deadline)'),
+);
+
+export const SALT_RESERVATION_TYPEHASH: Hex = keccak256(
+  toBytes('SaltReservation(bytes32 userSalt,address creator,uint256 deadline)'),
+);
+
+const X_HANDLE_PATTERN = /^[a-z0-9_]{1,15}$/;
+
+export interface ClaimAttestationParams {
+  readonly chainId: number;
+  readonly verifyingContract: Address;
+  readonly handleHash: Hex;
+  readonly xUserId: bigint;
+  readonly recipient: Address;
+  readonly nonce: bigint;
+  readonly deadline: bigint;
+}
+
+export interface SaltReservationParams {
+  readonly chainId: number;
+  readonly verifyingContract: Address;
+  readonly userSalt: Hex;
+  readonly creator: Address;
+  readonly deadline: bigint;
+}
+
+/** Normalizes an X/Twitter handle by trimming, stripping a single leading `@`, lowercasing, and validating format. */
+export function normalizeXHandle(raw: string): string {
+  const normalized = raw.trim().replace(/^@/, '').toLowerCase();
+  if (!X_HANDLE_PATTERN.test(normalized)) {
+    throw new Error(`Invalid X handle: "${raw}"`);
+  }
+  return normalized;
+}
+
+/** Computes `keccak256` of the normalized X handle matching `SocialFeeVault.sol`. */
+export function hashXHandle(raw: string): Hex {
+  return keccak256(toBytes(normalizeXHandle(raw)));
+}
+
+/** Builds EIP-712 typed data matching `SocialFeeVault.sol` `CLAIM_TYPEHASH` and domain `("POUR SocialFeeVault", "1")`. */
+export function buildClaimAttestationTypedData(params: ClaimAttestationParams) {
+  const { chainId, verifyingContract, handleHash, xUserId, recipient, nonce, deadline } = params;
+  if (!Number.isInteger(chainId) || chainId <= 0) {
+    throw new RangeError('chainId must be a positive integer');
+  }
+  const normalizedContract = getAddress(verifyingContract);
+  const normalizedRecipient = getAddress(recipient);
+  if (normalizedContract === zeroAddress || normalizedRecipient === zeroAddress) {
+    throw new RangeError('verifyingContract and recipient must be non-zero');
+  }
+  const normalizedHandleHash = padHex(handleHash, { size: 32 });
+  if (normalizedHandleHash === zeroHash) {
+    throw new RangeError('handleHash must be non-zero');
+  }
+  if (xUserId <= 0n || nonce < 0n || deadline < 0n) {
+    throw new RangeError('xUserId must be positive and nonce/deadline non-negative');
+  }
+
+  return {
+    domain: {
+      name: SOCIAL_FEE_VAULT_EIP712_DOMAIN.name,
+      version: SOCIAL_FEE_VAULT_EIP712_DOMAIN.version,
+      chainId,
+      verifyingContract: normalizedContract,
+    },
+    types: {
+      ClaimAttestation: [
+        { name: 'handleHash', type: 'bytes32' },
+        { name: 'xUserId', type: 'uint256' },
+        { name: 'recipient', type: 'address' },
+        { name: 'nonce', type: 'uint256' },
+        { name: 'deadline', type: 'uint256' },
+      ],
+    },
+    primaryType: 'ClaimAttestation',
+    message: {
+      handleHash: normalizedHandleHash,
+      xUserId,
+      recipient: normalizedRecipient,
+      nonce,
+      deadline,
+    },
+  } as const;
+}
+
+/** Builds EIP-712 typed data matching `LaunchFactory.sol` `SALT_RESERVATION_TYPEHASH` and domain `("POUR LaunchFactory", "1")`. */
+export function buildSaltReservationTypedData(params: SaltReservationParams) {
+  const { chainId, verifyingContract, userSalt, creator, deadline } = params;
+  if (!Number.isInteger(chainId) || chainId <= 0) {
+    throw new RangeError('chainId must be a positive integer');
+  }
+  const normalizedContract = getAddress(verifyingContract);
+  const normalizedCreator = getAddress(creator);
+  if (normalizedContract === zeroAddress || normalizedCreator === zeroAddress) {
+    throw new RangeError('verifyingContract and creator must be non-zero');
+  }
+  if (deadline < 0n) {
+    throw new RangeError('deadline must be non-negative');
+  }
+
+  return {
+    domain: {
+      name: LAUNCH_FACTORY_EIP712_DOMAIN.name,
+      version: LAUNCH_FACTORY_EIP712_DOMAIN.version,
+      chainId,
+      verifyingContract: normalizedContract,
+    },
+    types: {
+      SaltReservation: [
+        { name: 'userSalt', type: 'bytes32' },
+        { name: 'creator', type: 'address' },
+        { name: 'deadline', type: 'uint256' },
+      ],
+    },
+    primaryType: 'SaltReservation',
+    message: {
+      userSalt: padHex(userSalt, { size: 32 }),
+      creator: normalizedCreator,
+      deadline,
+    },
+  } as const;
+}
