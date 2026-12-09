@@ -502,4 +502,284 @@ describe('IndexerStore determinism, idempotency, and reorg rollback', () => {
     expect(store.dailyArenaEpochs.get(String(nextEpoch))).toBeUndefined();
     expect(zeroHash).toBeDefined();
   });
+
+  it('evaluates DevBuyBypassUpdated, chronological PoolFeeLowered, and pre-PoolRegistered DividendTokenRegistered in order (C4)', async () => {
+    const store = new InMemoryIndexerStore();
+    const t0 = 1_700_000_000;
+    const reward = ELYSIUM_ADDRESSES.USDC;
+
+    await store.applyBatch({
+      chainId: 99901,
+      headBlock: 101n,
+      finalizedBlock: 50n,
+      freshnessState: 'live',
+      blocks: [
+        { blockNumber: 100n, blockHash: blockHash(100), parentHash: blockHash(99), timestamp: t0 },
+        { blockNumber: 101n, blockHash: blockHash(101), parentHash: blockHash(100), timestamp: t0 + 10 },
+      ],
+      events: [
+        // LaunchFactory emits DividendTokenRegistered BEFORE PoolRegistered, then DevBuyBypassUpdated(true) -> Swap -> false
+        {
+          id: `${txHash(1)}:0`,
+          kind: 'DividendTokenRegistered',
+          blockNumber: 100n,
+          blockTimestamp: t0,
+          txHash: txHash(1),
+          logIndex: 0,
+          address: DIV_VAULT,
+          args: { token: TOKEN, quoteAsset: zeroAddress, rewardAsset: reward },
+        },
+        {
+          id: `${txHash(1)}:1`,
+          kind: 'PoolRegistered',
+          blockNumber: 100n,
+          blockTimestamp: t0,
+          txHash: txHash(1),
+          logIndex: 1,
+          address: HOOK,
+          args: {
+            poolId: POOL_ID,
+            token: TOKEN,
+            quoteAsset: zeroAddress,
+            creator: CREATOR,
+            totalFeeBps: 300,
+            vaultMode: 0,
+          },
+        },
+        {
+          id: `${txHash(1)}:2`,
+          kind: 'DevBuyBypassUpdated',
+          blockNumber: 100n,
+          blockTimestamp: t0,
+          txHash: txHash(1),
+          logIndex: 2,
+          address: HOOK,
+          args: { poolId: POOL_ID, active: true },
+        },
+        {
+          id: `${txHash(1)}:3`,
+          kind: 'SwapFeeDeferred',
+          blockNumber: 100n,
+          blockTimestamp: t0,
+          txHash: txHash(1),
+          logIndex: 3,
+          address: HOOK,
+          args: { poolId: POOL_ID, quoteAsset: zeroAddress, totalFee: 30_000_000_000_000_000n, referrer: zeroAddress },
+        },
+        {
+          id: `${txHash(1)}:4`,
+          kind: 'PoolSwap',
+          blockNumber: 100n,
+          blockTimestamp: t0,
+          txHash: txHash(1),
+          logIndex: 4,
+          address: POOL_MGR,
+          args: {
+            id: POOL_ID,
+            sender: CREATOR,
+            amount0: -970_000_000_000_000_000n,
+            amount1: 10_000_000n * 10n ** 18n,
+            sqrtPriceX96: 1n << 96n,
+            liquidity: 10n ** 22n,
+            tick: 0,
+            fee: 0,
+          },
+        },
+        {
+          id: `${txHash(1)}:5`,
+          kind: 'DevBuyBypassUpdated',
+          blockNumber: 100n,
+          blockTimestamp: t0,
+          txHash: txHash(1),
+          logIndex: 5,
+          address: HOOK,
+          args: { poolId: POOL_ID, active: false },
+        },
+        // Block 101 lowers fee from 300 -> 100 AFTER block 100's swap!
+        {
+          id: `${txHash(2)}:0`,
+          kind: 'PoolFeeLowered',
+          blockNumber: 101n,
+          blockTimestamp: t0 + 10,
+          txHash: txHash(2),
+          logIndex: 0,
+          address: HOOK,
+          args: { poolId: POOL_ID, previousFeeBps: 300, newFeeBps: 100 },
+        },
+      ],
+      tokenMetadata: new Map([
+        [POOL_ID, { poolId: POOL_ID, name: 'Bypass Token', symbol: 'BYP', antiSniperEnabled: true }],
+      ]),
+      quoteUsdPrices: QUOTE_PRICES,
+    });
+
+    const token = store.tokens.get(TOKEN);
+    expect(token?.dividendRewardAsset).toBe(reward);
+    expect(token?.totalFeeBps).toBe(100);
+
+    const devBuySwap = store.swaps.get(`${txHash(1)}:4`);
+    expect(devBuySwap?.effectiveFeeBps).toBe(300); // NOT 9900 (devBuyBypass=true) and NOT 100 (block 101 PoolFeeLowered)!
+  });
+
+  it('frames multi-swap transactions so internal buybacks never steal a user swap fee, and shifts 5-slot TopReferrerProposed ranks (I2, I3)', async () => {
+    const store = new InMemoryIndexerStore();
+    const t0 = 1_700_000_000;
+    const epoch = BigInt(Math.floor(t0 / 86_400));
+    const ref2 = getAddress('0xdddddddddddddddddddddddddddddddddddddddd');
+
+    await store.applyBatch({
+      chainId: 99901,
+      headBlock: 100n,
+      finalizedBlock: 50n,
+      freshnessState: 'live',
+      blocks: [{ blockNumber: 100n, blockHash: blockHash(100), parentHash: blockHash(99), timestamp: t0 }],
+      events: [
+        {
+          id: `${txHash(1)}:0`,
+          kind: 'PoolRegistered',
+          blockNumber: 100n,
+          blockTimestamp: t0,
+          txHash: txHash(1),
+          logIndex: 0,
+          address: HOOK,
+          args: {
+            poolId: POOL_ID,
+            token: TOKEN,
+            quoteAsset: zeroAddress,
+            creator: CREATOR,
+            totalFeeBps: 200,
+            vaultMode: 3,
+          },
+        },
+        // Tx 2: zero-fee internal buyback PoolSwap (0) + TokenBuybackBurned (1), then user PoolSwap (4) with SwapFeeRouted (3) + HypeSwapRecorded (2)
+        {
+          id: `${txHash(2)}:0`,
+          kind: 'PoolSwap',
+          blockNumber: 100n,
+          blockTimestamp: t0,
+          txHash: txHash(2),
+          logIndex: 0,
+          address: POOL_MGR,
+          args: {
+            id: POOL_ID,
+            sender: HOOK,
+            amount0: -100_000_000_000_000_000n,
+            amount1: 500n * 10n ** 18n,
+            sqrtPriceX96: 1n << 96n,
+            liquidity: 10n ** 22n,
+            tick: 0,
+            fee: 0,
+          },
+        },
+        {
+          id: `${txHash(2)}:1`,
+          kind: 'TokenBuybackBurned',
+          blockNumber: 100n,
+          blockTimestamp: t0,
+          txHash: txHash(2),
+          logIndex: 1,
+          address: HOOK,
+          args: {
+            token: TOKEN,
+            quoteAsset: zeroAddress,
+            quoteSpent: 100_000_000_000_000_000n,
+            tokenBurned: 500n * 10n ** 18n,
+          },
+        },
+        {
+          id: `${txHash(2)}:2`,
+          kind: 'HypeSwapRecorded',
+          blockNumber: 100n,
+          blockTimestamp: t0,
+          txHash: txHash(2),
+          logIndex: 2,
+          address: ARENA,
+          args: {
+            epoch,
+            token: TOKEN,
+            buyer: BUYER_1,
+            referrer: REFERRER,
+            buyHypeVolume: 1_000_000_000_000_000_000n,
+            protocolFeeHype: 4_000_000_000_000_000n,
+            potContributionHype: 600_000_000_000_000n,
+            isCtoDayOne: false,
+          },
+        },
+        {
+          id: `${txHash(2)}:3`,
+          kind: 'SwapFeeRouted',
+          blockNumber: 100n,
+          blockTimestamp: t0,
+          txHash: txHash(2),
+          logIndex: 3,
+          address: HOOK,
+          args: {
+            poolId: POOL_ID,
+            quoteAsset: zeroAddress,
+            totalFee: 20_000_000_000_000_000n,
+            protocolFee: 4_000_000_000_000_000n,
+            sniperExcess: 0n,
+            creatorFee: 16_000_000_000_000_000n,
+            referrer: REFERRER,
+          },
+        },
+        {
+          id: `${txHash(2)}:4`,
+          kind: 'PoolSwap',
+          blockNumber: 100n,
+          blockTimestamp: t0,
+          txHash: txHash(2),
+          logIndex: 4,
+          address: POOL_MGR,
+          args: {
+            id: POOL_ID,
+            sender: CREATOR,
+            amount0: -980_000_000_000_000_000n,
+            amount1: 4_000n * 10n ** 18n,
+            sqrtPriceX96: 1n << 96n,
+            liquidity: 10n ** 22n,
+            tick: 1,
+            fee: 0,
+          },
+        },
+        // TopReferrerProposed: REFERRER proposed at rank 0, then ref2 beats it and shifts REFERRER down to rank 1
+        {
+          id: `${txHash(3)}:0`,
+          kind: 'TopReferrerProposed',
+          blockNumber: 100n,
+          blockTimestamp: t0,
+          txHash: txHash(3),
+          logIndex: 0,
+          address: ARENA,
+          args: { epoch, referrer: REFERRER, score: 1000n, rank: 0n, proposer: CREATOR },
+        },
+        {
+          id: `${txHash(3)}:1`,
+          kind: 'TopReferrerProposed',
+          blockNumber: 100n,
+          blockTimestamp: t0,
+          txHash: txHash(3),
+          logIndex: 1,
+          address: ARENA,
+          args: { epoch, referrer: ref2, score: 2000n, rank: 0n, proposer: CREATOR },
+        },
+      ],
+      tokenMetadata: new Map([[POOL_ID, { poolId: POOL_ID, name: 'Framed', symbol: 'FRM' }]]),
+      quoteUsdPrices: QUOTE_PRICES,
+    });
+
+    const internalSwap = store.swaps.get(`${txHash(2)}:0`);
+    const userSwap = store.swaps.get(`${txHash(2)}:4`);
+    expect(internalSwap?.protocolFee).toBe('0');
+    expect(internalSwap?.referrer).toBeNull();
+    expect(internalSwap?.trader).toBe(HOOK);
+
+    expect(userSwap?.protocolFee).toBe('4000000000000000');
+    expect(userSwap?.referrer).toBe(REFERRER);
+    expect(userSwap?.trader).toBe(BUYER_1);
+
+    // ref2 took rank 0 and shifted REFERRER cleanly to rank 1 (no duplicate rank 0!)
+    expect(store.dailyArenaEntries.get(`${epoch.toString()}:referrer:${ref2}`)?.proposedRank).toBe(0);
+    expect(store.dailyArenaEntries.get(`${epoch.toString()}:referrer:${REFERRER}`)?.proposedRank).toBe(1);
+  });
 });
