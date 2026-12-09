@@ -1,0 +1,138 @@
+import { describe, expect, it } from 'vitest';
+import { zeroAddress } from 'viem';
+import { loadApiConfig } from '../config.js';
+
+function createValidEnv(overrides: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
+  return {
+    NODE_ENV: 'development',
+    DATABASE_URL: 'postgres://pour:pour@localhost:5432/pour',
+    RPC_URL: 'https://rpc.keyed.provider.invalid/v1/abc123',
+    CORS_ORIGINS: 'http://localhost:3000',
+    LAUNCH_FACTORY_ADDRESS: '0x1111111111111111111111111111111111111111',
+    SOCIAL_FEE_VAULT_ADDRESS: '0x2222222222222222222222222222222222222222',
+    MEME_TOKEN_IMPLEMENTATION_ADDRESS: '0x3333333333333333333333333333333333333333',
+    ...overrides,
+  };
+}
+
+const TEST_KEY_A = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
+const TEST_KEY_B = '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d';
+
+describe('loadApiConfig', () => {
+  it('applies canonical defaults and parses valid keys and addresses', () => {
+    const config = loadApiConfig(
+      createValidEnv({
+        ATTESTOR_PRIVATE_KEY: TEST_KEY_A,
+        SALT_SIGNER_PRIVATE_KEY: TEST_KEY_B,
+        X_CLIENT_ID: 'client-123',
+        X_CLIENT_SECRET: 'secret-456',
+        X_REDIRECT_URI: 'https://api.pour.sh/v1/social/x/callback',
+      }),
+    );
+
+    expect(config.host).toBe('0.0.0.0');
+    expect(config.port).toBe(4000);
+    expect(config.chainId).toBe(99901);
+    expect(config.rateLimitMax).toBe(120);
+    expect(config.rateLimitWindowMs).toBe(60_000);
+    expect(config.corsOrigins).toEqual(['http://localhost:3000']);
+    expect(config.attestorPrivateKey).toBe(TEST_KEY_A);
+    expect(config.saltSignerPrivateKey).toBe(TEST_KEY_B);
+    expect(config.xClientId).toBe('client-123');
+    expect(config.xClientSecret).toBe('secret-456');
+    expect(config.xRedirectUri).toBe('https://api.pour.sh/v1/social/x/callback');
+  });
+
+  it('supports .env.example alias variables when primary keys are absent', () => {
+    const config = loadApiConfig({
+      NODE_ENV: 'development',
+      DATABASE_URL: 'postgresql://pour:pour@localhost:5432/pour',
+      API_HOST: '127.0.0.1',
+      API_PORT: '3001',
+      ELYSIUM_RPC_URL: 'https://rpc.keyed.provider.invalid/v1/key',
+      CORS_ORIGIN: 'http://localhost:3000,http://127.0.0.1:3000',
+      LAUNCH_FACTORY_ADDRESS: '0x1111111111111111111111111111111111111111',
+      SOCIAL_FEE_VAULT_ADDRESS: '0x2222222222222222222222222222222222222222',
+      MEME_TOKEN_IMPL_ADDRESS: '0x3333333333333333333333333333333333333333',
+      OAUTH_ATTESTOR_PRIVATE_KEY: TEST_KEY_A,
+    });
+
+    expect(config.host).toBe('127.0.0.1');
+    expect(config.port).toBe(3001);
+    expect(config.rpcUrl).toBe('https://rpc.keyed.provider.invalid/v1/key');
+    expect(config.corsOrigins).toEqual(['http://localhost:3000', 'http://127.0.0.1:3000']);
+    expect(config.contracts.memeTokenImplementation).toBe('0x3333333333333333333333333333333333333333');
+    expect(config.attestorPrivateKey).toBe(TEST_KEY_A);
+  });
+
+  it('fails closed on missing, empty, or wildcard CORS_ORIGINS in production', () => {
+    for (const corsValue of [undefined, '', '   ', '*', 'https://pour.sh, *', 'https://*.pour.sh']) {
+      expect(() =>
+        loadApiConfig(
+          createValidEnv({
+            NODE_ENV: 'production',
+            CORS_ORIGINS: corsValue,
+          }),
+        ),
+      ).toThrow(/cors/i);
+    }
+
+    const prodConfig = loadApiConfig(
+      createValidEnv({
+        NODE_ENV: 'production',
+        CORS_ORIGINS: 'https://pour.sh, https://pour.trade/ ',
+      }),
+    );
+    expect(prodConfig.corsOrigins).toEqual(['https://pour.sh', 'https://pour.trade']);
+  });
+
+  it('rejects placeholder/public RPC URLs and zero contract addresses in production', () => {
+    expect(() =>
+      loadApiConfig(
+        createValidEnv({
+          NODE_ENV: 'production',
+          CORS_ORIGINS: 'https://pour.sh',
+          RPC_URL: 'https://rpc.elysium.kinetiq.xyz',
+        }),
+      ),
+    ).toThrow(/public.*rpc/i);
+
+    expect(() =>
+      loadApiConfig(
+        createValidEnv({
+          NODE_ENV: 'production',
+          CORS_ORIGINS: 'https://pour.sh',
+          RPC_URL: 'https://rpc.elysium.example/v1/REPLACE_WITH_KEYED_RPC_KEY',
+        }),
+      ),
+    ).toThrow(/placeholder/i);
+
+    expect(() =>
+      loadApiConfig(
+        createValidEnv({
+          NODE_ENV: 'production',
+          CORS_ORIGINS: 'https://pour.sh',
+          LAUNCH_FACTORY_ADDRESS: zeroAddress,
+        }),
+      ),
+    ).toThrow(/zero address/i);
+  });
+
+  it('rejects malformed private keys, invalid DATABASE_URL, and invalid CHAIN_ID', () => {
+    expect(() =>
+      loadApiConfig(createValidEnv({ ATTESTOR_PRIVATE_KEY: '0x1234' })),
+    ).toThrow();
+
+    expect(() =>
+      loadApiConfig(createValidEnv({ SALT_SIGNER_PRIVATE_KEY: `0x${'00'.repeat(32)}` })),
+    ).toThrow();
+
+    expect(() =>
+      loadApiConfig(createValidEnv({ DATABASE_URL: 'mysql://localhost/pour' })),
+    ).toThrow();
+
+    expect(() =>
+      loadApiConfig(createValidEnv({ CHAIN_ID: '1' })),
+    ).toThrow();
+  });
+});
