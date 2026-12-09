@@ -49,7 +49,6 @@ import {
   gte,
   ilike,
   inArray,
-  isNotNull,
   isNull,
   lt,
   lte,
@@ -62,6 +61,7 @@ import { type Address, type Hex, getAddress, zeroAddress } from 'viem';
 import { ApiError } from './errors.js';
 
 const MAX_EXPIRES_SORT_KEY = Number.MAX_SAFE_INTEGER;
+export const SALT_RECLAIM_BUFFER_SECONDS = 30;
 const HEX_40_PATTERN = /^[0-9a-fA-F]{40}$/;
 const HEX_64_PATTERN = /^[0-9a-fA-F]{64}$/;
 const UINT_PATTERN = /^\d+$/;
@@ -139,6 +139,11 @@ export interface TokenCandlesResult {
   readonly candles: readonly Candle1m[];
 }
 
+export interface TokenImageAuthMeta {
+  readonly creator: Address;
+  readonly lastImageUpdatedAt: number | null;
+}
+
 export interface StoredTokenImage {
   readonly mimeType: string;
   readonly sha256: string;
@@ -195,6 +200,7 @@ export interface PourApiRepository {
   listTokens(query: TokenListQuery): Promise<CursorPageResult<TokenSummary>>;
   getTokenDetail(address: Address): Promise<TokenDetailResult | null>;
   getTokenCandles(address: Address, query: TokenCandlesQuery): Promise<TokenCandlesResult | null>;
+  getTokenImageAuthMeta(address: Address): Promise<TokenImageAuthMeta | null>;
   getTokenImage(address: Address): Promise<StoredTokenImage | null>;
   putTokenImage(address: Address, image: StoredTokenImage): Promise<void>;
   getArenaLeaderboard(epoch?: number): Promise<ArenaLeaderboard>;
@@ -202,6 +208,8 @@ export interface PourApiRepository {
   getReservedSaltForCreator(creator: Address, nowSeconds: number): Promise<ReservedSaltRecord | null>;
   claimAvailableSalt(creator: Address, nowSeconds: number, expiresAt: number): Promise<ReservedSaltRecord | null>;
   upsertReservedSalt(record: ReservedSaltRecord): Promise<void>;
+  markSaltConsumed(userSalt: Hex, consumedTxHash: Hex): Promise<void>;
+  deleteSalt(userSalt: Hex): Promise<void>;
   getSaltPoolStats(nowSeconds: number): Promise<SaltPoolStats>;
 }
 
@@ -279,7 +287,15 @@ function computeUsdFromWei(amountWei: string, asset: Address, ctx: NormalizedRep
   return normalizeDecimalString(multiplyDecimals(formatted, price, 18));
 }
 
-function mapTokenSummary(row: schema.TokenRow): TokenSummary {
+function buildTokenImageUrl(address: Address, hasImage: boolean, imageSha256?: string | null): string | null {
+  if (!hasImage) return null;
+  if (imageSha256 && imageSha256.length >= 12) {
+    return `/v1/tokens/${address}/image?v=${imageSha256.slice(0, 12)}`;
+  }
+  return `/v1/tokens/${address}/image`;
+}
+
+function mapTokenSummary(row: schema.TokenRow, imageSha256?: string | null): TokenSummary {
   const address = getAddress(row.address);
   return {
     address,
@@ -302,7 +318,7 @@ function mapTokenSummary(row: schema.TokenRow): TokenSummary {
     marketCapUsd: normalizeDecimalString(row.marketCapUsd),
     volume24hUsd: normalizeDecimalString(row.volume24hUsd),
     totalDividendsUsd: normalizeDecimalString(row.totalDividendsUsd),
-    imageUrl: row.hasImage ? `/v1/tokens/${address}/image` : null,
+    imageUrl: buildTokenImageUrl(address, row.hasImage, imageSha256),
   };
 }
 
@@ -615,14 +631,23 @@ function assembleArenaLeaderboard(params: {
     }
   }
 
+  const isFinalized = epochRow?.finalized ?? false;
+  const referrersForPayout = isFinalized
+    ? eligibleReferrers.filter((r) => r.proposedRank !== null)
+    : eligibleReferrers;
+
   const payouts = computeArenaPayouts({
     epochPot: epochPotWei,
     winningTokenFees,
-    topReferrers: eligibleReferrers.map((r) => ({
+    topReferrers: referrersForPayout.map((r) => ({
       referrer: r.address,
       epochRefFees: BigInt(r.feesHype),
     })),
   });
+  const awardByReferrer = new Map<Address, bigint>();
+  for (const item of payouts.referrerAwards) {
+    awardByReferrer.set(getAddress(item.referrer), item.award);
+  }
 
   const tokensOut: ArenaTokenEntry[] = sortedTokens.map((t) => ({
     token: t.address,
@@ -641,7 +666,7 @@ function assembleArenaLeaderboard(params: {
     feesHype: r.feesHype,
     uniqueUsers: r.uniqueParticipants,
     score: r.score,
-    projectedPrizeHype: (payouts.referrerAwards[rank]?.award ?? 0n).toString(),
+    projectedPrizeHype: (awardByReferrer.get(getAddress(r.address)) ?? 0n).toString(),
   }));
 
   return {
@@ -717,10 +742,11 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
     const vaultRows = await this.db
       .select({
         quoteAsset: xVaultBalances.quoteAsset,
-        unclaimedAmount: xVaultBalances.unclaimedAmount,
+        unclaimedAmount: sql<string>`coalesce(sum(${xVaultBalances.unclaimedAmount}), 0)::text`,
       })
       .from(xVaultBalances)
-      .where(gt(xVaultBalances.unclaimedAmount, '0'));
+      .where(gt(xVaultBalances.unclaimedAmount, '0'))
+      .groupBy(xVaultBalances.quoteAsset);
 
     let totalUnclaimedXUsd = '0';
     for (const row of vaultRows) {
@@ -769,7 +795,7 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
       conditions.push(eq(tokens.isCto, true));
     }
 
-    const trimmedQ = query.q?.trim();
+    const trimmedQ = query.q?.trim().replace(/^@+/, '');
     if (trimmedQ && trimmedQ.length > 0) {
       const pattern = `%${escapeIlikePattern(trimmedQ)}%`;
       conditions.push(
@@ -853,12 +879,18 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
         break;
     }
 
-    const baseQuery = this.db.select().from(tokens);
+    const baseQuery = this.db
+      .select({
+        token: tokens,
+        imageSha256: tokenImages.sha256,
+      })
+      .from(tokens)
+      .leftJoin(tokenImages, eq(tokens.address, tokenImages.tokenAddress));
     const filteredQuery = conditions.length > 0 ? baseQuery.where(and(...conditions)) : baseQuery;
     const rows = await filteredQuery.orderBy(...orderCols).limit(query.limit + 1);
 
     const hasMore = rows.length > query.limit;
-    const sliced = rows.slice(0, query.limit).map(mapTokenSummary);
+    const sliced = rows.slice(0, query.limit).map((row) => mapTokenSummary(row.token, row.imageSha256));
     const last = sliced[sliced.length - 1];
 
     return {
@@ -871,8 +903,16 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
 
   async getTokenDetail(address: Address): Promise<TokenDetailResult | null> {
     const normalized = getAddress(address);
-    const [tokenRow] = await this.db.select().from(tokens).where(eq(tokens.address, normalized)).limit(1);
-    if (!tokenRow) return null;
+    const [joined] = await this.db
+      .select({
+        token: tokens,
+        imageSha256: tokenImages.sha256,
+      })
+      .from(tokens)
+      .leftJoin(tokenImages, eq(tokens.address, tokenImages.tokenAddress))
+      .where(eq(tokens.address, normalized))
+      .limit(1);
+    if (!joined) return null;
 
     const recentSwapRows = await this.db
       .select()
@@ -889,7 +929,7 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
       .limit(50);
 
     return {
-      token: mapTokenSummary(tokenRow),
+      token: mapTokenSummary(joined.token, joined.imageSha256),
       recentSwaps: recentSwapRows.map((row) => ({
         id: row.id,
         blockNumber: Number(row.blockNumber),
@@ -927,8 +967,16 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
 
   async getTokenCandles(address: Address, query: TokenCandlesQuery): Promise<TokenCandlesResult | null> {
     const normalized = getAddress(address);
-    const [tokenRow] = await this.db.select().from(tokens).where(eq(tokens.address, normalized)).limit(1);
-    if (!tokenRow) return null;
+    const [joined] = await this.db
+      .select({
+        token: tokens,
+        imageSha256: tokenImages.sha256,
+      })
+      .from(tokens)
+      .leftJoin(tokenImages, eq(tokens.address, tokenImages.tokenAddress))
+      .where(eq(tokens.address, normalized))
+      .limit(1);
+    if (!joined) return null;
 
     const conditions: SQL[] = [eq(candles1m.tokenAddress, normalized)];
     if (query.from !== undefined) {
@@ -949,7 +997,7 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
     const ordered = ascending ? rows : [...rows].reverse();
 
     return {
-      token: mapTokenSummary(tokenRow),
+      token: mapTokenSummary(joined.token, joined.imageSha256),
       candles: ordered.map((row) => ({
         bucket: row.bucket,
         open: normalizeDecimalString(row.open),
@@ -960,6 +1008,24 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
         volumeUsd: normalizeDecimalString(row.volumeUsd),
         trades: row.trades,
       })),
+    };
+  }
+
+  async getTokenImageAuthMeta(address: Address): Promise<TokenImageAuthMeta | null> {
+    const normalized = getAddress(address);
+    const [row] = await this.db
+      .select({
+        creator: tokens.creator,
+        lastImageUpdatedAt: tokenImages.updatedAt,
+      })
+      .from(tokens)
+      .leftJoin(tokenImages, eq(tokens.address, tokenImages.tokenAddress))
+      .where(eq(tokens.address, normalized))
+      .limit(1);
+    if (!row) return null;
+    return {
+      creator: getAddress(row.creator),
+      lastImageUpdatedAt: row.lastImageUpdatedAt ?? null,
     };
   }
 
@@ -1082,7 +1148,7 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
       conditions.push(or(eq(xVaultBalances.expiresAt, 0), gt(xVaultBalances.expiresAt, nowSeconds))!);
     }
 
-    const trimmedQ = query.q?.trim();
+    const trimmedQ = query.q?.trim().replace(/^@+/, '');
     if (trimmedQ && trimmedQ.length > 0) {
       const pattern = `%${escapeIlikePattern(trimmedQ)}%`;
       conditions.push(
@@ -1193,9 +1259,10 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
           eq(preminedSalts.creatorAddress, normalized),
           isNull(preminedSalts.consumedTxHash),
           gt(preminedSalts.reservationExpiresAt, nowSeconds),
+          sql`NOT EXISTS (SELECT 1 FROM ${tokens} WHERE lower(${tokens.address}) = lower(${preminedSalts.predictedAddress}))`,
         ),
       )
-      .orderBy(desc(preminedSalts.reservationExpiresAt))
+      .orderBy(desc(preminedSalts.reservationExpiresAt), asc(preminedSalts.userSalt))
       .limit(1);
     return row ? mapSaltRow(row) : null;
   }
@@ -1206,37 +1273,61 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
     expiresAt: number,
   ): Promise<ReservedSaltRecord | null> {
     const normalized = getAddress(creator);
-    const [candidate] = await this.db
-      .select({ userSalt: preminedSalts.userSalt })
-      .from(preminedSalts)
-      .where(
-        and(
-          isNull(preminedSalts.consumedTxHash),
-          or(isNull(preminedSalts.reservationExpiresAt), lte(preminedSalts.reservationExpiresAt, nowSeconds)),
-        ),
+    const reclaimCutoff = nowSeconds - SALT_RECLAIM_BUFFER_SECONDS;
+    const result = await this.db.execute(sql`
+      UPDATE ${preminedSalts}
+      SET
+        creator_address = ${normalized},
+        reserved_at = ${nowSeconds},
+        reservation_expires_at = ${expiresAt}
+      WHERE user_salt = (
+        SELECT p.user_salt
+        FROM ${preminedSalts} p
+        WHERE p.consumed_tx_hash IS NULL
+          AND (p.reservation_expires_at IS NULL OR p.reservation_expires_at < ${reclaimCutoff})
+          AND NOT EXISTS (
+            SELECT 1 FROM ${tokens} t
+            WHERE lower(t.address) = lower(p.predicted_address)
+          )
+        ORDER BY p.created_at ASC, p.user_salt ASC
+        LIMIT 1
+        FOR UPDATE SKIP LOCKED
       )
-      .orderBy(asc(preminedSalts.createdAt), asc(preminedSalts.userSalt))
-      .limit(1);
+      RETURNING
+        user_salt AS "userSalt",
+        predicted_address AS "predictedAddress",
+        creator_address AS "creatorAddress",
+        reserved_at AS "reservedAt",
+        reservation_expires_at AS "reservationExpiresAt",
+        consumed_tx_hash AS "consumedTxHash",
+        created_at AS "createdAt"
+    `);
 
-    if (!candidate) return null;
+    const rawRows = Array.isArray(result)
+      ? result
+      : ((result as { rows?: unknown[] }).rows ?? []);
+    const claimed = rawRows[0] as
+      | {
+          userSalt: string;
+          predictedAddress: string;
+          creatorAddress: string | null;
+          reservedAt: number | string | null;
+          reservationExpiresAt: number | string | null;
+          consumedTxHash: string | null;
+          createdAt: number | string;
+        }
+      | undefined;
 
-    const [claimed] = await this.db
-      .update(preminedSalts)
-      .set({
-        creatorAddress: normalized,
-        reservedAt: nowSeconds,
-        reservationExpiresAt: expiresAt,
-      })
-      .where(
-        and(
-          eq(preminedSalts.userSalt, candidate.userSalt),
-          isNull(preminedSalts.consumedTxHash),
-          or(isNull(preminedSalts.reservationExpiresAt), lte(preminedSalts.reservationExpiresAt, nowSeconds)),
-        ),
-      )
-      .returning();
-
-    return claimed ? mapSaltRow(claimed) : null;
+    if (!claimed) return null;
+    return {
+      userSalt: claimed.userSalt.toLowerCase() as Hex,
+      predictedAddress: getAddress(claimed.predictedAddress),
+      creatorAddress: claimed.creatorAddress ? getAddress(claimed.creatorAddress) : null,
+      reservedAt: claimed.reservedAt !== null ? Number(claimed.reservedAt) : null,
+      reservationExpiresAt: claimed.reservationExpiresAt !== null ? Number(claimed.reservationExpiresAt) : null,
+      consumedTxHash: claimed.consumedTxHash ? (claimed.consumedTxHash.toLowerCase() as Hex) : null,
+      createdAt: Number(claimed.createdAt),
+    };
   }
 
   async upsertReservedSalt(record: ReservedSaltRecord): Promise<void> {
@@ -1264,15 +1355,27 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
       });
   }
 
+  async markSaltConsumed(userSalt: Hex, consumedTxHash: Hex): Promise<void> {
+    await this.db
+      .update(preminedSalts)
+      .set({ consumedTxHash: consumedTxHash.toLowerCase() })
+      .where(eq(preminedSalts.userSalt, userSalt.toLowerCase()));
+  }
+
+  async deleteSalt(userSalt: Hex): Promise<void> {
+    await this.db.delete(preminedSalts).where(eq(preminedSalts.userSalt, userSalt.toLowerCase()));
+  }
+
   async getSaltPoolStats(nowSeconds: number): Promise<SaltPoolStats> {
+    const reclaimCutoff = nowSeconds - SALT_RECLAIM_BUFFER_SECONDS;
+    const isLaunchedSql = sql`EXISTS (SELECT 1 FROM ${tokens} WHERE lower(${tokens.address}) = lower(${preminedSalts.predictedAddress}))`;
     const [row] = await this.db
       .select({
-        consumed: sql<number>`count(*) filter (where ${preminedSalts.consumedTxHash} is not null)::int`,
-        reserved: sql<number>`count(*) filter (where ${preminedSalts.consumedTxHash} is null and ${preminedSalts.reservationExpiresAt} is not null and ${preminedSalts.reservationExpiresAt} > ${nowSeconds})::int`,
-        available: sql<number>`count(*) filter (where ${preminedSalts.consumedTxHash} is null and (${preminedSalts.reservationExpiresAt} is null or ${preminedSalts.reservationExpiresAt} <= ${nowSeconds}))::int`,
+        consumed: sql<number>`count(*) filter (where ${preminedSalts.consumedTxHash} is not null or ${isLaunchedSql})::int`,
+        reserved: sql<number>`count(*) filter (where ${preminedSalts.consumedTxHash} is null and not ${isLaunchedSql} and ${preminedSalts.reservationExpiresAt} is not null and ${preminedSalts.reservationExpiresAt} >= ${reclaimCutoff})::int`,
+        available: sql<number>`count(*) filter (where ${preminedSalts.consumedTxHash} is null and not ${isLaunchedSql} and (${preminedSalts.reservationExpiresAt} is null or ${preminedSalts.reservationExpiresAt} < ${reclaimCutoff}))::int`,
       })
-      .from(preminedSalts)
-      .where(or(isNotNull(preminedSalts.userSalt), isNull(preminedSalts.userSalt)));
+      .from(preminedSalts);
 
     return {
       available: row?.available ?? 0,
@@ -1446,7 +1549,9 @@ export class InMemoryApiRepository implements PourApiRepository {
     const qLower = query.q?.trim().toLowerCase() ?? '';
     const decodedCursor = query.cursor !== undefined ? decodeTokenCursor(query.cursor, query.sort) : null;
 
-    let summaries = [...this.tokensMap.values()].map(mapTokenSummary);
+    let summaries = [...this.tokensMap.values()].map((row) =>
+      mapTokenSummary(row, this.imagesByToken.get(getAddress(row.address))?.sha256),
+    );
 
     summaries = summaries.filter((token) => {
       if (filterSet) {
@@ -1506,7 +1611,7 @@ export class InMemoryApiRepository implements PourApiRepository {
       .slice(0, 50);
 
     return {
-      token: mapTokenSummary(row),
+      token: mapTokenSummary(row, this.imagesByToken.get(normalized)?.sha256),
       recentSwaps,
       recentConversions,
     };
@@ -1525,8 +1630,19 @@ export class InMemoryApiRepository implements PourApiRepository {
       query.from !== undefined ? all.slice(0, query.limit) : all.slice(Math.max(0, all.length - query.limit));
 
     return {
-      token: mapTokenSummary(row),
+      token: mapTokenSummary(row, this.imagesByToken.get(normalized)?.sha256),
       candles,
+    };
+  }
+
+  async getTokenImageAuthMeta(address: Address): Promise<TokenImageAuthMeta | null> {
+    const normalized = getAddress(address);
+    const row = this.tokensMap.get(normalized);
+    if (!row) return null;
+    const img = this.imagesByToken.get(normalized);
+    return {
+      creator: getAddress(row.creator),
+      lastImageUpdatedAt: img ? img.updatedAt : null,
     };
   }
 
@@ -1569,7 +1685,7 @@ export class InMemoryApiRepository implements PourApiRepository {
 
   async listUnclaimedXVaults(query: UnclaimedXVaultsQuery): Promise<CursorPageResult<UnclaimedXVault>> {
     const nowSeconds = this.nowSeconds();
-    const qLower = query.q?.trim().toLowerCase() ?? '';
+    const qLower = query.q?.trim().replace(/^@+/, '').toLowerCase() ?? '';
     const decodedCursor = query.cursor !== undefined ? decodeSocialCursor(query.cursor, query.sort) : null;
 
     let items: UnclaimedXVault[] = [];
@@ -1628,6 +1744,10 @@ export class InMemoryApiRepository implements PourApiRepository {
     };
   }
 
+  private isPredictedAddressLaunched(predictedAddress: Address): boolean {
+    return this.tokensMap.has(getAddress(predictedAddress));
+  }
+
   async getReservedSaltForCreator(creator: Address, nowSeconds: number): Promise<ReservedSaltRecord | null> {
     const normalized = getAddress(creator);
     let best: ReservedSaltRecord | null = null;
@@ -1635,10 +1755,16 @@ export class InMemoryApiRepository implements PourApiRepository {
       if (
         row.creatorAddress === normalized &&
         row.consumedTxHash === null &&
+        !this.isPredictedAddressLaunched(row.predictedAddress) &&
         row.reservationExpiresAt !== null &&
         row.reservationExpiresAt > nowSeconds
       ) {
-        if (!best || row.reservationExpiresAt > (best.reservationExpiresAt ?? 0)) {
+        if (
+          !best ||
+          row.reservationExpiresAt > (best.reservationExpiresAt ?? 0) ||
+          (row.reservationExpiresAt === best.reservationExpiresAt &&
+            compareHexAsc(row.userSalt, best.userSalt) < 0)
+        ) {
           best = row;
         }
       }
@@ -1652,11 +1778,13 @@ export class InMemoryApiRepository implements PourApiRepository {
     expiresAt: number,
   ): Promise<ReservedSaltRecord | null> {
     const normalized = getAddress(creator);
+    const reclaimCutoff = nowSeconds - SALT_RECLAIM_BUFFER_SECONDS;
     const candidates = [...this.salts.values()]
       .filter(
         (row) =>
           row.consumedTxHash === null &&
-          (row.reservationExpiresAt === null || row.reservationExpiresAt <= nowSeconds),
+          !this.isPredictedAddressLaunched(row.predictedAddress) &&
+          (row.reservationExpiresAt === null || row.reservationExpiresAt < reclaimCutoff),
       )
       .sort((a, b) => (a.createdAt !== b.createdAt ? a.createdAt - b.createdAt : compareHexAsc(a.userSalt, b.userSalt)));
 
@@ -1686,14 +1814,30 @@ export class InMemoryApiRepository implements PourApiRepository {
     this.salts.set(normalized.userSalt, normalized);
   }
 
+  async markSaltConsumed(userSalt: Hex, consumedTxHash: Hex): Promise<void> {
+    const key = userSalt.toLowerCase();
+    const existing = this.salts.get(key);
+    if (existing) {
+      this.salts.set(key, {
+        ...existing,
+        consumedTxHash: consumedTxHash.toLowerCase() as Hex,
+      });
+    }
+  }
+
+  async deleteSalt(userSalt: Hex): Promise<void> {
+    this.salts.delete(userSalt.toLowerCase());
+  }
+
   async getSaltPoolStats(nowSeconds: number): Promise<SaltPoolStats> {
+    const reclaimCutoff = nowSeconds - SALT_RECLAIM_BUFFER_SECONDS;
     let available = 0;
     let reserved = 0;
     let consumed = 0;
     for (const row of this.salts.values()) {
-      if (row.consumedTxHash !== null) {
+      if (row.consumedTxHash !== null || this.isPredictedAddressLaunched(row.predictedAddress)) {
         consumed += 1;
-      } else if (row.reservationExpiresAt !== null && row.reservationExpiresAt > nowSeconds) {
+      } else if (row.reservationExpiresAt !== null && row.reservationExpiresAt >= reclaimCutoff) {
         reserved += 1;
       } else {
         available += 1;
