@@ -1656,6 +1656,7 @@ export class PostgresIndexerStore implements IndexerStore {
       }
 
       const newEvents: DecodedPourEvent[] = [];
+      const dirtyTokens = new Set<Address>();
       const journalRows: Array<{
         id: string;
         blockNumber: bigint;
@@ -1677,6 +1678,9 @@ export class PostgresIndexerStore implements IndexerStore {
           continue;
         }
         const meta = extractEventIndexMeta(event, poolToToken);
+        if (meta.tokenAddress) {
+          dirtyTokens.add(meta.tokenAddress);
+        }
         newEvents.push(event);
         journalRows.push({
           id: event.id,
@@ -1780,7 +1784,9 @@ export class PostgresIndexerStore implements IndexerStore {
         }
       }
 
-      for (const token of tokensByAddress.values()) {
+      for (const addr of dirtyTokens) {
+        const token = tokensByAddress.get(addr);
+        if (!token) continue;
         await tx
           .insert(tokens)
           .values({ ...token })
