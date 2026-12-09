@@ -297,6 +297,7 @@ contract ProtoBuybackVault is IProtoBuybackVault, ReentrancyGuard {
             pendingErc20[asset] -= clipAmount;
             lastConvertAt[asset] = uint40(block.timestamp);
 
+            uint256 assetBefore = IERC20(asset).balanceOf(address(this));
             uint256 whypeBefore = IERC20(address(whype)).balanceOf(address(this));
             IERC20(asset).forceApprove(address(swapRouter), clipAmount);
             swapRouter.exactInputSingle(
@@ -311,6 +312,12 @@ contract ProtoBuybackVault is IProtoBuybackVault, ReentrancyGuard {
                 })
             );
             IERC20(asset).forceApprove(address(swapRouter), 0);
+
+            // Guard against Uniswap V3 partial fills stranding unconsumed ERC-20 fees in the vault.
+            uint256 assetAfter = IERC20(asset).balanceOf(address(this));
+            if (assetAfter > assetBefore || assetBefore - assetAfter != clipAmount) {
+                revert PourErrors.InsufficientLiquidity();
+            }
 
             whypeToUnwrap = IERC20(address(whype)).balanceOf(address(this)) - whypeBefore;
             if (whypeToUnwrap < minHypeOut) revert PourErrors.SlippageExceeded();

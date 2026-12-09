@@ -572,6 +572,8 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, Reent
         address tokenIn = quoteAsset == address(0) ? address(whype) : quoteAsset;
         address tokenOut = rewardAsset == address(0) ? address(whype) : rewardAsset;
 
+        uint256 inBefore = IERC20(tokenIn).balanceOf(address(this));
+
         if (quoteAsset == address(0)) {
             whype.deposit{value: clipAmount}();
         }
@@ -591,6 +593,14 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, Reent
             })
         );
         IERC20(tokenIn).forceApprove(address(swapRouter), 0);
+
+        // Guard against Uniswap V3 partial fills stranding unconsumed input tokens in the vault.
+        uint256 inAfter = IERC20(tokenIn).balanceOf(address(this));
+        if (quoteAsset == address(0)) {
+            if (inAfter != inBefore) revert PourErrors.InsufficientLiquidity();
+        } else {
+            if (inAfter > inBefore || inBefore - inAfter != clipAmount) revert PourErrors.InsufficientLiquidity();
+        }
 
         uint256 tokenOutReceived = IERC20(tokenOut).balanceOf(address(this)) - outBefore;
         if (tokenOutReceived < minRewardOut) revert PourErrors.SlippageExceeded();
