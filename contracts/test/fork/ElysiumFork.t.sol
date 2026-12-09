@@ -73,6 +73,14 @@ contract ElysiumForkTest is Test {
     address internal constant WQQQX = 0x9039Ebd84eE2a0e198EB265E692390762995872C;
     address internal constant UBTC = 0xE9C29585EAe4B9a55b02a9605AEa892B40d972E8;
 
+    // Extended Tier-3 tokenized equities on Elysium (99901).
+    address internal constant EQAAPL = 0x60F8bf68d4B85CB9079FE68742edAd328d35f004;
+    address internal constant EQAMZN = 0xA98485140Bc6d87C74B5fd59D11F086221Cef0bC;
+    address internal constant EQGOOG = 0x3ADb8e7a4EDa0A1581b59AA168Aa5dbCB2880f51;
+    address internal constant EQMETA = 0x6a62E27ea23a933990e3B444cC23809314E9991B;
+    address internal constant EQMSFT = 0x05a297057bC92CeA0259D87901a65284E2E32026;
+    address internal constant EQMU = 0x85854E22a602FFF395240d0739D42E51f542018a;
+
     address internal governance = makeAddr("forkGovernance");
     address internal keeper = makeAddr("forkKeeper");
     address internal treasury = makeAddr("forkTreasury");
@@ -111,6 +119,12 @@ contract ElysiumForkTest is Test {
         assertGt(WSPYX.code.length, 0, "wSPYx missing bytecode");
         assertGt(WQQQX.code.length, 0, "wQQQx missing bytecode");
         assertGt(UBTC.code.length, 0, "UBTC missing bytecode");
+        assertGt(EQAAPL.code.length, 0, "EQAAPL missing bytecode");
+        assertGt(EQAMZN.code.length, 0, "EQAMZN missing bytecode");
+        assertGt(EQGOOG.code.length, 0, "EQGOOG missing bytecode");
+        assertGt(EQMETA.code.length, 0, "EQMETA missing bytecode");
+        assertGt(EQMSFT.code.length, 0, "EQMSFT missing bytecode");
+        assertGt(EQMU.code.length, 0, "EQMU missing bytecode");
 
         assertEq(IERC20Metadata(WHYPE).decimals(), 18);
         assertEq(IERC20Metadata(USDC).decimals(), 6);
@@ -121,6 +135,12 @@ contract ElysiumForkTest is Test {
         assertEq(IERC20Metadata(WSPYX).decimals(), 18);
         assertEq(IERC20Metadata(WQQQX).decimals(), 18);
         assertEq(IERC20Metadata(UBTC).decimals(), 8);
+        assertEq(IERC20Metadata(EQAAPL).decimals(), 8);
+        assertEq(IERC20Metadata(EQAMZN).decimals(), 8);
+        assertEq(IERC20Metadata(EQGOOG).decimals(), 8);
+        assertEq(IERC20Metadata(EQMETA).decimals(), 8);
+        assertEq(IERC20Metadata(EQMSFT).decimals(), 8);
+        assertEq(IERC20Metadata(EQMU).decimals(), 8);
     }
 
     function test_montraProtocolRegistryLiveSelectorsAndAdapterRequirement() public view {
