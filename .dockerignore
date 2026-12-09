@@ -1,0 +1,12 @@
+.git
+.env
+.env.*
+!.env.example
+node_modules
+**/node_modules
+**/dist
+contracts/out
+contracts/cache
+contracts/broadcast
+coverage
+*.log
