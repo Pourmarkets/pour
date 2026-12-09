@@ -1,0 +1,48 @@
+name: Services CI
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: services-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  services:
+    name: Typecheck, Build, Test & OPSEC Lint
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build TypeScript packages
+        run: pnpm build
+
+      - name: Typecheck TypeScript packages and test suites
+        run: pnpm typecheck
+
+      - name: Run full Vitest suite (including PGlite Postgres & Solidity parity)
+        run: pnpm test
+
+      - name: Run OPSEC lint
+        run: pnpm run lint:opsec

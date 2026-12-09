@@ -1,0 +1,56 @@
+{
+  "name": "@pour/shared",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./chain": {
+      "types": "./dist/chain.d.ts",
+      "default": "./dist/chain.js"
+    },
+    "./abis": {
+      "types": "./dist/abis.d.ts",
+      "default": "./dist/abis.js"
+    },
+    "./economics": {
+      "types": "./dist/economics.d.ts",
+      "default": "./dist/economics.js"
+    },
+    "./vanity": {
+      "types": "./dist/vanity.d.ts",
+      "default": "./dist/vanity.js"
+    },
+    "./eip712": {
+      "types": "./dist/eip712.d.ts",
+      "default": "./dist/eip712.js"
+    },
+    "./schemas": {
+      "types": "./dist/schemas.d.ts",
+      "default": "./dist/schemas.js"
+    },
+    "./retry": {
+      "types": "./dist/retry.d.ts",
+      "default": "./dist/retry.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "viem": "^2.23.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.0",
+    "typescript": "^5.8.2",
+    "vitest": "^3.0.7"
+  }
+}

@@ -1,0 +1,757 @@
+import { type IndexerDbHandle, createIndexerDb } from '@pour/indexer/db';
+import * as schema from '@pour/indexer/schema';
+import { dailyArenaEntries, dailyArenaEpochs, swaps, tokens } from '@pour/indexer/schema';
+import {
+  ASSET_REGISTRY_ABI,
+  DAILY_ARENA_ABI,
+  ELYSIUM_ADDRESSES,
+  ELYSIUM_MAINNET,
+  ELYSIUM_TESTNET,
+  EPOCH_DURATION,
+  ERC20_ABI,
+  HARD_ASSET_DIVIDEND_VAULT_ABI,
+  HARD_ASSET_FILLER_ABI,
+  LAUNCH_HOOK_ABI,
+  PROTO_BUYBACK_VAULT_ABI,
+  createConcurrencyLimiter,
+  withRetry,
+} from '@pour/shared';
+import { and, desc, eq, gt, isNotNull } from 'drizzle-orm';
+import type { PgDatabase, PgQueryResultHKT } from 'drizzle-orm/pg-core';
+import type { PostgresJsQueryResultHKT } from 'drizzle-orm/postgres-js';
+import {
+  type Address,
+  type Hex,
+  type PublicClient,
+  type WalletClient,
+  createPublicClient,
+  createWalletClient,
+  getAddress,
+  http,
+  zeroAddress,
+} from 'viem';
+import { privateKeyToAccount } from 'viem/accounts';
+import type { ArenaEpochOnChainState, ArenaLoopGateway } from './arenaLoop.js';
+import type { BuybackLoopGateway, ProtoBuybackOnChainState } from './buybackLoop.js';
+import type { KeeperConfig } from './config.js';
+import type {
+  DividendLoopGateway,
+  DividendTokenOnChainState,
+  FillerPairQuoteState,
+  QuoteAssetClipConfig,
+} from './dividendLoop.js';
+import type { HookLoopGateway, ReferralBucketTarget, TokenBuybackCandidate } from './hookLoop.js';
+import { createOnChainQuoteProvider } from './quoter.js';
+import type { KeeperTargetsProvider, KeeperTargetsSnapshot } from './runner.js';
+
+export interface KeeperQuoteProvider {
+  quoteDexSwap(params: {
+    readonly quoteAsset: Address;
+    readonly rewardAsset: Address;
+    readonly clipAmount: bigint;
+  }): Promise<bigint>;
+  quoteTokenBuybackOut(params: {
+    readonly token: Address;
+    readonly quoteAsset: Address;
+    readonly clipAmount: bigint;
+  }): Promise<bigint>;
+  quoteErc20ToHypeOut(asset: Address, clipAmount: bigint): Promise<bigint>;
+  quoteHypeToProtoOut(protoToken: Address, clipAmount: bigint): Promise<bigint>;
+}
+
+/** Conservative fail-closed quote provider returning 0n until an external or on-chain quoter is plugged in. */
+export function createZeroQuoteProvider(): KeeperQuoteProvider {
+  return {
+    async quoteDexSwap(): Promise<bigint> {
+      return 0n;
+    },
+    async quoteTokenBuybackOut(): Promise<bigint> {
+      return 0n;
+    },
+    async quoteErc20ToHypeOut(): Promise<bigint> {
+      return 0n;
+    },
+    async quoteHypeToProtoOut(): Promise<bigint> {
+      return 0n;
+    },
+  };
+}
+
+export interface ViemKeeperGatewayBundle {
+  readonly getKeeperBalance: (address: Address) => Promise<bigint>;
+  readonly dividendGateway: DividendLoopGateway;
+  readonly hookGateway: HookLoopGateway;
+  readonly arenaGateway: ArenaLoopGateway;
+  readonly buybackGateway: BuybackLoopGateway;
+}
+
+/** Creates bounded-concurrency (`<= 3` reads, serialized `1` tx queue) viem gateways for all 4 keeper loops. */
+export function createViemKeeperGateway(
+  config: KeeperConfig,
+  quoteProvider?: KeeperQuoteProvider,
+): ViemKeeperGatewayBundle {
+  const chain = config.chainId === 99801 ? ELYSIUM_TESTNET : ELYSIUM_MAINNET;
+  const publicClient: PublicClient = createPublicClient({
+    chain,
+    transport: http(config.rpcUrl, { timeout: 15_000 }),
+  });
+
+  const resolvedQuoteProvider =
+    quoteProvider ??
+    createOnChainQuoteProvider({
+      publicClient,
+      assetRegistry: config.contracts.assetRegistry,
+      launchHook: config.contracts.launchHook,
+      poolManager: ELYSIUM_ADDRESSES.PoolManager,
+      whype: ELYSIUM_ADDRESSES.WHYPE,
+    });
+
+  const account = config.privateKey ? privateKeyToAccount(config.privateKey) : null;
+  const walletClient: WalletClient | null = account
+    ? createWalletClient({
+        account,
+        chain,
+        transport: http(config.rpcUrl, { timeout: 15_000 }),
+      })
+    : null;
+
+  const readLimiter = createConcurrencyLimiter(3);
+  const txLimiter = createConcurrencyLimiter(1);
+
+  const boundedRead = <T>(fn: () => Promise<T>): Promise<T> => readLimiter(() => withRetry(fn));
+
+  const sendTx = async (writeFn: (client: WalletClient) => Promise<Hex>): Promise<Hex> => {
+    if (!walletClient || !account) {
+      throw new Error('Keeper wallet client is not initialized (missing KEEPER_PRIVATE_KEY)');
+    }
+    return txLimiter(async () => {
+      const hash = await writeFn(walletClient);
+      const receipt = await publicClient.waitForTransactionReceipt({ hash, timeout: 60_000 });
+      if (receipt.status !== 'success') {
+        throw new Error(`Transaction ${hash} reverted on-chain`);
+      }
+      return hash;
+    });
+  };
+
+  const getQuoteAssetConfig = async (quoteAsset: Address): Promise<QuoteAssetClipConfig | null> => {
+    if (config.contracts.assetRegistry === zeroAddress) return null;
+    const cfg = await boundedRead(() =>
+      publicClient.readContract({
+        address: config.contracts.assetRegistry,
+        abi: ASSET_REGISTRY_ABI,
+        functionName: 'getAssetConfig',
+        args: [getAddress(quoteAsset)],
+      }),
+    );
+    return {
+      minConvertAmount: cfg.minConvertAmount,
+      maxClipQuote: cfg.maxClipQuote,
+      cooldownSeconds: Number(cfg.cooldownSeconds),
+      maxImpactBps: Number(cfg.maxImpactBps),
+    };
+  };
+
+  const dividendGateway: DividendLoopGateway = {
+    async getTokenState(token: Address): Promise<DividendTokenOnChainState | null> {
+      if (config.contracts.dividendVault === zeroAddress) return null;
+      const res = await boundedRead(() =>
+        publicClient.readContract({
+          address: config.contracts.dividendVault,
+          abi: HARD_ASSET_DIVIDEND_VAULT_ABI,
+          functionName: 'tokenStates',
+          args: [getAddress(token)],
+        }),
+      );
+      return {
+        token: getAddress(token),
+        quoteAsset: getAddress(res[0]),
+        rewardAsset: getAddress(res[1]),
+        eligibleSupply: res[3],
+        pendingQuote: res[4],
+        lastConvertAt: Number(res[7]),
+        firstPendingSince: Number(res[8]),
+        registered: res[9],
+      };
+    },
+    getQuoteAssetConfig,
+    async getFillerQuoteState(quoteAsset: Address, rewardAsset: Address): Promise<FillerPairQuoteState | null> {
+      if (config.contracts.hardAssetFiller === zeroAddress || rewardAsset === zeroAddress) return null;
+      const [rate, bounds, inventoryBalance] = await Promise.all([
+        boundedRead(() =>
+          publicClient.readContract({
+            address: config.contracts.hardAssetFiller,
+            abi: HARD_ASSET_FILLER_ABI,
+            functionName: 'rates',
+            args: [getAddress(quoteAsset), getAddress(rewardAsset)],
+          }),
+        ),
+        boundedRead(() =>
+          publicClient.readContract({
+            address: config.contracts.hardAssetFiller,
+            abi: HARD_ASSET_FILLER_ABI,
+            functionName: 'rateBounds',
+            args: [getAddress(quoteAsset), getAddress(rewardAsset)],
+          }),
+        ),
+        boundedRead(() =>
+          publicClient.readContract({
+            address: getAddress(rewardAsset),
+            abi: ERC20_ABI,
+            functionName: 'balanceOf',
+            args: [config.contracts.hardAssetFiller],
+          }),
+        ),
+      ]);
+      return {
+        rewardPerQuoteE18: rate[0],
+        updatedAt: Number(rate[1]),
+        maxAge: Number(rate[2]),
+        spreadBps: Number(rate[3]),
+        minRateE18: bounds[0],
+        maxRateE18: bounds[1],
+        inventoryBalance,
+      };
+    },
+    quoteDexSwap: (params) => resolvedQuoteProvider.quoteDexSwap(params),
+    sendConvertAndDistribute: (params) =>
+      sendTx(async (client) => {
+        const { request } = await publicClient.simulateContract({
+          account: account!,
+          address: config.contracts.dividendVault,
+          abi: HARD_ASSET_DIVIDEND_VAULT_ABI,
+          functionName: 'convertAndDistribute',
+          args: [
+            getAddress(params.token),
+            params.clipAmount,
+            params.minRewardOut,
+            params.deadline,
+            params.useFiller,
+          ],
+        });
+        return client.writeContract(request);
+      }),
+    sendEmergencyConvertWithTwap: (token) =>
+      sendTx(async (client) => {
+        const { request } = await publicClient.simulateContract({
+          account: account!,
+          address: config.contracts.dividendVault,
+          abi: HARD_ASSET_DIVIDEND_VAULT_ABI,
+          functionName: 'emergencyConvertWithTwap',
+          args: [getAddress(token)],
+        });
+        return client.writeContract(request);
+      }),
+  };
+
+  const sendFlushArenaPot = (epoch: bigint): Promise<Hex> =>
+    sendTx(async (client) => {
+      const { request } = await publicClient.simulateContract({
+        account: account!,
+        address: config.contracts.launchHook,
+        abi: LAUNCH_HOOK_ABI,
+        functionName: 'flushArenaPot',
+        args: [epoch],
+      });
+      return client.writeContract(request);
+    });
+
+  const hookGateway: HookLoopGateway = {
+    async getPendingProtocolFees(quoteAsset: Address) {
+      const addr = getAddress(quoteAsset);
+      const [proto, treasury] = await Promise.all([
+        boundedRead(() =>
+          publicClient.readContract({
+            address: config.contracts.launchHook,
+            abi: LAUNCH_HOOK_ABI,
+            functionName: 'pendingProtoFees',
+            args: [addr],
+          }),
+        ),
+        boundedRead(() =>
+          publicClient.readContract({
+            address: config.contracts.launchHook,
+            abi: LAUNCH_HOOK_ABI,
+            functionName: 'pendingTreasuryFees',
+            args: [addr],
+          }),
+        ),
+      ]);
+      return { proto, treasury };
+    },
+    getPendingArenaPot: (epoch) =>
+      boundedRead(() =>
+        publicClient.readContract({
+          address: config.contracts.launchHook,
+          abi: LAUNCH_HOOK_ABI,
+          functionName: 'pendingArenaPot',
+          args: [epoch],
+        }),
+      ),
+    getPendingPoolCreatorFees: (poolId) =>
+      boundedRead(() =>
+        publicClient.readContract({
+          address: config.contracts.launchHook,
+          abi: LAUNCH_HOOK_ABI,
+          functionName: 'pendingPoolCreatorFees',
+          args: [poolId],
+        }),
+      ),
+    getPendingReferralFees: (referrer, quoteAsset) =>
+      boundedRead(() =>
+        publicClient.readContract({
+          address: config.contracts.launchHook,
+          abi: LAUNCH_HOOK_ABI,
+          functionName: 'pendingReferralFees',
+          args: [getAddress(referrer), getAddress(quoteAsset)],
+        }),
+      ),
+    async getTokenBuybackState(token, quoteAsset) {
+      const [pending, lastBuybackAt] = await Promise.all([
+        boundedRead(() =>
+          publicClient.readContract({
+            address: config.contracts.launchHook,
+            abi: LAUNCH_HOOK_ABI,
+            functionName: 'tokenBuybackPending',
+            args: [getAddress(token), getAddress(quoteAsset)],
+          }),
+        ),
+        boundedRead(() =>
+          publicClient.readContract({
+            address: config.contracts.launchHook,
+            abi: LAUNCH_HOOK_ABI,
+            functionName: 'lastTokenBuybackAt',
+            args: [getAddress(token)],
+          }),
+        ),
+      ]);
+      return { pending, lastBuybackAt: Number(lastBuybackAt) };
+    },
+    getQuoteAssetConfig,
+    quoteTokenBuybackOut: (params) => resolvedQuoteProvider.quoteTokenBuybackOut(params),
+    sendFlushProtocolFees: (quoteAsset) =>
+      sendTx(async (client) => {
+        const { request } = await publicClient.simulateContract({
+          account: account!,
+          address: config.contracts.launchHook,
+          abi: LAUNCH_HOOK_ABI,
+          functionName: 'flushProtocolFees',
+          args: [getAddress(quoteAsset)],
+        });
+        return client.writeContract(request);
+      }),
+    sendFlushArenaPot,
+    sendFlushPoolCreatorFees: (poolId) =>
+      sendTx(async (client) => {
+        const { request } = await publicClient.simulateContract({
+          account: account!,
+          address: config.contracts.launchHook,
+          abi: LAUNCH_HOOK_ABI,
+          functionName: 'flushPoolCreatorFees',
+          args: [poolId],
+        });
+        return client.writeContract(request);
+      }),
+    sendFlushReferralFees: (referrer, quoteAsset) =>
+      sendTx(async (client) => {
+        const { request } = await publicClient.simulateContract({
+          account: account!,
+          address: config.contracts.launchHook,
+          abi: LAUNCH_HOOK_ABI,
+          functionName: 'flushReferralFees',
+          args: [getAddress(referrer), getAddress(quoteAsset)],
+        });
+        return client.writeContract(request);
+      }),
+    sendExecuteTokenBuybackBurn: (params) =>
+      sendTx(async (client) => {
+        const { request } = await publicClient.simulateContract({
+          account: account!,
+          address: config.contracts.launchHook,
+          abi: LAUNCH_HOOK_ABI,
+          functionName: 'executeTokenBuybackBurn',
+          args: [getAddress(params.token), params.clipAmount, params.minTokenOut, params.deadline],
+        });
+        return client.writeContract(request);
+      }),
+  };
+
+  const arenaGateway: ArenaLoopGateway = {
+    async getEpochState(epoch: bigint): Promise<ArenaEpochOnChainState> {
+      const [finalized, potHype, leadingToken, leadingTokenScore, topReferrers, pendingHookArenaPot] =
+        await Promise.all([
+          boundedRead(() =>
+            publicClient.readContract({
+              address: config.contracts.dailyArena,
+              abi: DAILY_ARENA_ABI,
+              functionName: 'epochFinalized',
+              args: [epoch],
+            }),
+          ),
+          boundedRead(() =>
+            publicClient.readContract({
+              address: config.contracts.dailyArena,
+              abi: DAILY_ARENA_ABI,
+              functionName: 'epochPot',
+              args: [epoch],
+            }),
+          ),
+          boundedRead(() =>
+            publicClient.readContract({
+              address: config.contracts.dailyArena,
+              abi: DAILY_ARENA_ABI,
+              functionName: 'leadingToken',
+              args: [epoch],
+            }),
+          ),
+          boundedRead(() =>
+            publicClient.readContract({
+              address: config.contracts.dailyArena,
+              abi: DAILY_ARENA_ABI,
+              functionName: 'leadingTokenScore',
+              args: [epoch],
+            }),
+          ),
+          boundedRead(() =>
+            publicClient.readContract({
+              address: config.contracts.dailyArena,
+              abi: DAILY_ARENA_ABI,
+              functionName: 'getTopReferrers',
+              args: [epoch],
+            }),
+          ),
+          config.contracts.launchHook !== zeroAddress
+            ? boundedRead(() =>
+                publicClient.readContract({
+                  address: config.contracts.launchHook,
+                  abi: LAUNCH_HOOK_ABI,
+                  functionName: 'pendingArenaPot',
+                  args: [epoch],
+                }),
+              )
+            : Promise.resolve(0n),
+        ]);
+      return {
+        epoch,
+        finalized,
+        potHype,
+        leadingToken: getAddress(leadingToken),
+        leadingTokenScore,
+        topReferrers: topReferrers.map((addr) => getAddress(addr)),
+        pendingHookArenaPot,
+      };
+    },
+    getTokenScore: (epoch, token) =>
+      boundedRead(() =>
+        publicClient.readContract({
+          address: config.contracts.dailyArena,
+          abi: DAILY_ARENA_ABI,
+          functionName: 'tokenScore',
+          args: [epoch, getAddress(token)],
+        }),
+      ),
+    getReferrerScore: (epoch, referrer) =>
+      boundedRead(() =>
+        publicClient.readContract({
+          address: config.contracts.dailyArena,
+          abi: DAILY_ARENA_ABI,
+          functionName: 'referrerScore',
+          args: [epoch, getAddress(referrer)],
+        }),
+      ),
+    sendFlushArenaPot,
+    sendProposeTokenWinner: (epoch, token) =>
+      sendTx(async (client) => {
+        const { request } = await publicClient.simulateContract({
+          account: account!,
+          address: config.contracts.dailyArena,
+          abi: DAILY_ARENA_ABI,
+          functionName: 'proposeTokenWinner',
+          args: [epoch, getAddress(token)],
+        });
+        return client.writeContract(request);
+      }),
+    sendProposeTopReferrer: (epoch, referrer) =>
+      sendTx(async (client) => {
+        const { request } = await publicClient.simulateContract({
+          account: account!,
+          address: config.contracts.dailyArena,
+          abi: DAILY_ARENA_ABI,
+          functionName: 'proposeTopReferrer',
+          args: [epoch, getAddress(referrer)],
+        });
+        return client.writeContract(request);
+      }),
+    sendFinalizeEpoch: (epoch) =>
+      sendTx(async (client) => {
+        const { request } = await publicClient.simulateContract({
+          account: account!,
+          address: config.contracts.dailyArena,
+          abi: DAILY_ARENA_ABI,
+          functionName: 'finalizeEpoch',
+          args: [epoch],
+        });
+        return client.writeContract(request);
+      }),
+  };
+
+  const buybackGateway: BuybackLoopGateway = {
+    async getVaultState(): Promise<ProtoBuybackOnChainState> {
+      const [configLocked, protoToken, protoPoolId, pendingHype, maxClipHype, cooldownSeconds, lastBurnAt, whype] =
+        await Promise.all([
+          boundedRead(() =>
+            publicClient.readContract({
+              address: config.contracts.protoBuybackVault,
+              abi: PROTO_BUYBACK_VAULT_ABI,
+              functionName: 'configLocked',
+            }),
+          ),
+          boundedRead(() =>
+            publicClient.readContract({
+              address: config.contracts.protoBuybackVault,
+              abi: PROTO_BUYBACK_VAULT_ABI,
+              functionName: 'protoToken',
+            }),
+          ),
+          boundedRead(() =>
+            publicClient.readContract({
+              address: config.contracts.protoBuybackVault,
+              abi: PROTO_BUYBACK_VAULT_ABI,
+              functionName: 'protoPoolId',
+            }),
+          ),
+          boundedRead(() =>
+            publicClient.readContract({
+              address: config.contracts.protoBuybackVault,
+              abi: PROTO_BUYBACK_VAULT_ABI,
+              functionName: 'pendingHype',
+            }),
+          ),
+          boundedRead(() =>
+            publicClient.readContract({
+              address: config.contracts.protoBuybackVault,
+              abi: PROTO_BUYBACK_VAULT_ABI,
+              functionName: 'maxClipHype',
+            }),
+          ),
+          boundedRead(() =>
+            publicClient.readContract({
+              address: config.contracts.protoBuybackVault,
+              abi: PROTO_BUYBACK_VAULT_ABI,
+              functionName: 'cooldownSeconds',
+            }),
+          ),
+          boundedRead(() =>
+            publicClient.readContract({
+              address: config.contracts.protoBuybackVault,
+              abi: PROTO_BUYBACK_VAULT_ABI,
+              functionName: 'lastBurnAt',
+            }),
+          ),
+          boundedRead(() =>
+            publicClient.readContract({
+              address: config.contracts.protoBuybackVault,
+              abi: PROTO_BUYBACK_VAULT_ABI,
+              functionName: 'whype',
+            }),
+          ),
+        ]);
+      return {
+        configLocked,
+        protoToken: getAddress(protoToken),
+        protoPoolId,
+        pendingHype,
+        maxClipHype,
+        cooldownSeconds: Number(cooldownSeconds),
+        lastBurnAt: Number(lastBurnAt),
+        whype: getAddress(whype),
+      };
+    },
+    async getPendingErc20State(asset: Address) {
+      const addr = getAddress(asset);
+      const [pending, lastConvertAt] = await Promise.all([
+        boundedRead(() =>
+          publicClient.readContract({
+            address: config.contracts.protoBuybackVault,
+            abi: PROTO_BUYBACK_VAULT_ABI,
+            functionName: 'pendingErc20',
+            args: [addr],
+          }),
+        ),
+        boundedRead(() =>
+          publicClient.readContract({
+            address: config.contracts.protoBuybackVault,
+            abi: PROTO_BUYBACK_VAULT_ABI,
+            functionName: 'lastConvertAt',
+            args: [addr],
+          }),
+        ),
+      ]);
+      return { pending, lastConvertAt: Number(lastConvertAt) };
+    },
+    getQuoteAssetConfig,
+    quoteErc20ToHypeOut: (asset, clipAmount) => resolvedQuoteProvider.quoteErc20ToHypeOut(asset, clipAmount),
+    quoteHypeToProtoOut: (protoToken, clipAmount) =>
+      resolvedQuoteProvider.quoteHypeToProtoOut(protoToken, clipAmount),
+    sendConvertErc20ToHype: (params) =>
+      sendTx(async (client) => {
+        const { request } = await publicClient.simulateContract({
+          account: account!,
+          address: config.contracts.protoBuybackVault,
+          abi: PROTO_BUYBACK_VAULT_ABI,
+          functionName: 'convertErc20ToHype',
+          args: [getAddress(params.asset), params.clipAmount, params.minHypeOut, params.deadline],
+        });
+        return client.writeContract(request);
+      }),
+    sendExecuteBuybackBurn: (params) =>
+      sendTx(async (client) => {
+        const { request } = await publicClient.simulateContract({
+          account: account!,
+          address: config.contracts.protoBuybackVault,
+          abi: PROTO_BUYBACK_VAULT_ABI,
+          functionName: 'executeBuybackBurn',
+          args: [params.clipAmount, params.minProtoOut, params.deadline],
+        });
+        return client.writeContract(request);
+      }),
+  };
+
+  return {
+    getKeeperBalance: (address) => boundedRead(() => publicClient.getBalance({ address: getAddress(address) })),
+    dividendGateway,
+    hookGateway,
+    arenaGateway,
+    buybackGateway,
+  };
+}
+
+/** Reads active pools, tokens, referrers, and unfinalized arena epochs from the indexed PostgreSQL database. */
+export class PostgresKeeperTargetsProvider<TQueryResult extends PgQueryResultHKT = PostgresJsQueryResultHKT>
+  implements KeeperTargetsProvider
+{
+  constructor(private readonly db: PgDatabase<TQueryResult, typeof schema>) {}
+
+  async getTargets(nowSeconds: number): Promise<KeeperTargetsSnapshot> {
+    const tokenRows = await this.db
+      .select({
+        address: tokens.address,
+        poolId: tokens.poolId,
+        quoteAsset: tokens.quoteAsset,
+        vaultMode: tokens.vaultMode,
+      })
+      .from(tokens)
+      .orderBy(desc(tokens.launchedAt))
+      .limit(500);
+
+    const quoteSet = new Set<Address>([
+      zeroAddress,
+      ELYSIUM_ADDRESSES.WHYPE,
+      ELYSIUM_ADDRESSES.USDC,
+      ELYSIUM_ADDRESSES.KHYPE,
+    ]);
+    const poolIds: Hex[] = [];
+    const dividendTokens: Address[] = [];
+    const buybackCandidates: TokenBuybackCandidate[] = [];
+
+    for (const row of tokenRows) {
+      const tokenAddr = getAddress(row.address);
+      const quoteAddr = getAddress(row.quoteAsset);
+      quoteSet.add(quoteAddr);
+      poolIds.push(row.poolId.toLowerCase() as Hex);
+      if (row.vaultMode === 0 || row.vaultMode === 2) {
+        dividendTokens.push(tokenAddr);
+      }
+      if (row.vaultMode === 3 || quoteAddr === zeroAddress) {
+        buybackCandidates.push({ token: tokenAddr, quoteAsset: quoteAddr });
+      }
+    }
+
+    const recentRefSwaps = await this.db
+      .select({
+        referrer: swaps.referrer,
+        quoteAsset: swaps.quoteAsset,
+      })
+      .from(swaps)
+      .where(isNotNull(swaps.referrer))
+      .orderBy(desc(swaps.blockNumber))
+      .limit(200);
+
+    const refKeys = new Set<string>();
+    const referralTargets: ReferralBucketTarget[] = [];
+    for (const row of recentRefSwaps) {
+      if (!row.referrer) continue;
+      const referrer = getAddress(row.referrer);
+      const quoteAsset = getAddress(row.quoteAsset);
+      const key = `${referrer}:${quoteAsset}`;
+      if (!refKeys.has(key)) {
+        refKeys.add(key);
+        referralTargets.push({ referrer, quoteAsset });
+      }
+    }
+
+    const currentEpoch = BigInt(Math.floor(nowSeconds / Number(EPOCH_DURATION)));
+    const epochSet = new Set<bigint>([currentEpoch]);
+    if (currentEpoch > 0n) {
+      epochSet.add(currentEpoch - 1n);
+    }
+
+    const unfinalizedEpochs = await this.db
+      .select({ epoch: dailyArenaEpochs.epoch })
+      .from(dailyArenaEpochs)
+      .where(and(eq(dailyArenaEpochs.finalized, false), gt(dailyArenaEpochs.potHype, '0')))
+      .orderBy(desc(dailyArenaEpochs.epoch))
+      .limit(10);
+    for (const row of unfinalizedEpochs) {
+      try {
+        const ep = BigInt(row.epoch);
+        if (ep <= currentEpoch) {
+          epochSet.add(ep);
+        }
+      } catch {
+        // Ignore malformed epoch rows
+      }
+    }
+
+    const prevEpochStr = (currentEpoch > 0n ? currentEpoch - 1n : 0n).toString();
+    const arenaEntries = await this.db
+      .select({
+        entryType: dailyArenaEntries.entryType,
+        address: dailyArenaEntries.address,
+      })
+      .from(dailyArenaEntries)
+      .where(eq(dailyArenaEntries.epoch, prevEpochStr))
+      .orderBy(desc(dailyArenaEntries.score))
+      .limit(50);
+
+    const arenaCandidateTokens: Address[] = [];
+    const arenaCandidateReferrers: Address[] = [];
+    for (const entry of arenaEntries) {
+      const addr = getAddress(entry.address);
+      if (entry.entryType === 'token') {
+        arenaCandidateTokens.push(addr);
+      } else {
+        arenaCandidateReferrers.push(addr);
+      }
+    }
+
+    const quoteAssets = [...quoteSet];
+    const erc20QuoteAssets = quoteAssets.filter((addr) => addr !== zeroAddress);
+
+    return {
+      quoteAssets,
+      erc20QuoteAssets,
+      arenaEpochs: [...epochSet],
+      poolIds,
+      referralTargets,
+      dividendTokens,
+      buybackCandidates,
+      arenaCandidateTokens,
+      arenaCandidateReferrers,
+    };
+  }
+}
+
+export function createKeeperDbHandle(databaseUrl: string): IndexerDbHandle {
+  return createIndexerDb(databaseUrl);
+}

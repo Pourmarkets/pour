@@ -1,0 +1,263 @@
+import { type Address, type Chain, defineChain, zeroAddress } from 'viem';
+
+export const DEAD_ADDRESS = '0x000000000000000000000000000000000000dEaD' as const satisfies Address;
+
+export const ELYSIUM_ADDRESSES = {
+  PoolManager: '0xE2e105d3F7209A9DA11f83cCf3E7398a753823F1',
+  UniswapV3Factory: '0x1707327F626496A7b5b3872e7E4d2879Df7d7a9f',
+  SwapRouter02: '0x2d01411773c8C24805306E89A41F7855C3c4Fe65',
+  Multicall3: '0xcA11bde05977b3631167028862bE2a173976CA11',
+  Permit2: '0x000000000022D473030F116dDEE9F6B43aC78BA3',
+  SafeL2: '0x29fcB43b46531BcA003ddC8FCB67FFE91900C762',
+  ArachnidCreate2: '0x4e59b44847b379578588920cA78FbF26c0B4956C',
+  MontraProtocolDirectory: '0xF1E2FA75422F889e565F3142bdbf60B28dce2aa7',
+  WHYPE: '0xbA876237B0F021A6c6D852d6c26E107997cC5E81',
+  HYPE: zeroAddress,
+  USDC: '0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65',
+  KHYPE: '0x248888D396A546A69A188f3Deb476964e581E9d0',
+  UBTC: '0xE9C29585EAe4B9a55b02a9605AEa892B40d972E8',
+  WNVDAX: '0x11265018bF2d5a99fb71EFaE73aD670203C1dF44',
+  EQSPCX: '0x8264c91CedFE6CC078116083d5a3e198c16B1898',
+  WSPYX: '0x437c847644ff22Cbcf0eA56896aA25504Aad93b4',
+  EQTSLA: '0x7559191F12413d122493Fe43dE6d0B4544C6579F',
+  WQQQX: '0x9039Ebd84eE2a0e198EB265E692390762995872C',
+  EQAAPL: '0x60F8bf68d4B85CB9079FE68742edAd328d35f004',
+  EQAMZN: '0xA98485140Bc6d87C74B5fd59D11F086221Cef0bC',
+  EQGOOG: '0x3ADb8e7a4EDa0A1581b59AA168Aa5dbCB2880f51',
+  EQMETA: '0x6a62E27ea23a933990e3B444cC23809314E9991B',
+  EQMSFT: '0x05a297057bC92CeA0259D87901a65284E2E32026',
+  EQMU: '0x85854E22a602FFF395240d0739D42E51f542018a',
+} as const satisfies Record<string, Address>;
+
+export const ELYSIUM_MAINNET: Chain = defineChain({
+  id: 99_901,
+  name: 'Kinetiq Elysium',
+  nativeCurrency: {
+    name: 'HYPE',
+    symbol: 'HYPE',
+    decimals: 18,
+  },
+  rpcUrls: {
+    default: {
+      http: ['https://rpc.elysium.network'],
+    },
+  },
+  contracts: {
+    multicall3: {
+      address: ELYSIUM_ADDRESSES.Multicall3,
+    },
+  },
+});
+
+export const ELYSIUM_TESTNET: Chain = defineChain({
+  id: 99_801,
+  name: 'Kinetiq Elysium Testnet',
+  nativeCurrency: {
+    name: 'HYPE',
+    symbol: 'HYPE',
+    decimals: 18,
+  },
+  rpcUrls: {
+    default: {
+      http: ['https://testnet-rpc.elysium.network'],
+    },
+  },
+  testnet: true,
+});
+
+export type HardAssetCategory = 'native' | 'crypto' | 'metal' | 'preipo' | 'equity';
+export type HardAssetTier = 1 | 2 | 3;
+
+export interface HardAssetMetadata {
+  readonly symbol: string;
+  readonly name: string;
+  readonly address: Address;
+  readonly decimals: number;
+  readonly category: HardAssetCategory;
+  readonly tier: HardAssetTier;
+  readonly directQuoteDefault: boolean;
+  readonly dividendDefault: boolean;
+  readonly accentColor: `#${string}`;
+}
+
+export const HARD_ASSET_CATALOG: readonly HardAssetMetadata[] = [
+  {
+    symbol: 'HYPE',
+    name: 'Hyperliquid HYPE',
+    address: ELYSIUM_ADDRESSES.HYPE,
+    decimals: 18,
+    category: 'native',
+    tier: 1,
+    directQuoteDefault: true,
+    dividendDefault: true,
+    accentColor: '#F59E0B',
+  },
+  {
+    symbol: 'USDC',
+    name: 'USD Coin',
+    address: ELYSIUM_ADDRESSES.USDC,
+    decimals: 6,
+    category: 'crypto',
+    tier: 1,
+    directQuoteDefault: true,
+    dividendDefault: true,
+    accentColor: '#2563EB',
+  },
+  {
+    symbol: 'kHYPE',
+    name: 'Kinetiq Staked HYPE',
+    address: ELYSIUM_ADDRESSES.KHYPE,
+    decimals: 18,
+    category: 'crypto',
+    tier: 1,
+    directQuoteDefault: true,
+    dividendDefault: true,
+    accentColor: '#059669',
+  },
+  {
+    symbol: 'UBTC',
+    name: 'Unit Bitcoin',
+    address: ELYSIUM_ADDRESSES.UBTC,
+    decimals: 8,
+    category: 'crypto',
+    tier: 1,
+    directQuoteDefault: true,
+    dividendDefault: true,
+    accentColor: '#D97706',
+  },
+  {
+    symbol: 'wNVDAx',
+    name: 'Wrapped NVIDIA',
+    address: ELYSIUM_ADDRESSES.WNVDAX,
+    decimals: 18,
+    category: 'equity',
+    tier: 2,
+    directQuoteDefault: true,
+    dividendDefault: true,
+    accentColor: '#16A34A',
+  },
+  {
+    symbol: 'EQSPCX',
+    name: 'SpaceX Pre-IPO',
+    address: ELYSIUM_ADDRESSES.EQSPCX,
+    decimals: 8,
+    category: 'preipo',
+    tier: 2,
+    directQuoteDefault: true,
+    dividendDefault: true,
+    accentColor: '#2563EB',
+  },
+  {
+    symbol: 'wSPYx',
+    name: 'Wrapped S&P 500 ETF',
+    address: ELYSIUM_ADDRESSES.WSPYX,
+    decimals: 18,
+    category: 'equity',
+    tier: 2,
+    directQuoteDefault: true,
+    dividendDefault: true,
+    accentColor: '#0EA5E9',
+  },
+  {
+    symbol: 'EQTSLA',
+    name: 'Tokenized Tesla',
+    address: ELYSIUM_ADDRESSES.EQTSLA,
+    decimals: 8,
+    category: 'equity',
+    tier: 2,
+    directQuoteDefault: true,
+    dividendDefault: true,
+    accentColor: '#DC2626',
+  },
+  {
+    symbol: 'wQQQx',
+    name: 'Wrapped Nasdaq-100 ETF',
+    address: ELYSIUM_ADDRESSES.WQQQX,
+    decimals: 18,
+    category: 'equity',
+    tier: 2,
+    directQuoteDefault: true,
+    dividendDefault: true,
+    accentColor: '#7C3AED',
+  },
+  {
+    symbol: 'EQAAPL',
+    name: 'Tokenized Apple',
+    address: ELYSIUM_ADDRESSES.EQAAPL,
+    decimals: 8,
+    category: 'equity',
+    tier: 3,
+    directQuoteDefault: false,
+    dividendDefault: true,
+    accentColor: '#475569',
+  },
+  {
+    symbol: 'EQAMZN',
+    name: 'Tokenized Amazon',
+    address: ELYSIUM_ADDRESSES.EQAMZN,
+    decimals: 8,
+    category: 'equity',
+    tier: 3,
+    directQuoteDefault: false,
+    dividendDefault: true,
+    accentColor: '#EA580C',
+  },
+  {
+    symbol: 'EQGOOG',
+    name: 'Tokenized Alphabet',
+    address: ELYSIUM_ADDRESSES.EQGOOG,
+    decimals: 8,
+    category: 'equity',
+    tier: 3,
+    directQuoteDefault: false,
+    dividendDefault: true,
+    accentColor: '#0284C7',
+  },
+  {
+    symbol: 'EQMETA',
+    name: 'Tokenized Meta',
+    address: ELYSIUM_ADDRESSES.EQMETA,
+    decimals: 8,
+    category: 'equity',
+    tier: 3,
+    directQuoteDefault: false,
+    dividendDefault: true,
+    accentColor: '#1D4ED8',
+  },
+  {
+    symbol: 'EQMSFT',
+    name: 'Tokenized Microsoft',
+    address: ELYSIUM_ADDRESSES.EQMSFT,
+    decimals: 8,
+    category: 'equity',
+    tier: 3,
+    directQuoteDefault: false,
+    dividendDefault: true,
+    accentColor: '#0D9488',
+  },
+  {
+    symbol: 'EQMU',
+    name: 'Tokenized Micron',
+    address: ELYSIUM_ADDRESSES.EQMU,
+    decimals: 8,
+    category: 'equity',
+    tier: 3,
+    directQuoteDefault: false,
+    dividendDefault: true,
+    accentColor: '#4F46E5',
+  },
+] as const;
+
+export const ELYSIUM_108MS_DEFAULTS = {
+  blockTimeMs: 108,
+  batchSize: 500n,
+  maxLogsPerQuery: 10_000,
+  pollIntervalMs: 1_500,
+  reorgDepth: 1_024,
+  confirmations: 50,
+  freshness: {
+    syncingAbove: 30,
+    delayedAbove: 150,
+    staleAbove: 600,
+  },
+} as const;
