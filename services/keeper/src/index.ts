@@ -9,7 +9,6 @@ import {
   PostgresKeeperTargetsProvider,
   createKeeperDbHandle,
   createViemKeeperGateway,
-  createZeroQuoteProvider,
 } from './gateway.js';
 import { KeeperRunner, type KeeperTargetsProvider } from './runner.js';
 
@@ -19,6 +18,7 @@ export * from './dividendLoop.js';
 export * from './hookLoop.js';
 export * from './arenaLoop.js';
 export * from './buybackLoop.js';
+export * from './quoter.js';
 export * from './runner.js';
 export * from './gateway.js';
 
@@ -39,8 +39,17 @@ export function startKeeperService(env: NodeJS.ProcessEnv = process.env): Keeper
         async getTargets(nowSeconds: number) {
           const currentEpoch = BigInt(Math.floor(nowSeconds / Number(EPOCH_DURATION)));
           return {
-            quoteAssets: [zeroAddress, ELYSIUM_ADDRESSES.USDC, ELYSIUM_ADDRESSES.KHYPE],
-            erc20QuoteAssets: [ELYSIUM_ADDRESSES.USDC, ELYSIUM_ADDRESSES.KHYPE],
+            quoteAssets: [
+              zeroAddress,
+              ELYSIUM_ADDRESSES.WHYPE,
+              ELYSIUM_ADDRESSES.USDC,
+              ELYSIUM_ADDRESSES.KHYPE,
+            ],
+            erc20QuoteAssets: [
+              ELYSIUM_ADDRESSES.WHYPE,
+              ELYSIUM_ADDRESSES.USDC,
+              ELYSIUM_ADDRESSES.KHYPE,
+            ],
             arenaEpochs: currentEpoch > 0n ? [currentEpoch - 1n, currentEpoch] : [currentEpoch],
             poolIds: [],
             referralTargets: [],
@@ -52,7 +61,7 @@ export function startKeeperService(env: NodeJS.ProcessEnv = process.env): Keeper
         },
       };
 
-  const gateways = createViemKeeperGateway(config, createZeroQuoteProvider());
+  const gateways = createViemKeeperGateway(config);
   const lowGasAlerter = new LowGasAlerter({
     chainId: config.chainId,
     thresholdWei: config.lowGasThresholdWei,
@@ -77,6 +86,7 @@ export function startKeeperService(env: NodeJS.ProcessEnv = process.env): Keeper
     slippageBps: config.slippageBps,
     txDeadlineSeconds: config.txDeadlineSeconds,
     dryRun: config.dryRun,
+    enableEmergencyFallback: config.enableEmergencyFallback,
   });
 
   runner.start();
@@ -113,8 +123,13 @@ if (isMainModule()) {
       if (shuttingDown) return;
       shuttingDown = true;
       console.info(`[keeper] received ${signal}, shutting down cleanly`);
-      await service.shutdown();
-      process.exit(0);
+      try {
+        await service.shutdown();
+        process.exit(0);
+      } catch (err: unknown) {
+        console.error('[keeper] error during shutdown:', err);
+        process.exit(1);
+      }
     };
     process.once('SIGINT', () => void handleSignal('SIGINT'));
     process.once('SIGTERM', () => void handleSignal('SIGTERM'));

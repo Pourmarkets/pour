@@ -124,9 +124,11 @@ export async function runArenaLoop(options: ArenaLoopOptions): Promise<readonly 
         }
 
         const scoredCandidates: Array<{ readonly referrer: Address; readonly score: bigint }> = [];
+        const seenCandidates = new Set<Address>();
         for (const rawRef of options.candidateReferrers) {
           const ref = getAddress(rawRef);
-          if (ref === zeroAddress || boardSet.has(ref)) continue;
+          if (ref === zeroAddress || boardSet.has(ref) || seenCandidates.has(ref)) continue;
+          seenCandidates.add(ref);
           const score = await options.gateway.getReferrerScore(epoch, ref);
           if (score > 0n) {
             scoredCandidates.push({ referrer: ref, score });

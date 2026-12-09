@@ -87,11 +87,32 @@ export async function runBuybackLoop(options: BuybackLoopOptions): Promise<reado
     if (asset === zeroAddress) continue;
 
     try {
-      const [{ pending, lastConvertAt }, quoteCfg] = await Promise.all([
-        options.gateway.getPendingErc20State(asset),
-        options.gateway.getQuoteAssetConfig(asset),
-      ]);
+      const { pending, lastConvertAt } = await options.gateway.getPendingErc20State(asset);
 
+      // Matches ProtoBuybackVault.sol: WHYPE 1:1 unwraps bypass AssetRegistry clip/cooldown gates
+      if (asset === whypeAddr) {
+        if (pending <= 0n) {
+          reports.push({ kind: 'convert_erc20', asset, status: 'skipped_below_threshold', clipAmount: pending });
+          continue;
+        }
+        const clipAmount = pending;
+        const minHypeOut = clipAmount;
+        if (options.dryRun) {
+          reports.push({ kind: 'convert_erc20', asset, status: 'dry_run', clipAmount, minOut: minHypeOut });
+          continue;
+        }
+        const deadline = BigInt(nowSeconds + options.txDeadlineSeconds);
+        const txHash = await options.gateway.sendConvertErc20ToHype({
+          asset,
+          clipAmount,
+          minHypeOut,
+          deadline,
+        });
+        reports.push({ kind: 'convert_erc20', asset, status: 'executed', clipAmount, minOut: minHypeOut, txHash });
+        continue;
+      }
+
+      const quoteCfg = await options.gateway.getQuoteAssetConfig(asset);
       if (!quoteCfg || quoteCfg.maxClipQuote <= 0n) {
         reports.push({ kind: 'convert_erc20', asset, status: 'skipped_invalid_clip_config' });
         continue;
@@ -110,14 +131,8 @@ export async function runBuybackLoop(options: BuybackLoopOptions): Promise<reado
       }
 
       const clipAmount = pending > quoteCfg.maxClipQuote ? quoteCfg.maxClipQuote : pending;
-      let minHypeOut: bigint;
-      if (asset === whypeAddr) {
-        // Exact 1:1 WHYPE unwrap fast-path on ProtoBuybackVault
-        minHypeOut = clipAmount;
-      } else {
-        const expectedOut = await options.gateway.quoteErc20ToHypeOut(asset, clipAmount);
-        minHypeOut = applySlippageBps(expectedOut, options.slippageBps);
-      }
+      const expectedOut = await options.gateway.quoteErc20ToHypeOut(asset, clipAmount);
+      const minHypeOut = applySlippageBps(expectedOut, options.slippageBps);
 
       if (minHypeOut <= 0n) {
         reports.push({ kind: 'convert_erc20', asset, status: 'skipped_zero_min_out', clipAmount });

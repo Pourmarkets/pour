@@ -134,8 +134,21 @@ export async function runDividendLoop(options: DividendLoopOptions): Promise<rea
         continue;
       }
 
-      const quoteCfg = await options.gateway.getQuoteAssetConfig(state.quoteAsset);
-      if (!quoteCfg || quoteCfg.maxClipQuote <= 0n) {
+      const [quoteCfg, rewardCfg] = await Promise.all([
+        options.gateway.getQuoteAssetConfig(state.quoteAsset),
+        getAddress(state.rewardAsset) === getAddress(state.quoteAsset)
+          ? Promise.resolve(null)
+          : options.gateway.getQuoteAssetConfig(state.rewardAsset),
+      ]);
+      const effectiveRewardCfg = rewardCfg ?? quoteCfg;
+
+      // Matches HardAssetDividendVault._validateClip (quoteAsset bounds) + rewardAsset cooldown
+      if (
+        !quoteCfg ||
+        quoteCfg.minConvertAmount <= 0n ||
+        quoteCfg.maxClipQuote <= 0n ||
+        quoteCfg.maxClipQuote < quoteCfg.minConvertAmount
+      ) {
         reports.push({ token, action: 'skipped_invalid_clip_config' });
         continue;
       }
@@ -145,10 +158,11 @@ export async function runDividendLoop(options: DividendLoopOptions): Promise<rea
         continue;
       }
 
+      const cooldownSeconds = effectiveRewardCfg?.cooldownSeconds ?? 0;
       if (
         state.lastConvertAt !== 0 &&
-        quoteCfg.cooldownSeconds > 0 &&
-        nowSeconds < state.lastConvertAt + quoteCfg.cooldownSeconds
+        cooldownSeconds > 0 &&
+        nowSeconds < state.lastConvertAt + cooldownSeconds
       ) {
         reports.push({ token, action: 'skipped_cooldown' });
         continue;
