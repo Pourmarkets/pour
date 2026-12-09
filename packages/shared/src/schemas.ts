@@ -79,8 +79,9 @@ export const TokenSummarySchema = z.object({
   totalDividendsUsd: DecimalStringSchema,
   imageUrl: z
     .string()
+    .trim()
     .min(1)
-    .max(512)
+    .max(2048)
     .refine((value) => !value.toLowerCase().startsWith('data:'), 'Inline data URIs are forbidden in summary payloads')
     .nullable(),
 });

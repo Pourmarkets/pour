@@ -18,44 +18,51 @@ const TRANSIENT_ERROR_CODES = new Set([
   'UND_ERR_CONNECT_TIMEOUT',
 ]);
 
-function extractHttpStatus(error: unknown): number | undefined {
-  if (typeof error !== 'object' || error === null) {
+function extractHttpStatus(error: unknown, seen: Set<unknown> = new Set()): number | undefined {
+  if (typeof error !== 'object' || error === null || seen.has(error)) {
     return undefined;
   }
+  seen.add(error);
+
   const record = error as Record<string, unknown>;
-  if (typeof record.status === 'number') {
+  if (typeof record.status === 'number' && Number.isFinite(record.status)) {
     return record.status;
   }
-  if (typeof record.statusCode === 'number') {
+  if (typeof record.statusCode === 'number' && Number.isFinite(record.statusCode)) {
     return record.statusCode;
   }
   if (typeof record.response === 'object' && record.response !== null) {
     const response = record.response as Record<string, unknown>;
-    if (typeof response.status === 'number') {
+    if (typeof response.status === 'number' && Number.isFinite(response.status)) {
       return response.status;
     }
+  }
+  if (record.cause !== undefined) {
+    return extractHttpStatus(record.cause, seen);
   }
   return undefined;
 }
 
-function extractErrorCode(error: unknown): string | undefined {
-  if (typeof error !== 'object' || error === null) {
+function extractErrorCode(error: unknown, seen: Set<unknown> = new Set()): string | undefined {
+  if (typeof error !== 'object' || error === null || seen.has(error)) {
     return undefined;
   }
+  seen.add(error);
+
   const record = error as Record<string, unknown>;
   if (typeof record.code === 'string') {
     return record.code;
   }
-  if (typeof record.code === 'number') {
+  if (typeof record.code === 'number' && Number.isFinite(record.code)) {
     return String(record.code);
   }
-  if (typeof record.cause === 'object' && record.cause !== null) {
-    return extractErrorCode(record.cause);
+  if (record.cause !== undefined) {
+    return extractErrorCode(record.cause, seen);
   }
   return undefined;
 }
 
-/** Returns true for HTTP 429/408/5xx, RPC rate-limit/-32005, and transient socket errors; false for 4xx client errors. */
+/** Returns true for HTTP 429/408/5xx, RPC rate-limit (-32005/-32017), and transient socket errors; false for 4xx client errors. */
 export function defaultShouldRetry(error: unknown): boolean {
   const status = extractHttpStatus(error);
   if (status !== undefined) {
@@ -71,7 +78,7 @@ export function defaultShouldRetry(error: unknown): boolean {
   }
 
   const code = extractErrorCode(error);
-  if (code !== undefined && (TRANSIENT_ERROR_CODES.has(code) || code === '-32005')) {
+  if (code !== undefined && (TRANSIENT_ERROR_CODES.has(code) || code === '-32005' || code === '-32017')) {
     return true;
   }
 
@@ -85,6 +92,7 @@ export function defaultShouldRetry(error: unknown): boolean {
       msg.includes('503') ||
       msg.includes('504') ||
       msg.includes('-32005') ||
+      msg.includes('-32017') ||
       msg.includes('timeout')
     ) {
       return true;
@@ -110,8 +118,8 @@ export async function withRetry<T>(fn: () => Promise<T>, options: RetryOptions =
   if (!Number.isInteger(maxAttempts) || maxAttempts < 1) {
     throw new RangeError('maxAttempts must be an integer >= 1');
   }
-  if (baseDelayMs < 0 || maxDelayMs < 0) {
-    throw new RangeError('delay bounds must be non-negative');
+  if (!Number.isFinite(baseDelayMs) || baseDelayMs < 0 || !Number.isFinite(maxDelayMs) || maxDelayMs < 0) {
+    throw new RangeError('delay bounds must be finite non-negative numbers');
   }
 
   let lastError: unknown;

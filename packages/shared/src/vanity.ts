@@ -50,6 +50,9 @@ export function computeCloneInitCodeHash(implementation: Address): Hex {
 /** Matches `VanityCloneLib.predictClone` / OpenZeppelin `Clones.predictDeterministicAddress`. */
 export function predictCloneAddress(implementation: Address, salt: Hex, deployer: Address): Address {
   const normalizedDeployer = getAddress(deployer);
+  if (normalizedDeployer === zeroAddress) {
+    throw new RangeError('deployer cannot be the zero address');
+  }
   const bytecodeHash = computeCloneInitCodeHash(implementation);
   const paddedSalt = padHex(salt, { size: 32 });
   return getCreate2Address({
@@ -62,6 +65,9 @@ export function predictCloneAddress(implementation: Address, salt: Hex, deployer
 /** Matches `LaunchFactory._resolveEffectiveSalt`: `keccak256(abi.encodePacked(creator, userSalt))`. */
 export function deriveCreatorBoundSalt(creator: Address, userSalt: Hex): Hex {
   const normalizedCreator = getAddress(creator);
+  if (normalizedCreator === zeroAddress) {
+    throw new RangeError('creator cannot be the zero address');
+  }
   const paddedSalt = padHex(userSalt, { size: 32 });
   return keccak256(encodePacked(['address', 'bytes32'], [normalizedCreator, paddedSalt]));
 }
@@ -119,7 +125,13 @@ export function mineVanitySalt(params: VanityMineParams): VanityMineResult {
 
   const normalizedImpl = getAddress(implementation);
   const normalizedDeployer = getAddress(deployer);
+  if (normalizedDeployer === zeroAddress) {
+    throw new RangeError('deployer cannot be the zero address');
+  }
   const normalizedCreator = creator !== undefined ? getAddress(creator) : undefined;
+  if (normalizedCreator === zeroAddress) {
+    throw new RangeError('creator cannot be the zero address');
+  }
   const initCodeHashBytes = hexToBytes(computeCloneInitCodeHash(normalizedImpl));
   const deployerBytes = hexToBytes(normalizedDeployer);
   const targetSuffix = suffix & mask;
