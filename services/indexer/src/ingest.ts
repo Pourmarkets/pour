@@ -94,7 +94,10 @@ export function isLogLimitError(error: unknown, seen: Set<unknown> = new Set()):
       msg.includes('too many logs') ||
       msg.includes('too many results') ||
       msg.includes('exceeds max') ||
-      msg.includes('block range')
+      msg.includes('block range is too wide') ||
+      msg.includes('exceeds max block range') ||
+      msg.includes('block range limit') ||
+      msg.includes('max block range')
     ) {
       return true;
     }
@@ -116,15 +119,21 @@ export function createViemIndexerRpcClient(client: PublicClient): IndexerRpcClie
         fromBlock,
         toBlock,
       });
-      return logs.map((log) => ({
-        address: getAddress(log.address),
-        topics: [...log.topics],
-        data: log.data,
-        blockNumber: log.blockNumber ?? 0n,
-        transactionHash: (log.transactionHash ?? '0x') as Hex,
-        logIndex: log.logIndex ?? 0,
-        removed: log.removed,
-      }));
+      return logs.map((log) => {
+        if (log.blockNumber === null || log.transactionHash === null || log.logIndex === null) {
+          throw new Error('Received pending or incomplete RPC log missing blockNumber, transactionHash, or logIndex');
+        }
+        return {
+          address: getAddress(log.address),
+          topics: [...log.topics],
+          data: log.data,
+          blockNumber: log.blockNumber,
+          blockHash: log.blockHash ?? undefined,
+          transactionHash: log.transactionHash,
+          logIndex: log.logIndex,
+          removed: log.removed,
+        };
+      });
     },
     async getBlock({ blockNumber }) {
       const block = await client.getBlock({ blockNumber });

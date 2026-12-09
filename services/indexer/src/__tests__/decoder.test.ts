@@ -194,6 +194,46 @@ describe('decodePourLog', () => {
     expect(decodePourLog(makeLog(CONTRACTS.launchHook, [unknownTopic], '0x'), CONTRACTS, 1_700_000_100)).toBeNull();
     expect(decodePourLog(makeLog(CONTRACTS.launchHook, [], '0x'), CONTRACTS, 1_700_000_100)).toBeNull();
 
+    // DevBuyBypassUpdated must decode cleanly
+    const bypassTopics = encodeEventTopics({
+      abi: LAUNCH_HOOK_ABI,
+      eventName: 'DevBuyBypassUpdated',
+      args: { poolId: POOL_ID },
+    });
+    const bypassData = encodeAbiParameters(parseAbiParameters('bool active'), [true]);
+    const bypass = decodePourLog(makeLog(CONTRACTS.launchHook, bypassTopics, bypassData, 9), CONTRACTS, 1_700_000_100);
+    expect(bypass?.kind).toBe('DevBuyBypassUpdated');
+    if (bypass?.kind === 'DevBuyBypassUpdated') {
+      expect(bypass.args.poolId).toBe(POOL_ID);
+      expect(bypass.args.active).toBe(true);
+    }
+
+    // PoolManager.Initialize with POUR LaunchHook decodes; foreign hook address is ignored
+    const initTopicsPour = encodeEventTopics({
+      abi: POOL_MANAGER_ABI,
+      eventName: 'Initialize',
+      args: { id: POOL_ID, currency0: zeroAddress, currency1: TOKEN },
+    });
+    const initDataPour = encodeAbiParameters(
+      parseAbiParameters('uint24 fee, int24 tickSpacing, address hooks, uint160 sqrtPriceX96, int24 tick'),
+      [0, 200, CONTRACTS.launchHook, 1n << 96n, 0],
+    );
+    const initPour = decodePourLog(
+      makeLog(CONTRACTS.poolManager, initTopicsPour, initDataPour, 10),
+      CONTRACTS,
+      1_700_000_100,
+    );
+    expect(initPour?.kind).toBe('PoolInitialized');
+
+    const foreignHooks = getAddress('0xdead0000000000000000000000000000000020CC');
+    const initDataForeign = encodeAbiParameters(
+      parseAbiParameters('uint24 fee, int24 tickSpacing, address hooks, uint160 sqrtPriceX96, int24 tick'),
+      [3000, 60, foreignHooks, 1n << 96n, 0],
+    );
+    expect(
+      decodePourLog(makeLog(CONTRACTS.poolManager, initTopicsPour, initDataForeign, 11), CONTRACTS, 1_700_000_100),
+    ).toBeNull();
+
     const validTopics = encodeEventTopics({
       abi: LAUNCH_HOOK_ABI,
       eventName: 'PoolFeeLocked',

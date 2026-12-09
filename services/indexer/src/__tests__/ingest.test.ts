@@ -160,6 +160,8 @@ describe('ElysiumIndexer (108ms adaptive ingester & reorg rollback)', () => {
 
     expect(isLogLimitError({ code: -32005, message: 'limit exceeded' })).toBe(true);
     expect(isLogLimitError(new Error('RPC error -32005: query returned more than 10000 results'))).toBe(true);
+    expect(isLogLimitError(new Error('block range is too wide'))).toBe(true);
+    expect(isLogLimitError(new Error('invalid block range'))).toBe(false);
     expect(isLogLimitError(new Error('HTTP 400 bad request'))).toBe(false);
   });
 

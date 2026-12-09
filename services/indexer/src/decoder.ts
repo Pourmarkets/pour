@@ -28,6 +28,7 @@ export interface RawRpcLog {
   readonly topics: readonly Hex[];
   readonly data: Hex;
   readonly blockNumber: bigint;
+  readonly blockHash?: Hex;
   readonly transactionHash: Hex;
   readonly logIndex: number;
   readonly removed?: boolean;
@@ -80,6 +81,13 @@ export type DecodedPourEvent = EventEnvelope &
         readonly args: {
           readonly poolId: Hex;
           readonly lockedFeeBps: number;
+        };
+      }
+    | {
+        readonly kind: 'DevBuyBypassUpdated';
+        readonly args: {
+          readonly poolId: Hex;
+          readonly active: boolean;
         };
       }
     | {
@@ -514,6 +522,15 @@ export function decodePourLog(
               lockedFeeBps: Number(d.args.lockedFeeBps),
             },
           };
+        case 'DevBuyBypassUpdated':
+          return {
+            ...envelope,
+            kind: 'DevBuyBypassUpdated',
+            args: {
+              poolId: (d.args.poolId as Hex).toLowerCase() as Hex,
+              active: Boolean(d.args.active),
+            },
+          };
         case 'SwapFeeRouted':
           return {
             ...envelope,
@@ -586,6 +603,10 @@ export function decodePourLog(
         };
       }
       if (d.eventName === 'Initialize') {
+        const hooks = getAddress(d.args.hooks as Address);
+        if (hooks !== getAddress(contracts.launchHook)) {
+          return null;
+        }
         return {
           ...envelope,
           kind: 'PoolInitialized',
@@ -595,7 +616,7 @@ export function decodePourLog(
             currency1: getAddress(d.args.currency1 as Address),
             fee: Number(d.args.fee),
             tickSpacing: Number(d.args.tickSpacing),
-            hooks: getAddress(d.args.hooks as Address),
+            hooks,
             sqrtPriceX96: d.args.sqrtPriceX96 as bigint,
             tick: Number(d.args.tick),
           },
