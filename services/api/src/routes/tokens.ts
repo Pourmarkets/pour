@@ -13,7 +13,11 @@ import { type Address, getAddress } from 'viem';
 import { z } from 'zod';
 import type { ApiConfig } from '../config.js';
 import { ApiError } from '../errors.js';
-import { validateImageBuffer, verifyImageUploadSignature } from '../images.js';
+import {
+  IMAGE_UPLOAD_SIGNATURE_TTL_SECONDS,
+  validateImageBuffer,
+  verifyImageUploadSignature,
+} from '../images.js';
 import type { PourApiRepository } from '../store.js';
 
 export interface TokenRouteDeps {
@@ -28,9 +32,16 @@ const ListTokensQuerySchema = CursorPageQuerySchema.extend({
   q: z.string().max(64).optional(),
 });
 
+const SafeTimestampSchema = z.coerce
+  .number()
+  .int()
+  .nonnegative()
+  .max(Number.MAX_SAFE_INTEGER)
+  .refine(Number.isSafeInteger, 'Timestamp exceeds safe integer bounds');
+
 const CandlesQuerySchema = z.object({
-  from: z.coerce.number().int().nonnegative().optional(),
-  to: z.coerce.number().int().nonnegative().optional(),
+  from: SafeTimestampSchema.optional(),
+  to: SafeTimestampSchema.optional(),
   limit: z.coerce.number().int().min(1).max(1000).default(240),
 });
 
@@ -112,32 +123,42 @@ export function registerTokenRoutes(app: FastifyInstance, deps: TokenRouteDeps):
     });
   });
 
-  app.get<{ Params: { addr: string } }>('/v1/tokens/:addr/image', async (request, reply) => {
-    const addr = parseTokenAddressParam(request.params.addr);
-    const image = await deps.repo.getTokenImage(addr);
-    if (!image) {
-      throw new ApiError(404, 'IMAGE_NOT_FOUND', `No image uploaded for token ${addr}`);
-    }
+  app.get<{ Params: { addr: string }; Querystring: { v?: string } }>(
+    '/v1/tokens/:addr/image',
+    async (request, reply) => {
+      const addr = parseTokenAddressParam(request.params.addr);
+      const image = await deps.repo.getTokenImage(addr);
+      if (!image) {
+        throw new ApiError(404, 'IMAGE_NOT_FOUND', `No image uploaded for token ${addr}`);
+      }
 
-    const etag = `"${image.sha256}"`;
-    reply
-      .header('Content-Type', image.mimeType)
-      .header('X-Content-Type-Options', 'nosniff')
-      .header('Content-Security-Policy', "default-src 'none'; sandbox")
-      .header('ETag', etag)
-      .header('Cache-Control', 'public, max-age=31536000, immutable');
+      const versionTag = image.sha256.slice(0, 12);
+      const requestedVersion = typeof request.query?.v === 'string' ? request.query.v.trim() : undefined;
+      const cacheControl =
+        requestedVersion === versionTag
+          ? 'public, max-age=31536000, immutable'
+          : 'public, max-age=60, must-revalidate';
 
-    const ifNoneMatch =
-      typeof request.headers['if-none-match'] === 'string'
-        ? request.headers['if-none-match']
-        : undefined;
+      const etag = `"${image.sha256}"`;
+      reply
+        .header('Content-Type', image.mimeType)
+        .header('X-Content-Type-Options', 'nosniff')
+        .header('Content-Security-Policy', "default-src 'none'; sandbox")
+        .header('ETag', etag)
+        .header('Cache-Control', cacheControl);
 
-    if (matchesIfNoneMatch(ifNoneMatch, image.sha256)) {
-      return reply.code(304).send();
-    }
+      const ifNoneMatch =
+        typeof request.headers['if-none-match'] === 'string'
+          ? request.headers['if-none-match']
+          : undefined;
 
-    return reply.code(200).send(image.data);
-  });
+      if (matchesIfNoneMatch(ifNoneMatch, image.sha256)) {
+        return reply.code(304).send();
+      }
+
+      return reply.code(200).send(image.data);
+    },
+  );
 
   app.put<{ Params: { addr: string } }>(
     '/v1/tokens/:addr/image',
@@ -151,14 +172,8 @@ export function registerTokenRoutes(app: FastifyInstance, deps: TokenRouteDeps):
     },
     async (request, reply) => {
       const addr = parseTokenAddressParam(request.params.addr);
-      const rawBuffer = extractBinaryBody(request.body);
-      const validated = validateImageBuffer(rawBuffer);
 
-      const detail = await deps.repo.getTokenDetail(addr);
-      if (!detail) {
-        throw new ApiError(404, 'TOKEN_NOT_FOUND', `Token ${addr} was not found`);
-      }
-
+      // Validate auth headers and timestamp freshness before querying the database
       const rawSignature = request.headers['x-pour-signature'];
       const rawTimestamp = request.headers['x-pour-timestamp'];
       if (typeof rawSignature !== 'string' || rawSignature.trim().length === 0) {
@@ -167,29 +182,54 @@ export function registerTokenRoutes(app: FastifyInstance, deps: TokenRouteDeps):
       if (typeof rawTimestamp !== 'string' || !UINT_HEADER_PATTERN.test(rawTimestamp.trim())) {
         throw new ApiError(401, 'MISSING_UPLOAD_TIMESTAMP', 'Missing or invalid x-pour-timestamp header');
       }
-
+      const uploadTimestamp = Number(rawTimestamp.trim());
+      if (!Number.isSafeInteger(uploadTimestamp) || uploadTimestamp < 0) {
+        throw new ApiError(401, 'INVALID_SIGNATURE_TIMESTAMP', 'Upload timestamp must be a safe non-negative integer');
+      }
       const nowSeconds = deps.now();
+      if (Math.abs(nowSeconds - uploadTimestamp) > IMAGE_UPLOAD_SIGNATURE_TTL_SECONDS) {
+        throw new ApiError(401, 'STALE_UPLOAD_SIGNATURE', 'Image upload signature timestamp is expired');
+      }
+
+      const rawBuffer = extractBinaryBody(request.body);
+      const validated = validateImageBuffer(rawBuffer);
+
+      const meta = await deps.repo.getTokenImageAuthMeta(addr);
+      if (!meta) {
+        throw new ApiError(404, 'TOKEN_NOT_FOUND', `Token ${addr} was not found`);
+      }
+
       await verifyImageUploadSignature({
         chainId: deps.config.chainId,
         tokenAddress: addr,
-        expectedCreator: getAddress(detail.token.creator),
+        expectedCreator: meta.creator,
         sha256: validated.sha256,
         signature: rawSignature.trim(),
-        timestamp: Number(rawTimestamp.trim()),
+        timestamp: uploadTimestamp,
         nowSeconds,
       });
+
+      // Prevent intra-window replay rollback to an older signed upload
+      if (meta.lastImageUpdatedAt !== null && uploadTimestamp <= meta.lastImageUpdatedAt) {
+        throw new ApiError(
+          409,
+          'STALE_UPLOAD_TIMESTAMP',
+          'Image upload timestamp must be strictly newer than the existing image',
+        );
+      }
 
       await deps.repo.putTokenImage(addr, {
         mimeType: validated.mimeType,
         sha256: validated.sha256,
         byteSize: validated.byteSize,
         data: validated.data,
-        updatedAt: nowSeconds,
+        updatedAt: uploadTimestamp,
       });
 
+      const versionTag = validated.sha256.slice(0, 12);
       return reply.code(200).send({
         token: addr,
-        imageUrl: `/v1/tokens/${addr}/image`,
+        imageUrl: `/v1/tokens/${addr}/image?v=${versionTag}`,
         mimeType: validated.mimeType,
         sha256: validated.sha256,
         byteSize: validated.byteSize,

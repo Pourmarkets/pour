@@ -1,4 +1,4 @@
-import { ArenaLeaderboardSchema } from '@pour/shared';
+import { ArenaLeaderboardSchema, CHALLENGE_WINDOW, EPOCH_DURATION } from '@pour/shared';
 import type { FastifyInstance } from 'fastify';
 import { ApiError } from '../errors.js';
 import type { PourApiRepository } from '../store.js';
@@ -8,13 +8,15 @@ export interface ArenaRouteDeps {
 }
 
 const EPOCH_PATTERN = /^\d+$/;
+export const MAX_SAFE_ARENA_EPOCH =
+  Math.floor((Number.MAX_SAFE_INTEGER - Number(CHALLENGE_WINDOW)) / Number(EPOCH_DURATION)) - 1;
 
 function parseEpochParam(raw: string): number {
   if (!EPOCH_PATTERN.test(raw)) {
     throw new ApiError(400, 'INVALID_EPOCH', 'Arena epoch must be a non-negative integer');
   }
   const parsed = Number(raw);
-  if (!Number.isSafeInteger(parsed) || parsed < 0) {
+  if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > MAX_SAFE_ARENA_EPOCH) {
     throw new ApiError(400, 'INVALID_EPOCH', 'Arena epoch exceeds safe integer bounds');
   }
   return parsed;
