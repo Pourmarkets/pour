@@ -66,10 +66,10 @@ function matchesIfNoneMatch(headerValue: string | undefined, etagHash: string): 
 }
 
 function extractBinaryBody(body: unknown): Buffer {
+  if (body === undefined || body === null) return Buffer.alloc(0);
   if (Buffer.isBuffer(body)) return body;
   if (body instanceof Uint8Array) return Buffer.from(body);
-  if (typeof body === 'string') return Buffer.from(body, 'utf8');
-  return Buffer.alloc(0);
+  throw new ApiError(415, 'UNSUPPORTED_MEDIA_TYPE', 'Binary image payload is required');
 }
 
 /** Registers token discovery, detail, 1m OHLCV candles, and hardened image routes. */

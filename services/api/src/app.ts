@@ -1,0 +1,202 @@
+import cors from '@fastify/cors';
+import rateLimit from '@fastify/rate-limit';
+import websocket from '@fastify/websocket';
+import Fastify, { type FastifyError, type FastifyInstance } from 'fastify';
+import { ZodError } from 'zod';
+import type { ApiConfig } from './config.js';
+import { ApiError } from './errors.js';
+import { MAX_TOKEN_IMAGE_BYTES } from './images.js';
+import { registerArenaRoutes } from './routes/arena.js';
+import { registerSaltRoutes } from './routes/salts.js';
+import {
+  OAuthStateStore,
+  type SocialNonceReader,
+  type XOAuthClient,
+  registerSocialRoutes,
+} from './routes/social.js';
+import { registerStatsRoutes } from './routes/stats.js';
+import { registerTokenRoutes } from './routes/tokens.js';
+import type { PourApiRepository } from './store.js';
+import { type WsHub, createWsHub } from './ws.js';
+
+export interface BuildApiAppDeps {
+  readonly config: ApiConfig;
+  readonly repo: PourApiRepository;
+  readonly wsHub?: WsHub;
+  readonly oauthStateStore?: OAuthStateStore;
+  readonly xOAuthClient?: XOAuthClient | null;
+  readonly socialNonceReader?: SocialNonceReader | null;
+  readonly now?: () => number;
+  readonly logger?: boolean;
+}
+
+export interface BuiltApiApp {
+  readonly app: FastifyInstance;
+  readonly wsHub: WsHub;
+}
+
+function isFastifyError(error: unknown): error is FastifyError {
+  return typeof error === 'object' && error !== null && 'code' in error && 'statusCode' in error;
+}
+
+/** Builds and configures the Fastify 5 REST + WebSocket application instance. */
+export function buildApiApp(deps: BuildApiAppDeps): BuiltApiApp {
+  const now = deps.now ?? (() => Math.floor(Date.now() / 1000));
+  const wsHub = deps.wsHub ?? createWsHub();
+  const oauthStateStore = deps.oauthStateStore ?? new OAuthStateStore({ now });
+
+  const app = Fastify({
+    logger: deps.logger ?? false,
+    trustProxy: true,
+    bodyLimit: MAX_TOKEN_IMAGE_BYTES + 4096,
+  });
+
+  app.addContentTypeParser(
+    ['image/png', 'image/jpeg', 'image/webp', 'application/octet-stream'],
+    { parseAs: 'buffer', bodyLimit: MAX_TOKEN_IMAGE_BYTES + 4096 },
+    (_request, payload, done) => {
+      done(null, payload);
+    },
+  );
+
+  const allowAllOrigins =
+    deps.config.nodeEnv !== 'production' && deps.config.corsOrigins.includes('*');
+  const allowedOrigins = new Set(deps.config.corsOrigins);
+
+  app.register(cors, {
+    origin: allowAllOrigins
+      ? true
+      : (origin, callback) => {
+          if (!origin) {
+            callback(null, false);
+            return;
+          }
+          callback(null, allowedOrigins.has(origin));
+        },
+    methods: ['GET', 'POST', 'PUT', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'x-pour-signature', 'x-pour-timestamp'],
+    maxAge: 86_400,
+  });
+
+  app.register(rateLimit, {
+    global: true,
+    max: deps.config.rateLimitMax,
+    timeWindow: deps.config.rateLimitWindowMs,
+    errorResponseBuilder: (_request, context) =>
+      new ApiError(
+        context.statusCode,
+        'RATE_LIMIT_EXCEEDED',
+        `Rate limit exceeded; retry after ${context.after}`,
+      ),
+  });
+
+  app.register(websocket, {
+    options: {
+      maxPayload: 65_536,
+    },
+  });
+
+  app.setErrorHandler((error, request, reply) => {
+    if (error instanceof ApiError) {
+      return reply.code(error.statusCode).send({
+        error: {
+          code: error.code,
+          message: error.message,
+        },
+      });
+    }
+
+    if (error instanceof ZodError) {
+      const detail = error.issues
+        .map((issue) => `${issue.path.join('.') || 'input'}: ${issue.message}`)
+        .join('; ');
+      return reply.code(400).send({
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: detail,
+        },
+      });
+    }
+
+    if (isFastifyError(error)) {
+      if (error.code === 'FST_ERR_CTP_BODY_TOO_LARGE') {
+        return reply.code(413).send({
+          error: {
+            code: 'PAYLOAD_TOO_LARGE',
+            message: 'Request body exceeds maximum allowed size',
+          },
+        });
+      }
+      if (error.code === 'FST_ERR_CTP_INVALID_MEDIA_TYPE') {
+        return reply.code(415).send({
+          error: {
+            code: 'UNSUPPORTED_MEDIA_TYPE',
+            message: 'Unsupported Content-Type for this endpoint',
+          },
+        });
+      }
+      if (typeof error.statusCode === 'number' && error.statusCode >= 400 && error.statusCode < 500) {
+        return reply.code(error.statusCode).send({
+          error: {
+            code: error.code || 'BAD_REQUEST',
+            message: error.message,
+          },
+        });
+      }
+    }
+
+    request.log.error(error);
+    return reply.code(500).send({
+      error: {
+        code: 'INTERNAL_SERVER_ERROR',
+        message:
+          deps.config.nodeEnv === 'production'
+            ? 'Internal server error'
+            : error instanceof Error
+              ? error.message
+              : 'Internal server error',
+      },
+    });
+  });
+
+  app.setNotFoundHandler((_request, reply) => {
+    return reply.code(404).send({
+      error: {
+        code: 'NOT_FOUND',
+        message: 'Route not found',
+      },
+    });
+  });
+
+  app.after(() => {
+    app.get('/health', async (_request, reply) => {
+      const status = await deps.repo.healthCheck();
+      return reply.code(status.ok ? 200 : 503).send(status);
+    });
+
+    app.get('/version', async (_request, reply) => {
+      return reply.code(200).send({
+        name: 'pour-api',
+        version: deps.config.appVersion,
+        gitSha: deps.config.gitSha,
+        chainId: deps.config.chainId,
+      });
+    });
+
+    registerStatsRoutes(app, { repo: deps.repo });
+    registerTokenRoutes(app, { config: deps.config, repo: deps.repo, now });
+    registerArenaRoutes(app, { repo: deps.repo });
+    registerSocialRoutes(app, {
+      config: deps.config,
+      repo: deps.repo,
+      oauthStateStore,
+      xOAuthClient: deps.xOAuthClient ?? null,
+      socialNonceReader: deps.socialNonceReader ?? null,
+      now,
+    });
+    registerSaltRoutes(app, { config: deps.config, repo: deps.repo, now });
+    wsHub.registerRoute(app);
+  });
+
+  return { app, wsHub };
+}
