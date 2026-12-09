@@ -45,7 +45,9 @@ export class LowGasAlerter {
   private readonly fetchImpl: typeof fetch;
 
   private lastAlertSentAtMs: number | null = null;
+  private lastAttemptFailedAtMs: number | null = null;
   private inLowGasState = false;
+  private readonly failureBackoffMs = 60_000;
 
   constructor(options: LowGasAlerterOptions) {
     this.chainId = options.chainId;
@@ -74,13 +76,13 @@ export class LowGasAlerter {
               text,
               disable_web_page_preview: true,
             }),
-            signal: AbortSignal.timeout(10_000),
+            signal: AbortSignal.timeout(3_000),
           });
           if (!res.ok) {
             throw createHttpError(`Telegram ops alert failed with HTTP ${res.status}`, res.status);
           }
         },
-        { maxAttempts: 3, baseDelayMs: 100, maxDelayMs: 1_000 },
+        { maxAttempts: 2, baseDelayMs: 100, maxDelayMs: 500 },
       );
       return true;
     } catch {
@@ -99,6 +101,7 @@ export class LowGasAlerter {
       if (this.inLowGasState) {
         this.inLowGasState = false;
         this.lastAlertSentAtMs = null;
+        this.lastAttemptFailedAtMs = null;
         if (!this.dryRun && this.telegramBotToken && this.telegramChatId) {
           const ok = await this.postTelegram(
             `[POUR Keeper Ops] RECOVERED on chain ${this.chainId}: ${keeperAddress} balance is ${balanceHype} HYPE (>= ${thresholdHype} HYPE).`,
@@ -158,11 +161,25 @@ export class LowGasAlerter {
       };
     }
 
+    if (this.lastAttemptFailedAtMs !== null && now - this.lastAttemptFailedAtMs < this.failureBackoffMs) {
+      return {
+        keeperAddress,
+        balanceWei,
+        balanceHype,
+        thresholdWei: this.thresholdWei,
+        isLow: true,
+        alertStatus: 'suppressed_cooldown',
+      };
+    }
+
     const ok = await this.postTelegram(
       `[POUR Keeper Ops] LOW GAS WARNING on chain ${this.chainId}: ${keeperAddress} has ${balanceHype} HYPE (< ${thresholdHype} HYPE). Refill keeper gas wallet immediately.`,
     );
     if (ok) {
       this.lastAlertSentAtMs = now;
+      this.lastAttemptFailedAtMs = null;
+    } else {
+      this.lastAttemptFailedAtMs = now;
     }
 
     return {

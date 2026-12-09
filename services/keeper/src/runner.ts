@@ -12,6 +12,11 @@ import {
 } from './hookLoop.js';
 import type { Hex } from 'viem';
 
+function sanitizeErrorMessage(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error);
+  return raw.replace(/https?:\/\/[^\s"'<>]+/gi, '[redacted-url]');
+}
+
 export interface KeeperTargetsSnapshot {
   readonly quoteAssets: readonly Address[];
   readonly erc20QuoteAssets: readonly Address[];
@@ -99,7 +104,7 @@ export class KeeperRunner {
         const balanceWei = await this.options.getKeeperBalance(this.options.keeperAddress);
         gasCheck = await this.options.lowGasAlerter.checkBalance(this.options.keeperAddress, balanceWei);
       } catch (error: unknown) {
-        errors.push(`gas_check: ${error instanceof Error ? error.message : String(error)}`);
+        errors.push(`gas_check: ${sanitizeErrorMessage(error)}`);
       }
     }
 
@@ -107,7 +112,7 @@ export class KeeperRunner {
     try {
       targets = await this.options.targetsProvider.getTargets(startedAt);
     } catch (error: unknown) {
-      errors.push(`targets: ${error instanceof Error ? error.message : String(error)}`);
+      errors.push(`targets: ${sanitizeErrorMessage(error)}`);
       const finishedAt = this.nowSeconds();
       const report: KeeperTickReport = {
         startedAt,
@@ -119,7 +124,7 @@ export class KeeperRunner {
         buybackActions,
         errors,
       };
-      this.options.onTickComplete?.(report);
+      this.notifyTickComplete(report);
       return report;
     }
 
@@ -139,7 +144,7 @@ export class KeeperRunner {
         now: () => this.nowSeconds(),
       });
     } catch (error: unknown) {
-      errors.push(`hook_loop: ${error instanceof Error ? error.message : String(error)}`);
+      errors.push(`hook_loop: ${sanitizeErrorMessage(error)}`);
     }
 
     try {
@@ -153,7 +158,7 @@ export class KeeperRunner {
         now: () => this.nowSeconds(),
       });
     } catch (error: unknown) {
-      errors.push(`dividend_loop: ${error instanceof Error ? error.message : String(error)}`);
+      errors.push(`dividend_loop: ${sanitizeErrorMessage(error)}`);
     }
 
     try {
@@ -166,7 +171,7 @@ export class KeeperRunner {
         now: () => this.nowSeconds(),
       });
     } catch (error: unknown) {
-      errors.push(`arena_loop: ${error instanceof Error ? error.message : String(error)}`);
+      errors.push(`arena_loop: ${sanitizeErrorMessage(error)}`);
     }
 
     try {
@@ -180,7 +185,7 @@ export class KeeperRunner {
         now: () => this.nowSeconds(),
       });
     } catch (error: unknown) {
-      errors.push(`buyback_loop: ${error instanceof Error ? error.message : String(error)}`);
+      errors.push(`buyback_loop: ${sanitizeErrorMessage(error)}`);
     }
 
     const finishedAt = this.nowSeconds();
@@ -194,8 +199,16 @@ export class KeeperRunner {
       buybackActions,
       errors,
     };
-    this.options.onTickComplete?.(report);
+    this.notifyTickComplete(report);
     return report;
+  }
+
+  private notifyTickComplete(report: KeeperTickReport): void {
+    try {
+      this.options.onTickComplete?.(report);
+    } catch {
+      // Telemetry callbacks must never abort keeper tick scheduling
+    }
   }
 
   start(): void {

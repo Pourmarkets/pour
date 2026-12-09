@@ -73,6 +73,7 @@ const RawKeeperEnvSchema = z.object({
   KEEPER_PRIVATE_KEY: z.string().optional(),
   KEEPER_ADDRESS: AddressSchema.optional(),
   DRY_RUN: z.enum(['true', 'false']).optional(),
+  ENABLE_EMERGENCY_FALLBACK: z.enum(['true', 'false']).optional(),
   KEEPER_LOOP_INTERVAL_MS: z.coerce.number().int().min(1_000).max(3_600_000).default(15_000),
   KEEPER_TX_DEADLINE_SECONDS: z.coerce.number().int().min(30).max(600).default(120),
   KEEPER_SLIPPAGE_BPS: z.coerce.number().int().min(1).max(500).default(100),
@@ -120,6 +121,7 @@ export interface KeeperConfig {
   readonly privateKey: Hex | null;
   readonly keeperAddress: Address | null;
   readonly dryRun: boolean;
+  readonly enableEmergencyFallback: boolean;
   readonly loopIntervalMs: number;
   readonly txDeadlineSeconds: number;
   readonly slippageBps: number;
@@ -167,6 +169,9 @@ export function loadKeeperConfig(env: NodeJS.ProcessEnv = process.env): KeeperCo
   }
 
   const dryRun = parsed.DRY_RUN ? parsed.DRY_RUN === 'true' : parsed.NODE_ENV !== 'production';
+  const enableEmergencyFallback = parsed.ENABLE_EMERGENCY_FALLBACK
+    ? parsed.ENABLE_EMERGENCY_FALLBACK === 'true'
+    : parsed.NODE_ENV === 'production';
   const privateKey = parsePrivateKey(parsed.KEEPER_PRIVATE_KEY);
   const derivedAddress = privateKey ? privateKeyToAccount(privateKey).address : null;
   const keeperAddress = derivedAddress ?? (parsed.KEEPER_ADDRESS ? getAddress(parsed.KEEPER_ADDRESS) : null);
@@ -216,6 +221,7 @@ export function loadKeeperConfig(env: NodeJS.ProcessEnv = process.env): KeeperCo
     privateKey,
     keeperAddress,
     dryRun,
+    enableEmergencyFallback,
     loopIntervalMs: parsed.KEEPER_LOOP_INTERVAL_MS,
     txDeadlineSeconds: parsed.KEEPER_TX_DEADLINE_SECONDS,
     slippageBps: parsed.KEEPER_SLIPPAGE_BPS,

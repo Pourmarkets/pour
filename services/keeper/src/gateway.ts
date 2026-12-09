@@ -16,7 +16,7 @@ import {
   createConcurrencyLimiter,
   withRetry,
 } from '@pour/shared';
-import { desc, eq, isNotNull } from 'drizzle-orm';
+import { and, desc, eq, gt, isNotNull } from 'drizzle-orm';
 import type { PgDatabase, PgQueryResultHKT } from 'drizzle-orm/pg-core';
 import type { PostgresJsQueryResultHKT } from 'drizzle-orm/postgres-js';
 import {
@@ -41,6 +41,7 @@ import type {
   QuoteAssetClipConfig,
 } from './dividendLoop.js';
 import type { HookLoopGateway, ReferralBucketTarget, TokenBuybackCandidate } from './hookLoop.js';
+import { createOnChainQuoteProvider } from './quoter.js';
 import type { KeeperTargetsProvider, KeeperTargetsSnapshot } from './runner.js';
 
 export interface KeeperQuoteProvider {
@@ -87,13 +88,23 @@ export interface ViemKeeperGatewayBundle {
 /** Creates bounded-concurrency (`<= 3` reads, serialized `1` tx queue) viem gateways for all 4 keeper loops. */
 export function createViemKeeperGateway(
   config: KeeperConfig,
-  quoteProvider: KeeperQuoteProvider = createZeroQuoteProvider(),
+  quoteProvider?: KeeperQuoteProvider,
 ): ViemKeeperGatewayBundle {
   const chain = config.chainId === 99801 ? ELYSIUM_TESTNET : ELYSIUM_MAINNET;
   const publicClient: PublicClient = createPublicClient({
     chain,
     transport: http(config.rpcUrl, { timeout: 15_000 }),
   });
+
+  const resolvedQuoteProvider =
+    quoteProvider ??
+    createOnChainQuoteProvider({
+      publicClient,
+      assetRegistry: config.contracts.assetRegistry,
+      launchHook: config.contracts.launchHook,
+      poolManager: ELYSIUM_ADDRESSES.PoolManager,
+      whype: ELYSIUM_ADDRESSES.WHYPE,
+    });
 
   const account = config.privateKey ? privateKeyToAccount(config.privateKey) : null;
   const walletClient: WalletClient | null = account
@@ -115,7 +126,10 @@ export function createViemKeeperGateway(
     }
     return txLimiter(async () => {
       const hash = await writeFn(walletClient);
-      await publicClient.waitForTransactionReceipt({ hash, timeout: 60_000 });
+      const receipt = await publicClient.waitForTransactionReceipt({ hash, timeout: 60_000 });
+      if (receipt.status !== 'success') {
+        throw new Error(`Transaction ${hash} reverted on-chain`);
+      }
       return hash;
     });
   };
@@ -199,7 +213,7 @@ export function createViemKeeperGateway(
         inventoryBalance,
       };
     },
-    quoteDexSwap: (params) => quoteProvider.quoteDexSwap(params),
+    quoteDexSwap: (params) => resolvedQuoteProvider.quoteDexSwap(params),
     sendConvertAndDistribute: (params) =>
       sendTx(async (client) => {
         const { request } = await publicClient.simulateContract({
@@ -314,7 +328,7 @@ export function createViemKeeperGateway(
       return { pending, lastBuybackAt: Number(lastBuybackAt) };
     },
     getQuoteAssetConfig,
-    quoteTokenBuybackOut: (params) => quoteProvider.quoteTokenBuybackOut(params),
+    quoteTokenBuybackOut: (params) => resolvedQuoteProvider.quoteTokenBuybackOut(params),
     sendFlushProtocolFees: (quoteAsset) =>
       sendTx(async (client) => {
         const { request } = await publicClient.simulateContract({
@@ -576,8 +590,9 @@ export function createViemKeeperGateway(
       return { pending, lastConvertAt: Number(lastConvertAt) };
     },
     getQuoteAssetConfig,
-    quoteErc20ToHypeOut: (asset, clipAmount) => quoteProvider.quoteErc20ToHypeOut(asset, clipAmount),
-    quoteHypeToProtoOut: (protoToken, clipAmount) => quoteProvider.quoteHypeToProtoOut(protoToken, clipAmount),
+    quoteErc20ToHypeOut: (asset, clipAmount) => resolvedQuoteProvider.quoteErc20ToHypeOut(asset, clipAmount),
+    quoteHypeToProtoOut: (protoToken, clipAmount) =>
+      resolvedQuoteProvider.quoteHypeToProtoOut(protoToken, clipAmount),
     sendConvertErc20ToHype: (params) =>
       sendTx(async (client) => {
         const { request } = await publicClient.simulateContract({
@@ -629,7 +644,12 @@ export class PostgresKeeperTargetsProvider<TQueryResult extends PgQueryResultHKT
       .orderBy(desc(tokens.launchedAt))
       .limit(500);
 
-    const quoteSet = new Set<Address>([zeroAddress, ELYSIUM_ADDRESSES.USDC, ELYSIUM_ADDRESSES.KHYPE]);
+    const quoteSet = new Set<Address>([
+      zeroAddress,
+      ELYSIUM_ADDRESSES.WHYPE,
+      ELYSIUM_ADDRESSES.USDC,
+      ELYSIUM_ADDRESSES.KHYPE,
+    ]);
     const poolIds: Hex[] = [];
     const dividendTokens: Address[] = [];
     const buybackCandidates: TokenBuybackCandidate[] = [];
@@ -679,7 +699,8 @@ export class PostgresKeeperTargetsProvider<TQueryResult extends PgQueryResultHKT
     const unfinalizedEpochs = await this.db
       .select({ epoch: dailyArenaEpochs.epoch })
       .from(dailyArenaEpochs)
-      .where(eq(dailyArenaEpochs.finalized, false))
+      .where(and(eq(dailyArenaEpochs.finalized, false), gt(dailyArenaEpochs.potHype, '0')))
+      .orderBy(desc(dailyArenaEpochs.epoch))
       .limit(10);
     for (const row of unfinalizedEpochs) {
       try {
