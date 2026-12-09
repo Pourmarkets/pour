@@ -11,7 +11,7 @@ import {
   createConcurrencyLimiter,
   withRetry,
 } from '@pour/shared';
-import { type Address, type Hex, decodeFunctionResult, encodeFunctionData, getAddress } from 'viem';
+import { type Address, type Hex, decodeFunctionResult, encodeFunctionData, getAddress, zeroAddress } from 'viem';
 
 export const MAX_MULTICALL_BATCH_SIZE = 100;
 
@@ -228,9 +228,14 @@ export async function batchReadPoolStates(
       states.set(poolId, null);
       return;
     }
+    const token = getAddress(decoded[0]);
+    if (token === zeroAddress) {
+      states.set(poolId, null);
+      return;
+    }
     states.set(poolId, {
       poolId,
-      token: getAddress(decoded[0]),
+      token,
       quoteAsset: getAddress(decoded[1]),
       creator: getAddress(decoded[2]),
       launchedAt: Number(decoded[3]),

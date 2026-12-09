@@ -45,12 +45,18 @@ export async function startIndexerService(env: NodeJS.ProcessEnv = process.env):
 
   await indexer.start();
 
+  let shutdownPromise: Promise<void> | null = null;
   return {
     indexer,
     dbHandle,
-    async shutdown(): Promise<void> {
-      await indexer.stop();
-      await dbHandle.close();
+    shutdown(): Promise<void> {
+      if (!shutdownPromise) {
+        shutdownPromise = (async () => {
+          await indexer.stop();
+          await dbHandle.close();
+        })();
+      }
+      return shutdownPromise;
     },
   };
 }
@@ -64,7 +70,10 @@ function isMainModule(): boolean {
 if (isMainModule()) {
   startIndexerService()
     .then((service) => {
+      let shuttingDown = false;
       const handleSignal = async (signal: string): Promise<void> => {
+        if (shuttingDown) return;
+        shuttingDown = true;
         console.info(`[indexer] received ${signal}, shutting down cleanly`);
         await service.shutdown();
         process.exit(0);

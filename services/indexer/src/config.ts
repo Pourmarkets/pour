@@ -9,11 +9,11 @@ import {
   ELYSIUM_TESTNET,
 } from '@pour/shared';
 
-export const PUBLIC_ELYSUM_RPC_URLS: ReadonlySet<string> = new Set([
-  'https://rpc.elysium.kinetiq.xyz',
-  'https://testnet-rpc.elysium.kinetiq.xyz',
-  ELYSIUM_MAINNET.rpcUrls.default.http[0]!.toLowerCase().replace(/\/+$/, ''),
-  ELYSIUM_TESTNET.rpcUrls.default.http[0]!.toLowerCase().replace(/\/+$/, ''),
+export const PUBLIC_ELYSIUM_RPC_HOSTS: ReadonlySet<string> = new Set([
+  'rpc.elysium.kinetiq.xyz',
+  'testnet-rpc.elysium.kinetiq.xyz',
+  new URL(ELYSIUM_MAINNET.rpcUrls.default.http[0]!).hostname.toLowerCase(),
+  new URL(ELYSIUM_TESTNET.rpcUrls.default.http[0]!).hostname.toLowerCase(),
 ]);
 
 const PLACEHOLDER_RPC_MARKERS = ['replace_with_', '.example/'];
@@ -104,8 +104,12 @@ export interface IndexerConfig {
   readonly contracts: IndexerContractsConfig;
 }
 
-function normalizeUrl(url: string): string {
-  return url.trim().toLowerCase().replace(/\/+$/, '');
+function parseHttpRpcUrl(rawUrl: string): URL {
+  const parsed = new URL(rawUrl.trim());
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`RPC URL must use http:// or https:// protocol, got "${parsed.protocol}"`);
+  }
+  return parsed;
 }
 
 /** Validates indexer environment configuration and enforces production keyed-RPC safety. */
@@ -122,14 +126,17 @@ export function loadIndexerConfig(env: NodeJS.ProcessEnv = process.env): Indexer
     throw new Error(`Missing required RPC URL (${keyName}) for chainId ${parsed.CHAIN_ID}`);
   }
 
-  const normalizedRpc = normalizeUrl(selectedRpc);
+  const parsedRpcUrl = parseHttpRpcUrl(selectedRpc);
+  const normalizedRpc = selectedRpc.trim().toLowerCase();
+  const rpcHostname = parsedRpcUrl.hostname.toLowerCase();
+
   if (parsed.NODE_ENV === 'production') {
     if (PLACEHOLDER_RPC_MARKERS.some((marker) => normalizedRpc.includes(marker))) {
       throw new Error('Production RPC URL must be a real keyed endpoint, not a placeholder URL');
     }
-    if (PUBLIC_ELYSUM_RPC_URLS.has(normalizedRpc) && parsed.ALLOW_PUBLIC_RPC !== 'true') {
+    if (PUBLIC_ELYSIUM_RPC_HOSTS.has(rpcHostname) && parsed.ALLOW_PUBLIC_RPC !== 'true') {
       throw new Error(
-        `Refusing public Elysium RPC (${selectedRpc}) in NODE_ENV=production; configure a keyed RPC or set ALLOW_PUBLIC_RPC=true`,
+        `Refusing public Elysium RPC host (${rpcHostname}) in NODE_ENV=production; configure a keyed RPC or set ALLOW_PUBLIC_RPC=true`,
       );
     }
   }
