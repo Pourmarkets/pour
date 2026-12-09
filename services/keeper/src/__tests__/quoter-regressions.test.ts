@@ -4,7 +4,13 @@ import { type Hex, getAddress, parseEther, zeroAddress } from 'viem';
 import { runArenaLoop } from '../arenaLoop.js';
 import { runBuybackLoop } from '../buybackLoop.js';
 import { runDividendLoop } from '../dividendLoop.js';
-import { Q96, computeV4PoolStateSlot, decodeV4SqrtPriceX96, quoteFromSqrtPriceX96 } from '../quoter.js';
+import {
+  Q96,
+  computeV4PoolStateSlot,
+  createOnChainQuoteProvider,
+  decodeV4SqrtPriceX96,
+  quoteFromSqrtPriceX96,
+} from '../quoter.js';
 
 const TOK_A = getAddress('0x100000000000000000000000000000000000901d');
 const REWARD_GOLD = getAddress('0x7777777777777777777777777777777777777777');
@@ -136,5 +142,44 @@ describe('Keeper audit regressions (quoter, reward cooldown, WHYPE fast-path, de
     });
 
     expect(proposeRef).toHaveBeenCalledTimes(1);
+  });
+
+  it('queries AssetRegistry.getPairRoute with raw zeroAddress for native HYPE and rejects zero v3FeeTier', async () => {
+    const mockPool = getAddress('0x5555555555555555555555555555555555555555');
+    const registry = getAddress('0x6666666666666666666666666666666666666666');
+    const seenPairArgs: unknown[] = [];
+
+    const readContract = vi.fn(async (req: { functionName: string; args?: readonly unknown[] }) => {
+      if (req.functionName === 'getPairRoute') {
+        seenPairArgs.push(req.args);
+        // Return feeTier=0 for USDC->HYPE to verify zero feeTier returns 0n
+        if (req.args?.[0] === ELYSIUM_ADDRESSES.USDC) {
+          return [mockPool, 0] as const;
+        }
+        return [mockPool, 3_000] as const;
+      }
+      if (req.functionName === 'token0') return ELYSIUM_ADDRESSES.WHYPE;
+      if (req.functionName === 'slot0') return [2n * Q96, 0, 0, 0, 0, 0, true] as const;
+      return 0n;
+    });
+
+    const quoter = createOnChainQuoteProvider({
+      publicClient: { readContract } as never,
+      assetRegistry: registry,
+      launchHook: zeroAddress,
+      poolManager: zeroAddress,
+    });
+
+    const hypeToGold = await quoter.quoteDexSwap({
+      quoteAsset: zeroAddress,
+      rewardAsset: REWARD_GOLD,
+      clipAmount: parseEther('10'),
+    });
+    expect(seenPairArgs[0]).toEqual([zeroAddress, REWARD_GOLD]);
+    expect(hypeToGold).toBe((parseEther('10') * 997_000n * 4n) / 1_000_000n);
+
+    const usdcToHypeZeroFee = await quoter.quoteErc20ToHypeOut(ELYSIUM_ADDRESSES.USDC, parseEther('10'));
+    expect(seenPairArgs[1]).toEqual([ELYSIUM_ADDRESSES.USDC, zeroAddress]);
+    expect(usdcToHypeZeroFee).toBe(0n);
   });
 });
