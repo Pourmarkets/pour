@@ -56,11 +56,11 @@ describe('runBuybackLoop & KeeperRunner', () => {
       'convert_erc20:executed',
       'burn_pour:executed',
     ]);
-    // WHYPE uses exact 1:1 unwrap without slippage discount
+    // WHYPE uses exact 1:1 unwrap without AssetRegistry clip/cooldown gates
     expect(gw.sendConvertErc20ToHype).toHaveBeenNthCalledWith(1, {
       asset: ELYSIUM_ADDRESSES.WHYPE,
-      clipAmount: parseEther('2'),
-      minHypeOut: parseEther('2'),
+      clipAmount: parseEther('3'),
+      minHypeOut: parseEther('3'),
       deadline: BigInt(now + 120),
     });
     // Post-TGE burn clipped to maxClipHype=5 HYPE with 1% slippage floor
