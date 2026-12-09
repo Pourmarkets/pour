@@ -351,7 +351,7 @@ describe('ElysiumIndexer (108ms adaptive ingester & reorg rollback)', () => {
     await indexer.syncOnce();
     expect(store.swaps.size).toBe(1);
     expect(store.xVaultBalances.get(`${HANDLE_HASH}:${TOKEN}:${zeroAddress}`)?.unclaimedAmount).toBe('500');
-    expect(store.dailyArenaEpochs.get(Number(epoch))?.potHype).toBe('50');
+    expect(store.dailyArenaEpochs.get(epoch.toString())?.potHype).toBe('50');
 
     // Chain reorgs at block 101 onto Fork B (head advances to 103)
     reorged = true;
@@ -365,8 +365,8 @@ describe('ElysiumIndexer (108ms adaptive ingester & reorg rollback)', () => {
     expect(store.swaps.size).toBe(1);
     expect([...store.swaps.values()][0]?.txHash).toBe(hashFor('txB-101'));
     expect(store.xVaultBalances.get(`${HANDLE_HASH}:${TOKEN}:${zeroAddress}`)?.unclaimedAmount).toBe('900');
-    expect(store.dailyArenaEpochs.get(Number(epoch))?.potHype).toBe('80');
-    expect(store.dailyArenaEntries.get(`${Number(epoch)}:token:${TOKEN}`)?.feesHype).toBe('250');
+    expect(store.dailyArenaEpochs.get(epoch.toString())?.potHype).toBe('80');
+    expect(store.dailyArenaEntries.get(`${epoch.toString()}:token:${TOKEN}`)?.feesHype).toBe('250');
 
     // Duplicate replay at head is an idle no-op
     const idleResult = await indexer.syncOnce();

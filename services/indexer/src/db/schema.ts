@@ -28,7 +28,7 @@ export const indexerState = pgTable('indexer_state', {
   freshnessState: text('freshness_state').$type<FreshnessState>().notNull(),
   totalPourBurned: numeric('total_pour_burned', { precision: 78, scale: 0 }).notNull().default('0'),
   totalLaunches: integer('total_launches').notNull().default(0),
-  updatedAt: integer('updated_at').notNull(),
+  updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
 });
 
 /** 2. Canonical block hashes stored for up to `reorgDepth` ancestor verification and finalization. */
@@ -38,7 +38,7 @@ export const indexedBlocks = pgTable(
     blockNumber: bigint('block_number', { mode: 'bigint' }).primaryKey(),
     blockHash: text('block_hash').notNull(),
     parentHash: text('parent_hash').notNull(),
-    timestamp: integer('timestamp').notNull(),
+    timestamp: bigint('timestamp', { mode: 'number' }).notNull(),
     finalized: boolean('finalized').notNull().default(false),
   },
   (table) => [index('indexed_blocks_finalized_idx').on(table.finalized, table.blockNumber)],
@@ -64,7 +64,7 @@ export const tokens = pgTable(
     feeLocked: boolean('fee_locked').notNull().default(false),
     antiSniperEnabled: boolean('anti_sniper_enabled').notNull().default(false),
     tokenIsCurrency0: boolean('token_is_currency0').notNull().default(true),
-    launchedAt: integer('launched_at').notNull(),
+    launchedAt: bigint('launched_at', { mode: 'number' }).notNull(),
     launchBlock: bigint('launch_block', { mode: 'bigint' }).notNull(),
     launchTxHash: text('launch_tx_hash').notNull(),
     devTokensOut: numeric('dev_tokens_out', { precision: 78, scale: 0 }).notNull().default('0'),
@@ -96,7 +96,7 @@ export const swaps = pgTable(
   {
     id: text('id').primaryKey(),
     blockNumber: bigint('block_number', { mode: 'bigint' }).notNull(),
-    blockTimestamp: integer('block_timestamp').notNull(),
+    blockTimestamp: bigint('block_timestamp', { mode: 'number' }).notNull(),
     txHash: text('tx_hash').notNull(),
     logIndex: integer('log_index').notNull(),
     poolId: text('pool_id').notNull(),
@@ -127,7 +127,7 @@ export const candles1m = pgTable(
   'candles_1m',
   {
     tokenAddress: text('token_address').notNull(),
-    bucket: integer('bucket').notNull(),
+    bucket: bigint('bucket', { mode: 'number' }).notNull(),
     open: numeric('open', { precision: 78, scale: 18 }).notNull(),
     high: numeric('high', { precision: 78, scale: 18 }).notNull(),
     low: numeric('low', { precision: 78, scale: 18 }).notNull(),
@@ -149,7 +149,7 @@ export const dividendConversions = pgTable(
   {
     id: text('id').primaryKey(),
     blockNumber: bigint('block_number', { mode: 'bigint' }).notNull(),
-    blockTimestamp: integer('block_timestamp').notNull(),
+    blockTimestamp: bigint('block_timestamp', { mode: 'number' }).notNull(),
     tokenAddress: text('token_address').notNull(),
     quoteAsset: text('quote_asset').notNull(),
     rewardAsset: text('reward_asset').notNull(),
@@ -179,8 +179,8 @@ export const xVaultBalances = pgTable(
     unclaimedAmount: numeric('unclaimed_amount', { precision: 78, scale: 0 }).notNull().default('0'),
     claimedAmount: numeric('claimed_amount', { precision: 78, scale: 0 }).notNull().default('0'),
     expiredBurnedAmount: numeric('expired_burned_amount', { precision: 78, scale: 0 }).notNull().default('0'),
-    firstAccruedAt: integer('first_accrued_at').notNull().default(0),
-    expiresAt: integer('expires_at').notNull().default(0),
+    firstAccruedAt: bigint('first_accrued_at', { mode: 'number' }).notNull().default(0),
+    expiresAt: bigint('expires_at', { mode: 'number' }).notNull().default(0),
     lastBlockNumber: bigint('last_block_number', { mode: 'bigint' }).notNull(),
   },
   (table) => [
@@ -191,9 +191,9 @@ export const xVaultBalances = pgTable(
   ],
 );
 
-/** 8. Daily 24h UTC native `HYPE` arena epoch state and settlement results. */
+/** 8. Daily 24h UTC native `HYPE` arena epoch state and settlement results (`uint256` epoch strings). */
 export const dailyArenaEpochs = pgTable('daily_arena_epochs', {
-  epoch: integer('epoch').primaryKey(),
+  epoch: numeric('epoch', { precision: 78, scale: 0 }).primaryKey(),
   potHype: numeric('pot_hype', { precision: 78, scale: 0 }).notNull().default('0'),
   finalized: boolean('finalized').notNull().default(false),
   leadingToken: text('leading_token'),
@@ -202,16 +202,16 @@ export const dailyArenaEpochs = pgTable('daily_arena_epochs', {
   buybackAmount: numeric('buyback_amount', { precision: 78, scale: 0 }).notNull().default('0'),
   referrerTotalAwarded: numeric('referrer_total_awarded', { precision: 78, scale: 0 }).notNull().default('0'),
   rolloverAmount: numeric('rollover_amount', { precision: 78, scale: 0 }).notNull().default('0'),
-  challengeWindowEnd: integer('challenge_window_end').notNull(),
+  challengeWindowEnd: numeric('challenge_window_end', { precision: 90, scale: 0 }).notNull(),
   finalizedBlock: bigint('finalized_block', { mode: 'bigint' }),
-  updatedAt: integer('updated_at').notNull(),
+  updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
 });
 
-/** 9. Daily Arena per-epoch token & referrer leaderboard aggregates. */
+/** 9. Daily Arena per-epoch token & referrer leaderboard aggregates (`uint256` epoch strings). */
 export const dailyArenaEntries = pgTable(
   'daily_arena_entries',
   {
-    epoch: integer('epoch').notNull(),
+    epoch: numeric('epoch', { precision: 78, scale: 0 }).notNull(),
     entryType: text('entry_type').$type<'token' | 'referrer'>().notNull(),
     address: text('address').notNull(),
     feesHype: numeric('fees_hype', { precision: 78, scale: 0 }).notNull().default('0'),
@@ -235,7 +235,7 @@ export const tokenImages = pgTable('token_images', {
   sha256: text('sha256').notNull(),
   byteSize: integer('byte_size').notNull(),
   data: bytea('data').notNull(),
-  updatedAt: integer('updated_at').notNull(),
+  updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
 });
 
 /** 11. Pre-mined `0x...901d` EIP-1167 CREATE2 vanity salt pool. */
@@ -245,10 +245,10 @@ export const preminedSalts = pgTable(
     userSalt: text('user_salt').primaryKey(),
     predictedAddress: text('predicted_address').notNull().unique(),
     creatorAddress: text('creator_address'),
-    reservedAt: integer('reserved_at'),
-    reservationExpiresAt: integer('reservation_expires_at'),
+    reservedAt: bigint('reserved_at', { mode: 'number' }),
+    reservationExpiresAt: bigint('reservation_expires_at', { mode: 'number' }),
     consumedTxHash: text('consumed_tx_hash'),
-    createdAt: integer('created_at').notNull(),
+    createdAt: bigint('created_at', { mode: 'number' }).notNull(),
   },
   (table) => [index('premined_salts_available_idx').on(table.consumedTxHash, table.reservationExpiresAt)],
 );
@@ -259,14 +259,14 @@ export const indexedEvents = pgTable(
   {
     id: text('id').primaryKey(),
     blockNumber: bigint('block_number', { mode: 'bigint' }).notNull(),
-    blockTimestamp: integer('block_timestamp').notNull(),
+    blockTimestamp: bigint('block_timestamp', { mode: 'number' }).notNull(),
     txHash: text('tx_hash').notNull(),
     logIndex: integer('log_index').notNull(),
     kind: text('kind').notNull(),
     tokenAddress: text('token_address'),
     handleHash: text('handle_hash'),
-    epoch: integer('epoch'),
-    rolloverEpoch: integer('rollover_epoch'),
+    epoch: numeric('epoch', { precision: 78, scale: 0 }),
+    rolloverEpoch: numeric('rollover_epoch', { precision: 78, scale: 0 }),
     payloadJson: text('payload_json').notNull(),
   },
   (table) => [

@@ -12,7 +12,9 @@ import {
   computeTokenScore,
   type FreshnessState,
 } from '@pour/shared';
-import { and, asc, desc, eq, gte, inArray, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, lt, lte, or, sql } from 'drizzle-orm';
+import type { PgDatabase, PgQueryResultHKT } from 'drizzle-orm/pg-core';
+import type { PostgresJsQueryResultHKT } from 'drizzle-orm/postgres-js';
 import { type Address, type Hex, getAddress, zeroAddress, zeroHash } from 'viem';
 import {
   type Candle1mRecord,
@@ -26,7 +28,7 @@ import {
   multiplyDecimals,
   rebuildCandlesForBuckets,
 } from './candles.js';
-import type { IndexerDatabase } from './db/client.js';
+import * as schema from './db/schema.js';
 import {
   candles1m,
   dailyArenaEntries,
@@ -43,6 +45,16 @@ import type { DecodedPourEvent } from './decoder.js';
 
 const SOCIAL_UNCLAIMED_EXPIRY_SECONDS = 60 * 86_400;
 const FIXED_SUPPLY_WHOLE_TOKENS = (FIXED_SUPPLY / 10n ** 18n).toString();
+const POSTGRES_INSERT_CHUNK_SIZE = 500;
+
+function chunkArray<T>(items: readonly T[], chunkSize: number = POSTGRES_INSERT_CHUNK_SIZE): T[][] {
+  if (items.length === 0) return [];
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += chunkSize) {
+    chunks.push(items.slice(i, i + chunkSize));
+  }
+  return chunks;
+}
 
 const QUOTE_DECIMALS_BY_ADDRESS: ReadonlyMap<Address, number> = new Map(
   HARD_ASSET_CATALOG.map((asset) => [getAddress(asset.address), asset.decimals]),
@@ -192,7 +204,7 @@ export interface XVaultBalanceRecord {
 }
 
 export interface DailyArenaEpochRecord {
-  epoch: number;
+  epoch: string;
   potHype: string;
   finalized: boolean;
   leadingToken: Address | null;
@@ -201,13 +213,13 @@ export interface DailyArenaEpochRecord {
   buybackAmount: string;
   referrerTotalAwarded: string;
   rolloverAmount: string;
-  challengeWindowEnd: number;
+  challengeWindowEnd: string;
   finalizedBlock: bigint | null;
   updatedAt: number;
 }
 
 export interface DailyArenaEntryRecord {
-  epoch: number;
+  epoch: string;
   entryType: 'token' | 'referrer';
   address: Address;
   feesHype: string;
@@ -294,13 +306,13 @@ function extractEventIndexMeta(
 ): {
   readonly tokenAddress: Address | null;
   readonly handleHash: Hex | null;
-  readonly epoch: number | null;
-  readonly rolloverEpoch: number | null;
+  readonly epoch: string | null;
+  readonly rolloverEpoch: string | null;
 } {
   const tokenAddress = resolveEventTokenAddress(event, poolToToken);
   let handleHash: Hex | null = null;
-  let epoch: number | null = null;
-  let rolloverEpoch: number | null = null;
+  let epoch: string | null = null;
+  let rolloverEpoch: string | null = null;
 
   switch (event.kind) {
     case 'SocialFeeCredited':
@@ -314,15 +326,15 @@ function extractEventIndexMeta(
     case 'PotFunded':
     case 'TokenWinnerProposed':
     case 'TopReferrerProposed':
-      epoch = Number(event.args.epoch);
+      epoch = event.args.epoch.toString();
       break;
     case 'EpochPotCredited':
-      epoch = Number(event.args.targetEpoch);
+      epoch = event.args.targetEpoch.toString();
       break;
     case 'EpochFinalized':
-      epoch = Number(event.args.epoch);
+      epoch = event.args.epoch.toString();
       if (event.args.surplusRolledOver > 0n) {
-        rolloverEpoch = Math.floor(event.blockTimestamp / Number(EPOCH_DURATION));
+        rolloverEpoch = BigInt(Math.floor(event.blockTimestamp / Number(EPOCH_DURATION))).toString();
       }
       break;
     default:
@@ -835,26 +847,26 @@ function reduceSocialEvents(events: readonly DecodedPourEvent[]): XVaultBalanceR
 
 function reduceArenaEvents(
   events: readonly DecodedPourEvent[],
-  targetEpochs?: ReadonlySet<number>,
+  targetEpochs?: ReadonlySet<string>,
 ): {
   readonly epochs: DailyArenaEpochRecord[];
   readonly entries: DailyArenaEntryRecord[];
 } {
   const sorted = [...events].sort(compareEvents);
-  const epochs = new Map<number, DailyArenaEpochRecord>();
+  const epochs = new Map<string, DailyArenaEpochRecord>();
   const entries = new Map<string, DailyArenaEntryRecord>();
   const buyerVolumes = new Map<string, bigint>();
   const countedBuyers = new Set<string>();
   const refBuyerVolumes = new Map<string, bigint>();
   const countedRefBuyers = new Set<string>();
 
-  const shouldInclude = (epochNum: number): boolean => !targetEpochs || targetEpochs.has(epochNum);
+  const shouldInclude = (epochId: string): boolean => !targetEpochs || targetEpochs.has(epochId);
 
-  const ensureEpoch = (epochNum: number, updatedAt: number): DailyArenaEpochRecord => {
-    let row = epochs.get(epochNum);
+  const ensureEpoch = (epochId: string, updatedAt: number): DailyArenaEpochRecord => {
+    let row = epochs.get(epochId);
     if (!row) {
       row = {
-        epoch: epochNum,
+        epoch: epochId,
         potHype: '0',
         finalized: false,
         leadingToken: null,
@@ -863,26 +875,26 @@ function reduceArenaEvents(
         buybackAmount: '0',
         referrerTotalAwarded: '0',
         rolloverAmount: '0',
-        challengeWindowEnd: (epochNum + 1) * Number(EPOCH_DURATION) + Number(CHALLENGE_WINDOW),
+        challengeWindowEnd: ((BigInt(epochId) + 1n) * EPOCH_DURATION + CHALLENGE_WINDOW).toString(),
         finalizedBlock: null,
         updatedAt,
       };
-      epochs.set(epochNum, row);
+      epochs.set(epochId, row);
     }
     return row;
   };
 
   const ensureEntry = (
-    epochNum: number,
+    epochId: string,
     entryType: 'token' | 'referrer',
     address: Address,
     blockNumber: bigint,
   ): DailyArenaEntryRecord => {
-    const key = `${epochNum}:${entryType}:${address}`;
+    const key = `${epochId}:${entryType}:${address}`;
     let row = entries.get(key);
     if (!row) {
       row = {
-        epoch: epochNum,
+        epoch: epochId,
         entryType,
         address,
         feesHype: '0',
@@ -900,22 +912,22 @@ function reduceArenaEvents(
   for (const event of sorted) {
     switch (event.kind) {
       case 'HypeSwapRecorded': {
-        const epochNum = Number(event.args.epoch);
-        if (!shouldInclude(epochNum)) break;
+        const epochId = event.args.epoch.toString();
+        if (!shouldInclude(epochId)) break;
 
-        const epochRow = ensureEpoch(epochNum, event.blockTimestamp);
+        const epochRow = ensureEpoch(epochId, event.blockTimestamp);
         epochRow.potHype = (BigInt(epochRow.potHype) + event.args.potContributionHype).toString();
         epochRow.updatedAt = event.blockTimestamp;
 
         const tokenAddr = getAddress(event.args.token);
-        const tokenEntry = ensureEntry(epochNum, 'token', tokenAddr, event.blockNumber);
+        const tokenEntry = ensureEntry(epochId, 'token', tokenAddr, event.blockNumber);
         tokenEntry.feesHype = (BigInt(tokenEntry.feesHype) + event.args.protocolFeeHype).toString();
         tokenEntry.isCtoBoost = tokenEntry.isCtoBoost || event.args.isCtoDayOne;
         tokenEntry.lastBlockNumber = event.blockNumber;
 
         const buyerAddr = getAddress(event.args.buyer);
         if (event.args.buyHypeVolume > 0n && buyerAddr !== zeroAddress) {
-          const buyerKey = `${epochNum}:${tokenAddr}:${buyerAddr}`;
+          const buyerKey = `${epochId}:${tokenAddr}:${buyerAddr}`;
           if (!countedBuyers.has(buyerKey)) {
             const nextVol = (buyerVolumes.get(buyerKey) ?? 0n) + event.args.buyHypeVolume;
             buyerVolumes.set(buyerKey, nextVol);
@@ -940,12 +952,12 @@ function reduceArenaEvents(
 
         const refAddr = getAddress(event.args.referrer);
         if (refAddr !== zeroAddress && refAddr !== buyerAddr) {
-          const refEntry = ensureEntry(epochNum, 'referrer', refAddr, event.blockNumber);
+          const refEntry = ensureEntry(epochId, 'referrer', refAddr, event.blockNumber);
           refEntry.feesHype = (BigInt(refEntry.feesHype) + event.args.protocolFeeHype).toString();
           refEntry.lastBlockNumber = event.blockNumber;
 
           if (event.args.buyHypeVolume > 0n && buyerAddr !== zeroAddress) {
-            const refBuyerKey = `${epochNum}:${refAddr}:${buyerAddr}`;
+            const refBuyerKey = `${epochId}:${refAddr}:${buyerAddr}`;
             if (!countedRefBuyers.has(refBuyerKey)) {
               const nextRefVol = (refBuyerVolumes.get(refBuyerKey) ?? 0n) + event.args.buyHypeVolume;
               refBuyerVolumes.set(refBuyerKey, nextRefVol);
@@ -965,27 +977,27 @@ function reduceArenaEvents(
       }
 
       case 'PotFunded': {
-        const epochNum = Number(event.args.epoch);
-        if (!shouldInclude(epochNum)) break;
-        const epochRow = ensureEpoch(epochNum, event.blockTimestamp);
+        const epochId = event.args.epoch.toString();
+        if (!shouldInclude(epochId)) break;
+        const epochRow = ensureEpoch(epochId, event.blockTimestamp);
         epochRow.potHype = (BigInt(epochRow.potHype) + event.args.amount).toString();
         epochRow.updatedAt = event.blockTimestamp;
         break;
       }
 
       case 'EpochPotCredited': {
-        const epochNum = Number(event.args.targetEpoch);
-        if (!shouldInclude(epochNum)) break;
-        const epochRow = ensureEpoch(epochNum, event.blockTimestamp);
+        const epochId = event.args.targetEpoch.toString();
+        if (!shouldInclude(epochId)) break;
+        const epochRow = ensureEpoch(epochId, event.blockTimestamp);
         epochRow.potHype = (BigInt(epochRow.potHype) + event.args.amount).toString();
         epochRow.updatedAt = event.blockTimestamp;
         break;
       }
 
       case 'TokenWinnerProposed': {
-        const epochNum = Number(event.args.epoch);
-        if (!shouldInclude(epochNum)) break;
-        const epochRow = ensureEpoch(epochNum, event.blockTimestamp);
+        const epochId = event.args.epoch.toString();
+        if (!shouldInclude(epochId)) break;
+        const epochRow = ensureEpoch(epochId, event.blockTimestamp);
         epochRow.leadingToken = getAddress(event.args.token);
         epochRow.leadingTokenScore = event.args.score.toString();
         epochRow.updatedAt = event.blockTimestamp;
@@ -993,10 +1005,10 @@ function reduceArenaEvents(
       }
 
       case 'TopReferrerProposed': {
-        const epochNum = Number(event.args.epoch);
-        if (!shouldInclude(epochNum)) break;
-        ensureEpoch(epochNum, event.blockTimestamp);
-        const refEntry = ensureEntry(epochNum, 'referrer', getAddress(event.args.referrer), event.blockNumber);
+        const epochId = event.args.epoch.toString();
+        if (!shouldInclude(epochId)) break;
+        ensureEpoch(epochId, event.blockTimestamp);
+        const refEntry = ensureEntry(epochId, 'referrer', getAddress(event.args.referrer), event.blockNumber);
         refEntry.proposedRank = Number(event.args.rank);
         refEntry.score = event.args.score.toString();
         refEntry.lastBlockNumber = event.blockNumber;
@@ -1004,9 +1016,9 @@ function reduceArenaEvents(
       }
 
       case 'EpochFinalized': {
-        const epochNum = Number(event.args.epoch);
-        if (shouldInclude(epochNum)) {
-          const epochRow = ensureEpoch(epochNum, event.blockTimestamp);
+        const epochId = event.args.epoch.toString();
+        if (shouldInclude(epochId)) {
+          const epochRow = ensureEpoch(epochId, event.blockTimestamp);
           epochRow.finalized = true;
           epochRow.winnerToken = event.args.winningToken !== zeroAddress ? getAddress(event.args.winningToken) : null;
           epochRow.buybackAmount = event.args.buybackAmount.toString();
@@ -1016,9 +1028,9 @@ function reduceArenaEvents(
           epochRow.updatedAt = event.blockTimestamp;
         }
         if (event.args.surplusRolledOver > 0n) {
-          const rolloverEpochNum = Math.floor(event.blockTimestamp / Number(EPOCH_DURATION));
-          if (shouldInclude(rolloverEpochNum)) {
-            const nextEpochRow = ensureEpoch(rolloverEpochNum, event.blockTimestamp);
+          const rolloverEpochId = BigInt(Math.floor(event.blockTimestamp / Number(EPOCH_DURATION))).toString();
+          if (shouldInclude(rolloverEpochId)) {
+            const nextEpochRow = ensureEpoch(rolloverEpochId, event.blockTimestamp);
             nextEpochRow.potHype = (BigInt(nextEpochRow.potHype) + event.args.surplusRolledOver).toString();
             nextEpochRow.updatedAt = event.blockTimestamp;
           }
@@ -1051,12 +1063,12 @@ function toCandleInputs(swapRecords: readonly SwapRecord[]): CandleSwapInput[] {
 
 function collectAffectedScopes(events: readonly DecodedPourEvent[]): {
   readonly handles: Set<Hex>;
-  readonly epochs: Set<number>;
+  readonly epochs: Set<string>;
   readonly tokens: Set<Address>;
   readonly hadProtoBurn: boolean;
 } {
   const handles = new Set<Hex>();
-  const epochs = new Set<number>();
+  const epochs = new Set<string>();
   const tokenSet = new Set<Address>();
   let hadProtoBurn = false;
 
@@ -1082,15 +1094,15 @@ function collectAffectedScopes(events: readonly DecodedPourEvent[]): {
       case 'PotFunded':
       case 'TokenWinnerProposed':
       case 'TopReferrerProposed':
-        epochs.add(Number(event.args.epoch));
+        epochs.add(event.args.epoch.toString());
         break;
       case 'EpochPotCredited':
-        epochs.add(Number(event.args.targetEpoch));
+        epochs.add(event.args.targetEpoch.toString());
         break;
       case 'EpochFinalized':
-        epochs.add(Number(event.args.epoch));
+        epochs.add(event.args.epoch.toString());
         if (event.args.surplusRolledOver > 0n) {
-          epochs.add(Math.floor(event.blockTimestamp / Number(EPOCH_DURATION)));
+          epochs.add(BigInt(Math.floor(event.blockTimestamp / Number(EPOCH_DURATION))).toString());
         }
         break;
       case 'ProtoBuybackBurned':
@@ -1114,7 +1126,7 @@ export class InMemoryIndexerStore implements IndexerStore {
   readonly candles = new Map<string, Candle1mRecord>();
   readonly dividendConversions = new Map<string, DividendConversionRecord>();
   readonly xVaultBalances = new Map<string, XVaultBalanceRecord>();
-  readonly dailyArenaEpochs = new Map<number, DailyArenaEpochRecord>();
+  readonly dailyArenaEpochs = new Map<string, DailyArenaEpochRecord>();
   readonly dailyArenaEntries = new Map<string, DailyArenaEntryRecord>();
   state: IndexerStateSnapshot | null = null;
 
@@ -1483,21 +1495,21 @@ export class InMemoryIndexerStore implements IndexerStore {
     }
 
     if (this.state) {
-      const nextLastBlock = latestRemaining
-        ? latestRemaining.blockNumber
-        : fromBlock > 0n
-          ? fromBlock - 1n
-          : 0n;
-      this.state = {
-        ...this.state,
-        lastIndexedBlock: nextLastBlock,
-        lastIndexedHash: latestRemaining?.blockHash ?? zeroHash,
-        finalizedBlock:
-          this.state.finalizedBlock < nextLastBlock ? this.state.finalizedBlock : nextLastBlock,
-        totalPourBurned,
-        totalLaunches: this.tokens.size,
-        updatedAt: newHeadTs,
-      };
+      if (!latestRemaining) {
+        this.state = null;
+      } else {
+        const nextLastBlock = latestRemaining.blockNumber;
+        this.state = {
+          ...this.state,
+          lastIndexedBlock: nextLastBlock,
+          lastIndexedHash: latestRemaining.blockHash,
+          finalizedBlock:
+            this.state.finalizedBlock < nextLastBlock ? this.state.finalizedBlock : nextLastBlock,
+          totalPourBurned,
+          totalLaunches: this.tokens.size,
+          updatedAt: newHeadTs,
+        };
+      }
     }
   }
 
@@ -1522,8 +1534,10 @@ export class InMemoryIndexerStore implements IndexerStore {
 }
 
 /** Transactional Drizzle PostgreSQL implementation of `IndexerStore`. */
-export class PostgresIndexerStore implements IndexerStore {
-  constructor(private readonly db: IndexerDatabase) {}
+export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = PostgresJsQueryResultHKT>
+  implements IndexerStore
+{
+  constructor(private readonly db: PgDatabase<TQueryResult, typeof schema>) {}
 
   async getState(): Promise<IndexerStateSnapshot | null> {
     const [row] = await this.db.select().from(indexerState).where(eq(indexerState.id, 1)).limit(1);
@@ -1569,47 +1583,44 @@ export class PostgresIndexerStore implements IndexerStore {
   async applyBatch(batch: IndexerBatchInput): Promise<void> {
     await this.db.transaction(async (tx) => {
       if (batch.blocks.length > 0) {
-        await tx
-          .insert(indexedBlocks)
-          .values(
-            batch.blocks.map((b) => ({
-              blockNumber: b.blockNumber,
-              blockHash: b.blockHash,
-              parentHash: b.parentHash,
-              timestamp: b.timestamp,
-              finalized: b.blockNumber <= batch.finalizedBlock,
-            })),
-          )
-          .onConflictDoUpdate({
-            target: indexedBlocks.blockNumber,
-            set: {
-              blockHash: sql`excluded.block_hash`,
-              parentHash: sql`excluded.parent_hash`,
-              timestamp: sql`excluded.timestamp`,
-              finalized: sql`excluded.finalized`,
-            },
-          });
+        for (const blockChunk of chunkArray(
+          batch.blocks.map((b) => ({
+            blockNumber: b.blockNumber,
+            blockHash: b.blockHash,
+            parentHash: b.parentHash,
+            timestamp: b.timestamp,
+            finalized: b.blockNumber <= batch.finalizedBlock,
+          })),
+        )) {
+          await tx
+            .insert(indexedBlocks)
+            .values(blockChunk)
+            .onConflictDoUpdate({
+              target: indexedBlocks.blockNumber,
+              set: {
+                blockHash: sql`excluded.block_hash`,
+                parentHash: sql`excluded.parent_hash`,
+                timestamp: sql`excluded.timestamp`,
+                finalized: sql`excluded.finalized`,
+              },
+            });
+        }
       }
 
       if (batch.finalizedBlock > 0n) {
         await tx
           .update(indexedBlocks)
           .set({ finalized: true })
-          .where(and(eq(indexedBlocks.finalized, false), sql`${indexedBlocks.blockNumber} <= ${batch.finalizedBlock}`));
+          .where(and(eq(indexedBlocks.finalized, false), lte(indexedBlocks.blockNumber, batch.finalizedBlock)));
       }
 
       const sortedIncoming = [...batch.events].sort(compareEvents);
       const existingIds = new Set<string>();
-      if (sortedIncoming.length > 0) {
+      for (const idChunk of chunkArray(sortedIncoming.map((e) => e.id))) {
         const rows = await tx
           .select({ id: indexedEvents.id })
           .from(indexedEvents)
-          .where(
-            inArray(
-              indexedEvents.id,
-              sortedIncoming.map((e) => e.id),
-            ),
-          );
+          .where(inArray(indexedEvents.id, idChunk));
         for (const r of rows) {
           existingIds.add(r.id);
         }
@@ -1666,8 +1677,8 @@ export class PostgresIndexerStore implements IndexerStore {
         kind: string;
         tokenAddress: string | null;
         handleHash: string | null;
-        epoch: number | null;
-        rolloverEpoch: number | null;
+        epoch: string | null;
+        rolloverEpoch: string | null;
         payloadJson: string;
       }> = [];
 
@@ -1697,8 +1708,8 @@ export class PostgresIndexerStore implements IndexerStore {
         });
       }
 
-      if (journalRows.length > 0) {
-        await tx.insert(indexedEvents).values(journalRows).onConflictDoNothing();
+      for (const journalChunk of chunkArray(journalRows)) {
+        await tx.insert(indexedEvents).values(journalChunk).onConflictDoNothing();
       }
 
       const { newSwaps, newDividends } = correlateSwapsAndDividends(
@@ -1709,9 +1720,11 @@ export class PostgresIndexerStore implements IndexerStore {
         batch.defaultQuoteUsdPrice ?? '0',
       );
 
-      if (newSwaps.length > 0) {
-        await tx.insert(swaps).values([...newSwaps]).onConflictDoNothing();
+      for (const swapChunk of chunkArray(newSwaps)) {
+        await tx.insert(swaps).values(swapChunk).onConflictDoNothing();
+      }
 
+      if (newSwaps.length > 0) {
         const batchCandles = buildCandlesFromSwaps(toCandleInputs(newSwaps));
         for (const incomingCandle of batchCandles) {
           const [existingRow] = await tx
@@ -1757,8 +1770,8 @@ export class PostgresIndexerStore implements IndexerStore {
         }
       }
 
-      if (newDividends.length > 0) {
-        await tx.insert(dividendConversions).values([...newDividends]).onConflictDoNothing();
+      for (const divChunk of chunkArray(newDividends)) {
+        await tx.insert(dividendConversions).values(divChunk).onConflictDoNothing();
       }
 
       const latestBlock = batch.blocks[batch.blocks.length - 1];
@@ -1826,8 +1839,8 @@ export class PostgresIndexerStore implements IndexerStore {
           .where(inArray(indexedEvents.handleHash, handleList))
           .orderBy(asc(indexedEvents.blockNumber), asc(indexedEvents.logIndex));
         const reduced = reduceSocialEvents(rows.map((r) => deserializeEvent(r.payloadJson)));
-        if (reduced.length > 0) {
-          await tx.insert(xVaultBalances).values(reduced);
+        for (const socialChunk of chunkArray(reduced)) {
+          await tx.insert(xVaultBalances).values(socialChunk);
         }
       }
 
@@ -1844,11 +1857,11 @@ export class PostgresIndexerStore implements IndexerStore {
           rows.map((r) => deserializeEvent(r.payloadJson)),
           epochs,
         );
-        if (reduced.epochs.length > 0) {
-          await tx.insert(dailyArenaEpochs).values([...reduced.epochs]);
+        for (const epochChunk of chunkArray(reduced.epochs)) {
+          await tx.insert(dailyArenaEpochs).values(epochChunk);
         }
-        if (reduced.entries.length > 0) {
-          await tx.insert(dailyArenaEntries).values([...reduced.entries]);
+        for (const entryChunk of chunkArray(reduced.entries)) {
+          await tx.insert(dailyArenaEntries).values(entryChunk);
         }
       }
 
@@ -1934,8 +1947,13 @@ export class PostgresIndexerStore implements IndexerStore {
       }
 
       if (affectedBuckets.size > 0) {
-        const bucketTokens = [...new Set([...affectedBuckets.values()].map((b) => b.tokenAddress))];
-        for (const bucketEntry of affectedBuckets.values()) {
+        const bucketList = [...affectedBuckets.values()];
+        const bucketTokens = [...new Set(bucketList.map((b) => b.tokenAddress))];
+        let minBucket = bucketList[0]!.bucket;
+        let maxBucket = bucketList[0]!.bucket;
+        for (const bucketEntry of bucketList) {
+          if (bucketEntry.bucket < minBucket) minBucket = bucketEntry.bucket;
+          if (bucketEntry.bucket > maxBucket) maxBucket = bucketEntry.bucket;
           await tx
             .delete(candles1m)
             .where(and(eq(candles1m.tokenAddress, bucketEntry.tokenAddress), eq(candles1m.bucket, bucketEntry.bucket)));
@@ -1943,7 +1961,13 @@ export class PostgresIndexerStore implements IndexerStore {
         const remainingSwaps = await tx
           .select()
           .from(swaps)
-          .where(inArray(swaps.tokenAddress, bucketTokens));
+          .where(
+            and(
+              inArray(swaps.tokenAddress, bucketTokens),
+              gte(swaps.blockTimestamp, minBucket),
+              lt(swaps.blockTimestamp, maxBucket + 60),
+            ),
+          );
         const candleInputs: CandleSwapInput[] = remainingSwaps.map((s) => ({
           tokenAddress: getAddress(s.tokenAddress),
           blockNumber: s.blockNumber,
@@ -1953,9 +1977,9 @@ export class PostgresIndexerStore implements IndexerStore {
           volumeQuote: formatDecimalFromBigInt(BigInt(s.amountQuote), getAssetDecimals(s.quoteAsset as Address), 18),
           volumeUsd: s.volumeUsd,
         }));
-        const rebuilt = rebuildCandlesForBuckets(candleInputs, [...affectedBuckets.values()]);
-        if (rebuilt.length > 0) {
-          await tx.insert(candles1m).values(rebuilt);
+        const rebuilt = rebuildCandlesForBuckets(candleInputs, bucketList);
+        for (const candleChunk of chunkArray(rebuilt)) {
+          await tx.insert(candles1m).values(candleChunk);
         }
       }
 
@@ -1970,8 +1994,8 @@ export class PostgresIndexerStore implements IndexerStore {
           .where(inArray(indexedEvents.handleHash, handleList))
           .orderBy(asc(indexedEvents.blockNumber), asc(indexedEvents.logIndex));
         const reduced = reduceSocialEvents(remainingRows.map((r) => deserializeEvent(r.payloadJson)));
-        if (reduced.length > 0) {
-          await tx.insert(xVaultBalances).values(reduced);
+        for (const socialChunk of chunkArray(reduced)) {
+          await tx.insert(xVaultBalances).values(socialChunk);
         }
       }
 
@@ -1988,11 +2012,11 @@ export class PostgresIndexerStore implements IndexerStore {
           remainingRows.map((r) => deserializeEvent(r.payloadJson)),
           epochs,
         );
-        if (reduced.epochs.length > 0) {
-          await tx.insert(dailyArenaEpochs).values([...reduced.epochs]);
+        for (const epochChunk of chunkArray(reduced.epochs)) {
+          await tx.insert(dailyArenaEpochs).values(epochChunk);
         }
-        if (reduced.entries.length > 0) {
-          await tx.insert(dailyArenaEntries).values([...reduced.entries]);
+        for (const entryChunk of chunkArray(reduced.entries)) {
+          await tx.insert(dailyArenaEntries).values(entryChunk);
         }
       }
 
@@ -2094,6 +2118,11 @@ export class PostgresIndexerStore implements IndexerStore {
 
       const [stateRow] = await tx.select().from(indexerState).where(eq(indexerState.id, 1)).limit(1);
       if (stateRow) {
+        if (!latestBlock) {
+          await tx.delete(indexerState).where(eq(indexerState.id, 1));
+          return;
+        }
+
         let totalPourBurned = stateRow.totalPourBurned;
         if (hadProtoBurn) {
           const burnRows = await tx
@@ -2115,11 +2144,7 @@ export class PostgresIndexerStore implements IndexerStore {
           .from(tokens);
         const tokenCount = countRows[0]?.count ?? 0;
 
-        const nextLastBlock = latestBlock
-          ? latestBlock.blockNumber
-          : fromBlock > 0n
-            ? fromBlock - 1n
-            : 0n;
+        const nextLastBlock = latestBlock.blockNumber;
         const nextFinalized =
           stateRow.finalizedBlock < nextLastBlock ? stateRow.finalizedBlock : nextLastBlock;
 
@@ -2127,10 +2152,10 @@ export class PostgresIndexerStore implements IndexerStore {
           .update(indexerState)
           .set({
             lastIndexedBlock: nextLastBlock,
-            lastIndexedHash: latestBlock?.blockHash ?? zeroHash,
+            lastIndexedHash: latestBlock.blockHash,
             finalizedBlock: nextFinalized,
             totalPourBurned,
-            totalLaunches: tokenCount ?? 0,
+            totalLaunches: tokenCount,
             updatedAt: newHeadTs,
           })
           .where(eq(indexerState.id, 1));
@@ -2144,7 +2169,7 @@ export class PostgresIndexerStore implements IndexerStore {
         await tx
           .update(indexedBlocks)
           .set({ finalized: true })
-          .where(and(eq(indexedBlocks.finalized, false), sql`${indexedBlocks.blockNumber} <= ${status.finalizedBlock}`));
+          .where(and(eq(indexedBlocks.finalized, false), lte(indexedBlocks.blockNumber, status.finalizedBlock)));
       }
       await tx
         .update(indexerState)

@@ -1,8 +1,13 @@
+import type { PgDatabase, PgQueryResultHKT } from 'drizzle-orm/pg-core';
 import { drizzle, type PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import postgres, { type Sql } from 'postgres';
 import * as schema from './schema.js';
 
 export type IndexerDatabase = PostgresJsDatabase<typeof schema>;
+export type AnyIndexerDatabase<TQueryResult extends PgQueryResultHKT = PgQueryResultHKT> = PgDatabase<
+  TQueryResult,
+  typeof schema
+>;
 
 export interface IndexerDbHandle {
   readonly db: IndexerDatabase;

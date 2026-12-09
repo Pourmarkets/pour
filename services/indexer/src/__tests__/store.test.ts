@@ -191,12 +191,60 @@ describe('IndexerStore determinism, idempotency, and reorg rollback', () => {
     const vault = store.xVaultBalances.get(vaultKey);
     expect(vault?.unclaimedAmount).toBe('8000000000000000');
 
-    const arenaEpoch = store.dailyArenaEpochs.get(Number(epoch));
+    const arenaEpoch = store.dailyArenaEpochs.get(epoch.toString());
     expect(arenaEpoch?.potHype).toBe('600000000000000');
 
-    const arenaToken = store.dailyArenaEntries.get(`${Number(epoch)}:token:${TOKEN}`);
+    const arenaToken = store.dailyArenaEntries.get(`${epoch.toString()}:token:${TOKEN}`);
     expect(arenaToken?.uniqueParticipants).toBe(1);
     expect(arenaToken?.feesHype).toBe('4000000000000000');
+  });
+
+  it('handles huge uint256 PotFunded epochs (2^200 and 25000) and rollbackFromBlock(0n) without overflow', async () => {
+    const store = new InMemoryIndexerStore();
+    const hugeEpoch = 2n ** 200n;
+    const t0 = 1_700_000_000;
+
+    await store.applyBatch({
+      chainId: 99901,
+      headBlock: 0n,
+      finalizedBlock: 0n,
+      freshnessState: 'live',
+      blocks: [{ blockNumber: 0n, blockHash: blockHash(1), parentHash: zeroHash, timestamp: t0 }],
+      events: [
+        {
+          id: `${txHash(1)}:0`,
+          kind: 'PotFunded',
+          blockNumber: 0n,
+          blockTimestamp: t0,
+          txHash: txHash(1),
+          logIndex: 0,
+          address: ARENA,
+          args: { epoch: hugeEpoch, funder: CREATOR, amount: 1n },
+        },
+        {
+          id: `${txHash(1)}:1`,
+          kind: 'PotFunded',
+          blockNumber: 0n,
+          blockTimestamp: t0,
+          txHash: txHash(1),
+          logIndex: 1,
+          address: ARENA,
+          args: { epoch: 25_000n, funder: CREATOR, amount: 1n },
+        },
+      ],
+      tokenMetadata: new Map(),
+      quoteUsdPrices: QUOTE_PRICES,
+    });
+
+    const hugeRow = store.dailyArenaEpochs.get(hugeEpoch.toString());
+    expect(hugeRow?.potHype).toBe('1');
+    expect(hugeRow?.challengeWindowEnd).toBe(((hugeEpoch + 1n) * 86_400n + 900n).toString());
+    expect(store.dailyArenaEpochs.get('25000')?.potHype).toBe('1');
+
+    await store.rollbackFromBlock(0n);
+    expect(await store.getState()).toBeNull();
+    expect(store.dailyArenaEpochs.size).toBe(0);
+    expect(store.blocks.size).toBe(0);
   });
 
   it('atomically rolls back swaps, candles, xVaults, arena entries/rollovers, dividends, and burns on reorg', async () => {
@@ -417,7 +465,7 @@ describe('IndexerStore determinism, idempotency, and reorg rollback', () => {
 
     // Verify block 101 state before rollback
     expect(store.candles.get(`${TOKEN}:${Math.floor(t0 / 60) * 60}`)?.trades).toBe(2);
-    expect(store.dailyArenaEpochs.get(nextEpoch)?.potHype).toBe('1200');
+    expect(store.dailyArenaEpochs.get(String(nextEpoch))?.potHype).toBe('1200');
     expect(store.tokens.get(TOKEN)?.totalFeeBps).toBe(100);
     expect(store.state?.totalPourBurned).toBe(7_777n);
 
@@ -447,11 +495,11 @@ describe('IndexerStore determinism, idempotency, and reorg rollback', () => {
     expect(vault?.boundWallet).toBeNull();
 
     // Arena restored: epoch not finalized, unique buyers back to 0 (0.10 < 0.25), rollover epoch cleared
-    const arenaEpoch = store.dailyArenaEpochs.get(epoch);
+    const arenaEpoch = store.dailyArenaEpochs.get(String(epoch));
     expect(arenaEpoch?.finalized).toBe(false);
     expect(arenaEpoch?.potHype).toBe('1000');
     expect(store.dailyArenaEntries.get(`${epoch}:token:${TOKEN}`)?.uniqueParticipants).toBe(0);
-    expect(store.dailyArenaEpochs.get(nextEpoch)).toBeUndefined();
+    expect(store.dailyArenaEpochs.get(String(nextEpoch))).toBeUndefined();
     expect(zeroHash).toBeDefined();
   });
 });
