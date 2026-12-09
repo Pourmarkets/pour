@@ -1,0 +1,457 @@
+import { describe, expect, it } from 'vitest';
+import { ELYSIUM_ADDRESSES, MIN_BUYER_THRESHOLD } from '@pour/shared';
+import { type Address, type Hex, getAddress, keccak256, toBytes, zeroAddress, zeroHash } from 'viem';
+import { type DecodedPourEvent } from '../decoder.js';
+import { InMemoryIndexerStore, type IndexerBatchInput } from '../store.js';
+
+const FACTORY = getAddress('0x1000000000000000000000000000000000000001');
+const HOOK = getAddress('0x20000000000000000000000000000000000020CC');
+const POOL_MGR = ELYSIUM_ADDRESSES.PoolManager;
+const SOCIAL = getAddress('0x4000000000000000000000000000000000000004');
+const DIV_VAULT = getAddress('0x3000000000000000000000000000000000000003');
+const ARENA = getAddress('0x6000000000000000000000000000000000000006');
+const PROTO_VAULT = getAddress('0x7000000000000000000000000000000000000007');
+
+const TOKEN = getAddress('0x999999999999999999999999999999999999901d');
+const CREATOR = getAddress('0x8888888888888888888888888888888888888888');
+const BUYER_1 = getAddress('0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+const REFERRER = getAddress('0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
+const POOL_ID = '0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc' as Hex;
+const HANDLE_HASH = keccak256(toBytes('kol_alpha'));
+
+function blockHash(n: number): Hex {
+  return `0x${n.toString(16).padStart(64, '0')}` as Hex;
+}
+
+function txHash(n: number): Hex {
+  return `0x${(n + 10_000).toString(16).padStart(64, '0')}` as Hex;
+}
+
+const QUOTE_PRICES = new Map<Address, string>([
+  [zeroAddress, '25'],
+  [ELYSIUM_ADDRESSES.USDC, '1'],
+]);
+
+describe('IndexerStore determinism, idempotency, and reorg rollback', () => {
+  it('applies launches, swaps, candles, social vaults, dividends, and arena entries idempotently', async () => {
+    const store = new InMemoryIndexerStore();
+    const t0 = 1_700_000_040;
+    const epoch = BigInt(Math.floor(t0 / 86_400));
+
+    const events: DecodedPourEvent[] = [
+      {
+        id: `${txHash(1)}:0`,
+        kind: 'PoolRegistered',
+        blockNumber: 100n,
+        blockTimestamp: t0,
+        txHash: txHash(1),
+        logIndex: 0,
+        address: HOOK,
+        args: {
+          poolId: POOL_ID,
+          token: TOKEN,
+          quoteAsset: zeroAddress,
+          creator: CREATOR,
+          totalFeeBps: 200,
+          vaultMode: 2,
+        },
+      },
+      {
+        id: `${txHash(1)}:1`,
+        kind: 'TokenLaunched',
+        blockNumber: 100n,
+        blockTimestamp: t0,
+        txHash: txHash(1),
+        logIndex: 1,
+        address: FACTORY,
+        args: {
+          token: TOKEN,
+          poolId: POOL_ID,
+          creator: CREATOR,
+          quoteAsset: zeroAddress,
+          vaultMode: 2,
+          ctoOriginAddress: zeroAddress,
+          devTokensOut: 0n,
+        },
+      },
+      {
+        id: `${txHash(2)}:0`,
+        kind: 'SwapFeeRouted',
+        blockNumber: 101n,
+        blockTimestamp: t0 + 5,
+        txHash: txHash(2),
+        logIndex: 0,
+        address: HOOK,
+        args: {
+          poolId: POOL_ID,
+          quoteAsset: zeroAddress,
+          totalFee: 20_000_000_000_000_000n,
+          protocolFee: 4_000_000_000_000_000n,
+          sniperExcess: 0n,
+          creatorFee: 16_000_000_000_000_000n,
+          referrer: REFERRER,
+        },
+      },
+      {
+        id: `${txHash(2)}:1`,
+        kind: 'PoolSwap',
+        blockNumber: 101n,
+        blockTimestamp: t0 + 5,
+        txHash: txHash(2),
+        logIndex: 1,
+        address: POOL_MGR,
+        args: {
+          id: POOL_ID,
+          sender: CREATOR,
+          amount0: -(1_000_000_000_000_000_000n - 20_000_000_000_000_000n),
+          amount1: 1_000_000n * 10n ** 18n,
+          sqrtPriceX96: (1n << 96n) * 1000n,
+          liquidity: 10n ** 24n,
+          tick: 0,
+          fee: 0,
+        },
+      },
+      {
+        id: `${txHash(2)}:2`,
+        kind: 'HypeSwapRecorded',
+        blockNumber: 101n,
+        blockTimestamp: t0 + 5,
+        txHash: txHash(2),
+        logIndex: 2,
+        address: ARENA,
+        args: {
+          epoch,
+          token: TOKEN,
+          buyer: BUYER_1,
+          referrer: REFERRER,
+          buyHypeVolume: MIN_BUYER_THRESHOLD,
+          protocolFeeHype: 4_000_000_000_000_000n,
+          potContributionHype: 600_000_000_000_000n,
+          isCtoDayOne: false,
+        },
+      },
+      {
+        id: `${txHash(2)}:3`,
+        kind: 'SocialFeeCredited',
+        blockNumber: 101n,
+        blockTimestamp: t0 + 5,
+        txHash: txHash(2),
+        logIndex: 3,
+        address: SOCIAL,
+        args: {
+          token: TOKEN,
+          handleHash: HANDLE_HASH,
+          quoteAsset: zeroAddress,
+          amount: 8_000_000_000_000_000n,
+        },
+      },
+    ];
+
+    const batch: IndexerBatchInput = {
+      chainId: 99901,
+      headBlock: 101n,
+      finalizedBlock: 51n,
+      freshnessState: 'live',
+      blocks: [
+        { blockNumber: 100n, blockHash: blockHash(100), parentHash: blockHash(99), timestamp: t0 },
+        { blockNumber: 101n, blockHash: blockHash(101), parentHash: blockHash(100), timestamp: t0 + 5 },
+      ],
+      events,
+      tokenMetadata: new Map([
+        [
+          POOL_ID,
+          {
+            poolId: POOL_ID,
+            name: 'Gold Rush',
+            symbol: 'GLDR',
+            dividendRewardAsset: ELYSIUM_ADDRESSES.USDC,
+            xHandleHash: HANDLE_HASH,
+            antiSniperEnabled: false,
+          },
+        ],
+      ]),
+      quoteUsdPrices: QUOTE_PRICES,
+    };
+
+    await store.applyBatch(batch);
+    // Replay exact same batch — must be 100% idempotent
+    await store.applyBatch(batch);
+
+    expect(store.tokens.size).toBe(1);
+    expect(store.swaps.size).toBe(1);
+    expect(store.candles.size).toBe(1);
+
+    const swap = [...store.swaps.values()][0]!;
+    expect(swap.trader).toBe(BUYER_1);
+    expect(swap.referrer).toBe(REFERRER);
+    expect(swap.isBuy).toBe(true);
+    expect(swap.referrerFee).toBe('1000000000000000'); // 10/40 of 4e15 = 1e15
+
+    const vaultKey = `${HANDLE_HASH}:${TOKEN}:${zeroAddress}`;
+    const vault = store.xVaultBalances.get(vaultKey);
+    expect(vault?.unclaimedAmount).toBe('8000000000000000');
+
+    const arenaEpoch = store.dailyArenaEpochs.get(Number(epoch));
+    expect(arenaEpoch?.potHype).toBe('600000000000000');
+
+    const arenaToken = store.dailyArenaEntries.get(`${Number(epoch)}:token:${TOKEN}`);
+    expect(arenaToken?.uniqueParticipants).toBe(1);
+    expect(arenaToken?.feesHype).toBe('4000000000000000');
+  });
+
+  it('atomically rolls back swaps, candles, xVaults, arena entries/rollovers, dividends, and burns on reorg', async () => {
+    const store = new InMemoryIndexerStore();
+    const t0 = 1_700_000_040;
+    const epoch = Math.floor(t0 / 86_400);
+    const nextEpoch = epoch + 1;
+
+    await store.applyBatch({
+      chainId: 99901,
+      headBlock: 100n,
+      finalizedBlock: 50n,
+      freshnessState: 'live',
+      blocks: [{ blockNumber: 100n, blockHash: blockHash(100), parentHash: blockHash(99), timestamp: t0 }],
+      events: [
+        {
+          id: `${txHash(1)}:0`,
+          kind: 'PoolRegistered',
+          blockNumber: 100n,
+          blockTimestamp: t0,
+          txHash: txHash(1),
+          logIndex: 0,
+          address: HOOK,
+          args: {
+            poolId: POOL_ID,
+            token: TOKEN,
+            quoteAsset: zeroAddress,
+            creator: CREATOR,
+            totalFeeBps: 200,
+            vaultMode: 2,
+          },
+        },
+        {
+          id: `${txHash(1)}:1`,
+          kind: 'SocialFeeCredited',
+          blockNumber: 100n,
+          blockTimestamp: t0,
+          txHash: txHash(1),
+          logIndex: 1,
+          address: SOCIAL,
+          args: { token: TOKEN, handleHash: HANDLE_HASH, quoteAsset: zeroAddress, amount: 500n },
+        },
+        {
+          id: `${txHash(1)}:2`,
+          kind: 'HypeSwapRecorded',
+          blockNumber: 100n,
+          blockTimestamp: t0,
+          txHash: txHash(1),
+          logIndex: 2,
+          address: ARENA,
+          args: {
+            epoch: BigInt(epoch),
+            token: TOKEN,
+            buyer: BUYER_1,
+            referrer: zeroAddress,
+            buyHypeVolume: 100_000_000_000_000_000n, // below 0.25 threshold
+            protocolFeeHype: 100n,
+            potContributionHype: 1000n,
+            isCtoDayOne: false,
+          },
+        },
+        {
+          id: `${txHash(1)}:3`,
+          kind: 'PoolSwap',
+          blockNumber: 100n,
+          blockTimestamp: t0,
+          txHash: txHash(1),
+          logIndex: 3,
+          address: POOL_MGR,
+          args: {
+            id: POOL_ID,
+            sender: BUYER_1,
+            amount0: -1_000_000_000_000_000_000n,
+            amount1: 1_000_000_000_000_000_000n,
+            sqrtPriceX96: 1n << 96n,
+            liquidity: 10n ** 20n,
+            tick: 0,
+            fee: 0,
+          },
+        },
+      ],
+      tokenMetadata: new Map([
+        [POOL_ID, { poolId: POOL_ID, name: 'Gold Rush', symbol: 'GLDR', xHandleHash: HANDLE_HASH }],
+      ]),
+      quoteUsdPrices: QUOTE_PRICES,
+    });
+
+    // Block 101 adds claim + threshold crossing + epoch finalization rollover + dividend + proto burn
+    const tNextEpoch = nextEpoch * 86_400 + 950;
+    await store.applyBatch({
+      chainId: 99901,
+      headBlock: 101n,
+      finalizedBlock: 51n,
+      freshnessState: 'live',
+      blocks: [{ blockNumber: 101n, blockHash: blockHash(101), parentHash: blockHash(100), timestamp: tNextEpoch }],
+      events: [
+        {
+          id: `${txHash(2)}:0`,
+          kind: 'PoolSwap',
+          blockNumber: 101n,
+          blockTimestamp: t0 + 10, // same candle bucket as block 100
+          txHash: txHash(2),
+          logIndex: 0,
+          address: POOL_MGR,
+          args: {
+            id: POOL_ID,
+            sender: BUYER_1,
+            amount0: -2_000_000_000_000_000_000n,
+            amount1: 1_000_000_000_000_000_000n,
+            sqrtPriceX96: (1n << 96n) * 2n,
+            liquidity: 10n ** 20n,
+            tick: 100,
+            fee: 0,
+          },
+        },
+        {
+          id: `${txHash(2)}:1`,
+          kind: 'HandleBound',
+          blockNumber: 101n,
+          blockTimestamp: tNextEpoch,
+          txHash: txHash(2),
+          logIndex: 1,
+          address: SOCIAL,
+          args: { handleHash: HANDLE_HASH, xUserId: 999n, wallet: CREATOR },
+        },
+        {
+          id: `${txHash(2)}:2`,
+          kind: 'SocialFeeClaimed',
+          blockNumber: 101n,
+          blockTimestamp: tNextEpoch,
+          txHash: txHash(2),
+          logIndex: 2,
+          address: SOCIAL,
+          args: { token: TOKEN, handleHash: HANDLE_HASH, quoteAsset: zeroAddress, recipient: CREATOR, amount: 500n },
+        },
+        {
+          id: `${txHash(2)}:3`,
+          kind: 'HypeSwapRecorded',
+          blockNumber: 101n,
+          blockTimestamp: tNextEpoch,
+          txHash: txHash(2),
+          logIndex: 3,
+          address: ARENA,
+          args: {
+            epoch: BigInt(epoch),
+            token: TOKEN,
+            buyer: BUYER_1,
+            referrer: zeroAddress,
+            buyHypeVolume: 200_000_000_000_000_000n, // pushes BUYER_1 to 0.30 >= 0.25
+            protocolFeeHype: 200n,
+            potContributionHype: 500n,
+            isCtoDayOne: false,
+          },
+        },
+        {
+          id: `${txHash(2)}:4`,
+          kind: 'EpochFinalized',
+          blockNumber: 101n,
+          blockTimestamp: tNextEpoch,
+          txHash: txHash(2),
+          logIndex: 4,
+          address: ARENA,
+          args: {
+            epoch: BigInt(epoch),
+            winningToken: TOKEN,
+            buybackAmount: 300n,
+            referrerTotalAwarded: 0n,
+            surplusRolledOver: 1200n,
+          },
+        },
+        {
+          id: `${txHash(2)}:5`,
+          kind: 'DividendsDistributed',
+          blockNumber: 101n,
+          blockTimestamp: tNextEpoch,
+          txHash: txHash(2),
+          logIndex: 5,
+          address: DIV_VAULT,
+          args: {
+            token: TOKEN,
+            quoteAsset: zeroAddress,
+            rewardAsset: ELYSIUM_ADDRESSES.USDC,
+            quoteClip: 1_000_000_000_000_000_000n,
+            rewardDistributed: 25_000_000n,
+            accRewardPerShare: 10n ** 36n,
+            isEmergency: false,
+          },
+        },
+        {
+          id: `${txHash(2)}:6`,
+          kind: 'ProtoBuybackBurned',
+          blockNumber: 101n,
+          blockTimestamp: tNextEpoch,
+          txHash: txHash(2),
+          logIndex: 6,
+          address: PROTO_VAULT,
+          args: {
+            protoToken: TOKEN,
+            poolId: POOL_ID,
+            hypeSpent: 100n,
+            protoBurned: 7_777n,
+          },
+        },
+        {
+          id: `${txHash(2)}:7`,
+          kind: 'PoolFeeLowered',
+          blockNumber: 101n,
+          blockTimestamp: tNextEpoch,
+          txHash: txHash(2),
+          logIndex: 7,
+          address: HOOK,
+          args: { poolId: POOL_ID, previousFeeBps: 200, newFeeBps: 100 },
+        },
+      ],
+      tokenMetadata: new Map(),
+      quoteUsdPrices: QUOTE_PRICES,
+    });
+
+    // Verify block 101 state before rollback
+    expect(store.candles.get(`${TOKEN}:${Math.floor(t0 / 60) * 60}`)?.trades).toBe(2);
+    expect(store.dailyArenaEpochs.get(nextEpoch)?.potHype).toBe('1200');
+    expect(store.tokens.get(TOKEN)?.totalFeeBps).toBe(100);
+    expect(store.state?.totalPourBurned).toBe(7_777n);
+
+    // Rollback block 101
+    await store.rollbackFromBlock(101n);
+
+    expect(store.state?.lastIndexedBlock).toBe(100n);
+    expect(store.state?.lastIndexedHash).toBe(blockHash(100));
+    expect(store.state?.totalPourBurned).toBe(0n);
+    expect(store.swaps.size).toBe(1);
+    expect(store.dividendConversions.size).toBe(0);
+
+    // Candle restored to single block 100 swap
+    const restoredCandle = store.candles.get(`${TOKEN}:${Math.floor(t0 / 60) * 60}`);
+    expect(restoredCandle?.trades).toBe(1);
+    expect(restoredCandle?.lastBlockNumber).toBe(100n);
+
+    // Token restored to block 100 state
+    const token = store.tokens.get(TOKEN);
+    expect(token?.totalFeeBps).toBe(200);
+    expect(token?.totalDividendsUsd).toBe('0');
+
+    // X-vault restored: boundWallet cleared, unclaimed = 500, claimed = 0
+    const vault = store.xVaultBalances.get(`${HANDLE_HASH}:${TOKEN}:${zeroAddress}`);
+    expect(vault?.unclaimedAmount).toBe('500');
+    expect(vault?.claimedAmount).toBe('0');
+    expect(vault?.boundWallet).toBeNull();
+
+    // Arena restored: epoch not finalized, unique buyers back to 0 (0.10 < 0.25), rollover epoch cleared
+    const arenaEpoch = store.dailyArenaEpochs.get(epoch);
+    expect(arenaEpoch?.finalized).toBe(false);
+    expect(arenaEpoch?.potHype).toBe('1000');
+    expect(store.dailyArenaEntries.get(`${epoch}:token:${TOKEN}`)?.uniqueParticipants).toBe(0);
+    expect(store.dailyArenaEpochs.get(nextEpoch)).toBeUndefined();
+    expect(zeroHash).toBeDefined();
+  });
+});
