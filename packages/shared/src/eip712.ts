@@ -11,6 +11,7 @@ export const LAUNCH_FACTORY_EIP712_DOMAIN = {
 } as const;
 
 export const MAX_CLAIM_DEADLINE_WINDOW = 300n;
+const MAX_UINT256 = (1n << 256n) - 1n;
 
 export const CLAIM_TYPEHASH: Hex = keccak256(
   toBytes('ClaimAttestation(bytes32 handleHash,uint256 xUserId,address recipient,uint256 nonce,uint256 deadline)'),
@@ -69,8 +70,8 @@ export function buildClaimAttestationTypedData(params: ClaimAttestationParams) {
   if (normalizedHandleHash === zeroHash) {
     throw new RangeError('handleHash must be non-zero');
   }
-  if (xUserId <= 0n || nonce < 0n || deadline < 0n) {
-    throw new RangeError('xUserId must be positive and nonce/deadline non-negative');
+  if (xUserId <= 0n || xUserId > MAX_UINT256 || nonce < 0n || nonce > MAX_UINT256 || deadline < 0n || deadline > MAX_UINT256) {
+    throw new RangeError('xUserId must be a positive uint256 and nonce/deadline valid uint256 values');
   }
 
   return {
@@ -111,8 +112,8 @@ export function buildSaltReservationTypedData(params: SaltReservationParams) {
   if (normalizedContract === zeroAddress || normalizedCreator === zeroAddress) {
     throw new RangeError('verifyingContract and creator must be non-zero');
   }
-  if (deadline < 0n) {
-    throw new RangeError('deadline must be non-negative');
+  if (deadline < 0n || deadline > MAX_UINT256) {
+    throw new RangeError('deadline must be a valid uint256');
   }
 
   return {
