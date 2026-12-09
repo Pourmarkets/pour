@@ -1,0 +1,180 @@
+export const MAX_CONCURRENCY_LIMIT = 3;
+
+export interface RetryOptions {
+  readonly maxAttempts?: number;
+  readonly baseDelayMs?: number;
+  readonly maxDelayMs?: number;
+  readonly shouldRetry?: (error: unknown, attempt: number) => boolean;
+}
+
+export type ConcurrencyLimiter = <T>(task: () => Promise<T>) => Promise<T>;
+
+const TRANSIENT_ERROR_CODES = new Set([
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ETIMEDOUT',
+  'EAI_AGAIN',
+  'ENETUNREACH',
+  'UND_ERR_CONNECT_TIMEOUT',
+]);
+
+function extractHttpStatus(error: unknown): number | undefined {
+  if (typeof error !== 'object' || error === null) {
+    return undefined;
+  }
+  const record = error as Record<string, unknown>;
+  if (typeof record.status === 'number') {
+    return record.status;
+  }
+  if (typeof record.statusCode === 'number') {
+    return record.statusCode;
+  }
+  if (typeof record.response === 'object' && record.response !== null) {
+    const response = record.response as Record<string, unknown>;
+    if (typeof response.status === 'number') {
+      return response.status;
+    }
+  }
+  return undefined;
+}
+
+function extractErrorCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null) {
+    return undefined;
+  }
+  const record = error as Record<string, unknown>;
+  if (typeof record.code === 'string') {
+    return record.code;
+  }
+  if (typeof record.code === 'number') {
+    return String(record.code);
+  }
+  if (typeof record.cause === 'object' && record.cause !== null) {
+    return extractErrorCode(record.cause);
+  }
+  return undefined;
+}
+
+/** Returns true for HTTP 429/408/5xx, RPC rate-limit/-32005, and transient socket errors; false for 4xx client errors. */
+export function defaultShouldRetry(error: unknown): boolean {
+  const status = extractHttpStatus(error);
+  if (status !== undefined) {
+    if (status === 429 || status === 408) {
+      return true;
+    }
+    if (status >= 500 && status < 600) {
+      return true;
+    }
+    if (status >= 400 && status < 500) {
+      return false;
+    }
+  }
+
+  const code = extractErrorCode(error);
+  if (code !== undefined && (TRANSIENT_ERROR_CODES.has(code) || code === '-32005')) {
+    return true;
+  }
+
+  if (error instanceof Error) {
+    const msg = error.message.toLowerCase();
+    if (
+      msg.includes('429') ||
+      msg.includes('rate limit') ||
+      msg.includes('too many requests') ||
+      msg.includes('502') ||
+      msg.includes('503') ||
+      msg.includes('504') ||
+      msg.includes('-32005') ||
+      msg.includes('timeout')
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Executes `fn` with bounded exponential backoff and jitter on retryable failures. */
+export async function withRetry<T>(fn: () => Promise<T>, options: RetryOptions = {}): Promise<T> {
+  const {
+    maxAttempts = 4,
+    baseDelayMs = 200,
+    maxDelayMs = 5_000,
+    shouldRetry = defaultShouldRetry,
+  } = options;
+
+  if (!Number.isInteger(maxAttempts) || maxAttempts < 1) {
+    throw new RangeError('maxAttempts must be an integer >= 1');
+  }
+  if (baseDelayMs < 0 || maxDelayMs < 0) {
+    throw new RangeError('delay bounds must be non-negative');
+  }
+
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      return await fn();
+    } catch (error) {
+      lastError = error;
+      if (attempt >= maxAttempts || !shouldRetry(error, attempt)) {
+        throw error;
+      }
+
+      const rawDelay = Math.min(maxDelayMs, baseDelayMs * 2 ** (attempt - 1));
+      const jitteredDelay = rawDelay === 0 ? 0 : Math.min(maxDelayMs, Math.round(rawDelay * (0.5 + Math.random() * 0.5)));
+      if (jitteredDelay > 0) {
+        await sleep(jitteredDelay);
+      }
+    }
+  }
+
+  throw lastError;
+}
+
+/** Creates a FIFO worker queue strictly bounded to `<= 3` concurrent executions. */
+export function createConcurrencyLimiter(maxConcurrent: number = MAX_CONCURRENCY_LIMIT): ConcurrencyLimiter {
+  if (!Number.isInteger(maxConcurrent) || maxConcurrent < 1 || maxConcurrent > MAX_CONCURRENCY_LIMIT) {
+    throw new RangeError(`maxConcurrent must be an integer in [1, ${MAX_CONCURRENCY_LIMIT}]`);
+  }
+
+  let active = 0;
+  const queue: Array<() => void> = [];
+
+  const release = (): void => {
+    active -= 1;
+    const next = queue.shift();
+    if (next) {
+      next();
+    }
+  };
+
+  return <T>(task: () => Promise<T>): Promise<T> => {
+    return new Promise<T>((resolve, reject) => {
+      const run = (): void => {
+        active += 1;
+        Promise.resolve()
+          .then(task)
+          .then(
+            (value) => {
+              release();
+              resolve(value);
+            },
+            (error: unknown) => {
+              release();
+              reject(error);
+            },
+          );
+      };
+
+      if (active < maxConcurrent) {
+        run();
+      } else {
+        queue.push(run);
+      }
+    });
+  };
+}
