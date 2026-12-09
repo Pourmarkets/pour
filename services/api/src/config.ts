@@ -1,0 +1,379 @@
+import { isIP } from 'node:net';
+import { normalizeDecimalString } from '@pour/indexer/candles';
+import {
+  AddressSchema,
+  DecimalStringSchema,
+  ELYSIUM_ADDRESSES,
+  ELYSIUM_MAINNET,
+  ELYSIUM_TESTNET,
+} from '@pour/shared';
+import { type Address, type Hex, getAddress, zeroAddress } from 'viem';
+import { privateKeyToAccount } from 'viem/accounts';
+import { z } from 'zod';
+
+const PUBLIC_ELYSIUM_RPC_HOSTS: ReadonlySet<string> = new Set([
+  'rpc.elysium.kinetiq.xyz',
+  'testnet-rpc.elysium.kinetiq.xyz',
+  new URL(ELYSIUM_MAINNET.rpcUrls.default.http[0]!).hostname.toLowerCase(),
+  new URL(ELYSIUM_TESTNET.rpcUrls.default.http[0]!).hostname.toLowerCase(),
+]);
+
+const PLACEHOLDER_RPC_MARKERS = ['replace_with_', '.example/'];
+const PRIVATE_KEY_PATTERN = /^0x[0-9a-fA-F]{64}$/;
+
+function optionalNonEmpty(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function parsePrivateKey(raw: string | undefined, name: string): Hex | null {
+  const trimmed = optionalNonEmpty(raw);
+  if (!trimmed) return null;
+  if (!PRIVATE_KEY_PATTERN.test(trimmed)) {
+    throw new Error(`${name} must be a 32-byte 0x-prefixed hex private key`);
+  }
+  const key = trimmed.toLowerCase() as Hex;
+  // Validates scalar is strictly within [1, secp256k1.n - 1]
+  privateKeyToAccount(key);
+  return key;
+}
+
+function parseHttpUrl(raw: string, label: string): URL {
+  const parsed = new URL(raw.trim());
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`${label} must use http:// or https:// protocol, got "${parsed.protocol}"`);
+  }
+  return parsed;
+}
+
+function parseCorsOrigins(raw: string | undefined, nodeEnv: 'development' | 'test' | 'production'): readonly string[] {
+  const trimmed = optionalNonEmpty(raw);
+  if (!trimmed) {
+    if (nodeEnv === 'production') {
+      throw new Error('CORS_ORIGINS must be explicitly configured as a non-empty allowlist in production');
+    }
+    return ['http://localhost:3000'];
+  }
+
+  const parts = trimmed
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+
+  if (parts.length === 0) {
+    throw new Error('CORS_ORIGINS cannot be empty');
+  }
+
+  const origins: string[] = [];
+  for (const part of parts) {
+    if (part.includes('*')) {
+      if (nodeEnv === 'production') {
+        throw new Error('CORS_ORIGINS must not contain wildcard "*" in production');
+      }
+      if (part !== '*') {
+        throw new Error(`Invalid wildcard CORS origin pattern: "${part}"`);
+      }
+      origins.push('*');
+      continue;
+    }
+
+    const parsed = parseHttpUrl(part, 'CORS origin');
+    origins.push(parsed.origin);
+  }
+
+  return origins;
+}
+
+const TRUST_PROXY_KEYWORDS = new Set(['loopback', 'linklocal', 'uniquelocal']);
+
+export type TrustProxyConfig = boolean | number | string | readonly string[];
+
+function isValidIpOrCidr(entry: string): boolean {
+  if (TRUST_PROXY_KEYWORDS.has(entry.toLowerCase())) {
+    return true;
+  }
+  const slashIdx = entry.indexOf('/');
+  if (slashIdx === -1) {
+    return isIP(entry) !== 0;
+  }
+  const ip = entry.slice(0, slashIdx);
+  const prefixRaw = entry.slice(slashIdx + 1);
+  if (!/^\d+$/.test(prefixRaw)) return false;
+  const ipVersion = isIP(ip);
+  const prefix = Number(prefixRaw);
+  if (ipVersion === 4) return prefix >= 0 && prefix <= 32;
+  if (ipVersion === 6) return prefix >= 0 && prefix <= 128;
+  return false;
+}
+
+function parseTrustProxy(raw: string | undefined): TrustProxyConfig {
+  const trimmed = optionalNonEmpty(raw);
+  if (!trimmed) return false;
+
+  const lower = trimmed.toLowerCase();
+  if (lower === 'false') return false;
+  if (lower === 'true') return true;
+  if (TRUST_PROXY_KEYWORDS.has(lower)) return lower;
+
+  if (/^\d+$/.test(trimmed)) {
+    const hops = Number(trimmed);
+    if (!Number.isSafeInteger(hops) || hops < 1 || hops > 32) {
+      throw new Error('TRUST_PROXY hop count must be an integer between 1 and 32');
+    }
+    return hops;
+  }
+
+  const entries = trimmed
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  if (entries.length === 0) {
+    throw new Error('TRUST_PROXY cannot be empty');
+  }
+
+  for (const entry of entries) {
+    if (!isValidIpOrCidr(entry)) {
+      throw new Error(`Invalid TRUST_PROXY entry: "${entry}"`);
+    }
+  }
+
+  return entries.length === 1 ? entries[0]! : entries;
+}
+
+function parseQuoteUsdPrices(
+  raw: string | undefined,
+  hypeUsdPrice: string,
+): ReadonlyMap<Address, string> {
+  const normalizedHype = normalizeDecimalString(DecimalStringSchema.parse(hypeUsdPrice));
+  const prices = new Map<Address, string>([
+    [zeroAddress, normalizedHype],
+    [ELYSIUM_ADDRESSES.WHYPE, normalizedHype],
+    [ELYSIUM_ADDRESSES.KHYPE, normalizedHype],
+    [ELYSIUM_ADDRESSES.USDC, '1'],
+  ]);
+
+  const trimmed = optionalNonEmpty(raw);
+  if (!trimmed) {
+    return prices;
+  }
+
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(trimmed);
+  } catch {
+    throw new Error('QUOTE_USD_PRICES_JSON must be a valid JSON object mapping EVM addresses to decimal prices');
+  }
+
+  if (typeof parsedJson !== 'object' || parsedJson === null || Array.isArray(parsedJson)) {
+    throw new Error('QUOTE_USD_PRICES_JSON must be a JSON object mapping EVM addresses to decimal prices');
+  }
+
+  for (const [rawAddr, rawPrice] of Object.entries(parsedJson as Record<string, unknown>)) {
+    const addr = getAddress(AddressSchema.parse(rawAddr));
+    const priceStr = typeof rawPrice === 'number' ? String(rawPrice) : rawPrice;
+    const validatedPrice = normalizeDecimalString(DecimalStringSchema.parse(priceStr));
+    prices.set(addr, validatedPrice);
+  }
+
+  return prices;
+}
+
+function parseOptionalAddressList(raw: string | undefined): readonly Address[] {
+  const trimmed = optionalNonEmpty(raw);
+  if (!trimmed) return [];
+  return trimmed
+    .split(',')
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0)
+    .map((part) => getAddress(AddressSchema.parse(part)));
+}
+
+const RawEnvSchema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  HOST: z.string().min(1).optional(),
+  API_HOST: z.string().min(1).optional(),
+  PORT: z.coerce.number().int().min(1).max(65535).optional(),
+  API_PORT: z.coerce.number().int().min(1).max(65535).optional(),
+  APP_VERSION: z.string().min(1).default('0.1.0'),
+  GIT_SHA: z.string().min(1).default('dev'),
+  DATABASE_URL: z
+    .string()
+    .url()
+    .refine((url) => url.startsWith('postgres://') || url.startsWith('postgresql://'), {
+      message: 'DATABASE_URL must use postgres:// or postgresql://',
+    }),
+  CHAIN_ID: z.coerce
+    .number()
+    .int()
+    .refine((id): id is 99901 | 99801 => id === 99901 || id === 99801, {
+      message: 'CHAIN_ID must be 99901 (mainnet) or 99801 (testnet)',
+    })
+    .default(ELYSIUM_MAINNET.id as 99901),
+  RPC_URL: z.string().url().optional(),
+  ELYSIUM_RPC_URL: z.string().url().optional(),
+  ELYSIUM_TESTNET_RPC_URL: z.string().url().optional(),
+  ALLOW_PUBLIC_RPC: z.enum(['true', 'false']).optional(),
+  CORS_ORIGINS: z.string().optional(),
+  CORS_ORIGIN: z.string().optional(),
+  LAUNCH_FACTORY_ADDRESS: AddressSchema.default(zeroAddress),
+  SOCIAL_FEE_VAULT_ADDRESS: AddressSchema.default(zeroAddress),
+  MEME_TOKEN_IMPLEMENTATION_ADDRESS: AddressSchema.optional(),
+  MEME_TOKEN_IMPL_ADDRESS: AddressSchema.optional(),
+  GOLD_ASSET_ADDRESSES: z.string().optional(),
+  GOLD_ASSET_ADDRESS: z.string().optional(),
+  SILVER_ASSET_ADDRESSES: z.string().optional(),
+  SILVER_ASSET_ADDRESS: z.string().optional(),
+  ATTESTOR_PRIVATE_KEY: z.string().optional(),
+  OAUTH_ATTESTOR_PRIVATE_KEY: z.string().optional(),
+  SALT_SIGNER_PRIVATE_KEY: z.string().optional(),
+  X_CLIENT_ID: z.string().optional(),
+  X_CLIENT_SECRET: z.string().optional(),
+  X_REDIRECT_URI: z.string().optional(),
+  RATE_LIMIT_MAX: z.coerce.number().int().min(1).max(100_000).default(120),
+  RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1_000).max(3_600_000).default(60_000),
+  TRUST_PROXY: z.string().optional(),
+  HYPE_USD_PRICE: DecimalStringSchema.default('25'),
+  QUOTE_USD_PRICES_JSON: z.string().optional(),
+});
+
+export interface ApiContractAddresses {
+  readonly launchFactory: Address;
+  readonly socialFeeVault: Address;
+  readonly memeTokenImplementation: Address;
+}
+
+export interface ApiAssetFilterConfig {
+  readonly gold: readonly Address[];
+  readonly silver: readonly Address[];
+}
+
+export interface ApiConfig {
+  readonly nodeEnv: 'development' | 'test' | 'production';
+  readonly host: string;
+  readonly port: number;
+  readonly appVersion: string;
+  readonly gitSha: string;
+  readonly databaseUrl: string;
+  readonly chainId: 99901 | 99801;
+  readonly rpcUrl: string;
+  readonly corsOrigins: readonly string[];
+  readonly contracts: ApiContractAddresses;
+  readonly assetFilters: ApiAssetFilterConfig;
+  readonly attestorPrivateKey: Hex | null;
+  readonly saltSignerPrivateKey: Hex | null;
+  readonly xClientId: string | null;
+  readonly xClientSecret: string | null;
+  readonly xRedirectUri: string | null;
+  readonly rateLimitMax: number;
+  readonly rateLimitWindowMs: number;
+  readonly trustProxy: TrustProxyConfig;
+  readonly hypeUsdPrice: string;
+  readonly quoteUsdPrices: ReadonlyMap<Address, string>;
+}
+
+/** Validates API environment configuration and enforces fail-closed production CORS, RPC, and signer checks. */
+export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
+  const parsed = RawEnvSchema.parse(env);
+
+  const host = optionalNonEmpty(parsed.HOST) ?? optionalNonEmpty(parsed.API_HOST) ?? '0.0.0.0';
+  const port = parsed.PORT ?? parsed.API_PORT ?? 4000;
+
+  const fallbackRpc =
+    parsed.CHAIN_ID === 99801
+      ? (parsed.ELYSIUM_TESTNET_RPC_URL ?? parsed.ELYSIUM_RPC_URL ?? ELYSIUM_TESTNET.rpcUrls.default.http[0]!)
+      : (parsed.ELYSIUM_RPC_URL ?? ELYSIUM_MAINNET.rpcUrls.default.http[0]!);
+  const selectedRpc =
+    parsed.RPC_URL ??
+    (parsed.CHAIN_ID === 99801
+      ? (parsed.ELYSIUM_TESTNET_RPC_URL ?? parsed.ELYSIUM_RPC_URL)
+      : parsed.ELYSIUM_RPC_URL);
+
+  if (parsed.NODE_ENV === 'production' && !selectedRpc) {
+    throw new Error('RPC_URL (or ELYSIUM_RPC_URL) is required in NODE_ENV=production');
+  }
+
+  const rpcUrl = (selectedRpc ?? fallbackRpc).trim();
+  const parsedRpcUrl = parseHttpUrl(rpcUrl, 'RPC_URL');
+  const rpcHostname = parsedRpcUrl.hostname.toLowerCase();
+
+  if (parsed.NODE_ENV === 'production') {
+    const lowerRpc = rpcUrl.toLowerCase();
+    if (PLACEHOLDER_RPC_MARKERS.some((marker) => lowerRpc.includes(marker))) {
+      throw new Error('Production RPC URL must be a real keyed endpoint, not a placeholder URL');
+    }
+    if (PUBLIC_ELYSIUM_RPC_HOSTS.has(rpcHostname) && parsed.ALLOW_PUBLIC_RPC !== 'true') {
+      throw new Error(
+        `Refusing public Elysium RPC host (${rpcHostname}) in NODE_ENV=production; configure a keyed RPC or set ALLOW_PUBLIC_RPC=true`,
+      );
+    }
+  }
+
+  const corsRaw = parsed.CORS_ORIGINS ?? parsed.CORS_ORIGIN;
+  const corsOrigins = parseCorsOrigins(corsRaw, parsed.NODE_ENV);
+
+  const launchFactory = getAddress(parsed.LAUNCH_FACTORY_ADDRESS);
+  const socialFeeVault = getAddress(parsed.SOCIAL_FEE_VAULT_ADDRESS);
+  const memeTokenImplementation = getAddress(
+    parsed.MEME_TOKEN_IMPLEMENTATION_ADDRESS ?? parsed.MEME_TOKEN_IMPL_ADDRESS ?? zeroAddress,
+  );
+
+  if (parsed.NODE_ENV === 'production') {
+    const requiredContracts: Array<[string, Address]> = [
+      ['LAUNCH_FACTORY_ADDRESS', launchFactory],
+      ['SOCIAL_FEE_VAULT_ADDRESS', socialFeeVault],
+      ['MEME_TOKEN_IMPLEMENTATION_ADDRESS', memeTokenImplementation],
+    ];
+    for (const [name, addr] of requiredContracts) {
+      if (addr === zeroAddress) {
+        throw new Error(`${name} cannot be the zero address in production`);
+      }
+    }
+  }
+
+  const attestorPrivateKey = parsePrivateKey(
+    parsed.ATTESTOR_PRIVATE_KEY ?? parsed.OAUTH_ATTESTOR_PRIVATE_KEY,
+    'ATTESTOR_PRIVATE_KEY',
+  );
+  const saltSignerPrivateKey = parsePrivateKey(parsed.SALT_SIGNER_PRIVATE_KEY, 'SALT_SIGNER_PRIVATE_KEY');
+
+  const xClientId = optionalNonEmpty(parsed.X_CLIENT_ID) ?? null;
+  const xClientSecret = optionalNonEmpty(parsed.X_CLIENT_SECRET) ?? null;
+  const rawRedirect = optionalNonEmpty(parsed.X_REDIRECT_URI);
+  const xRedirectUri = rawRedirect ? parseHttpUrl(rawRedirect, 'X_REDIRECT_URI').toString() : null;
+
+  const trustProxy = parseTrustProxy(parsed.TRUST_PROXY);
+  const hypeUsdPrice = normalizeDecimalString(parsed.HYPE_USD_PRICE);
+  const quoteUsdPrices = parseQuoteUsdPrices(parsed.QUOTE_USD_PRICES_JSON, hypeUsdPrice);
+
+  return {
+    nodeEnv: parsed.NODE_ENV,
+    host,
+    port,
+    appVersion: parsed.APP_VERSION,
+    gitSha: parsed.GIT_SHA,
+    databaseUrl: parsed.DATABASE_URL,
+    chainId: parsed.CHAIN_ID,
+    rpcUrl,
+    corsOrigins,
+    contracts: {
+      launchFactory,
+      socialFeeVault,
+      memeTokenImplementation,
+    },
+    assetFilters: {
+      gold: parseOptionalAddressList(parsed.GOLD_ASSET_ADDRESSES ?? parsed.GOLD_ASSET_ADDRESS),
+      silver: parseOptionalAddressList(parsed.SILVER_ASSET_ADDRESSES ?? parsed.SILVER_ASSET_ADDRESS),
+    },
+    attestorPrivateKey,
+    saltSignerPrivateKey,
+    xClientId,
+    xClientSecret,
+    xRedirectUri,
+    rateLimitMax: parsed.RATE_LIMIT_MAX,
+    rateLimitWindowMs: parsed.RATE_LIMIT_WINDOW_MS,
+    trustProxy,
+    hypeUsdPrice,
+    quoteUsdPrices,
+  };
+}

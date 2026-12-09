@@ -1,0 +1,355 @@
+import { createHash } from 'node:crypto';
+import {
+  buildClaimAttestationTypedData,
+  hashXHandle,
+} from '@pour/shared';
+import { describe, expect, it, vi } from 'vitest';
+import { type Address, type Hex, getAddress, verifyTypedData, zeroAddress } from 'viem';
+import { privateKeyToAccount } from 'viem/accounts';
+import { buildApiApp } from '../app.js';
+import { loadApiConfig } from '../config.js';
+import { MAX_CLAIM_ATTESTATION_TTL_SECONDS, OAuthStateStore, createXOAuthClient } from '../routes/social.js';
+import { InMemoryApiRepository } from '../store.js';
+
+const ATTESTOR_PK = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80' as const;
+const ATTESTOR_ACCOUNT = privateKeyToAccount(ATTESTOR_PK);
+const SOCIAL_VAULT = getAddress('0x4444444444444444444444444444444444444444');
+const RECIPIENT = getAddress('0x6666666666666666666666666666666666666666');
+const ATTACKER = getAddress('0x7777777777777777777777777777777777777777');
+const TOKEN_A = getAddress('0x100000000000000000000000000000000000901d');
+const TOKEN_B = getAddress('0x200000000000000000000000000000000000901d');
+
+function createSocialTestHarness(initialNow: number = 1_700_000_000) {
+  let nowSeconds = initialNow;
+  const now = () => nowSeconds;
+  const setNow = (ts: number) => {
+    nowSeconds = ts;
+  };
+
+  const config = loadApiConfig({
+    NODE_ENV: 'test',
+    DATABASE_URL: 'postgres://pour:pour@localhost:5432/pour',
+    SOCIAL_FEE_VAULT_ADDRESS: SOCIAL_VAULT,
+    ATTESTOR_PRIVATE_KEY: ATTESTOR_PK,
+    X_CLIENT_ID: 'pour-x-client',
+    X_CLIENT_SECRET: 'pour-x-secret',
+    X_REDIRECT_URI: 'https://pour.sh/social/callback',
+  });
+
+  const repo = new InMemoryApiRepository({ now });
+  repo.seedToken({ address: TOKEN_A, poolId: `0x${'01'.repeat(32)}`, name: 'Alpha', symbol: 'ALPH' });
+  repo.seedToken({ address: TOKEN_B, poolId: `0x${'02'.repeat(32)}`, name: 'Beta', symbol: 'BETA' });
+  repo.xVaults.push(
+    {
+      handleHash: hashXHandle('@pour_kol'),
+      xHandle: 'pour_kol',
+      boundWallet: null,
+      boundXUserId: null,
+      tokenAddress: TOKEN_A,
+      quoteAsset: zeroAddress,
+      unclaimedAmount: (5n * 10n ** 18n).toString(),
+      firstAccruedAt: initialNow - 1_000,
+      expiresAt: initialNow + 50_000,
+    },
+    {
+      handleHash: hashXHandle('@second_kol'),
+      xHandle: 'second_kol',
+      boundWallet: null,
+      boundXUserId: null,
+      tokenAddress: TOKEN_B,
+      quoteAsset: zeroAddress,
+      unclaimedAmount: (2n * 10n ** 18n).toString(),
+      firstAccruedAt: initialNow - 500,
+      expiresAt: initialNow + 10_000,
+    },
+    {
+      handleHash: hashXHandle('@expired_kol'),
+      xHandle: 'expired_kol',
+      boundWallet: null,
+      boundXUserId: null,
+      tokenAddress: TOKEN_A,
+      quoteAsset: zeroAddress,
+      unclaimedAmount: (9n * 10n ** 18n).toString(),
+      firstAccruedAt: initialNow - 5_200_000,
+      expiresAt: initialNow - 10,
+    },
+  );
+
+  const oauthStateStore = new OAuthStateStore({ now });
+  const xOAuthClient = {
+    exchangeCode: vi.fn(
+      async (_params: { code: string; codeVerifier: string; redirectUri: string }) => ({
+        handle: '@Pour_Kol',
+        xUserId: '144291883101',
+      }),
+    ),
+  };
+  const socialNonceReader = {
+    getNonce: vi.fn(async () => 7n),
+  };
+
+  const { app } = buildApiApp({
+    config,
+    repo,
+    now,
+    oauthStateStore,
+    xOAuthClient,
+    socialNonceReader,
+  });
+
+  return { app, setNow, xOAuthClient, socialNonceReader };
+}
+
+describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
+  it('lists and cursor-paginates unclaimed X vaults with expiry filtering and search', async () => {
+    const { app } = createSocialTestHarness();
+
+    const p1 = await app.inject({ method: 'GET', url: '/v1/social/unclaimed?limit=1&sort=amount' });
+    expect(p1.statusCode).toBe(200);
+    const b1 = p1.json<{
+      items: Array<{ xHandle: string; tokenSymbol: string; unclaimedUsd: string }>;
+      nextCursor: string | null;
+      hasMore: boolean;
+    }>();
+    expect(b1.items).toHaveLength(1);
+    expect(b1.items[0]?.xHandle).toBe('pour_kol');
+    expect(b1.items[0]?.tokenSymbol).toBe('ALPH');
+    expect(b1.items[0]?.unclaimedUsd).toBe('125');
+    expect(b1.hasMore).toBe(true);
+
+    const p2 = await app.inject({
+      method: 'GET',
+      url: `/v1/social/unclaimed?limit=1&sort=amount&cursor=${b1.nextCursor}`,
+    });
+    expect(p2.statusCode).toBe(200);
+    expect(p2.json<{ items: Array<{ xHandle: string }>; hasMore: boolean }>().items[0]?.xHandle).toBe('second_kol');
+    expect(p2.json<{ hasMore: boolean }>().hasMore).toBe(false);
+
+    const withExpired = await app.inject({
+      method: 'GET',
+      url: '/v1/social/unclaimed?includeExpired=true&sort=expiring',
+    });
+    expect(withExpired.statusCode).toBe(200);
+    expect(withExpired.json<{ items: Array<{ xHandle: string }> }>().items.map((v) => v.xHandle)).toEqual([
+      'expired_kol',
+      'second_kol',
+      'pour_kol',
+    ]);
+    await app.close();
+  });
+
+  it('completes PKCE oauth/start -> claim-attestation with viem.verifyTypedData parity', async () => {
+    const now = 1_700_000_000;
+    const { app, xOAuthClient } = createSocialTestHarness(now);
+
+    const startRes = await app.inject({
+      method: 'POST',
+      url: '/v1/social/oauth/start',
+      payload: { recipient: RECIPIENT },
+    });
+    expect(startRes.statusCode).toBe(200);
+    const startBody = startRes.json<{ authorizeUrl: string; state: string; expiresAt: number }>();
+    expect(startBody.state).toMatch(/^[0-9a-f]{64}$/);
+    expect(startBody.expiresAt).toBe(now + MAX_CLAIM_ATTESTATION_TTL_SECONDS);
+
+    const authUrl = new URL(startBody.authorizeUrl);
+    expect(authUrl.searchParams.get('state')).toBe(startBody.state);
+    expect(authUrl.searchParams.get('code_challenge_method')).toBe('S256');
+    const challenge = authUrl.searchParams.get('code_challenge')!;
+
+    const claimRes = await app.inject({
+      method: 'POST',
+      url: '/v1/social/claim-attestation',
+      payload: {
+        state: startBody.state,
+        code: 'oauth-auth-code-123',
+        recipient: RECIPIENT,
+      },
+    });
+    expect(claimRes.statusCode).toBe(200);
+    const claimBody = claimRes.json<{
+      handle: string;
+      handleHash: Hex;
+      xUserId: string;
+      recipient: Address;
+      nonce: string;
+      deadline: number;
+      signature: Hex;
+    }>();
+
+    // Verify PKCE codeVerifier passed to X matches S256 codeChallenge
+    const callArgs = xOAuthClient.exchangeCode.mock.calls[0]?.[0];
+    expect(callArgs).toBeDefined();
+    const computedChallenge = createHash('sha256').update(callArgs!.codeVerifier).digest('base64url');
+    expect(computedChallenge).toBe(challenge);
+
+    expect(claimBody.handle).toBe('pour_kol');
+    expect(claimBody.handleHash).toBe(hashXHandle('pour_kol'));
+    expect(claimBody.xUserId).toBe('144291883101');
+    expect(claimBody.nonce).toBe('7');
+    expect(claimBody.deadline).toBe(now + MAX_CLAIM_ATTESTATION_TTL_SECONDS - 15);
+    expect(claimBody.deadline).toBeLessThanOrEqual(now + MAX_CLAIM_ATTESTATION_TTL_SECONDS);
+
+    const typedData = buildClaimAttestationTypedData({
+      chainId: 99901,
+      verifyingContract: SOCIAL_VAULT,
+      handleHash: claimBody.handleHash,
+      xUserId: BigInt(claimBody.xUserId),
+      recipient: claimBody.recipient,
+      nonce: BigInt(claimBody.nonce),
+      deadline: BigInt(claimBody.deadline),
+    });
+
+    const verified = await verifyTypedData({
+      ...typedData,
+      address: ATTESTOR_ACCOUNT.address,
+      signature: claimBody.signature,
+    });
+    expect(verified).toBe(true);
+
+    // Single-use state replay MUST fail
+    const replayRes = await app.inject({
+      method: 'POST',
+      url: '/v1/social/claim-attestation',
+      payload: {
+        state: startBody.state,
+        code: 'oauth-auth-code-123',
+        recipient: RECIPIENT,
+      },
+    });
+    expect(replayRes.statusCode).toBe(401);
+    await app.close();
+  });
+
+  it('rejects CSRF recipient mismatch, expired state, and enforces OAuth state capacity cap', async () => {
+    const now = 1_700_000_000;
+    const { app, setNow } = createSocialTestHarness(now);
+
+    const start1 = await app.inject({
+      method: 'POST',
+      url: '/v1/social/oauth/start',
+      payload: { recipient: RECIPIENT },
+    });
+    const state1 = start1.json<{ state: string }>().state;
+
+    // CSRF mismatch rejected (403) and state burned
+    const csrfRes = await app.inject({
+      method: 'POST',
+      url: '/v1/social/claim-attestation',
+      payload: { state: state1, code: 'code', recipient: ATTACKER },
+    });
+    expect(csrfRes.statusCode).toBe(403);
+
+    const postBurn = await app.inject({
+      method: 'POST',
+      url: '/v1/social/claim-attestation',
+      payload: { state: state1, code: 'code', recipient: RECIPIENT },
+    });
+    expect(postBurn.statusCode).toBe(401);
+
+    // Expired state rejected (401)
+    const start2 = await app.inject({
+      method: 'POST',
+      url: '/v1/social/oauth/start',
+      payload: { recipient: RECIPIENT },
+    });
+    const state2 = start2.json<{ state: string }>().state;
+    setNow(now + 301);
+    const expiredRes = await app.inject({
+      method: 'POST',
+      url: '/v1/social/claim-attestation',
+      payload: { state: state2, code: 'code', recipient: RECIPIENT },
+    });
+    expect(expiredRes.statusCode).toBe(401);
+
+    // Per-recipient and global capacity bound checks on OAuthStateStore
+    const cappedStore = new OAuthStateStore({ maxEntries: 2, maxPerRecipient: 2, now: () => now });
+    cappedStore.create(RECIPIENT);
+    cappedStore.create(RECIPIENT);
+    expect(() => cappedStore.create(RECIPIENT)).toThrowError(/too many pending oauth/i);
+
+    const perWalletStore = new OAuthStateStore({ maxEntries: 100, maxPerRecipient: 1, now: () => now });
+    perWalletStore.create(RECIPIENT);
+    expect(() => perWalletStore.create(RECIPIENT)).toThrowError(/wallet/i);
+    // Different wallet is unaffected by per-recipient cap
+    expect(perWalletStore.create(ATTACKER).state).toHaveLength(64);
+    await app.close();
+  });
+
+  it('rejects out-of-range uint256 xUserId with 502 and RPC nonce failures with 503', async () => {
+    const now = 1_700_000_000;
+    const { app, xOAuthClient, socialNonceReader } = createSocialTestHarness(now);
+
+    const start1 = await app.inject({
+      method: 'POST',
+      url: '/v1/social/oauth/start',
+      payload: { recipient: RECIPIENT },
+    });
+    const state1 = start1.json<{ state: string }>().state;
+    xOAuthClient.exchangeCode.mockResolvedValueOnce({
+      handle: 'pour_kol',
+      xUserId: (1n << 256n).toString(),
+    });
+    const overflowRes = await app.inject({
+      method: 'POST',
+      url: '/v1/social/claim-attestation',
+      payload: { state: state1, code: 'c1', recipient: RECIPIENT },
+    });
+    expect(overflowRes.statusCode).toBe(502);
+
+    const start2 = await app.inject({
+      method: 'POST',
+      url: '/v1/social/oauth/start',
+      payload: { recipient: RECIPIENT },
+    });
+    const state2 = start2.json<{ state: string }>().state;
+    socialNonceReader.getNonce.mockRejectedValueOnce(new Error('rpc down'));
+    const rpcErrRes = await app.inject({
+      method: 'POST',
+      url: '/v1/social/claim-attestation',
+      payload: { state: state2, code: 'c2', recipient: RECIPIENT },
+    });
+    expect(rpcErrRes.statusCode).toBe(503);
+
+    await app.close();
+  });
+
+  it('retries transient 5xx in createXOAuthClient and stops immediately on 401', async () => {
+    let attempts = 0;
+    const okFetch = vi.fn(async (url: string | URL | Request) => {
+      const urlStr = String(url);
+      if (urlStr.includes('/token')) {
+        attempts += 1;
+        if (attempts === 1) {
+          return new Response('rate limited', { status: 429 });
+        }
+        return new Response(JSON.stringify({ access_token: 'tok-xyz' }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ data: { id: '42', username: 'PourUser' } }), { status: 200 });
+    });
+
+    const client = createXOAuthClient({
+      clientId: 'cid',
+      clientSecret: 'csec',
+      fetchImpl: okFetch as unknown as typeof fetch,
+    });
+    const identity = await client.exchangeCode({
+      code: 'c',
+      codeVerifier: 'v',
+      redirectUri: 'https://pour.sh/cb',
+    });
+    expect(identity).toEqual({ handle: 'pouruser', xUserId: '42' });
+    expect(attempts).toBe(2);
+
+    const failFetch = vi.fn(async () => new Response('unauthorized', { status: 401 }));
+    const failingClient = createXOAuthClient({
+      clientId: 'cid',
+      clientSecret: 'csec',
+      fetchImpl: failFetch as unknown as typeof fetch,
+    });
+    await expect(
+      failingClient.exchangeCode({ code: 'bad', codeVerifier: 'v', redirectUri: 'https://pour.sh/cb' }),
+    ).rejects.toThrow();
+    expect(failFetch).toHaveBeenCalledTimes(1);
+  });
+});

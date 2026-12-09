@@ -1,0 +1,234 @@
+import { type Address } from 'viem';
+import { type GasCheckResult, LowGasAlerter } from './alerts.js';
+import { type ArenaActionReport, type ArenaLoopGateway, runArenaLoop } from './arenaLoop.js';
+import { type BuybackActionReport, type BuybackLoopGateway, runBuybackLoop } from './buybackLoop.js';
+import { type DividendActionReport, type DividendLoopGateway, runDividendLoop } from './dividendLoop.js';
+import {
+  type HookActionReport,
+  type HookLoopGateway,
+  type ReferralBucketTarget,
+  type TokenBuybackCandidate,
+  runHookLoop,
+} from './hookLoop.js';
+import type { Hex } from 'viem';
+
+function sanitizeErrorMessage(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error);
+  return raw.replace(/https?:\/\/[^\s"'<>]+/gi, '[redacted-url]');
+}
+
+export interface KeeperTargetsSnapshot {
+  readonly quoteAssets: readonly Address[];
+  readonly erc20QuoteAssets: readonly Address[];
+  readonly arenaEpochs: readonly bigint[];
+  readonly poolIds: readonly Hex[];
+  readonly referralTargets: readonly ReferralBucketTarget[];
+  readonly dividendTokens: readonly Address[];
+  readonly buybackCandidates: readonly TokenBuybackCandidate[];
+  readonly arenaCandidateTokens: readonly Address[];
+  readonly arenaCandidateReferrers: readonly Address[];
+}
+
+export interface KeeperTargetsProvider {
+  getTargets(nowSeconds: number): Promise<KeeperTargetsSnapshot>;
+}
+
+export interface KeeperTickReport {
+  readonly startedAt: number;
+  readonly finishedAt: number;
+  readonly gasCheck: GasCheckResult | null;
+  readonly hookActions: readonly HookActionReport[];
+  readonly dividendActions: readonly DividendActionReport[];
+  readonly arenaActions: readonly ArenaActionReport[];
+  readonly buybackActions: readonly BuybackActionReport[];
+  readonly errors: readonly string[];
+}
+
+export interface KeeperRunnerOptions {
+  readonly keeperAddress: Address | null;
+  readonly getKeeperBalance: (address: Address) => Promise<bigint>;
+  readonly lowGasAlerter: LowGasAlerter;
+  readonly targetsProvider: KeeperTargetsProvider;
+  readonly hookGateway: HookLoopGateway;
+  readonly dividendGateway: DividendLoopGateway;
+  readonly arenaGateway: ArenaLoopGateway;
+  readonly buybackGateway: BuybackLoopGateway;
+  readonly loopIntervalMs: number;
+  readonly minFlushWei: bigint;
+  readonly minBurnHypeWei: bigint;
+  readonly slippageBps: number;
+  readonly txDeadlineSeconds: number;
+  readonly dryRun: boolean;
+  readonly enableEmergencyFallback?: boolean;
+  readonly now?: () => number;
+  readonly onTickComplete?: (report: KeeperTickReport) => void;
+}
+
+/** Coordinates all 4 keeper settlement loops and low-gas ops alerts with strict non-overlapping execution. */
+export class KeeperRunner {
+  private timer: ReturnType<typeof setInterval> | null = null;
+  private runningTick = false;
+  private activeTickPromise: Promise<KeeperTickReport> | null = null;
+
+  constructor(private readonly options: KeeperRunnerOptions) {}
+
+  private nowSeconds(): number {
+    return (this.options.now ?? (() => Math.floor(Date.now() / 1000)))();
+  }
+
+  /** Executes one isolated tick across gas check -> hook flush -> dividends -> arena -> $POUR buyback. */
+  async runOnce(): Promise<KeeperTickReport> {
+    if (this.activeTickPromise) {
+      return this.activeTickPromise;
+    }
+    this.runningTick = true;
+    const promise = this.executeTick().finally(() => {
+      this.runningTick = false;
+      this.activeTickPromise = null;
+    });
+    this.activeTickPromise = promise;
+    return promise;
+  }
+
+  private async executeTick(): Promise<KeeperTickReport> {
+    const startedAt = this.nowSeconds();
+    const errors: string[] = [];
+    let gasCheck: GasCheckResult | null = null;
+    let hookActions: readonly HookActionReport[] = [];
+    let dividendActions: readonly DividendActionReport[] = [];
+    let arenaActions: readonly ArenaActionReport[] = [];
+    let buybackActions: readonly BuybackActionReport[] = [];
+
+    if (this.options.keeperAddress) {
+      try {
+        const balanceWei = await this.options.getKeeperBalance(this.options.keeperAddress);
+        gasCheck = await this.options.lowGasAlerter.checkBalance(this.options.keeperAddress, balanceWei);
+      } catch (error: unknown) {
+        errors.push(`gas_check: ${sanitizeErrorMessage(error)}`);
+      }
+    }
+
+    let targets: KeeperTargetsSnapshot;
+    try {
+      targets = await this.options.targetsProvider.getTargets(startedAt);
+    } catch (error: unknown) {
+      errors.push(`targets: ${sanitizeErrorMessage(error)}`);
+      const finishedAt = this.nowSeconds();
+      const report: KeeperTickReport = {
+        startedAt,
+        finishedAt,
+        gasCheck,
+        hookActions,
+        dividendActions,
+        arenaActions,
+        buybackActions,
+        errors,
+      };
+      this.notifyTickComplete(report);
+      return report;
+    }
+
+    // Sequential loop execution guarantees zero nonce contention for a single keeper signer
+    try {
+      hookActions = await runHookLoop({
+        gateway: this.options.hookGateway,
+        quoteAssets: targets.quoteAssets,
+        arenaEpochs: targets.arenaEpochs,
+        poolIds: targets.poolIds,
+        referralTargets: targets.referralTargets,
+        buybackCandidates: targets.buybackCandidates,
+        minFlushWei: this.options.minFlushWei,
+        slippageBps: this.options.slippageBps,
+        txDeadlineSeconds: this.options.txDeadlineSeconds,
+        dryRun: this.options.dryRun,
+        now: () => this.nowSeconds(),
+      });
+    } catch (error: unknown) {
+      errors.push(`hook_loop: ${sanitizeErrorMessage(error)}`);
+    }
+
+    try {
+      dividendActions = await runDividendLoop({
+        gateway: this.options.dividendGateway,
+        candidateTokens: targets.dividendTokens,
+        slippageBps: this.options.slippageBps,
+        txDeadlineSeconds: this.options.txDeadlineSeconds,
+        dryRun: this.options.dryRun,
+        enableEmergencyFallback: this.options.enableEmergencyFallback,
+        now: () => this.nowSeconds(),
+      });
+    } catch (error: unknown) {
+      errors.push(`dividend_loop: ${sanitizeErrorMessage(error)}`);
+    }
+
+    try {
+      arenaActions = await runArenaLoop({
+        gateway: this.options.arenaGateway,
+        targetEpochs: targets.arenaEpochs,
+        candidateTokens: targets.arenaCandidateTokens,
+        candidateReferrers: targets.arenaCandidateReferrers,
+        dryRun: this.options.dryRun,
+        now: () => this.nowSeconds(),
+      });
+    } catch (error: unknown) {
+      errors.push(`arena_loop: ${sanitizeErrorMessage(error)}`);
+    }
+
+    try {
+      buybackActions = await runBuybackLoop({
+        gateway: this.options.buybackGateway,
+        erc20QuoteAssets: targets.erc20QuoteAssets,
+        minBurnHypeWei: this.options.minBurnHypeWei,
+        slippageBps: this.options.slippageBps,
+        txDeadlineSeconds: this.options.txDeadlineSeconds,
+        dryRun: this.options.dryRun,
+        now: () => this.nowSeconds(),
+      });
+    } catch (error: unknown) {
+      errors.push(`buyback_loop: ${sanitizeErrorMessage(error)}`);
+    }
+
+    const finishedAt = this.nowSeconds();
+    const report: KeeperTickReport = {
+      startedAt,
+      finishedAt,
+      gasCheck,
+      hookActions,
+      dividendActions,
+      arenaActions,
+      buybackActions,
+      errors,
+    };
+    this.notifyTickComplete(report);
+    return report;
+  }
+
+  private notifyTickComplete(report: KeeperTickReport): void {
+    try {
+      this.options.onTickComplete?.(report);
+    } catch {
+      // Telemetry callbacks must never abort keeper tick scheduling
+    }
+  }
+
+  start(): void {
+    if (this.timer !== null) return;
+    void this.runOnce();
+    this.timer = setInterval(() => {
+      if (!this.runningTick) {
+        void this.runOnce();
+      }
+    }, this.options.loopIntervalMs);
+    this.timer.unref?.();
+  }
+
+  async stop(): Promise<void> {
+    if (this.timer !== null) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+    if (this.activeTickPromise) {
+      await this.activeTickPromise;
+    }
+  }
+}

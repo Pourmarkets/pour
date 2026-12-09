@@ -1,0 +1,304 @@
+import type { FreshnessState } from '@pour/shared';
+import {
+  bigint,
+  boolean,
+  customType,
+  index,
+  integer,
+  numeric,
+  pgTable,
+  primaryKey,
+  text,
+} from 'drizzle-orm/pg-core';
+
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({
+  dataType() {
+    return 'bytea';
+  },
+});
+
+/** 1. Singleton indexer cursor, finalization watermark, and global protocol burn counter. */
+export const indexerState = pgTable('indexer_state', {
+  id: integer('id').primaryKey().default(1),
+  chainId: integer('chain_id').notNull(),
+  lastIndexedBlock: bigint('last_indexed_block', { mode: 'bigint' }).notNull(),
+  lastIndexedHash: text('last_indexed_hash').notNull(),
+  finalizedBlock: bigint('finalized_block', { mode: 'bigint' }).notNull(),
+  headBlock: bigint('head_block', { mode: 'bigint' }).notNull(),
+  freshnessState: text('freshness_state').$type<FreshnessState>().notNull(),
+  totalPourBurned: numeric('total_pour_burned', { precision: 78, scale: 0 }).notNull().default('0'),
+  totalLaunches: integer('total_launches').notNull().default(0),
+  updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
+});
+
+/** 2. Canonical block hashes stored for up to `reorgDepth` ancestor verification and finalization. */
+export const indexedBlocks = pgTable(
+  'indexed_blocks',
+  {
+    blockNumber: bigint('block_number', { mode: 'bigint' }).primaryKey(),
+    blockHash: text('block_hash').notNull(),
+    parentHash: text('parent_hash').notNull(),
+    timestamp: bigint('timestamp', { mode: 'number' }).notNull(),
+    finalized: boolean('finalized').notNull().default(false),
+  },
+  (table) => [index('indexed_blocks_finalized_idx').on(table.finalized, table.blockNumber)],
+);
+
+/** 3. Launched POUR tokens with immutable vault config, CTO provenance, and rolling market KPIs. */
+export const tokens = pgTable(
+  'tokens',
+  {
+    address: text('address').primaryKey(),
+    poolId: text('pool_id').notNull().unique(),
+    name: text('name').notNull(),
+    symbol: text('symbol').notNull(),
+    creator: text('creator').notNull(),
+    quoteAsset: text('quote_asset').notNull(),
+    vaultMode: integer('vault_mode').notNull(),
+    dividendRewardAsset: text('dividend_reward_asset').notNull(),
+    xHandleHash: text('x_handle_hash').notNull(),
+    xHandle: text('x_handle'),
+    isCto: boolean('is_cto').notNull().default(false),
+    ctoOriginAddress: text('cto_origin_address'),
+    totalFeeBps: integer('total_fee_bps').notNull(),
+    feeLocked: boolean('fee_locked').notNull().default(false),
+    antiSniperEnabled: boolean('anti_sniper_enabled').notNull().default(false),
+    tokenIsCurrency0: boolean('token_is_currency0').notNull().default(true),
+    launchedAt: bigint('launched_at', { mode: 'number' }).notNull(),
+    launchBlock: bigint('launch_block', { mode: 'bigint' }).notNull(),
+    launchTxHash: text('launch_tx_hash').notNull(),
+    devTokensOut: numeric('dev_tokens_out', { precision: 78, scale: 0 }).notNull().default('0'),
+    sqrtPriceX96: numeric('sqrt_price_x96', { precision: 78, scale: 0 }).notNull().default('0'),
+    currentTick: integer('current_tick').notNull().default(0),
+    priceQuote: numeric('price_quote', { precision: 78, scale: 24 }).notNull().default('0'),
+    priceUsd: numeric('price_usd', { precision: 78, scale: 18 }).notNull().default('0'),
+    marketCapUsd: numeric('market_cap_usd', { precision: 78, scale: 18 }).notNull().default('0'),
+    volume24hUsd: numeric('volume_24h_usd', { precision: 78, scale: 18 }).notNull().default('0'),
+    totalDividendsUsd: numeric('total_dividends_usd', { precision: 78, scale: 18 }).notNull().default('0'),
+    totalBurnedTokens: numeric('total_burned_tokens', { precision: 78, scale: 0 }).notNull().default('0'),
+    hasImage: boolean('has_image').notNull().default(false),
+  },
+  (table) => [
+    index('tokens_launch_block_idx').on(table.launchBlock),
+    index('tokens_launched_at_idx').on(table.launchedAt, table.address),
+    index('tokens_market_cap_idx').on(table.marketCapUsd, table.address),
+    index('tokens_volume_24h_idx').on(table.volume24hUsd, table.address),
+    index('tokens_dividends_idx').on(table.totalDividendsUsd, table.address),
+    index('tokens_dividend_reward_idx').on(table.dividendRewardAsset),
+    index('tokens_vault_mode_idx').on(table.vaultMode),
+    index('tokens_is_cto_idx').on(table.isCto),
+  ],
+);
+
+/** 4. Idempotent Uniswap V4 pool swap records keyed by `txHash:logIndex`. */
+export const swaps = pgTable(
+  'swaps',
+  {
+    id: text('id').primaryKey(),
+    blockNumber: bigint('block_number', { mode: 'bigint' }).notNull(),
+    blockTimestamp: bigint('block_timestamp', { mode: 'number' }).notNull(),
+    txHash: text('tx_hash').notNull(),
+    logIndex: integer('log_index').notNull(),
+    poolId: text('pool_id').notNull(),
+    tokenAddress: text('token_address').notNull(),
+    quoteAsset: text('quote_asset').notNull(),
+    trader: text('trader').notNull(),
+    referrer: text('referrer'),
+    isBuy: boolean('is_buy').notNull(),
+    amountToken: numeric('amount_token', { precision: 78, scale: 0 }).notNull(),
+    amountQuote: numeric('amount_quote', { precision: 78, scale: 0 }).notNull(),
+    priceQuote: numeric('price_quote', { precision: 78, scale: 24 }).notNull(),
+    priceUsd: numeric('price_usd', { precision: 78, scale: 18 }).notNull(),
+    volumeUsd: numeric('volume_usd', { precision: 78, scale: 18 }).notNull(),
+    protocolFee: numeric('protocol_fee', { precision: 78, scale: 0 }).notNull().default('0'),
+    creatorFee: numeric('creator_fee', { precision: 78, scale: 0 }).notNull().default('0'),
+    referrerFee: numeric('referrer_fee', { precision: 78, scale: 0 }).notNull().default('0'),
+    effectiveFeeBps: integer('effective_fee_bps').notNull().default(0),
+  },
+  (table) => [
+    index('swaps_block_number_idx').on(table.blockNumber),
+    index('swaps_token_time_idx').on(table.tokenAddress, table.blockTimestamp, table.blockNumber, table.logIndex),
+    index('swaps_pool_idx').on(table.poolId),
+  ],
+);
+
+/** 5. 1-minute OHLCV candles keyed by `(token_address, bucket)`. */
+export const candles1m = pgTable(
+  'candles_1m',
+  {
+    tokenAddress: text('token_address').notNull(),
+    bucket: bigint('bucket', { mode: 'number' }).notNull(),
+    open: numeric('open', { precision: 78, scale: 18 }).notNull(),
+    high: numeric('high', { precision: 78, scale: 18 }).notNull(),
+    low: numeric('low', { precision: 78, scale: 18 }).notNull(),
+    close: numeric('close', { precision: 78, scale: 18 }).notNull(),
+    volumeQuote: numeric('volume_quote', { precision: 78, scale: 18 }).notNull(),
+    volumeUsd: numeric('volume_usd', { precision: 78, scale: 18 }).notNull(),
+    trades: integer('trades').notNull(),
+    lastBlockNumber: bigint('last_block_number', { mode: 'bigint' }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.tokenAddress, table.bucket] }),
+    index('candles_1m_last_block_idx').on(table.lastBlockNumber),
+  ],
+);
+
+/** 6. Hard-asset dividend conversion distributions emitted by `HardAssetDividendVault`. */
+export const dividendConversions = pgTable(
+  'dividend_conversions',
+  {
+    id: text('id').primaryKey(),
+    blockNumber: bigint('block_number', { mode: 'bigint' }).notNull(),
+    blockTimestamp: bigint('block_timestamp', { mode: 'number' }).notNull(),
+    tokenAddress: text('token_address').notNull(),
+    quoteAsset: text('quote_asset').notNull(),
+    rewardAsset: text('reward_asset').notNull(),
+    quoteSpent: numeric('quote_spent', { precision: 78, scale: 0 }).notNull(),
+    rewardReceived: numeric('reward_received', { precision: 78, scale: 0 }).notNull(),
+    amountUsd: numeric('amount_usd', { precision: 78, scale: 18 }).notNull().default('0'),
+    viaFiller: boolean('via_filler').notNull().default(false),
+    isEmergency: boolean('is_emergency').notNull().default(false),
+    txHash: text('tx_hash').notNull(),
+  },
+  (table) => [
+    index('dividend_conversions_block_idx').on(table.blockNumber),
+    index('dividend_conversions_token_time_idx').on(table.tokenAddress, table.blockTimestamp),
+  ],
+);
+
+/** 7. Per-(handleHash, token, quoteAsset) escrow state from `SocialFeeVault`. */
+export const xVaultBalances = pgTable(
+  'x_vault_balances',
+  {
+    handleHash: text('handle_hash').notNull(),
+    tokenAddress: text('token_address').notNull(),
+    quoteAsset: text('quote_asset').notNull(),
+    xHandle: text('x_handle'),
+    boundWallet: text('bound_wallet'),
+    boundXUserId: numeric('bound_x_user_id', { precision: 78, scale: 0 }),
+    unclaimedAmount: numeric('unclaimed_amount', { precision: 78, scale: 0 }).notNull().default('0'),
+    claimedAmount: numeric('claimed_amount', { precision: 78, scale: 0 }).notNull().default('0'),
+    expiredBurnedAmount: numeric('expired_burned_amount', { precision: 78, scale: 0 }).notNull().default('0'),
+    firstAccruedAt: bigint('first_accrued_at', { mode: 'number' }).notNull().default(0),
+    expiresAt: bigint('expires_at', { mode: 'number' }).notNull().default(0),
+    lastBlockNumber: bigint('last_block_number', { mode: 'bigint' }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.handleHash, table.tokenAddress, table.quoteAsset] }),
+    index('x_vault_balances_unclaimed_idx').on(table.unclaimedAmount),
+    index('x_vault_balances_token_idx').on(table.tokenAddress),
+    index('x_vault_balances_block_idx').on(table.lastBlockNumber),
+  ],
+);
+
+/** 8. Daily 24h UTC native `HYPE` arena epoch state and settlement results (`uint256` epoch strings). */
+export const dailyArenaEpochs = pgTable('daily_arena_epochs', {
+  epoch: numeric('epoch', { precision: 78, scale: 0 }).primaryKey(),
+  potHype: numeric('pot_hype', { precision: 78, scale: 0 }).notNull().default('0'),
+  finalized: boolean('finalized').notNull().default(false),
+  leadingToken: text('leading_token'),
+  leadingTokenScore: numeric('leading_token_score', { precision: 78, scale: 0 }).notNull().default('0'),
+  winnerToken: text('winner_token'),
+  buybackAmount: numeric('buyback_amount', { precision: 78, scale: 0 }).notNull().default('0'),
+  referrerTotalAwarded: numeric('referrer_total_awarded', { precision: 78, scale: 0 }).notNull().default('0'),
+  rolloverAmount: numeric('rollover_amount', { precision: 78, scale: 0 }).notNull().default('0'),
+  challengeWindowEnd: numeric('challenge_window_end', { precision: 90, scale: 0 }).notNull(),
+  finalizedBlock: bigint('finalized_block', { mode: 'bigint' }),
+  updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
+});
+
+/** 9. Daily Arena per-epoch token & referrer leaderboard aggregates (`uint256` epoch strings). */
+export const dailyArenaEntries = pgTable(
+  'daily_arena_entries',
+  {
+    epoch: numeric('epoch', { precision: 78, scale: 0 }).notNull(),
+    entryType: text('entry_type').$type<'token' | 'referrer'>().notNull(),
+    address: text('address').notNull(),
+    feesHype: numeric('fees_hype', { precision: 78, scale: 0 }).notNull().default('0'),
+    uniqueParticipants: integer('unique_participants').notNull().default(0),
+    isCtoBoost: boolean('is_cto_boost').notNull().default(false),
+    score: numeric('score', { precision: 78, scale: 0 }).notNull().default('0'),
+    proposedRank: integer('proposed_rank'),
+    lastBlockNumber: bigint('last_block_number', { mode: 'bigint' }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.epoch, table.entryType, table.address] }),
+    index('daily_arena_entries_score_idx').on(table.epoch, table.entryType, table.score),
+    index('daily_arena_entries_block_idx').on(table.lastBlockNumber),
+  ],
+);
+
+/** 10. Validated binary token icon storage served strictly via `/v1/tokens/:addr/image`. */
+export const tokenImages = pgTable('token_images', {
+  tokenAddress: text('token_address').primaryKey(),
+  mimeType: text('mime_type').notNull(),
+  sha256: text('sha256').notNull(),
+  byteSize: integer('byte_size').notNull(),
+  data: bytea('data').notNull(),
+  updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
+});
+
+/** 11. Pre-mined `0x...901d` EIP-1167 CREATE2 vanity salt pool. */
+export const preminedSalts = pgTable(
+  'premined_salts',
+  {
+    userSalt: text('user_salt').primaryKey(),
+    predictedAddress: text('predicted_address').notNull().unique(),
+    creatorAddress: text('creator_address'),
+    reservedAt: bigint('reserved_at', { mode: 'number' }),
+    reservationExpiresAt: bigint('reservation_expires_at', { mode: 'number' }),
+    consumedTxHash: text('consumed_tx_hash'),
+    createdAt: bigint('created_at', { mode: 'number' }).notNull(),
+  },
+  (table) => [index('premined_salts_available_idx').on(table.consumedTxHash, table.reservationExpiresAt)],
+);
+
+/** Canonical decoded event journal supporting deterministic reorg rollback and idempotent replay. */
+export const indexedEvents = pgTable(
+  'indexed_events',
+  {
+    id: text('id').primaryKey(),
+    blockNumber: bigint('block_number', { mode: 'bigint' }).notNull(),
+    blockTimestamp: bigint('block_timestamp', { mode: 'number' }).notNull(),
+    txHash: text('tx_hash').notNull(),
+    logIndex: integer('log_index').notNull(),
+    kind: text('kind').notNull(),
+    tokenAddress: text('token_address'),
+    handleHash: text('handle_hash'),
+    epoch: numeric('epoch', { precision: 78, scale: 0 }),
+    rolloverEpoch: numeric('rollover_epoch', { precision: 78, scale: 0 }),
+    payloadJson: text('payload_json').notNull(),
+  },
+  (table) => [
+    index('indexed_events_block_idx').on(table.blockNumber, table.logIndex),
+    index('indexed_events_token_idx').on(table.tokenAddress, table.blockNumber, table.logIndex),
+    index('indexed_events_handle_idx').on(table.handleHash, table.blockNumber, table.logIndex),
+    index('indexed_events_epoch_idx').on(table.epoch, table.blockNumber, table.logIndex),
+    index('indexed_events_rollover_epoch_idx').on(table.rolloverEpoch, table.blockNumber, table.logIndex),
+  ],
+);
+
+export type IndexerStateRow = typeof indexerState.$inferSelect;
+export type NewIndexerStateRow = typeof indexerState.$inferInsert;
+export type IndexedBlockRow = typeof indexedBlocks.$inferSelect;
+export type NewIndexedBlockRow = typeof indexedBlocks.$inferInsert;
+export type TokenRow = typeof tokens.$inferSelect;
+export type NewTokenRow = typeof tokens.$inferInsert;
+export type SwapRow = typeof swaps.$inferSelect;
+export type NewSwapRow = typeof swaps.$inferInsert;
+export type Candle1mRow = typeof candles1m.$inferSelect;
+export type NewCandle1mRow = typeof candles1m.$inferInsert;
+export type DividendConversionRow = typeof dividendConversions.$inferSelect;
+export type NewDividendConversionRow = typeof dividendConversions.$inferInsert;
+export type XVaultBalanceRow = typeof xVaultBalances.$inferSelect;
+export type NewXVaultBalanceRow = typeof xVaultBalances.$inferInsert;
+export type DailyArenaEpochRow = typeof dailyArenaEpochs.$inferSelect;
+export type NewDailyArenaEpochRow = typeof dailyArenaEpochs.$inferInsert;
+export type DailyArenaEntryRow = typeof dailyArenaEntries.$inferSelect;
+export type NewDailyArenaEntryRow = typeof dailyArenaEntries.$inferInsert;
+export type TokenImageRow = typeof tokenImages.$inferSelect;
+export type NewTokenImageRow = typeof tokenImages.$inferInsert;
+export type PreminedSaltRow = typeof preminedSalts.$inferSelect;
+export type NewPreminedSaltRow = typeof preminedSalts.$inferInsert;
+export type IndexedEventRow = typeof indexedEvents.$inferSelect;
+export type NewIndexedEventRow = typeof indexedEvents.$inferInsert;

@@ -1,0 +1,175 @@
+import { describe, expect, it, vi } from 'vitest';
+import { type Address, type Hex, getAddress, parseEther, zeroAddress } from 'viem';
+import {
+  type DividendLoopGateway,
+  type DividendTokenOnChainState,
+  EMERGENCY_STALL_WINDOW_SECONDS,
+  computeFillerRewardOut,
+  runDividendLoop,
+} from '../dividendLoop.js';
+
+const TOK_A = getAddress('0x100000000000000000000000000000000000901d');
+const TOK_B = getAddress('0x200000000000000000000000000000000000901d');
+const REWARD_GOLD = getAddress('0x7777777777777777777777777777777777777777');
+const TX_HASH = `0x${'aa'.repeat(32)}` as Hex;
+
+function baseState(overrides: Partial<DividendTokenOnChainState> = {}): DividendTokenOnChainState {
+  return {
+    token: TOK_A,
+    quoteAsset: zeroAddress,
+    rewardAsset: REWARD_GOLD,
+    eligibleSupply: parseEther('500000000'),
+    pendingQuote: parseEther('20'),
+    lastConvertAt: 1_700_000_000,
+    firstPendingSince: 1_700_000_000,
+    registered: true,
+    ...overrides,
+  };
+}
+
+function makeGateway(
+  stateMap: Record<Address, DividendTokenOnChainState>,
+  overrides: Partial<DividendLoopGateway> = {},
+): DividendLoopGateway {
+  return {
+    getTokenState: vi.fn(async (token) => stateMap[token] ?? null),
+    getQuoteAssetConfig: vi.fn(async () => ({
+      minConvertAmount: parseEther('1'),
+      maxClipQuote: parseEther('10'),
+      cooldownSeconds: 300,
+      maxImpactBps: 300,
+    })),
+    getFillerQuoteState: vi.fn(async () => null),
+    quoteDexSwap: vi.fn(async () => parseEther('50')),
+    sendConvertAndDistribute: vi.fn(async () => TX_HASH),
+    sendEmergencyConvertWithTwap: vi.fn(async () => TX_HASH),
+    ...overrides,
+  };
+}
+
+describe('runDividendLoop', () => {
+  it('enforces eligibleSupply > 0, cooldown, minConvertAmount, and clips to maxClipQuote', async () => {
+    const now = 1_700_000_500;
+    const gw = makeGateway({
+      [TOK_A]: baseState({ token: TOK_A, eligibleSupply: 0n }),
+      [TOK_B]: baseState({ token: TOK_B, lastConvertAt: now - 100 }),
+    });
+
+    const reports = await runDividendLoop({
+      gateway: gw,
+      candidateTokens: [TOK_A, TOK_B],
+      slippageBps: 100,
+      txDeadlineSeconds: 120,
+      dryRun: false,
+      now: () => now,
+    });
+
+    expect(reports[0]?.action).toBe('skipped_zero_eligible_supply');
+    expect(reports[1]?.action).toBe('skipped_cooldown');
+    expect(gw.sendConvertAndDistribute).not.toHaveBeenCalled();
+  });
+
+  it('picks best execution between DEX and fresh bounded HardAssetFiller with non-zero slippage floor', async () => {
+    const now = 1_700_000_500;
+    const fillerState = {
+      rewardPerQuoteE18: parseEther('6'), // 10 HYPE * 6 * (1 - 0.5%) = 59.7 reward (> 50 DEX)
+      updatedAt: now - 30,
+      maxAge: 300,
+      spreadBps: 50,
+      minRateE18: parseEther('4'),
+      maxRateE18: parseEther('8'),
+      inventoryBalance: parseEther('1000'),
+    };
+    expect(computeFillerRewardOut(parseEther('10'), fillerState, now)).toBe(parseEther('59.7'));
+
+    const gw = makeGateway(
+      { [TOK_A]: baseState({ pendingQuote: parseEther('25') }) },
+      {
+        getFillerQuoteState: vi.fn(async () => fillerState),
+        quoteDexSwap: vi.fn(async () => parseEther('50')),
+      },
+    );
+
+    const reports = await runDividendLoop({
+      gateway: gw,
+      candidateTokens: [TOK_A],
+      slippageBps: 100,
+      txDeadlineSeconds: 120,
+      dryRun: false,
+      now: () => now,
+    });
+
+    expect(reports[0]?.action).toBe('converted');
+    expect(reports[0]?.useFiller).toBe(true);
+    expect(reports[0]?.clipAmount).toBe(parseEther('10')); // clipped to maxClipQuote
+    expect(gw.sendConvertAndDistribute).toHaveBeenCalledWith({
+      token: TOK_A,
+      clipAmount: parseEther('10'),
+      minRewardOut: (parseEther('59.7') * 9900n) / 10000n,
+      deadline: BigInt(now + 120),
+      useFiller: true,
+    });
+  });
+
+  it('never submits minRewardOut=0 and triggers emergency TWAP fallback only after 24h stall when enabled', async () => {
+    const now = 1_700_000_000 + EMERGENCY_STALL_WINDOW_SECONDS + 10;
+    const gw = makeGateway(
+      { [TOK_A]: baseState({ firstPendingSince: 1_700_000_000 }) },
+      {
+        quoteDexSwap: vi.fn(async () => 0n),
+        getFillerQuoteState: vi.fn(async () => null),
+      },
+    );
+
+    // Without emergency fallback -> skipped_zero_min_out (never sends minRewardOut=0)
+    const skipped = await runDividendLoop({
+      gateway: gw,
+      candidateTokens: [TOK_A],
+      slippageBps: 100,
+      txDeadlineSeconds: 120,
+      dryRun: false,
+      enableEmergencyFallback: false,
+      now: () => now,
+    });
+    expect(skipped[0]?.action).toBe('skipped_zero_min_out');
+    expect(gw.sendConvertAndDistribute).not.toHaveBeenCalled();
+
+    // With emergency fallback after 24h stall -> calls emergencyConvertWithTwap
+    const emergency = await runDividendLoop({
+      gateway: gw,
+      candidateTokens: [TOK_A],
+      slippageBps: 100,
+      txDeadlineSeconds: 120,
+      dryRun: false,
+      enableEmergencyFallback: true,
+      now: () => now,
+    });
+    expect(emergency[0]?.action).toBe('emergency_converted');
+    expect(gw.sendEmergencyConvertWithTwap).toHaveBeenCalledWith(TOK_A);
+  });
+
+  it('supports direct quote==reward pass-through and dryRun mode without sending transactions', async () => {
+    const now = 1_700_000_500;
+    const gw = makeGateway({
+      [TOK_A]: baseState({ quoteAsset: zeroAddress, rewardAsset: zeroAddress, pendingQuote: parseEther('5') }),
+    });
+
+    const reports = await runDividendLoop({
+      gateway: gw,
+      candidateTokens: [TOK_A],
+      slippageBps: 100,
+      txDeadlineSeconds: 120,
+      dryRun: true,
+      now: () => now,
+    });
+
+    expect(reports[0]).toMatchObject({
+      token: TOK_A,
+      action: 'dry_run_convert',
+      clipAmount: parseEther('5'),
+      minRewardOut: parseEther('5'),
+      useFiller: false,
+    });
+    expect(gw.sendConvertAndDistribute).not.toHaveBeenCalled();
+  });
+});

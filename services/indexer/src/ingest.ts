@@ -1,0 +1,584 @@
+import {
+  ELYSIUM_108MS_DEFAULTS,
+  ELYSIUM_ADDRESSES,
+  type FreshnessState,
+  MAX_CONCURRENCY_LIMIT,
+  type RetryOptions,
+  createConcurrencyLimiter,
+  defaultShouldRetry,
+  withRetry,
+} from '@pour/shared';
+import { type Address, type Hex, type PublicClient, getAddress, zeroAddress, zeroHash } from 'viem';
+import type { IndexerConfig } from './config.js';
+import { type DecodedPourEvent, type RawRpcLog, decodePourLog, getWatchedAddresses } from './decoder.js';
+import { type MulticallClient, batchReadPoolStates, batchReadTokenMetadata } from './multicall.js';
+import type { BlockRecord, IndexerStore, TokenMetadataInput } from './store.js';
+
+const MAX_REORG_RETRIES_PER_CYCLE = 4;
+const BATCH_RECOVERY_SUCCESS_THRESHOLD = 2;
+
+export interface RpcBlockHeader {
+  readonly number: bigint;
+  readonly hash: Hex;
+  readonly parentHash: Hex;
+  readonly timestamp: number | bigint;
+}
+
+export interface IndexerRpcClient {
+  getBlockNumber(): Promise<bigint>;
+  getLogs(params: {
+    fromBlock: bigint;
+    toBlock: bigint;
+    address?: readonly Address[];
+  }): Promise<readonly RawRpcLog[]>;
+  getBlock(params: { blockNumber: bigint }): Promise<RpcBlockHeader>;
+  call?: MulticallClient['call'];
+}
+
+export interface ElysiumIndexerOptions {
+  readonly config: IndexerConfig;
+  readonly rpc: IndexerRpcClient;
+  readonly store: IndexerStore;
+  readonly retryOptions?: RetryOptions;
+  readonly quoteUsdPrices?: ReadonlyMap<Address, string>;
+  readonly onError?: (error: unknown) => void;
+}
+
+export interface SyncCycleResult {
+  readonly status: 'idle' | 'synced' | 'reorged';
+  readonly headBlock: bigint;
+  readonly fromBlock: bigint;
+  readonly toBlock: bigint;
+  readonly eventsProcessed: number;
+  readonly batchSize: bigint;
+  readonly reorgedFromBlock?: bigint;
+}
+
+/** Maps block lag against `ELYSIUM_108MS_DEFAULTS.freshness` (`30 / 150 / 600` blocks). */
+export function classifyFreshness(
+  lagBlocks: bigint | number,
+  thresholds: typeof ELYSIUM_108MS_DEFAULTS.freshness = ELYSIUM_108MS_DEFAULTS.freshness,
+): FreshnessState {
+  const lag =
+    typeof lagBlocks === 'bigint'
+      ? lagBlocks < 0n
+        ? 0n
+        : lagBlocks
+      : BigInt(Math.max(0, Math.floor(lagBlocks)));
+
+  if (lag <= BigInt(thresholds.syncingAbove)) return 'live';
+  if (lag <= BigInt(thresholds.delayedAbove)) return 'syncing';
+  if (lag <= BigInt(thresholds.staleAbove)) return 'delayed';
+  return 'stale';
+}
+
+/** Detects RPC `-32005` / 10k-log-limit errors across nested error causes so the ingester halves `batchSize`. */
+export function isLogLimitError(error: unknown, seen: Set<unknown> = new Set()): boolean {
+  if (typeof error !== 'object' || error === null || seen.has(error)) {
+    return false;
+  }
+  seen.add(error);
+
+  const record = error as Record<string, unknown>;
+  if (record.code === -32005 || record.code === '-32005') {
+    return true;
+  }
+
+  if (error instanceof Error) {
+    const msg = error.message.toLowerCase();
+    if (
+      msg.includes('-32005') ||
+      msg.includes('10000') ||
+      msg.includes('10,000') ||
+      msg.includes('query returned more') ||
+      msg.includes('too many logs') ||
+      msg.includes('too many results') ||
+      msg.includes('exceeds max') ||
+      msg.includes('block range is too wide') ||
+      msg.includes('exceeds max block range') ||
+      msg.includes('block range limit') ||
+      msg.includes('max block range')
+    ) {
+      return true;
+    }
+  }
+
+  if (record.cause !== undefined) {
+    return isLogLimitError(record.cause, seen);
+  }
+  return false;
+}
+
+/** Wraps a `viem` `PublicClient` into the minimal `IndexerRpcClient` interface. */
+export function createViemIndexerRpcClient(client: PublicClient): IndexerRpcClient {
+  return {
+    getBlockNumber: () => client.getBlockNumber(),
+    async getLogs({ fromBlock, toBlock, address }) {
+      const logs = await client.getLogs({
+        address: address ? [...address] : undefined,
+        fromBlock,
+        toBlock,
+      });
+      return logs.map((log) => {
+        if (
+          log.blockNumber === null ||
+          log.blockHash === null ||
+          log.transactionHash === null ||
+          log.logIndex === null
+        ) {
+          throw new Error(
+            'Received pending or incomplete RPC log missing blockNumber, blockHash, transactionHash, or logIndex',
+          );
+        }
+        return {
+          address: getAddress(log.address),
+          topics: [...log.topics],
+          data: log.data,
+          blockNumber: log.blockNumber,
+          blockHash: log.blockHash,
+          transactionHash: log.transactionHash,
+          logIndex: log.logIndex,
+          removed: log.removed,
+        };
+      });
+    },
+    async getBlock({ blockNumber }) {
+      const block = await client.getBlock({ blockNumber });
+      return {
+        number: block.number ?? blockNumber,
+        hash: (block.hash ?? '0x') as Hex,
+        parentHash: block.parentHash,
+        timestamp: block.timestamp,
+      };
+    },
+    call: (args) => client.call({ to: args.to, data: args.data }),
+  };
+}
+
+/**
+ * Adaptive 108ms Elysium event ingester with `-32005` batch halving, per-block timestamp hydration,
+ * `Multicall3` pool metadata hydration, and atomic deep-reorg rollback (`reorgDepth = 1024`).
+ */
+export class ElysiumIndexer {
+  private readonly config: IndexerConfig;
+  private readonly rpc: IndexerRpcClient;
+  private readonly store: IndexerStore;
+  private readonly retryOptions: RetryOptions;
+  private readonly quoteUsdPrices: ReadonlyMap<Address, string>;
+  private readonly watchedAddresses: readonly Address[];
+  private readonly onError?: (error: unknown) => void;
+
+  private batchSize: bigint;
+  private consecutiveSuccesses = 0;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private running = false;
+  private activeCyclePromise: Promise<void> | null = null;
+
+  constructor(options: ElysiumIndexerOptions) {
+    this.config = options.config;
+    this.rpc = options.rpc;
+    this.store = options.store;
+    this.retryOptions = options.retryOptions ?? {};
+    this.watchedAddresses = getWatchedAddresses(options.config.contracts);
+    this.onError = options.onError;
+    this.batchSize = options.config.batchSize;
+
+    const prices = new Map<Address, string>([
+      [zeroAddress, options.config.hypeUsdPrice],
+      [ELYSIUM_ADDRESSES.USDC, '1'],
+    ]);
+    if (options.quoteUsdPrices) {
+      for (const [asset, usd] of options.quoteUsdPrices.entries()) {
+        prices.set(getAddress(asset), usd);
+      }
+    }
+    this.quoteUsdPrices = prices;
+  }
+
+  get currentBatchSize(): bigint {
+    return this.batchSize;
+  }
+
+  /** Walks backwards up to `reorgDepth` blocks to find the common ancestor and rolls back orphaned state atomically. */
+  async handleReorg(divergedBlock: bigint): Promise<bigint> {
+    const earliest = await this.store.getEarliestBlockNumber();
+    if (earliest === null) {
+      await this.store.rollbackFromBlock(this.config.startBlock);
+      return this.config.startBlock;
+    }
+
+    let cursor = divergedBlock;
+    let checked = 0;
+
+    while (cursor >= earliest && checked < this.config.reorgDepth) {
+      checked += 1;
+      const stored = await this.store.getBlock(cursor);
+      if (!stored) {
+        cursor -= 1n;
+        continue;
+      }
+
+      const canonical = await withRetry(
+        () => this.rpc.getBlock({ blockNumber: cursor }),
+        this.retryOptions,
+      );
+      if (canonical.hash.toLowerCase() === stored.blockHash.toLowerCase()) {
+        const resumeFrom = cursor + 1n;
+        await this.store.rollbackFromBlock(resumeFrom);
+        return resumeFrom;
+      }
+      cursor -= 1n;
+    }
+
+    if (cursor < earliest) {
+      await this.store.rollbackFromBlock(earliest);
+      return earliest;
+    }
+
+    throw new Error(
+      `Reorg exceeded configured reorgDepth (${this.config.reorgDepth} blocks) starting at block ${divergedBlock}`,
+    );
+  }
+
+  /** Executes one adaptive batch sync cycle (including any `-32005` halving or reorg recovery). */
+  async syncOnce(): Promise<SyncCycleResult> {
+    let headBlock = await withRetry(() => this.rpc.getBlockNumber(), this.retryOptions);
+    let state = await this.store.getState();
+
+    let reorgedFromBlock: bigint | undefined;
+
+    if (state && headBlock < state.lastIndexedBlock) {
+      const resumeFrom = await this.handleReorg(headBlock);
+      reorgedFromBlock = resumeFrom;
+      state = await this.store.getState();
+    } else if (state && headBlock === state.lastIndexedBlock) {
+      const tipBlock = await withRetry(() => this.rpc.getBlock({ blockNumber: headBlock }), this.retryOptions);
+      if (tipBlock.hash.toLowerCase() !== state.lastIndexedHash.toLowerCase()) {
+        const resumeFrom = await this.handleReorg(headBlock);
+        reorgedFromBlock = resumeFrom;
+        state = await this.store.getState();
+      }
+    }
+
+    let fromBlock = state ? state.lastIndexedBlock + 1n : this.config.startBlock;
+
+    if (fromBlock > headBlock) {
+      const finalizedBlock = this.computeFinalizedBlock(headBlock, state?.lastIndexedBlock ?? headBlock);
+      await this.store.updateSyncStatus({
+        chainId: this.config.chainId,
+        headBlock,
+        finalizedBlock,
+        freshnessState: 'live',
+        updatedAt: Math.floor(Date.now() / 1000),
+      });
+      return {
+        status: reorgedFromBlock !== undefined ? 'reorged' : 'idle',
+        headBlock,
+        fromBlock,
+        toBlock: headBlock,
+        eventsProcessed: 0,
+        batchSize: this.batchSize,
+        reorgedFromBlock,
+      };
+    }
+
+    for (let reorgAttempt = 0; reorgAttempt < MAX_REORG_RETRIES_PER_CYCLE; reorgAttempt += 1) {
+      const { toBlock, logs } = await this.fetchLogsAdaptive(fromBlock, headBlock);
+      const headers = await this.hydrateBlockHeaders(fromBlock, toBlock, logs);
+
+      // Verify parentHash continuity against stored previous block (or state.lastIndexedHash fallback)
+      if (state && fromBlock === state.lastIndexedBlock + 1n) {
+        const storedPrev = await this.store.getBlock(state.lastIndexedBlock);
+        const expectedPrevHash =
+          storedPrev?.blockHash ?? (state.lastIndexedHash !== zeroHash ? state.lastIndexedHash : null);
+        const firstHeader = headers.get(fromBlock);
+        if (
+          expectedPrevHash &&
+          firstHeader &&
+          firstHeader.parentHash.toLowerCase() !== expectedPrevHash.toLowerCase()
+        ) {
+          const resumeFrom = await this.handleReorg(state.lastIndexedBlock);
+          reorgedFromBlock = reorgedFromBlock ?? resumeFrom;
+          state = await this.store.getState();
+          headBlock = await withRetry(() => this.rpc.getBlockNumber(), this.retryOptions);
+          fromBlock = resumeFrom;
+          continue;
+        }
+      }
+
+      // Verify intra-batch parent chain for any contiguous block numbers fetched together
+      const sortedHeaderNums = [...headers.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      let intraBatchBroken = false;
+      for (let i = 1; i < sortedHeaderNums.length; i += 1) {
+        const prevNum = sortedHeaderNums[i - 1]!;
+        const currNum = sortedHeaderNums[i]!;
+        if (currNum === prevNum + 1n) {
+          const prevHdr = headers.get(prevNum)!;
+          const currHdr = headers.get(currNum)!;
+          if (currHdr.parentHash.toLowerCase() !== prevHdr.blockHash.toLowerCase()) {
+            intraBatchBroken = true;
+            break;
+          }
+        }
+      }
+      if (intraBatchBroken) {
+        headBlock = await withRetry(() => this.rpc.getBlockNumber(), this.retryOptions);
+        continue;
+      }
+
+      // Verify log.blockHash consistency against hydrated headers, then decode using exact block timestamp
+      let logBlockHashMismatch = false;
+      const decodedEvents: DecodedPourEvent[] = [];
+      for (const log of logs) {
+        const header = headers.get(log.blockNumber);
+        if (!header) {
+          throw new Error(`Missing hydrated block header for block ${log.blockNumber}`);
+        }
+        if (log.blockHash && log.blockHash.toLowerCase() !== header.blockHash.toLowerCase()) {
+          logBlockHashMismatch = true;
+          break;
+        }
+        const decoded = decodePourLog(log, this.config.contracts, header.timestamp);
+        if (decoded) {
+          decodedEvents.push(decoded);
+        }
+      }
+      if (logBlockHashMismatch) {
+        headBlock = await withRetry(() => this.rpc.getBlockNumber(), this.retryOptions);
+        continue;
+      }
+
+      const tokenMetadata = await this.hydrateTokenMetadata(decodedEvents);
+      const blocks: BlockRecord[] = sortedHeaderNums.map((num) => headers.get(num)!);
+      const finalizedBlock = this.computeFinalizedBlock(headBlock, toBlock);
+      const freshnessState = classifyFreshness(headBlock - toBlock, this.config.freshness);
+
+      await this.store.applyBatch({
+        chainId: this.config.chainId,
+        headBlock,
+        finalizedBlock,
+        freshnessState,
+        blocks,
+        events: decodedEvents,
+        tokenMetadata,
+        quoteUsdPrices: this.quoteUsdPrices,
+      });
+
+      this.consecutiveSuccesses += 1;
+      if (
+        this.batchSize < this.config.batchSize &&
+        this.consecutiveSuccesses >= BATCH_RECOVERY_SUCCESS_THRESHOLD
+      ) {
+        const doubled = this.batchSize * 2n;
+        this.batchSize = doubled > this.config.batchSize ? this.config.batchSize : doubled;
+        this.consecutiveSuccesses = 0;
+      }
+
+      return {
+        status: reorgedFromBlock !== undefined ? 'reorged' : 'synced',
+        headBlock,
+        fromBlock,
+        toBlock,
+        eventsProcessed: decodedEvents.length,
+        batchSize: this.batchSize,
+        reorgedFromBlock,
+      };
+    }
+
+    throw new Error(`Exceeded maximum reorg recovery retries (${MAX_REORG_RETRIES_PER_CYCLE}) in one sync cycle`);
+  }
+
+  /** Advances continuously up to `headBlock` (capped at `maxBatches` per poll tick). */
+  async syncToHead(maxBatches: number = 100): Promise<SyncCycleResult> {
+    let lastResult = await this.syncOnce();
+    let batches = 1;
+    while (batches < maxBatches && lastResult.toBlock < lastResult.headBlock) {
+      lastResult = await this.syncOnce();
+      batches += 1;
+    }
+    return lastResult;
+  }
+
+  /** Starts the non-overlapping polling loop at `config.pollIntervalMs`. */
+  async start(): Promise<void> {
+    if (this.running) {
+      return;
+    }
+    this.running = true;
+    await this.runTick();
+  }
+
+  /** Stops polling and awaits any active database/RPC cycle before returning. */
+  async stop(): Promise<void> {
+    this.running = false;
+    if (this.timer !== null) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    if (this.activeCyclePromise) {
+      await this.activeCyclePromise;
+    }
+  }
+
+  private async runTick(): Promise<void> {
+    if (!this.running) return;
+    const cycle = (async () => {
+      try {
+        await this.syncToHead();
+      } catch (error) {
+        this.onError?.(error);
+      }
+    })();
+    this.activeCyclePromise = cycle;
+    await cycle;
+    this.activeCyclePromise = null;
+
+    if (this.running) {
+      this.timer = setTimeout(() => {
+        void this.runTick();
+      }, this.config.pollIntervalMs);
+    }
+  }
+
+  private computeFinalizedBlock(headBlock: bigint, indexedBlock: bigint): bigint {
+    const conf = BigInt(this.config.confirmations);
+    const finalized = headBlock >= conf ? headBlock - conf : 0n;
+    return finalized <= indexedBlock ? finalized : indexedBlock;
+  }
+
+  private async fetchLogsAdaptive(
+    fromBlock: bigint,
+    headBlock: bigint,
+  ): Promise<{ readonly toBlock: bigint; readonly logs: readonly RawRpcLog[] }> {
+    for (;;) {
+      const candidateEnd = fromBlock + this.batchSize - 1n;
+      const toBlock = candidateEnd < headBlock ? candidateEnd : headBlock;
+      const span = toBlock - fromBlock + 1n;
+
+      const shouldRetryForSpan = (error: unknown, attempt: number): boolean => {
+        if (isLogLimitError(error)) {
+          return span <= 1n ? defaultShouldRetry(error) : false;
+        }
+        if (this.retryOptions.shouldRetry) {
+          return this.retryOptions.shouldRetry(error, attempt);
+        }
+        return defaultShouldRetry(error);
+      };
+
+      try {
+        const logs = await withRetry(
+          () =>
+            this.rpc.getLogs({
+              fromBlock,
+              toBlock,
+              address: this.watchedAddresses,
+            }),
+          {
+            ...this.retryOptions,
+            shouldRetry: shouldRetryForSpan,
+          },
+        );
+        return { toBlock, logs };
+      } catch (error) {
+        if (isLogLimitError(error)) {
+          if (span <= 1n) {
+            const msg = error instanceof Error ? error.message : String(error);
+            throw new Error(`RPC log limit exceeded for single block ${fromBlock}: ${msg}`);
+          }
+          const halved = span / 2n;
+          this.batchSize = halved >= 1n ? halved : 1n;
+          this.consecutiveSuccesses = 0;
+          continue;
+        }
+        throw error;
+      }
+    }
+  }
+
+  private async hydrateBlockHeaders(
+    fromBlock: bigint,
+    toBlock: bigint,
+    logs: readonly RawRpcLog[],
+  ): Promise<Map<bigint, BlockRecord>> {
+    const uniqueNumbers = new Set<bigint>([fromBlock, toBlock]);
+    for (const log of logs) {
+      uniqueNumbers.add(log.blockNumber);
+    }
+
+    const sortedNumbers = [...uniqueNumbers].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const limiter = createConcurrencyLimiter(MAX_CONCURRENCY_LIMIT);
+
+    const headers = await Promise.all(
+      sortedNumbers.map((blockNumber) =>
+        limiter(() =>
+          withRetry(async () => {
+            const raw = await this.rpc.getBlock({ blockNumber });
+            return {
+              blockNumber: raw.number,
+              blockHash: raw.hash.toLowerCase() as Hex,
+              parentHash: raw.parentHash.toLowerCase() as Hex,
+              timestamp: Number(raw.timestamp),
+            } satisfies BlockRecord;
+          }, this.retryOptions),
+        ),
+      ),
+    );
+
+    const byNumber = new Map<bigint, BlockRecord>();
+    for (const header of headers) {
+      byNumber.set(header.blockNumber, header);
+    }
+    return byNumber;
+  }
+
+  private async hydrateTokenMetadata(
+    events: readonly DecodedPourEvent[],
+  ): Promise<Map<Hex, TokenMetadataInput>> {
+    const result = new Map<Hex, TokenMetadataInput>();
+    if (!this.rpc.call) {
+      return result;
+    }
+
+    const poolToToken = new Map<Hex, Address>();
+    for (const event of events) {
+      if (event.kind === 'PoolRegistered' || event.kind === 'TokenLaunched') {
+        poolToToken.set(event.args.poolId.toLowerCase() as Hex, getAddress(event.args.token));
+      }
+    }
+    if (poolToToken.size === 0) {
+      return result;
+    }
+
+    const multicallClient: MulticallClient = { call: this.rpc.call };
+    const poolIds = [...poolToToken.keys()];
+    const tokenAddresses = [...new Set(poolToToken.values())];
+
+    const [poolStates, tokenMeta] = await Promise.all([
+      batchReadPoolStates(multicallClient, this.config.contracts.launchHook, poolIds, {
+        retryOptions: this.retryOptions,
+      }),
+      batchReadTokenMetadata(multicallClient, tokenAddresses, {
+        retryOptions: this.retryOptions,
+      }),
+    ]);
+
+    for (const [poolId, tokenAddr] of poolToToken.entries()) {
+      const poolState = poolStates.get(poolId);
+      const meta = tokenMeta.get(tokenAddr);
+      if (!poolState && !meta) continue;
+
+      result.set(poolId, {
+        poolId,
+        name: meta?.name ?? 'POUR Token',
+        symbol: meta?.symbol ?? 'POUR',
+        dividendRewardAsset: poolState?.dividendRewardAsset,
+        xHandleHash: poolState?.xHandleHash,
+        antiSniperEnabled: poolState?.antiSniperEnabled,
+        feeLocked: poolState?.feeLocked,
+        isCto: poolState?.isCto,
+      });
+    }
+
+    return result;
+  }
+}

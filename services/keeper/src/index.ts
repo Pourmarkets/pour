@@ -1,0 +1,140 @@
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import type { IndexerDbHandle } from '@pour/indexer/db';
+import { ELYSIUM_ADDRESSES, EPOCH_DURATION } from '@pour/shared';
+import { zeroAddress } from 'viem';
+import { LowGasAlerter } from './alerts.js';
+import { loadKeeperConfig } from './config.js';
+import {
+  PostgresKeeperTargetsProvider,
+  createKeeperDbHandle,
+  createViemKeeperGateway,
+} from './gateway.js';
+import { KeeperRunner, type KeeperTargetsProvider } from './runner.js';
+
+export * from './config.js';
+export * from './alerts.js';
+export * from './dividendLoop.js';
+export * from './hookLoop.js';
+export * from './arenaLoop.js';
+export * from './buybackLoop.js';
+export * from './quoter.js';
+export * from './runner.js';
+export * from './gateway.js';
+
+export interface KeeperServiceHandle {
+  readonly runner: KeeperRunner;
+  readonly dbHandle: IndexerDbHandle | null;
+  shutdown(): Promise<void>;
+}
+
+/** Boots the POUR keeper service with bounded-concurrency RPC, serialized tx queue, and low-gas ops alerts. */
+export function startKeeperService(env: NodeJS.ProcessEnv = process.env): KeeperServiceHandle {
+  const config = loadKeeperConfig(env);
+  const dbHandle = config.databaseUrl ? createKeeperDbHandle(config.databaseUrl) : null;
+
+  const targetsProvider: KeeperTargetsProvider = dbHandle
+    ? new PostgresKeeperTargetsProvider(dbHandle.db)
+    : {
+        async getTargets(nowSeconds: number) {
+          const currentEpoch = BigInt(Math.floor(nowSeconds / Number(EPOCH_DURATION)));
+          return {
+            quoteAssets: [
+              zeroAddress,
+              ELYSIUM_ADDRESSES.WHYPE,
+              ELYSIUM_ADDRESSES.USDC,
+              ELYSIUM_ADDRESSES.KHYPE,
+            ],
+            erc20QuoteAssets: [
+              ELYSIUM_ADDRESSES.WHYPE,
+              ELYSIUM_ADDRESSES.USDC,
+              ELYSIUM_ADDRESSES.KHYPE,
+            ],
+            arenaEpochs: currentEpoch > 0n ? [currentEpoch - 1n, currentEpoch] : [currentEpoch],
+            poolIds: [],
+            referralTargets: [],
+            dividendTokens: [],
+            buybackCandidates: [],
+            arenaCandidateTokens: [],
+            arenaCandidateReferrers: [],
+          };
+        },
+      };
+
+  const gateways = createViemKeeperGateway(config);
+  const lowGasAlerter = new LowGasAlerter({
+    chainId: config.chainId,
+    thresholdWei: config.lowGasThresholdWei,
+    cooldownMs: config.lowGasAlertCooldownMs,
+    telegramBotToken: config.telegramBotToken,
+    telegramChatId: config.telegramChatId,
+    dryRun: config.dryRun,
+  });
+
+  const runner = new KeeperRunner({
+    keeperAddress: config.keeperAddress,
+    getKeeperBalance: gateways.getKeeperBalance,
+    lowGasAlerter,
+    targetsProvider,
+    hookGateway: gateways.hookGateway,
+    dividendGateway: gateways.dividendGateway,
+    arenaGateway: gateways.arenaGateway,
+    buybackGateway: gateways.buybackGateway,
+    loopIntervalMs: config.loopIntervalMs,
+    minFlushWei: config.minFlushWei,
+    minBurnHypeWei: config.minBurnHypeWei,
+    slippageBps: config.slippageBps,
+    txDeadlineSeconds: config.txDeadlineSeconds,
+    dryRun: config.dryRun,
+    enableEmergencyFallback: config.enableEmergencyFallback,
+  });
+
+  runner.start();
+
+  let shutdownPromise: Promise<void> | null = null;
+  return {
+    runner,
+    dbHandle,
+    shutdown(): Promise<void> {
+      if (!shutdownPromise) {
+        shutdownPromise = (async () => {
+          await runner.stop();
+          if (dbHandle) {
+            await dbHandle.close();
+          }
+        })();
+      }
+      return shutdownPromise;
+    },
+  };
+}
+
+function isMainModule(): boolean {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  return import.meta.url === pathToFileURL(resolve(entry)).href;
+}
+
+if (isMainModule()) {
+  try {
+    const service = startKeeperService();
+    let shuttingDown = false;
+    const handleSignal = async (signal: string): Promise<void> => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      console.info(`[keeper] received ${signal}, shutting down cleanly`);
+      try {
+        await service.shutdown();
+        process.exit(0);
+      } catch (err: unknown) {
+        console.error('[keeper] error during shutdown:', err);
+        process.exit(1);
+      }
+    };
+    process.once('SIGINT', () => void handleSignal('SIGINT'));
+    process.once('SIGTERM', () => void handleSignal('SIGTERM'));
+  } catch (error: unknown) {
+    console.error('[keeper] fatal startup error:', error);
+    process.exit(1);
+  }
+}

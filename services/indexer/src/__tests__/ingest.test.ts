@@ -1,0 +1,580 @@
+import { describe, expect, it } from 'vitest';
+import {
+  DAILY_ARENA_ABI,
+  ELYSIUM_108MS_DEFAULTS,
+  ELYSIUM_ADDRESSES,
+  LAUNCH_FACTORY_ABI,
+  LAUNCH_HOOK_ABI,
+  MIN_BUYER_THRESHOLD,
+  POOL_MANAGER_ABI,
+  SOCIAL_FEE_VAULT_ABI,
+} from '@pour/shared';
+import {
+  type Hex,
+  encodeAbiParameters,
+  encodeEventTopics,
+  getAddress,
+  keccak256,
+  parseAbiParameters,
+  toBytes,
+  zeroAddress,
+} from 'viem';
+import { type IndexerConfig, loadIndexerConfig } from '../config.js';
+import type { RawRpcLog } from '../decoder.js';
+import {
+  ElysiumIndexer,
+  type IndexerRpcClient,
+  type RpcBlockHeader,
+  classifyFreshness,
+  isLogLimitError,
+} from '../ingest.js';
+import { InMemoryIndexerStore } from '../store.js';
+
+const FACTORY = getAddress('0x1000000000000000000000000000000000000001');
+const HOOK = getAddress('0x20000000000000000000000000000000000020CC');
+const DIV_VAULT = getAddress('0x3000000000000000000000000000000000000003');
+const SOCIAL_VAULT = getAddress('0x4000000000000000000000000000000000000004');
+const REFERRAL_VAULT = getAddress('0x5000000000000000000000000000000000000005');
+const ARENA = getAddress('0x6000000000000000000000000000000000000006');
+const PROTO_VAULT = getAddress('0x7000000000000000000000000000000000000007');
+const POOL_MGR = ELYSIUM_ADDRESSES.PoolManager;
+
+const TOKEN = getAddress('0x999999999999999999999999999999999999901d');
+const CREATOR = getAddress('0x8888888888888888888888888888888888888888');
+const BUYER = getAddress('0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+const POOL_ID = '0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc' as Hex;
+const HANDLE_HASH = keccak256(toBytes('kol_alpha'));
+
+function makeConfig(overrides: Record<string, string> = {}): IndexerConfig {
+  return loadIndexerConfig({
+    NODE_ENV: 'test',
+    CHAIN_ID: '99901',
+    ELYSIUM_RPC_URL: 'https://rpc.keyed.invalid/v1/key',
+    DATABASE_URL: 'postgres://pour:pour@localhost:5432/pour',
+    LAUNCH_FACTORY_ADDRESS: FACTORY,
+    LAUNCH_HOOK_ADDRESS: HOOK,
+    HARD_ASSET_DIVIDEND_VAULT_ADDRESS: DIV_VAULT,
+    SOCIAL_FEE_VAULT_ADDRESS: SOCIAL_VAULT,
+    REFERRAL_VAULT_ADDRESS: REFERRAL_VAULT,
+    DAILY_ARENA_ADDRESS: ARENA,
+    PROTO_BUYBACK_VAULT_ADDRESS: PROTO_VAULT,
+    POOL_MANAGER_ADDRESS: POOL_MGR,
+    START_BLOCK: '100',
+    ...overrides,
+  });
+}
+
+function hashFor(label: string): Hex {
+  return keccak256(toBytes(label));
+}
+
+function encodePoolRegisteredLog(blockNumber: bigint, txHash: Hex, logIndex: number): RawRpcLog {
+  const topics = encodeEventTopics({
+    abi: LAUNCH_HOOK_ABI,
+    eventName: 'PoolRegistered',
+    args: { poolId: POOL_ID, token: TOKEN, quoteAsset: zeroAddress },
+  }).filter((t): t is Hex => typeof t === 'string');
+  const data = encodeAbiParameters(parseAbiParameters('address creator, uint16 totalFeeBps, uint8 vaultMode'), [
+    CREATOR,
+    200,
+    2,
+  ]);
+  return { address: HOOK, topics, data, blockNumber, transactionHash: txHash, logIndex };
+}
+
+function encodeTokenLaunchedLog(blockNumber: bigint, txHash: Hex, logIndex: number): RawRpcLog {
+  const topics = encodeEventTopics({
+    abi: LAUNCH_FACTORY_ABI,
+    eventName: 'TokenLaunched',
+    args: { token: TOKEN, poolId: POOL_ID, creator: CREATOR },
+  }).filter((t): t is Hex => typeof t === 'string');
+  const data = encodeAbiParameters(
+    parseAbiParameters('address quoteAsset, uint8 vaultMode, address ctoOriginAddress, uint256 devTokensOut'),
+    [zeroAddress, 2, zeroAddress, 0n],
+  );
+  return { address: FACTORY, topics, data, blockNumber, transactionHash: txHash, logIndex };
+}
+
+function encodePoolSwapLog(
+  blockNumber: bigint,
+  txHash: Hex,
+  logIndex: number,
+  sqrtPriceX96: bigint,
+  amount0: bigint,
+  amount1: bigint,
+): RawRpcLog {
+  const topics = encodeEventTopics({
+    abi: POOL_MANAGER_ABI,
+    eventName: 'Swap',
+    args: { id: POOL_ID, sender: BUYER },
+  }).filter((t): t is Hex => typeof t === 'string');
+  const data = encodeAbiParameters(
+    parseAbiParameters('int128 amount0, int128 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick, uint24 fee'),
+    [amount0, amount1, sqrtPriceX96, 10n ** 20n, 0, 0],
+  );
+  return { address: POOL_MGR, topics, data, blockNumber, transactionHash: txHash, logIndex };
+}
+
+function encodeSocialCreditLog(blockNumber: bigint, txHash: Hex, logIndex: number, amount: bigint): RawRpcLog {
+  const topics = encodeEventTopics({
+    abi: SOCIAL_FEE_VAULT_ABI,
+    eventName: 'SocialFeeCredited',
+    args: { token: TOKEN, handleHash: HANDLE_HASH, quoteAsset: zeroAddress },
+  }).filter((t): t is Hex => typeof t === 'string');
+  const data = encodeAbiParameters(parseAbiParameters('uint256 amount'), [amount]);
+  return { address: SOCIAL_VAULT, topics, data, blockNumber, transactionHash: txHash, logIndex };
+}
+
+function encodeHypeSwapRecordedLog(
+  blockNumber: bigint,
+  txHash: Hex,
+  logIndex: number,
+  epoch: bigint,
+  buyVol: bigint,
+  protoFee: bigint,
+  potContribution: bigint,
+): RawRpcLog {
+  const topics = encodeEventTopics({
+    abi: DAILY_ARENA_ABI,
+    eventName: 'HypeSwapRecorded',
+    args: { epoch, token: TOKEN, buyer: BUYER },
+  }).filter((t): t is Hex => typeof t === 'string');
+  const data = encodeAbiParameters(
+    parseAbiParameters(
+      'address referrer, uint256 buyHypeVolume, uint256 protocolFeeHype, uint256 potContributionHype, bool isCtoDayOne',
+    ),
+    [zeroAddress, buyVol, protoFee, potContribution, false],
+  );
+  return { address: ARENA, topics, data, blockNumber, transactionHash: txHash, logIndex };
+}
+
+describe('ElysiumIndexer (108ms adaptive ingester & reorg rollback)', () => {
+  it('classifies freshness thresholds (30 / 150 / 600) and detects -32005 log-limit errors', () => {
+    expect(classifyFreshness(0n)).toBe('live');
+    expect(classifyFreshness(30n)).toBe('live');
+    expect(classifyFreshness(31n)).toBe('syncing');
+    expect(classifyFreshness(150n)).toBe('syncing');
+    expect(classifyFreshness(151n)).toBe('delayed');
+    expect(classifyFreshness(600n)).toBe('delayed');
+    expect(classifyFreshness(601n)).toBe('stale');
+
+    expect(isLogLimitError({ code: -32005, message: 'limit exceeded' })).toBe(true);
+    expect(isLogLimitError(new Error('RPC error -32005: query returned more than 10000 results'))).toBe(true);
+    expect(isLogLimitError(new Error('block range is too wide'))).toBe(true);
+    expect(isLogLimitError(new Error('invalid block range'))).toBe(false);
+    expect(isLogLimitError(new Error('HTTP 400 bad request'))).toBe(false);
+  });
+
+  it('halves batchSize on -32005 10k-log cap errors and recovers cleanly after consecutive successes', async () => {
+    const config = makeConfig({ START_BLOCK: '100', INDEXER_BATCH_SIZE: '500' });
+    const store = new InMemoryIndexerStore();
+    const queriedRanges: Array<[bigint, bigint]> = [];
+
+    const rpc: IndexerRpcClient = {
+      async getBlockNumber() {
+        return 2000n;
+      },
+      async getLogs({ fromBlock, toBlock }) {
+        queriedRanges.push([fromBlock, toBlock]);
+        const span = toBlock - fromBlock + 1n;
+        if (fromBlock === 100n && span > 125n) {
+          const err = Object.assign(new Error('query returned more than 10000 results'), { code: -32005 });
+          throw err;
+        }
+        return [];
+      },
+      async getBlock({ blockNumber }) {
+        return {
+          number: blockNumber,
+          hash: hashFor(`canon-${blockNumber}`),
+          parentHash: hashFor(`canon-${blockNumber - 1n}`),
+          timestamp: 1_700_000_000 + Number(blockNumber - 100n),
+        };
+      },
+    };
+
+    const indexer = new ElysiumIndexer({
+      config,
+      rpc,
+      store,
+      retryOptions: { maxAttempts: 2, baseDelayMs: 1, maxDelayMs: 2 },
+    });
+
+    // Cycle 1: 500 -> -32005 -> 250 -> -32005 -> 125 -> succeeds (100..224)
+    const res1 = await indexer.syncOnce();
+    expect(res1.status).toBe('synced');
+    expect(res1.fromBlock).toBe(100n);
+    expect(res1.toBlock).toBe(224n);
+    expect(queriedRanges).toEqual([
+      [100n, 599n],
+      [100n, 349n],
+      [100n, 224n],
+    ]);
+    expect(indexer.currentBatchSize).toBe(125n);
+
+    // Cycle 2: 2nd consecutive success doubles 125 -> 250
+    const res2 = await indexer.syncOnce();
+    expect(res2.fromBlock).toBe(225n);
+    expect(res2.toBlock).toBe(349n);
+    expect(indexer.currentBatchSize).toBe(250n);
+
+    // Cycle 3 & 4: recovers back to 500
+    await indexer.syncOnce();
+    await indexer.syncOnce();
+    expect(indexer.currentBatchSize).toBe(500n);
+  });
+
+  it('hydrates per-block timestamps across multi-minute batches with concurrency <= 3 and splits 1m candles', async () => {
+    const config = makeConfig({ START_BLOCK: '100', INDEXER_BATCH_SIZE: '500' });
+    const store = new InMemoryIndexerStore();
+
+    const tMin1 = 1_700_000_045; // bucket 1_700_000_040
+    const tMin2 = 1_700_000_115; // bucket 1_700_000_100 (70s later inside same 500-block batch!)
+    const tx1 = hashFor('tx-launch');
+    const tx2 = hashFor('tx-swap-min1');
+    const tx3 = hashFor('tx-swap-min2');
+    const q96 = 1n << 96n;
+
+    const fetchedBlocks: bigint[] = [];
+    let activeFetches = 0;
+    let maxConcurrentFetches = 0;
+
+    const rpc: IndexerRpcClient = {
+      async getBlockNumber() {
+        return 599n;
+      },
+      async getLogs() {
+        return [
+          encodePoolRegisteredLog(100n, tx1, 0),
+          encodeTokenLaunchedLog(100n, tx1, 1),
+          encodePoolSwapLog(120n, tx2, 0, q96, -1_000_000_000_000_000_000n, 1_000_000_000_000_000_000n),
+          encodePoolSwapLog(550n, tx3, 0, q96 * 2n, -1_000_000_000_000_000_000n, 500_000_000_000_000_000n),
+        ];
+      },
+      async getBlock({ blockNumber }) {
+        activeFetches += 1;
+        maxConcurrentFetches = Math.max(maxConcurrentFetches, activeFetches);
+        fetchedBlocks.push(blockNumber);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        activeFetches -= 1;
+
+        let timestamp = tMin1;
+        if (blockNumber >= 500n) {
+          timestamp = tMin2;
+        }
+        return {
+          number: blockNumber,
+          hash: hashFor(`b-${blockNumber}`),
+          parentHash: hashFor(`b-${blockNumber - 1n}`),
+          timestamp,
+        };
+      },
+    };
+
+    const indexer = new ElysiumIndexer({ config, rpc, store });
+    const res = await indexer.syncOnce();
+    expect(res.status).toBe('synced');
+    expect(res.eventsProcessed).toBe(4);
+
+    // Only fetched unique log blocks (100, 120, 550) + batch boundary (599) = 4 blocks instead of 500!
+    expect(fetchedBlocks.sort((a, b) => Number(a - b))).toEqual([100n, 120n, 550n, 599n]);
+    expect(maxConcurrentFetches).toBeLessThanOrEqual(3);
+
+    // Two distinct 1m candles created from exact per-block timestamps
+    expect(store.candles.size).toBe(2);
+    expect(store.candles.get(`${TOKEN}:1700000040`)?.trades).toBe(1);
+    expect(store.candles.get(`${TOKEN}:1700000100`)?.trades).toBe(1);
+
+    // Confirmations=50 => finalizedBlock = 599 - 50 = 549
+    const state = await store.getState();
+    expect(state?.finalizedBlock).toBe(549n);
+    expect(state?.freshnessState).toBe('live');
+    expect((await store.getBlock(120n))?.finalized).toBe(true);
+    expect((await store.getBlock(550n))?.finalized).toBe(false);
+  });
+
+  it('detects deep reorgs via parentHash mismatch, rolls back to common ancestor, and replays with zero double-counting', async () => {
+    const config = makeConfig({ START_BLOCK: '100', INDEXER_BATCH_SIZE: '500' });
+    const store = new InMemoryIndexerStore();
+    const baseTs = 1_700_000_040;
+    const epoch = BigInt(Math.floor(baseTs / 86_400));
+
+    let reorged = false;
+    let currentHead = 102n;
+
+    const forkA: Record<number, RpcBlockHeader> = {
+      99: { number: 99n, hash: hashFor('b-99'), parentHash: hashFor('b-98'), timestamp: baseTs - 1 },
+      100: { number: 100n, hash: hashFor('b-100'), parentHash: hashFor('b-99'), timestamp: baseTs },
+      101: { number: 101n, hash: hashFor('forkA-101'), parentHash: hashFor('b-100'), timestamp: baseTs + 2 },
+      102: { number: 102n, hash: hashFor('forkA-102'), parentHash: hashFor('forkA-101'), timestamp: baseTs + 4 },
+    };
+
+    const forkB: Record<number, RpcBlockHeader> = {
+      ...forkA,
+      101: { number: 101n, hash: hashFor('forkB-101'), parentHash: hashFor('b-100'), timestamp: baseTs + 2 },
+      102: { number: 102n, hash: hashFor('forkB-102'), parentHash: hashFor('forkB-101'), timestamp: baseTs + 4 },
+      103: { number: 103n, hash: hashFor('forkB-103'), parentHash: hashFor('forkB-102'), timestamp: baseTs + 6 },
+    };
+
+    const q96 = 1n << 96n;
+    const rpc: IndexerRpcClient = {
+      async getBlockNumber() {
+        return currentHead;
+      },
+      async getBlock({ blockNumber }) {
+        const table = reorged ? forkB : forkA;
+        const header = table[Number(blockNumber)];
+        if (!header) throw new Error(`Missing mock block ${blockNumber}`);
+        return header;
+      },
+      async getLogs({ fromBlock, toBlock }) {
+        const allLogs: RawRpcLog[] = !reorged
+          ? [
+              encodePoolRegisteredLog(100n, hashFor('tx-100'), 0),
+              encodePoolSwapLog(101n, hashFor('txA-101'), 0, q96, -(10n ** 18n), 10n ** 18n),
+              encodeSocialCreditLog(101n, hashFor('txA-101'), 1, 500n),
+              encodeHypeSwapRecordedLog(102n, hashFor('txA-102'), 0, epoch, MIN_BUYER_THRESHOLD, 100n, 50n),
+            ]
+          : [
+              encodePoolRegisteredLog(100n, hashFor('tx-100'), 0),
+              encodePoolSwapLog(101n, hashFor('txB-101'), 0, q96 * 2n, -(10n ** 18n), 5n * 10n ** 17n),
+              encodeSocialCreditLog(101n, hashFor('txB-101'), 1, 900n),
+              encodeHypeSwapRecordedLog(103n, hashFor('txB-103'), 0, epoch, MIN_BUYER_THRESHOLD, 250n, 80n),
+            ];
+        return allLogs.filter((l) => l.blockNumber >= fromBlock && l.blockNumber <= toBlock);
+      },
+    };
+
+    const indexer = new ElysiumIndexer({ config, rpc, store });
+
+    // Index Fork A (100..102)
+    await indexer.syncOnce();
+    expect(store.swaps.size).toBe(1);
+    expect(store.xVaultBalances.get(`${HANDLE_HASH}:${TOKEN}:${zeroAddress}`)?.unclaimedAmount).toBe('500');
+    expect(store.dailyArenaEpochs.get(epoch.toString())?.potHype).toBe('50');
+
+    // Chain reorgs at block 101 onto Fork B (head advances to 103)
+    reorged = true;
+    currentHead = 103n;
+    const reorgResult = await indexer.syncOnce();
+    expect(reorgResult.status).toBe('reorged');
+    expect(reorgResult.reorgedFromBlock).toBe(101n);
+
+    // State reflects ONLY canonical Fork B (100 + Fork B 101..103), ZERO orphaned Fork A data or double counting!
+    expect((await store.getState())?.lastIndexedBlock).toBe(103n);
+    expect(store.swaps.size).toBe(1);
+    expect([...store.swaps.values()][0]?.txHash).toBe(hashFor('txB-101'));
+    expect(store.xVaultBalances.get(`${HANDLE_HASH}:${TOKEN}:${zeroAddress}`)?.unclaimedAmount).toBe('900');
+    expect(store.dailyArenaEpochs.get(epoch.toString())?.potHype).toBe('80');
+    expect(store.dailyArenaEntries.get(`${epoch.toString()}:token:${TOKEN}`)?.feesHype).toBe('250');
+
+    // Duplicate replay at head is an idle no-op
+    const idleResult = await indexer.syncOnce();
+    expect(idleResult.status).toBe('idle');
+    expect(store.swaps.size).toBe(1);
+  });
+
+  it('tracks live/syncing/delayed/stale freshness when trailing behind head and stops cleanly', async () => {
+    const config = makeConfig({ START_BLOCK: '100', INDEXER_BATCH_SIZE: '50', INDEXER_POLL_INTERVAL_MS: '100' });
+    const store = new InMemoryIndexerStore();
+
+    const rpc: IndexerRpcClient = {
+      async getBlockNumber() {
+        return 1_000n;
+      },
+      async getLogs() {
+        return [];
+      },
+      async getBlock({ blockNumber }) {
+        return {
+          number: blockNumber,
+          hash: hashFor(`h-${blockNumber}`),
+          parentHash: hashFor(`h-${blockNumber - 1n}`),
+          timestamp: 1_700_000_000 + Number(blockNumber),
+        };
+      },
+    };
+
+    const indexer = new ElysiumIndexer({ config, rpc, store });
+    const first = await indexer.syncOnce(); // indexes 100..149 against head 1000 => lag 851 => stale
+    expect(first.toBlock).toBe(149n);
+    expect((await store.getState())?.freshnessState).toBe('stale');
+
+    await indexer.start();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    await indexer.stop();
+
+    const finalState = await store.getState();
+    expect(finalState?.lastIndexedBlock).toBe(1_000n);
+    expect(finalState?.freshnessState).toBe('live');
+    expect(ELYSIUM_108MS_DEFAULTS.confirmations).toBe(50);
+  });
+
+  it('detects same-height tip reorgs, log.blockHash mismatches, and missing-storedPrev parentHash mismatches (C2)', async () => {
+    const config = makeConfig({ START_BLOCK: '100', INDEXER_BATCH_SIZE: '500' });
+    const store = new InMemoryIndexerStore();
+    const baseTs = 1_700_000_000;
+
+    // Case 1: Same-height tip reorg at block 101 (head remains 101, hash flips from A-101 to B-101)
+    let tipFork: 'A' | 'B' = 'A';
+    const rpcSameHeight: IndexerRpcClient = {
+      async getBlockNumber() {
+        return 101n;
+      },
+      async getBlock({ blockNumber }) {
+        const prefix = blockNumber === 101n ? tipFork : 'A';
+        return {
+          number: blockNumber,
+          hash: hashFor(`${prefix}-${blockNumber}`),
+          parentHash: hashFor(`A-${blockNumber - 1n}`),
+          timestamp: baseTs + Number(blockNumber),
+        };
+      },
+      async getLogs({ fromBlock, toBlock }) {
+        if (tipFork === 'B' && fromBlock <= 101n && toBlock >= 101n) {
+          return [encodeSocialCreditLog(101n, hashFor('txB-tip'), 0, 777n)];
+        }
+        return [];
+      },
+    };
+
+    const indexer = new ElysiumIndexer({ config, rpc: rpcSameHeight, store });
+    await indexer.syncOnce();
+    expect((await store.getState())?.lastIndexedHash).toBe(hashFor('A-101'));
+
+    tipFork = 'B';
+    const resSameHeight = await indexer.syncOnce();
+    expect(resSameHeight.status).toBe('reorged');
+    expect(resSameHeight.reorgedFromBlock).toBe(101n);
+    expect((await store.getState())?.lastIndexedHash).toBe(hashFor('B-101'));
+    expect(store.xVaultBalances.get(`${HANDLE_HASH}:${TOKEN}:${zeroAddress}`)?.unclaimedAmount).toBe('777');
+
+    // Case 2: Missing storedPrev row falls back to state.lastIndexedHash
+    store.blocks.delete(101n);
+    const rpcMissingPrev: IndexerRpcClient = {
+      async getBlockNumber() {
+        return 102n;
+      },
+      async getBlock({ blockNumber }) {
+        if (blockNumber >= 101n) {
+          return {
+            number: blockNumber,
+            hash: hashFor(`C-${blockNumber}`),
+            parentHash: blockNumber === 101n ? hashFor('A-100') : hashFor(`C-${blockNumber - 1n}`),
+            timestamp: baseTs + Number(blockNumber),
+          };
+        }
+        return {
+          number: blockNumber,
+          hash: hashFor(`A-${blockNumber}`),
+          parentHash: hashFor(`A-${blockNumber - 1n}`),
+          timestamp: baseTs + Number(blockNumber),
+        };
+      },
+      async getLogs() {
+        return [];
+      },
+    };
+    const indexerMissingPrev = new ElysiumIndexer({ config, rpc: rpcMissingPrev, store });
+    const resMissingPrev = await indexerMissingPrev.syncOnce();
+    expect(resMissingPrev.status).toBe('reorged');
+    expect((await store.getState())?.lastIndexedHash).toBe(hashFor('C-102'));
+
+    // Case 3: Mid-poll log.blockHash mismatch forces retry before decoding stale fork log
+    const store3 = new InMemoryIndexerStore();
+    let getLogsAttempts = 0;
+    const rpcLogMismatch: IndexerRpcClient = {
+      async getBlockNumber() {
+        return 100n;
+      },
+      async getLogs() {
+        getLogsAttempts += 1;
+        return [
+          {
+            ...encodeSocialCreditLog(100n, hashFor('tx-stale'), 0, getLogsAttempts === 1 ? 111n : 222n),
+            blockHash: getLogsAttempts === 1 ? hashFor('stale-100') : hashFor('canon-100'),
+          },
+        ];
+      },
+      async getBlock({ blockNumber }) {
+        return {
+          number: blockNumber,
+          hash: hashFor('canon-100'),
+          parentHash: hashFor('canon-99'),
+          timestamp: baseTs,
+        };
+      },
+    };
+    const indexerLogMismatch = new ElysiumIndexer({ config, rpc: rpcLogMismatch, store: store3 });
+    await indexerLogMismatch.syncOnce();
+    expect(getLogsAttempts).toBe(2);
+    expect(store3.xVaultBalances.get(`${HANDLE_HASH}:${TOKEN}:${zeroAddress}`)?.unclaimedAmount).toBe('222');
+  });
+
+  it('halves on actual queried span (not batchSize) when head is close, and throws cleanly at span <= 1n (I4)', async () => {
+    const config = makeConfig({ START_BLOCK: '100', INDEXER_BATCH_SIZE: '500' });
+    const store = new InMemoryIndexerStore();
+    const queriedSpans: Array<[bigint, bigint]> = [];
+
+    const rpcShortHead: IndexerRpcClient = {
+      async getBlockNumber() {
+        return 109n; // Only 10 blocks ahead despite batchSize=500
+      },
+      async getLogs({ fromBlock, toBlock }) {
+        queriedSpans.push([fromBlock, toBlock]);
+        if (toBlock - fromBlock + 1n > 5n) {
+          throw Object.assign(new Error('query returned more than 10000 results'), { code: -32005 });
+        }
+        return [];
+      },
+      async getBlock({ blockNumber }) {
+        return {
+          number: blockNumber,
+          hash: hashFor(`h-${blockNumber}`),
+          parentHash: hashFor(`h-${blockNumber - 1n}`),
+          timestamp: 1_700_000_000 + Number(blockNumber),
+        };
+      },
+    };
+
+    const indexer = new ElysiumIndexer({
+      config,
+      rpc: rpcShortHead,
+      store,
+      retryOptions: { maxAttempts: 2, baseDelayMs: 1, maxDelayMs: 2 },
+    });
+    const res = await indexer.syncOnce();
+    expect(res.toBlock).toBe(104n);
+    // Must halve 10 -> 5 immediately (2 queries, NOT 7 wasted [100..109] retries!)
+    expect(queriedSpans).toEqual([
+      [100n, 109n],
+      [100n, 104n],
+    ]);
+    expect(indexer.currentBatchSize).toBe(5n);
+
+    // Single-block -32005 must NOT loop indefinitely; throws cleanly with block context
+    const rpcSingleFail: IndexerRpcClient = {
+      async getBlockNumber() {
+        return 100n;
+      },
+      async getLogs() {
+        throw Object.assign(new Error('query returned more than 10000 results'), { code: -32005 });
+      },
+      async getBlock({ blockNumber }) {
+        return {
+          number: blockNumber,
+          hash: hashFor(`h-${blockNumber}`),
+          parentHash: hashFor(`h-${blockNumber - 1n}`),
+          timestamp: 1_700_000_000,
+        };
+      },
+    };
+    const indexerSingleFail = new ElysiumIndexer({
+      config,
+      rpc: rpcSingleFail,
+      store: new InMemoryIndexerStore(),
+      retryOptions: { maxAttempts: 2, baseDelayMs: 1, maxDelayMs: 2 },
+    });
+    await expect(indexerSingleFail.syncOnce()).rejects.toThrow(/single block 100/i);
+  });
+});
