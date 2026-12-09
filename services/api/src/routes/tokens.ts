@@ -172,6 +172,8 @@ export function registerTokenRoutes(app: FastifyInstance, deps: TokenRouteDeps):
     },
     async (request, reply) => {
       const addr = parseTokenAddressParam(request.params.addr);
+      const rawBuffer = extractBinaryBody(request.body);
+      const validated = validateImageBuffer(rawBuffer);
 
       // Validate auth headers and timestamp freshness before querying the database
       const rawSignature = request.headers['x-pour-signature'];
@@ -190,9 +192,6 @@ export function registerTokenRoutes(app: FastifyInstance, deps: TokenRouteDeps):
       if (Math.abs(nowSeconds - uploadTimestamp) > IMAGE_UPLOAD_SIGNATURE_TTL_SECONDS) {
         throw new ApiError(401, 'STALE_UPLOAD_SIGNATURE', 'Image upload signature timestamp is expired');
       }
-
-      const rawBuffer = extractBinaryBody(request.body);
-      const validated = validateImageBuffer(rawBuffer);
 
       const meta = await deps.repo.getTokenImageAuthMeta(addr);
       if (!meta) {

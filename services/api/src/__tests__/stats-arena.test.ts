@@ -152,6 +152,9 @@ describe('Stats, Daily Arena, Health, Version, and CORS routes', () => {
     const badEpochStr = await app.inject({ method: 'GET', url: '/v1/arena/abc' });
     expect(badEpochStr.statusCode).toBe(400);
 
+    const hugeEpoch = await app.inject({ method: 'GET', url: '/v1/arena/999999999999999' });
+    expect(hugeEpoch.statusCode).toBe(400);
+
     // /health (200 & 503) and /version
     const healthy = await app.inject({ method: 'GET', url: '/health' });
     expect(healthy.statusCode).toBe(200);
@@ -184,7 +187,7 @@ describe('Stats, Daily Arena, Health, Version, and CORS routes', () => {
     await app.close();
   });
 
-  it('enforces global rate limit with structured 429 error responses', async () => {
+  it('enforces global rate limit ignoring spoofed X-Forwarded-For by default and exempts /health', async () => {
     const config = loadApiConfig({
       NODE_ENV: 'test',
       DATABASE_URL: 'postgres://pour:pour@localhost:5432/pour',
@@ -194,12 +197,68 @@ describe('Stats, Daily Arena, Health, Version, and CORS routes', () => {
     const repo = new InMemoryApiRepository();
     const { app } = buildApiApp({ config, repo });
 
-    expect((await app.inject({ method: 'GET', url: '/version' })).statusCode).toBe(200);
-    expect((await app.inject({ method: 'GET', url: '/version' })).statusCode).toBe(200);
-    const limited = await app.inject({ method: 'GET', url: '/version' });
+    expect(
+      (await app.inject({ method: 'GET', url: '/version', headers: { 'x-forwarded-for': '1.2.3.4' } })).statusCode,
+    ).toBe(200);
+    expect(
+      (await app.inject({ method: 'GET', url: '/version', headers: { 'x-forwarded-for': '5.6.7.8' } })).statusCode,
+    ).toBe(200);
+    // Rotating X-Forwarded-For does NOT bypass rate limit when trustProxy defaults to false
+    const limited = await app.inject({
+      method: 'GET',
+      url: '/version',
+      headers: { 'x-forwarded-for': '9.10.11.12' },
+    });
     expect(limited.statusCode).toBe(429);
     expect(limited.json<{ error: { code: string } }>().error.code).toBe('RATE_LIMIT_EXCEEDED');
 
+    // /health remains exempt from global rate limiting
+    for (let i = 0; i < 4; i += 1) {
+      expect((await app.inject({ method: 'GET', url: '/health' })).statusCode).toBe(200);
+    }
+
+    await app.close();
+  });
+
+  it('zeros projectedPrizeHype for unproposed referrers on finalized arena epochs', async () => {
+    const now = 1_700_000_000;
+    const epoch = Math.floor(now / Number(EPOCH_DURATION));
+    const config = loadApiConfig({
+      NODE_ENV: 'test',
+      DATABASE_URL: 'postgres://pour:pour@localhost:5432/pour',
+    });
+    const repo = new InMemoryApiRepository({ now: () => now });
+    repo.arenaEpochs.set(epoch, {
+      epoch,
+      potHype: (100n * 10n ** 18n).toString(),
+      finalized: true,
+      leadingToken: TOKEN_A,
+      leadingTokenScore: (100n * 10n ** 18n).toString(),
+      winnerToken: TOKEN_A,
+      tokens: [
+        {
+          address: TOKEN_A,
+          symbol: 'GOLDM',
+          feesHype: (40n * 10n ** 18n).toString(),
+          uniqueParticipants: 20,
+          isCtoBoost: false,
+          score: (40n * 10n ** 18n).toString(),
+        },
+      ],
+      referrers: [
+        {
+          address: REF_1,
+          feesHype: (25n * 10n ** 18n).toString(),
+          uniqueParticipants: 8,
+          score: (25n * 10n ** 18n).toString(),
+          proposedRank: null,
+        },
+      ],
+    });
+    const { app } = buildApiApp({ config, repo, now: () => now });
+    const res = await app.inject({ method: 'GET', url: `/v1/arena/${epoch}` });
+    expect(res.statusCode).toBe(200);
+    expect(res.json<{ referrers: Array<{ projectedPrizeHype: string }> }>().referrers[0]?.projectedPrizeHype).toBe('0');
     await app.close();
   });
 });

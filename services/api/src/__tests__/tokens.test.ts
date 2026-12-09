@@ -314,6 +314,12 @@ describe('GET /v1/tokens discovery, cursor pagination, filters, sorts, detail & 
     });
     expect(badRange.statusCode).toBe(400);
 
+    const unsafeFrom = await app.inject({
+      method: 'GET',
+      url: `/v1/tokens/${tokAddr(1)}/candles?from=99999999999999999999`,
+    });
+    expect(unsafeFrom.statusCode).toBe(400);
+
     const candles = await app.inject({
       method: 'GET',
       url: `/v1/tokens/${tokAddr(1)}/candles?from=1700000100&limit=10`,

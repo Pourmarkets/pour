@@ -182,21 +182,26 @@ describe('PUT/GET /v1/tokens/:addr/image HTTP routes', () => {
     };
   }
 
-  it('uploads PNG/JPEG/WebP with EIP-191 creator sig and serves immutable ETag + 304 + nosniff CSP', async () => {
+  it('uploads PNG/JPEG/WebP with monotonic EIP-191 creator sig, versioned immutable cache, and rejects rollback replay', async () => {
     const now = 1_700_000_000;
     const { app } = createImageApp(now);
 
-    for (const [label, buf, expectedMime] of [
-      ['png', VALID_PNG, 'image/png'],
-      ['jpeg', VALID_JPEG, 'image/jpeg'],
-      ['webp', VALID_WEBP, 'image/webp'],
-    ] as const) {
+    let lastSha256 = '';
+    const uploads = [
+      ['png', VALID_PNG, 'image/png', now],
+      ['jpeg', VALID_JPEG, 'image/jpeg', now + 1],
+      ['webp', VALID_WEBP, 'image/webp', now + 2],
+    ] as const;
+
+    for (const [label, buf, expectedMime, uploadTs] of uploads) {
       const sha256 = createHash('sha256').update(buf).digest('hex');
+      lastSha256 = sha256;
+      const versionTag = sha256.slice(0, 12);
       const message = buildImageUploadMessage({
         chainId: 99901,
         tokenAddress: TOKEN_ADDR,
         sha256,
-        timestamp: now,
+        timestamp: uploadTs,
       });
       const sig = await CREATOR_ACCOUNT.signMessage({ message });
 
@@ -206,43 +211,74 @@ describe('PUT/GET /v1/tokens/:addr/image HTTP routes', () => {
         headers: {
           'content-type': 'application/octet-stream',
           'x-pour-signature': sig,
-          'x-pour-timestamp': String(now),
+          'x-pour-timestamp': String(uploadTs),
         },
         payload: buf,
       });
       expect(putRes.statusCode, label).toBe(200);
       expect(putRes.json()).toEqual({
         token: TOKEN_ADDR,
-        imageUrl: `/v1/tokens/${TOKEN_ADDR}/image`,
+        imageUrl: `/v1/tokens/${TOKEN_ADDR}/image?v=${versionTag}`,
         mimeType: expectedMime,
         sha256,
         byteSize: buf.length,
       });
 
-      const getRes = await app.inject({
+      // Versioned URL serves immutable 1-year cache
+      const versionedGet = await app.inject({
+        method: 'GET',
+        url: `/v1/tokens/${TOKEN_ADDR}/image?v=${versionTag}`,
+      });
+      expect(versionedGet.statusCode).toBe(200);
+      expect(versionedGet.headers['content-type']).toBe(expectedMime);
+      expect(versionedGet.headers['x-content-type-options']).toBe('nosniff');
+      expect(versionedGet.headers['content-security-policy']).toBe("default-src 'none'; sandbox");
+      expect(versionedGet.headers['cache-control']).toBe('public, max-age=31536000, immutable');
+      expect(versionedGet.headers['etag']).toBe(`"${sha256}"`);
+      expect(Buffer.from(versionedGet.rawPayload).equals(buf)).toBe(true);
+
+      // Unversioned URL serves must-revalidate so updated images are never pinned stale
+      const unversionedGet = await app.inject({
         method: 'GET',
         url: `/v1/tokens/${TOKEN_ADDR}/image`,
       });
-      expect(getRes.statusCode).toBe(200);
-      expect(getRes.headers['content-type']).toBe(expectedMime);
-      expect(getRes.headers['x-content-type-options']).toBe('nosniff');
-      expect(getRes.headers['content-security-policy']).toBe("default-src 'none'; sandbox");
-      expect(getRes.headers['cache-control']).toBe('public, max-age=31536000, immutable');
-      expect(getRes.headers['etag']).toBe(`"${sha256}"`);
-      expect(Buffer.from(getRes.rawPayload).equals(buf)).toBe(true);
+      expect(unversionedGet.statusCode).toBe(200);
+      expect(unversionedGet.headers['cache-control']).toBe('public, max-age=60, must-revalidate');
 
       const notModified = await app.inject({
         method: 'GET',
-        url: `/v1/tokens/${TOKEN_ADDR}/image`,
+        url: `/v1/tokens/${TOKEN_ADDR}/image?v=${versionTag}`,
         headers: { 'if-none-match': `"${sha256}"` },
       });
       expect(notModified.statusCode).toBe(304);
       expect(notModified.rawPayload.length).toBe(0);
     }
 
+    // Intra-window replay rollback to older signed PNG upload is rejected with 409
+    const oldPngSha = createHash('sha256').update(VALID_PNG).digest('hex');
+    const oldSig = await CREATOR_ACCOUNT.signMessage({
+      message: buildImageUploadMessage({
+        chainId: 99901,
+        tokenAddress: TOKEN_ADDR,
+        sha256: oldPngSha,
+        timestamp: now,
+      }),
+    });
+    const rollbackRes = await app.inject({
+      method: 'PUT',
+      url: `/v1/tokens/${TOKEN_ADDR}/image`,
+      headers: {
+        'content-type': 'image/png',
+        'x-pour-signature': oldSig,
+        'x-pour-timestamp': String(now),
+      },
+      payload: VALID_PNG,
+    });
+    expect(rollbackRes.statusCode).toBe(409);
+
     const detail = await app.inject({ method: 'GET', url: `/v1/tokens/${TOKEN_ADDR}` });
     expect(detail.json<{ token: { imageUrl: string | null } }>().token.imageUrl).toBe(
-      `/v1/tokens/${TOKEN_ADDR}/image`,
+      `/v1/tokens/${TOKEN_ADDR}/image?v=${lastSha256.slice(0, 12)}`,
     );
     await app.close();
   });

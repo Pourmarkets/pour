@@ -50,7 +50,7 @@ describe('0x...901d vanity salt reservation & stats routes', () => {
     expect(body1.predictedAddress.toLowerCase().endsWith('901d')).toBe(true);
     expect(predictCloneAddress(MEME_IMPL, body1.userSalt, LAUNCH_FACTORY)).toBe(body1.predictedAddress);
     expect(body1.creator).toBe(CREATOR_A);
-    expect(body1.deadline).toBe(1_700_000_300);
+    expect(body1.deadline).toBe(1_700_000_285);
 
     const typedData = buildSaltReservationTypedData({
       chainId: 99901,
@@ -93,8 +93,8 @@ describe('0x...901d vanity salt reservation & stats routes', () => {
     expect(stats1.statusCode).toBe(200);
     expect(stats1.json()).toEqual({ available: 0, reserved: 2, consumed: 0, suffix: '901d' });
 
-    // After TTL expires, salts return to available pool
-    nowSeconds += 310;
+    // After TTL + 30s clock-skew buffer expire, salts return to available pool
+    nowSeconds += 340;
     const statsExpired = await app.inject({ method: 'GET', url: '/v1/salts/stats' });
     expect(statsExpired.statusCode).toBe(200);
     expect(statsExpired.json()).toEqual({ available: 2, reserved: 0, consumed: 0, suffix: '901d' });
@@ -108,5 +108,54 @@ describe('0x...901d vanity salt reservation & stats routes', () => {
     expect(zeroRes.statusCode).toBe(400);
 
     await app.close();
-  });
+  }, 20_000);
+
+  it('deduplicates concurrent same-creator reservations and skips on-chain used or launched salts', async () => {
+    let nowSeconds = 1_700_000_000;
+    const now = () => nowSeconds;
+
+    const config = loadApiConfig({
+      NODE_ENV: 'test',
+      DATABASE_URL: 'postgres://pour:pour@localhost:5432/pour',
+      LAUNCH_FACTORY_ADDRESS: LAUNCH_FACTORY,
+      MEME_TOKEN_IMPLEMENTATION_ADDRESS: MEME_IMPL,
+      SALT_SIGNER_PRIVATE_KEY: SALT_SIGNER_PK,
+    });
+    const repo = new InMemoryApiRepository({ now });
+    const usedOnChain = new Set<string>();
+    const { app } = buildApiApp({
+      config,
+      repo,
+      now,
+      usedSaltChecker: {
+        async isSaltUsed(salt) {
+          return usedOnChain.has(salt.toLowerCase());
+        },
+      },
+    });
+
+    // Concurrent same-creator requests deduplicate to the exact same reservation
+    const [r1, r2] = await Promise.all([
+      app.inject({ method: 'POST', url: '/v1/salts/reserve', payload: { creator: CREATOR_A } }),
+      app.inject({ method: 'POST', url: '/v1/salts/reserve', payload: { creator: CREATOR_A } }),
+    ]);
+    expect(r1.statusCode).toBe(200);
+    expect(r2.statusCode).toBe(200);
+    const b1 = r1.json<{ userSalt: Hex; predictedAddress: Address }>();
+    const b2 = r2.json<{ userSalt: Hex; predictedAddress: Address }>();
+    expect(b1.userSalt).toBe(b2.userSalt);
+
+    // Mark that salt used on-chain and advance past TTL + buffer: CREATOR_B must NEVER receive the spent salt
+    usedOnChain.add(b1.userSalt.toLowerCase());
+    nowSeconds += 350;
+    const r3 = await app.inject({ method: 'POST', url: '/v1/salts/reserve', payload: { creator: CREATOR_B } });
+    expect(r3.statusCode).toBe(200);
+    const b3 = r3.json<{ userSalt: Hex; predictedAddress: Address }>();
+    expect(b3.userSalt).not.toBe(b1.userSalt);
+    expect(hasVanitySuffix(b3.predictedAddress)).toBe(true);
+
+    const stats = await app.inject({ method: 'GET', url: '/v1/salts/stats' });
+    expect(stats.json()).toEqual({ available: 0, reserved: 1, consumed: 1, suffix: '901d' });
+    await app.close();
+  }, 20_000);
 });
