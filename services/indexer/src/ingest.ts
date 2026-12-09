@@ -8,7 +8,7 @@ import {
   defaultShouldRetry,
   withRetry,
 } from '@pour/shared';
-import { type Address, type Hex, type PublicClient, getAddress, zeroAddress } from 'viem';
+import { type Address, type Hex, type PublicClient, getAddress, zeroAddress, zeroHash } from 'viem';
 import type { IndexerConfig } from './config.js';
 import { type DecodedPourEvent, type RawRpcLog, decodePourLog, getWatchedAddresses } from './decoder.js';
 import { type MulticallClient, batchReadPoolStates, batchReadTokenMetadata } from './multicall.js';
@@ -120,15 +120,22 @@ export function createViemIndexerRpcClient(client: PublicClient): IndexerRpcClie
         toBlock,
       });
       return logs.map((log) => {
-        if (log.blockNumber === null || log.transactionHash === null || log.logIndex === null) {
-          throw new Error('Received pending or incomplete RPC log missing blockNumber, transactionHash, or logIndex');
+        if (
+          log.blockNumber === null ||
+          log.blockHash === null ||
+          log.transactionHash === null ||
+          log.logIndex === null
+        ) {
+          throw new Error(
+            'Received pending or incomplete RPC log missing blockNumber, blockHash, transactionHash, or logIndex',
+          );
         }
         return {
           address: getAddress(log.address),
           topics: [...log.topics],
           data: log.data,
           blockNumber: log.blockNumber,
-          blockHash: log.blockHash ?? undefined,
+          blockHash: log.blockHash,
           transactionHash: log.transactionHash,
           logIndex: log.logIndex,
           removed: log.removed,
@@ -196,6 +203,7 @@ export class ElysiumIndexer {
   async handleReorg(divergedBlock: bigint): Promise<bigint> {
     const earliest = await this.store.getEarliestBlockNumber();
     if (earliest === null) {
+      await this.store.rollbackFromBlock(this.config.startBlock);
       return this.config.startBlock;
     }
 
@@ -243,6 +251,13 @@ export class ElysiumIndexer {
       const resumeFrom = await this.handleReorg(headBlock);
       reorgedFromBlock = resumeFrom;
       state = await this.store.getState();
+    } else if (state && headBlock === state.lastIndexedBlock) {
+      const tipBlock = await withRetry(() => this.rpc.getBlock({ blockNumber: headBlock }), this.retryOptions);
+      if (tipBlock.hash.toLowerCase() !== state.lastIndexedHash.toLowerCase()) {
+        const resumeFrom = await this.handleReorg(headBlock);
+        reorgedFromBlock = resumeFrom;
+        state = await this.store.getState();
+      }
     }
 
     let fromBlock = state ? state.lastIndexedBlock + 1n : this.config.startBlock;
@@ -271,14 +286,16 @@ export class ElysiumIndexer {
       const { toBlock, logs } = await this.fetchLogsAdaptive(fromBlock, headBlock);
       const headers = await this.hydrateBlockHeaders(fromBlock, toBlock, logs);
 
-      // Verify parentHash continuity against stored previous tip
+      // Verify parentHash continuity against stored previous block (or state.lastIndexedHash fallback)
       if (state && fromBlock === state.lastIndexedBlock + 1n) {
         const storedPrev = await this.store.getBlock(state.lastIndexedBlock);
+        const expectedPrevHash =
+          storedPrev?.blockHash ?? (state.lastIndexedHash !== zeroHash ? state.lastIndexedHash : null);
         const firstHeader = headers.get(fromBlock);
         if (
-          storedPrev &&
+          expectedPrevHash &&
           firstHeader &&
-          firstHeader.parentHash.toLowerCase() !== storedPrev.blockHash.toLowerCase()
+          firstHeader.parentHash.toLowerCase() !== expectedPrevHash.toLowerCase()
         ) {
           const resumeFrom = await this.handleReorg(state.lastIndexedBlock);
           reorgedFromBlock = reorgedFromBlock ?? resumeFrom;
@@ -309,17 +326,26 @@ export class ElysiumIndexer {
         continue;
       }
 
-      // Decode every log using its exact block timestamp
+      // Verify log.blockHash consistency against hydrated headers, then decode using exact block timestamp
+      let logBlockHashMismatch = false;
       const decodedEvents: DecodedPourEvent[] = [];
       for (const log of logs) {
         const header = headers.get(log.blockNumber);
         if (!header) {
           throw new Error(`Missing hydrated block header for block ${log.blockNumber}`);
         }
+        if (log.blockHash && log.blockHash.toLowerCase() !== header.blockHash.toLowerCase()) {
+          logBlockHashMismatch = true;
+          break;
+        }
         const decoded = decodePourLog(log, this.config.contracts, header.timestamp);
         if (decoded) {
           decodedEvents.push(decoded);
         }
+      }
+      if (logBlockHashMismatch) {
+        headBlock = await withRetry(() => this.rpc.getBlockNumber(), this.retryOptions);
+        continue;
       }
 
       const tokenMetadata = await this.hydrateTokenMetadata(decodedEvents);
@@ -424,19 +450,20 @@ export class ElysiumIndexer {
     fromBlock: bigint,
     headBlock: bigint,
   ): Promise<{ readonly toBlock: bigint; readonly logs: readonly RawRpcLog[] }> {
-    const shouldRetryNonLogLimit = (error: unknown, attempt: number): boolean => {
-      if (isLogLimitError(error) && this.batchSize > 1n) {
-        return false;
-      }
-      if (this.retryOptions.shouldRetry) {
-        return this.retryOptions.shouldRetry(error, attempt);
-      }
-      return defaultShouldRetry(error);
-    };
-
     for (;;) {
       const candidateEnd = fromBlock + this.batchSize - 1n;
       const toBlock = candidateEnd < headBlock ? candidateEnd : headBlock;
+      const span = toBlock - fromBlock + 1n;
+
+      const shouldRetryForSpan = (error: unknown, attempt: number): boolean => {
+        if (isLogLimitError(error)) {
+          return span <= 1n ? defaultShouldRetry(error) : false;
+        }
+        if (this.retryOptions.shouldRetry) {
+          return this.retryOptions.shouldRetry(error, attempt);
+        }
+        return defaultShouldRetry(error);
+      };
 
       try {
         const logs = await withRetry(
@@ -448,13 +475,17 @@ export class ElysiumIndexer {
             }),
           {
             ...this.retryOptions,
-            shouldRetry: shouldRetryNonLogLimit,
+            shouldRetry: shouldRetryForSpan,
           },
         );
         return { toBlock, logs };
       } catch (error) {
-        if (isLogLimitError(error) && this.batchSize > 1n) {
-          const halved = this.batchSize / 2n;
+        if (isLogLimitError(error)) {
+          if (span <= 1n) {
+            const msg = error instanceof Error ? error.message : String(error);
+            throw new Error(`RPC log limit exceeded for single block ${fromBlock}: ${msg}`);
+          }
+          const halved = span / 2n;
           this.batchSize = halved >= 1n ? halved : 1n;
           this.consecutiveSuccesses = 0;
           continue;
