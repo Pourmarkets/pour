@@ -7,7 +7,7 @@ import type { ApiConfig } from './config.js';
 import { ApiError } from './errors.js';
 import { MAX_TOKEN_IMAGE_BYTES } from './images.js';
 import { registerArenaRoutes } from './routes/arena.js';
-import { registerSaltRoutes } from './routes/salts.js';
+import { type UsedSaltChecker, registerSaltRoutes } from './routes/salts.js';
 import {
   OAuthStateStore,
   type SocialNonceReader,
@@ -17,7 +17,7 @@ import {
 import { registerStatsRoutes } from './routes/stats.js';
 import { registerTokenRoutes } from './routes/tokens.js';
 import type { PourApiRepository } from './store.js';
-import { type WsHub, createWsHub } from './ws.js';
+import { MAX_WS_MESSAGE_BYTES, type WsHub, createWsHub } from './ws.js';
 
 export interface BuildApiAppDeps {
   readonly config: ApiConfig;
@@ -26,6 +26,7 @@ export interface BuildApiAppDeps {
   readonly oauthStateStore?: OAuthStateStore;
   readonly xOAuthClient?: XOAuthClient | null;
   readonly socialNonceReader?: SocialNonceReader | null;
+  readonly usedSaltChecker?: UsedSaltChecker | null;
   readonly now?: () => number;
   readonly logger?: boolean;
 }
@@ -45,9 +46,16 @@ export function buildApiApp(deps: BuildApiAppDeps): BuiltApiApp {
   const wsHub = deps.wsHub ?? createWsHub();
   const oauthStateStore = deps.oauthStateStore ?? new OAuthStateStore({ now });
 
+  const trustProxyOption: boolean | string | string[] | ((address: string, hop: number) => boolean) =
+    typeof deps.config.trustProxy === 'number'
+      ? (_address: string, hop: number) => hop <= (deps.config.trustProxy as number)
+      : Array.isArray(deps.config.trustProxy)
+        ? [...deps.config.trustProxy]
+        : (deps.config.trustProxy as boolean | string);
+
   const app = Fastify({
     logger: deps.logger ?? false,
-    trustProxy: true,
+    trustProxy: trustProxyOption,
     bodyLimit: MAX_TOKEN_IMAGE_BYTES + 4096,
   });
 
@@ -92,7 +100,7 @@ export function buildApiApp(deps: BuildApiAppDeps): BuiltApiApp {
 
   app.register(websocket, {
     options: {
-      maxPayload: 65_536,
+      maxPayload: MAX_WS_MESSAGE_BYTES,
     },
   });
 
@@ -168,8 +176,12 @@ export function buildApiApp(deps: BuildApiAppDeps): BuiltApiApp {
     });
   });
 
+  app.addHook('onClose', async () => {
+    wsHub.closeAll();
+  });
+
   app.after(() => {
-    app.get('/health', async (_request, reply) => {
+    app.get('/health', { config: { rateLimit: false } }, async (_request, reply) => {
       const status = await deps.repo.healthCheck();
       return reply.code(status.ok ? 200 : 503).send(status);
     });
@@ -194,7 +206,12 @@ export function buildApiApp(deps: BuildApiAppDeps): BuiltApiApp {
       socialNonceReader: deps.socialNonceReader ?? null,
       now,
     });
-    registerSaltRoutes(app, { config: deps.config, repo: deps.repo, now });
+    registerSaltRoutes(app, {
+      config: deps.config,
+      repo: deps.repo,
+      now,
+      usedSaltChecker: deps.usedSaltChecker ?? null,
+    });
     wsHub.registerRoute(app);
   });
 

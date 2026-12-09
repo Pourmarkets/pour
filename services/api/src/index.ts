@@ -4,6 +4,7 @@ import type { FastifyInstance } from 'fastify';
 import { zeroAddress } from 'viem';
 import { buildApiApp } from './app.js';
 import { loadApiConfig } from './config.js';
+import { createViemUsedSaltChecker } from './routes/salts.js';
 import { createViemSocialNonceReader, createXOAuthClient } from './routes/social.js';
 import { type ApiDbHandle, PostgresApiRepository, createApiDb } from './store.js';
 import type { WsHub } from './ws.js';
@@ -33,6 +34,7 @@ export async function startApiService(env: NodeJS.ProcessEnv = process.env): Pro
   const dbHandle = createApiDb(config.databaseUrl);
   const repo = new PostgresApiRepository(dbHandle.db, {
     hypeUsdPrice: config.hypeUsdPrice,
+    quoteUsdPrices: config.quoteUsdPrices,
     assetFilters: config.assetFilters,
   });
 
@@ -53,11 +55,21 @@ export async function startApiService(env: NodeJS.ProcessEnv = process.env): Pro
         })
       : null;
 
+  const usedSaltChecker =
+    config.contracts.launchFactory !== zeroAddress
+      ? createViemUsedSaltChecker({
+          chainId: config.chainId,
+          rpcUrl: config.rpcUrl,
+          launchFactory: config.contracts.launchFactory,
+        })
+      : null;
+
   const { app, wsHub } = buildApiApp({
     config,
     repo,
     xOAuthClient,
     socialNonceReader,
+    usedSaltChecker,
     logger: config.nodeEnv !== 'test',
   });
 
