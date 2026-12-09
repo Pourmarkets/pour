@@ -90,13 +90,31 @@ describe('POUR canonical Zod API & KPI schemas', () => {
     };
     expect(TokenSummarySchema.parse(tokenSummary)).toEqual(tokenSummary);
 
-    // Reject inline base64 images inside SSR/list summary payloads
+    // Reject inline base64 images inside SSR/list summary payloads (including leading whitespace bypasses)
     expect(() =>
       TokenSummarySchema.parse({
         ...tokenSummary,
         imageUrl: 'data:image/png;base64,iVBORw0KGgo=',
       }),
     ).toThrow();
+    expect(() =>
+      TokenSummarySchema.parse({
+        ...tokenSummary,
+        imageUrl: '   Data:text/html,<script>alert(1)</script>',
+      }),
+    ).toThrow();
+    expect(() =>
+      TokenSummarySchema.parse({
+        ...tokenSummary,
+        imageUrl: '   ',
+      }),
+    ).toThrow();
+    expect(
+      TokenSummarySchema.parse({
+        ...tokenSummary,
+        imageUrl: `  /v1/tokens/${tokenAddr}/image  `,
+      }).imageUrl,
+    ).toBe(`/v1/tokens/${tokenAddr}/image`);
 
     const pagedTokens = createCursorPageSchema(TokenSummarySchema).parse({
       items: [tokenSummary],
