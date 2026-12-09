@@ -263,7 +263,7 @@ describe('Indexer edge invariants & schema contract', () => {
     expect(expectedBps).toBe(5050);
 
     // Buyer below 0.25 threshold => score = 0; CTO boost recorded
-    const arenaEntry = store.dailyArenaEntries.get(`${Number(epoch)}:token:${TOKEN}`);
+    const arenaEntry = store.dailyArenaEntries.get(`${epoch.toString()}:token:${TOKEN}`);
     expect(arenaEntry?.isCtoBoost).toBe(true);
     expect(arenaEntry?.uniqueParticipants).toBe(0);
     expect(arenaEntry?.score).toBe('0');
