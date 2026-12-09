@@ -306,4 +306,56 @@ describe('PostgresIndexerStore against real PostgreSQL (PGlite)', () => {
     expect(blockRows).toHaveLength(650);
     expect(epochRows).toHaveLength(650);
   });
+
+  it('marks premined_salts consumed on TokenLaunched and restores on reorg rollback', async () => {
+    const t0 = 1_700_000_000;
+    const launchTx = h(777);
+
+    await db.insert(schema.preminedSalts).values({
+      userSalt: h(888),
+      predictedAddress: TOKEN,
+      creatorAddress: CREATOR,
+      reservedAt: t0 - 10,
+      reservationExpiresAt: t0 + 300,
+      consumedTxHash: null,
+      createdAt: t0 - 20,
+    });
+
+    await store.applyBatch({
+      chainId: 99901,
+      headBlock: 5n,
+      finalizedBlock: 4n,
+      freshnessState: 'live',
+      blocks: [{ blockNumber: 5n, blockHash: h(5005), parentHash: h(5004), timestamp: t0 }],
+      events: [
+        {
+          id: `${launchTx}:0`,
+          kind: 'TokenLaunched',
+          blockNumber: 5n,
+          blockTimestamp: t0,
+          txHash: launchTx,
+          logIndex: 0,
+          address: FACTORY,
+          args: {
+            token: TOKEN,
+            poolId: POOL_ID,
+            creator: CREATOR,
+            quoteAsset: zeroAddress,
+            vaultMode: 3,
+            ctoOriginAddress: zeroAddress,
+            devTokensOut: 0n,
+          },
+        },
+      ],
+      tokenMetadata: new Map([[POOL_ID, { poolId: POOL_ID, name: 'Salt Token', symbol: 'SALT' }]]),
+      quoteUsdPrices: QUOTE_PRICES,
+    });
+
+    const [consumed] = await db.select().from(schema.preminedSalts);
+    expect(consumed?.consumedTxHash).toBe(launchTx.toLowerCase());
+
+    await store.rollbackFromBlock(5n);
+    const [restored] = await db.select().from(schema.preminedSalts);
+    expect(restored?.consumedTxHash).toBeNull();
+  });
 });

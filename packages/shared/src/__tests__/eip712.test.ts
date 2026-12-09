@@ -159,4 +159,43 @@ describe('X handle normalization & EIP-712 typed data parity', () => {
     expect(hashTypedData(typedData)).toBe(solidityDigest);
     expect(await recoverAddress({ hash: solidityDigest, signature })).toBe(signer.address);
   });
+
+  it('rejects out-of-range uint256 xUserId, nonce, or deadline in EIP-712 builders', () => {
+    const tooLarge = 1n << 256n;
+    const handleHash = hashXHandle('pour_creator_a');
+
+    expect(() =>
+      buildClaimAttestationTypedData({
+        chainId: 99_901,
+        verifyingContract: socialVault,
+        handleHash,
+        xUserId: tooLarge,
+        recipient,
+        nonce: 0n,
+        deadline: 1_700_000_300n,
+      }),
+    ).toThrow(RangeError);
+
+    expect(() =>
+      buildClaimAttestationTypedData({
+        chainId: 99_901,
+        verifyingContract: socialVault,
+        handleHash,
+        xUserId: 1n,
+        recipient,
+        nonce: tooLarge,
+        deadline: 1_700_000_300n,
+      }),
+    ).toThrow(RangeError);
+
+    expect(() =>
+      buildSaltReservationTypedData({
+        chainId: 99_901,
+        verifyingContract: launchFactory,
+        userSalt: toHex(1n, { size: 32 }),
+        creator: recipient,
+        deadline: tooLarge,
+      }),
+    ).toThrow(RangeError);
+  });
 });

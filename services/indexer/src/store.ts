@@ -37,6 +37,7 @@ import {
   indexedBlocks,
   indexedEvents,
   indexerState,
+  preminedSalts,
   swaps,
   tokens,
   xVaultBalances,
@@ -2110,6 +2111,16 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
           });
       }
 
+      for (const ev of newEvents) {
+        if (ev.kind === 'TokenLaunched') {
+          const launchedTokenAddr = getAddress(ev.args.token);
+          await tx
+            .update(preminedSalts)
+            .set({ consumedTxHash: ev.txHash.toLowerCase() })
+            .where(sql`lower(${preminedSalts.predictedAddress}) = lower(${launchedTokenAddr})`);
+        }
+      }
+
       const { handles, epochs } = collectAffectedScopes(newEvents);
 
       if (handles.size > 0) {
@@ -2204,6 +2215,18 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
         .select({ tokenAddress: dividendConversions.tokenAddress })
         .from(dividendConversions)
         .where(gte(dividendConversions.blockNumber, fromBlock));
+
+      const rolledBackLaunches = await tx
+        .select({ launchTxHash: tokens.launchTxHash })
+        .from(tokens)
+        .where(gte(tokens.launchBlock, fromBlock));
+      const rolledBackTxHashes = [...new Set(rolledBackLaunches.map((r) => r.launchTxHash.toLowerCase()))];
+      for (const txChunk of chunkArray(rolledBackTxHashes)) {
+        await tx
+          .update(preminedSalts)
+          .set({ consumedTxHash: null })
+          .where(inArray(preminedSalts.consumedTxHash, txChunk));
+      }
 
       await tx.delete(indexedEvents).where(gte(indexedEvents.blockNumber, fromBlock));
       await tx.delete(swaps).where(gte(swaps.blockNumber, fromBlock));
