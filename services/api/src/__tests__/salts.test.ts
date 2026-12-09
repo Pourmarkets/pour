@@ -1,6 +1,7 @@
 import {
   buildSaltReservationTypedData,
   hasVanitySuffix,
+  mineVanitySalt,
   predictCloneAddress,
 } from '@pour/shared';
 import { describe, expect, it } from 'vitest';
@@ -122,6 +123,32 @@ describe('0x...901d vanity salt reservation & stats routes', () => {
       SALT_SIGNER_PRIVATE_KEY: SALT_SIGNER_PK,
     });
     const repo = new InMemoryApiRepository({ now });
+    // Pre-seed two deterministic 0x...901d salts so pool-claim & dedup paths are flake-free
+    const pre1 = mineVanitySalt({ implementation: MEME_IMPL, deployer: LAUNCH_FACTORY, startNonce: 1n });
+    const pre2 = mineVanitySalt({
+      implementation: MEME_IMPL,
+      deployer: LAUNCH_FACTORY,
+      startNonce: BigInt(pre1.iterations) + 1n,
+    });
+    await repo.upsertReservedSalt({
+      userSalt: pre1.userSalt,
+      predictedAddress: pre1.predictedAddress,
+      creatorAddress: null,
+      reservedAt: null,
+      reservationExpiresAt: null,
+      consumedTxHash: null,
+      createdAt: nowSeconds - 10,
+    });
+    await repo.upsertReservedSalt({
+      userSalt: pre2.userSalt,
+      predictedAddress: pre2.predictedAddress,
+      creatorAddress: null,
+      reservedAt: null,
+      reservationExpiresAt: null,
+      consumedTxHash: null,
+      createdAt: nowSeconds - 5,
+    });
+
     const usedOnChain = new Set<string>();
     const { app } = buildApiApp({
       config,
