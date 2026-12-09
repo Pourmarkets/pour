@@ -1,4 +1,4 @@
-import type { Address } from 'viem';
+import { type Address, getAddress, zeroAddress } from 'viem';
 
 export const BPS_DENOMINATOR = 10_000n;
 
@@ -113,7 +113,7 @@ export function isqrt(value: bigint): bigint {
 /** Matches `LaunchHook._effectiveFeeBps` linear 15-minute anti-sniper decay. */
 export function computeEffectiveFeeBps(input: EffectiveFeeInput): bigint {
   const { baseFeeBps, antiSniperEnabled, isBuyingMeme, launchedAt, timestamp, devBuyBypass = false } = input;
-  if (baseFeeBps < PROTOCOL_FEE_BPS || baseFeeBps > BPS_DENOMINATOR) {
+  if (baseFeeBps < PROTOCOL_FEE_BPS || baseFeeBps > SNIPER_START_FEE_BPS) {
     throw new RangeError('baseFeeBps out of valid range');
   }
   if (!isBuyingMeme || !antiSniperEnabled || devBuyBypass) {
@@ -243,6 +243,9 @@ export function computeArenaPayouts(input: ArenaPayoutInput): ArenaPayoutResult 
       const weight = REFERRER_WEIGHT_BPS[rank];
       if (!candidate || weight === undefined) {
         continue;
+      }
+      if (getAddress(candidate.referrer) === zeroAddress) {
+        break;
       }
       if (candidate.epochRefFees < 0n) {
         throw new RangeError('referrer fees must be non-negative');
