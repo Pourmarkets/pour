@@ -37,8 +37,8 @@ forge test -vv
 
 ```bash
 pnpm install --frozen-lockfile
-pnpm typecheck
 pnpm build
+pnpm typecheck
 pnpm test
 pnpm run lint:opsec
 ```

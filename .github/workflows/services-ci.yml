@@ -35,11 +35,11 @@ jobs:
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Typecheck TypeScript packages
-        run: pnpm typecheck
-
       - name: Build TypeScript packages
         run: pnpm build
+
+      - name: Typecheck TypeScript packages and test suites
+        run: pnpm typecheck
 
       - name: Run full Vitest suite (including PGlite Postgres & Solidity parity)
         run: pnpm test
