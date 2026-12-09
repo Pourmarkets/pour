@@ -1,0 +1,918 @@
+import {
+  DAILY_ARENA_ABI,
+  HARD_ASSET_DIVIDEND_VAULT_ABI,
+  LAUNCH_FACTORY_ABI,
+  LAUNCH_HOOK_ABI,
+  POOL_MANAGER_ABI,
+  PROTO_BUYBACK_VAULT_ABI,
+  REFERRAL_VAULT_ABI,
+  SOCIAL_FEE_VAULT_ABI,
+  ZAP_ROUTER_ABI,
+} from '@pour/shared';
+import { type Address, type Hex, decodeEventLog, getAddress } from 'viem';
+
+export interface DecoderContracts {
+  readonly launchFactory: Address;
+  readonly launchHook: Address;
+  readonly dividendVault: Address;
+  readonly socialFeeVault: Address;
+  readonly referralVault: Address;
+  readonly dailyArena: Address;
+  readonly protoBuybackVault: Address;
+  readonly poolManager: Address;
+  readonly zapRouter?: Address | null;
+}
+
+export interface RawRpcLog {
+  readonly address: Address;
+  readonly topics: readonly Hex[];
+  readonly data: Hex;
+  readonly blockNumber: bigint;
+  readonly transactionHash: Hex;
+  readonly logIndex: number;
+  readonly removed?: boolean;
+}
+
+interface EventEnvelope {
+  readonly id: string;
+  readonly blockNumber: bigint;
+  readonly blockTimestamp: number;
+  readonly txHash: Hex;
+  readonly logIndex: number;
+  readonly address: Address;
+}
+
+export type DecodedPourEvent = EventEnvelope &
+  (
+    | {
+        readonly kind: 'TokenLaunched';
+        readonly args: {
+          readonly token: Address;
+          readonly poolId: Hex;
+          readonly creator: Address;
+          readonly quoteAsset: Address;
+          readonly vaultMode: number;
+          readonly ctoOriginAddress: Address;
+          readonly devTokensOut: bigint;
+        };
+      }
+    | {
+        readonly kind: 'PoolRegistered';
+        readonly args: {
+          readonly poolId: Hex;
+          readonly token: Address;
+          readonly quoteAsset: Address;
+          readonly creator: Address;
+          readonly totalFeeBps: number;
+          readonly vaultMode: number;
+        };
+      }
+    | {
+        readonly kind: 'PoolFeeLowered';
+        readonly args: {
+          readonly poolId: Hex;
+          readonly previousFeeBps: number;
+          readonly newFeeBps: number;
+        };
+      }
+    | {
+        readonly kind: 'PoolFeeLocked';
+        readonly args: {
+          readonly poolId: Hex;
+          readonly lockedFeeBps: number;
+        };
+      }
+    | {
+        readonly kind: 'SwapFeeRouted';
+        readonly args: {
+          readonly poolId: Hex;
+          readonly quoteAsset: Address;
+          readonly totalFee: bigint;
+          readonly protocolFee: bigint;
+          readonly sniperExcess: bigint;
+          readonly creatorFee: bigint;
+          readonly referrer: Address;
+        };
+      }
+    | {
+        readonly kind: 'SwapFeeDeferred';
+        readonly args: {
+          readonly poolId: Hex;
+          readonly quoteAsset: Address;
+          readonly totalFee: bigint;
+          readonly referrer: Address;
+        };
+      }
+    | {
+        readonly kind: 'TokenBuybackAccrued';
+        readonly args: {
+          readonly token: Address;
+          readonly quoteAsset: Address;
+          readonly sender: Address;
+          readonly amount: bigint;
+        };
+      }
+    | {
+        readonly kind: 'TokenBuybackBurned';
+        readonly args: {
+          readonly token: Address;
+          readonly quoteAsset: Address;
+          readonly quoteSpent: bigint;
+          readonly tokenBurned: bigint;
+        };
+      }
+    | {
+        readonly kind: 'PoolInitialized';
+        readonly args: {
+          readonly id: Hex;
+          readonly currency0: Address;
+          readonly currency1: Address;
+          readonly fee: number;
+          readonly tickSpacing: number;
+          readonly hooks: Address;
+          readonly sqrtPriceX96: bigint;
+          readonly tick: number;
+        };
+      }
+    | {
+        readonly kind: 'PoolSwap';
+        readonly args: {
+          readonly id: Hex;
+          readonly sender: Address;
+          readonly amount0: bigint;
+          readonly amount1: bigint;
+          readonly sqrtPriceX96: bigint;
+          readonly liquidity: bigint;
+          readonly tick: number;
+          readonly fee: number;
+        };
+      }
+    | {
+        readonly kind: 'ZapBuy';
+        readonly args: {
+          readonly poolId: Hex;
+          readonly buyer: Address;
+          readonly token: Address;
+          readonly quoteAsset: Address;
+          readonly hypeIn: bigint;
+          readonly memeOut: bigint;
+          readonly referrer: Address;
+        };
+      }
+    | {
+        readonly kind: 'ZapSell';
+        readonly args: {
+          readonly poolId: Hex;
+          readonly seller: Address;
+          readonly token: Address;
+          readonly quoteAsset: Address;
+          readonly memeIn: bigint;
+          readonly amountOut: bigint;
+          readonly keepQuote: boolean;
+          readonly referrer: Address;
+        };
+      }
+    | {
+        readonly kind: 'DividendTokenRegistered';
+        readonly args: {
+          readonly token: Address;
+          readonly quoteAsset: Address;
+          readonly rewardAsset: Address;
+        };
+      }
+    | {
+        readonly kind: 'DividendQuoteAccrued';
+        readonly args: {
+          readonly token: Address;
+          readonly quoteAsset: Address;
+          readonly amount: bigint;
+          readonly pendingQuote: bigint;
+        };
+      }
+    | {
+        readonly kind: 'DividendsDistributed';
+        readonly args: {
+          readonly token: Address;
+          readonly quoteAsset: Address;
+          readonly rewardAsset: Address;
+          readonly quoteClip: bigint;
+          readonly rewardDistributed: bigint;
+          readonly accRewardPerShare: bigint;
+          readonly isEmergency: boolean;
+        };
+      }
+    | {
+        readonly kind: 'DividendClaimed';
+        readonly args: {
+          readonly token: Address;
+          readonly account: Address;
+          readonly rewardAsset: Address;
+          readonly amount: bigint;
+        };
+      }
+    | {
+        readonly kind: 'SocialFeeCredited';
+        readonly args: {
+          readonly token: Address;
+          readonly handleHash: Hex;
+          readonly quoteAsset: Address;
+          readonly amount: bigint;
+        };
+      }
+    | {
+        readonly kind: 'HandleBound';
+        readonly args: {
+          readonly handleHash: Hex;
+          readonly xUserId: bigint;
+          readonly wallet: Address;
+        };
+      }
+    | {
+        readonly kind: 'SocialFeeClaimed';
+        readonly args: {
+          readonly token: Address;
+          readonly handleHash: Hex;
+          readonly quoteAsset: Address;
+          readonly recipient: Address;
+          readonly amount: bigint;
+        };
+      }
+    | {
+        readonly kind: 'BoundWalletTransferred';
+        readonly args: {
+          readonly handleHash: Hex;
+          readonly previousWallet: Address;
+          readonly newWallet: Address;
+        };
+      }
+    | {
+        readonly kind: 'ExpiredSocialFeeSwept';
+        readonly args: {
+          readonly token: Address;
+          readonly handleHash: Hex;
+          readonly quoteAsset: Address;
+          readonly amount: bigint;
+        };
+      }
+    | {
+        readonly kind: 'ReferralCredited';
+        readonly args: {
+          readonly referrer: Address;
+          readonly asset: Address;
+          readonly amount: bigint;
+        };
+      }
+    | {
+        readonly kind: 'ReferralClaimed';
+        readonly args: {
+          readonly referrer: Address;
+          readonly asset: Address;
+          readonly amount: bigint;
+        };
+      }
+    | {
+        readonly kind: 'HypeSwapRecorded';
+        readonly args: {
+          readonly epoch: bigint;
+          readonly token: Address;
+          readonly buyer: Address;
+          readonly referrer: Address;
+          readonly buyHypeVolume: bigint;
+          readonly protocolFeeHype: bigint;
+          readonly potContributionHype: bigint;
+          readonly isCtoDayOne: boolean;
+        };
+      }
+    | {
+        readonly kind: 'PotFunded';
+        readonly args: {
+          readonly epoch: bigint;
+          readonly funder: Address;
+          readonly amount: bigint;
+        };
+      }
+    | {
+        readonly kind: 'EpochPotCredited';
+        readonly args: {
+          readonly targetEpoch: bigint;
+          readonly requestedEpoch: bigint;
+          readonly amount: bigint;
+        };
+      }
+    | {
+        readonly kind: 'TokenWinnerProposed';
+        readonly args: {
+          readonly epoch: bigint;
+          readonly token: Address;
+          readonly score: bigint;
+          readonly proposer: Address;
+        };
+      }
+    | {
+        readonly kind: 'TopReferrerProposed';
+        readonly args: {
+          readonly epoch: bigint;
+          readonly referrer: Address;
+          readonly score: bigint;
+          readonly rank: bigint;
+          readonly proposer: Address;
+        };
+      }
+    | {
+        readonly kind: 'EpochFinalized';
+        readonly args: {
+          readonly epoch: bigint;
+          readonly winningToken: Address;
+          readonly buybackAmount: bigint;
+          readonly referrerTotalAwarded: bigint;
+          readonly surplusRolledOver: bigint;
+        };
+      }
+    | {
+        readonly kind: 'PrizeClaimed';
+        readonly args: {
+          readonly referrer: Address;
+          readonly amount: bigint;
+        };
+      }
+    | {
+        readonly kind: 'ProtoFeeAccrued';
+        readonly args: {
+          readonly asset: Address;
+          readonly sender: Address;
+          readonly amount: bigint;
+        };
+      }
+    | {
+        readonly kind: 'ProtoErc20Converted';
+        readonly args: {
+          readonly asset: Address;
+          readonly clipAmount: bigint;
+          readonly hypeReceived: bigint;
+        };
+      }
+    | {
+        readonly kind: 'ProtoBuybackBurned';
+        readonly args: {
+          readonly protoToken: Address;
+          readonly poolId: Hex;
+          readonly hypeSpent: bigint;
+          readonly protoBurned: bigint;
+        };
+      }
+  );
+
+type ContractRole =
+  | 'launchFactory'
+  | 'launchHook'
+  | 'poolManager'
+  | 'zapRouter'
+  | 'dividendVault'
+  | 'socialFeeVault'
+  | 'referralVault'
+  | 'dailyArena'
+  | 'protoBuybackVault';
+
+function resolveRole(address: Address, contracts: DecoderContracts): ContractRole | null {
+  const normalized = getAddress(address);
+  if (normalized === getAddress(contracts.launchFactory)) return 'launchFactory';
+  if (normalized === getAddress(contracts.launchHook)) return 'launchHook';
+  if (normalized === getAddress(contracts.poolManager)) return 'poolManager';
+  if (contracts.zapRouter && normalized === getAddress(contracts.zapRouter)) return 'zapRouter';
+  if (normalized === getAddress(contracts.dividendVault)) return 'dividendVault';
+  if (normalized === getAddress(contracts.socialFeeVault)) return 'socialFeeVault';
+  if (normalized === getAddress(contracts.referralVault)) return 'referralVault';
+  if (normalized === getAddress(contracts.dailyArena)) return 'dailyArena';
+  if (normalized === getAddress(contracts.protoBuybackVault)) return 'protoBuybackVault';
+  return null;
+}
+
+/** Returns the deduplicated list of contract addresses watched by the POUR indexer. */
+export function getWatchedAddresses(contracts: DecoderContracts): Address[] {
+  const unique = new Set<Address>([
+    getAddress(contracts.launchFactory),
+    getAddress(contracts.launchHook),
+    getAddress(contracts.poolManager),
+    getAddress(contracts.dividendVault),
+    getAddress(contracts.socialFeeVault),
+    getAddress(contracts.referralVault),
+    getAddress(contracts.dailyArena),
+    getAddress(contracts.protoBuybackVault),
+  ]);
+  if (contracts.zapRouter) {
+    unique.add(getAddress(contracts.zapRouter));
+  }
+  return [...unique];
+}
+
+function tryDecode<TAbi extends readonly unknown[]>(
+  abi: TAbi,
+  log: RawRpcLog,
+): { readonly eventName: string; readonly args: Record<string, unknown> } | null {
+  try {
+    const decoded = decodeEventLog({
+      abi,
+      data: log.data,
+      topics: log.topics as [Hex, ...Hex[]],
+      strict: true,
+    });
+    if (!decoded.eventName) {
+      return null;
+    }
+    return {
+      eventName: decoded.eventName,
+      args: (decoded.args ?? {}) as Record<string, unknown>,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Decodes a raw EVM log against `@pour/shared` ABIs, returning `null` for foreign or unrecognized events. */
+export function decodePourLog(
+  log: RawRpcLog,
+  contracts: DecoderContracts,
+  blockTimestamp: number,
+): DecodedPourEvent | null {
+  if (log.removed || log.topics.length === 0) {
+    return null;
+  }
+
+  let checksumAddress: Address;
+  try {
+    checksumAddress = getAddress(log.address);
+  } catch {
+    return null;
+  }
+
+  const role = resolveRole(checksumAddress, contracts);
+  if (!role) {
+    return null;
+  }
+
+  const envelope: EventEnvelope = {
+    id: `${log.transactionHash.toLowerCase()}:${log.logIndex}`,
+    blockNumber: log.blockNumber,
+    blockTimestamp,
+    txHash: log.transactionHash.toLowerCase() as Hex,
+    logIndex: log.logIndex,
+    address: checksumAddress,
+  };
+
+  switch (role) {
+    case 'launchFactory': {
+      const d = tryDecode(LAUNCH_FACTORY_ABI, log);
+      if (!d || d.eventName !== 'TokenLaunched') return null;
+      return {
+        ...envelope,
+        kind: 'TokenLaunched',
+        args: {
+          token: getAddress(d.args.token as Address),
+          poolId: (d.args.poolId as Hex).toLowerCase() as Hex,
+          creator: getAddress(d.args.creator as Address),
+          quoteAsset: getAddress(d.args.quoteAsset as Address),
+          vaultMode: Number(d.args.vaultMode),
+          ctoOriginAddress: getAddress(d.args.ctoOriginAddress as Address),
+          devTokensOut: d.args.devTokensOut as bigint,
+        },
+      };
+    }
+
+    case 'launchHook': {
+      const d = tryDecode(LAUNCH_HOOK_ABI, log);
+      if (!d) return null;
+      switch (d.eventName) {
+        case 'PoolRegistered':
+          return {
+            ...envelope,
+            kind: 'PoolRegistered',
+            args: {
+              poolId: (d.args.poolId as Hex).toLowerCase() as Hex,
+              token: getAddress(d.args.token as Address),
+              quoteAsset: getAddress(d.args.quoteAsset as Address),
+              creator: getAddress(d.args.creator as Address),
+              totalFeeBps: Number(d.args.totalFeeBps),
+              vaultMode: Number(d.args.vaultMode),
+            },
+          };
+        case 'PoolFeeLowered':
+          return {
+            ...envelope,
+            kind: 'PoolFeeLowered',
+            args: {
+              poolId: (d.args.poolId as Hex).toLowerCase() as Hex,
+              previousFeeBps: Number(d.args.previousFeeBps),
+              newFeeBps: Number(d.args.newFeeBps),
+            },
+          };
+        case 'PoolFeeLocked':
+          return {
+            ...envelope,
+            kind: 'PoolFeeLocked',
+            args: {
+              poolId: (d.args.poolId as Hex).toLowerCase() as Hex,
+              lockedFeeBps: Number(d.args.lockedFeeBps),
+            },
+          };
+        case 'SwapFeeRouted':
+          return {
+            ...envelope,
+            kind: 'SwapFeeRouted',
+            args: {
+              poolId: (d.args.poolId as Hex).toLowerCase() as Hex,
+              quoteAsset: getAddress(d.args.quoteAsset as Address),
+              totalFee: d.args.totalFee as bigint,
+              protocolFee: d.args.protocolFee as bigint,
+              sniperExcess: d.args.sniperExcess as bigint,
+              creatorFee: d.args.creatorFee as bigint,
+              referrer: getAddress(d.args.referrer as Address),
+            },
+          };
+        case 'SwapFeeDeferred':
+          return {
+            ...envelope,
+            kind: 'SwapFeeDeferred',
+            args: {
+              poolId: (d.args.poolId as Hex).toLowerCase() as Hex,
+              quoteAsset: getAddress(d.args.quoteAsset as Address),
+              totalFee: d.args.totalFee as bigint,
+              referrer: getAddress(d.args.referrer as Address),
+            },
+          };
+        case 'TokenBuybackAccrued':
+          return {
+            ...envelope,
+            kind: 'TokenBuybackAccrued',
+            args: {
+              token: getAddress(d.args.token as Address),
+              quoteAsset: getAddress(d.args.quoteAsset as Address),
+              sender: getAddress(d.args.sender as Address),
+              amount: d.args.amount as bigint,
+            },
+          };
+        case 'TokenBuybackBurned':
+          return {
+            ...envelope,
+            kind: 'TokenBuybackBurned',
+            args: {
+              token: getAddress(d.args.token as Address),
+              quoteAsset: getAddress(d.args.quoteAsset as Address),
+              quoteSpent: d.args.quoteSpent as bigint,
+              tokenBurned: d.args.tokenBurned as bigint,
+            },
+          };
+        default:
+          return null;
+      }
+    }
+
+    case 'poolManager': {
+      const d = tryDecode(POOL_MANAGER_ABI, log);
+      if (!d) return null;
+      if (d.eventName === 'Swap') {
+        return {
+          ...envelope,
+          kind: 'PoolSwap',
+          args: {
+            id: (d.args.id as Hex).toLowerCase() as Hex,
+            sender: getAddress(d.args.sender as Address),
+            amount0: d.args.amount0 as bigint,
+            amount1: d.args.amount1 as bigint,
+            sqrtPriceX96: d.args.sqrtPriceX96 as bigint,
+            liquidity: d.args.liquidity as bigint,
+            tick: Number(d.args.tick),
+            fee: Number(d.args.fee),
+          },
+        };
+      }
+      if (d.eventName === 'Initialize') {
+        return {
+          ...envelope,
+          kind: 'PoolInitialized',
+          args: {
+            id: (d.args.id as Hex).toLowerCase() as Hex,
+            currency0: getAddress(d.args.currency0 as Address),
+            currency1: getAddress(d.args.currency1 as Address),
+            fee: Number(d.args.fee),
+            tickSpacing: Number(d.args.tickSpacing),
+            hooks: getAddress(d.args.hooks as Address),
+            sqrtPriceX96: d.args.sqrtPriceX96 as bigint,
+            tick: Number(d.args.tick),
+          },
+        };
+      }
+      return null;
+    }
+
+    case 'zapRouter': {
+      const d = tryDecode(ZAP_ROUTER_ABI, log);
+      if (!d) return null;
+      if (d.eventName === 'ZapBuy') {
+        return {
+          ...envelope,
+          kind: 'ZapBuy',
+          args: {
+            poolId: (d.args.poolId as Hex).toLowerCase() as Hex,
+            buyer: getAddress(d.args.buyer as Address),
+            token: getAddress(d.args.token as Address),
+            quoteAsset: getAddress(d.args.quoteAsset as Address),
+            hypeIn: d.args.hypeIn as bigint,
+            memeOut: d.args.memeOut as bigint,
+            referrer: getAddress(d.args.referrer as Address),
+          },
+        };
+      }
+      if (d.eventName === 'ZapSell') {
+        return {
+          ...envelope,
+          kind: 'ZapSell',
+          args: {
+            poolId: (d.args.poolId as Hex).toLowerCase() as Hex,
+            seller: getAddress(d.args.seller as Address),
+            token: getAddress(d.args.token as Address),
+            quoteAsset: getAddress(d.args.quoteAsset as Address),
+            memeIn: d.args.memeIn as bigint,
+            amountOut: d.args.amountOut as bigint,
+            keepQuote: Boolean(d.args.keepQuote),
+            referrer: getAddress(d.args.referrer as Address),
+          },
+        };
+      }
+      return null;
+    }
+
+    case 'dividendVault': {
+      const d = tryDecode(HARD_ASSET_DIVIDEND_VAULT_ABI, log);
+      if (!d) return null;
+      switch (d.eventName) {
+        case 'TokenRegistered':
+          return {
+            ...envelope,
+            kind: 'DividendTokenRegistered',
+            args: {
+              token: getAddress(d.args.token as Address),
+              quoteAsset: getAddress(d.args.quoteAsset as Address),
+              rewardAsset: getAddress(d.args.rewardAsset as Address),
+            },
+          };
+        case 'QuoteAccrued':
+          return {
+            ...envelope,
+            kind: 'DividendQuoteAccrued',
+            args: {
+              token: getAddress(d.args.token as Address),
+              quoteAsset: getAddress(d.args.quoteAsset as Address),
+              amount: d.args.amount as bigint,
+              pendingQuote: d.args.pendingQuote as bigint,
+            },
+          };
+        case 'DividendsDistributed':
+          return {
+            ...envelope,
+            kind: 'DividendsDistributed',
+            args: {
+              token: getAddress(d.args.token as Address),
+              quoteAsset: getAddress(d.args.quoteAsset as Address),
+              rewardAsset: getAddress(d.args.rewardAsset as Address),
+              quoteClip: d.args.quoteClip as bigint,
+              rewardDistributed: d.args.rewardDistributed as bigint,
+              accRewardPerShare: d.args.accRewardPerShare as bigint,
+              isEmergency: Boolean(d.args.isEmergency),
+            },
+          };
+        case 'DividendClaimed':
+          return {
+            ...envelope,
+            kind: 'DividendClaimed',
+            args: {
+              token: getAddress(d.args.token as Address),
+              account: getAddress(d.args.account as Address),
+              rewardAsset: getAddress(d.args.rewardAsset as Address),
+              amount: d.args.amount as bigint,
+            },
+          };
+        default:
+          return null;
+      }
+    }
+
+    case 'socialFeeVault': {
+      const d = tryDecode(SOCIAL_FEE_VAULT_ABI, log);
+      if (!d) return null;
+      switch (d.eventName) {
+        case 'SocialFeeCredited':
+          return {
+            ...envelope,
+            kind: 'SocialFeeCredited',
+            args: {
+              token: getAddress(d.args.token as Address),
+              handleHash: (d.args.handleHash as Hex).toLowerCase() as Hex,
+              quoteAsset: getAddress(d.args.quoteAsset as Address),
+              amount: d.args.amount as bigint,
+            },
+          };
+        case 'HandleBound':
+          return {
+            ...envelope,
+            kind: 'HandleBound',
+            args: {
+              handleHash: (d.args.handleHash as Hex).toLowerCase() as Hex,
+              xUserId: d.args.xUserId as bigint,
+              wallet: getAddress(d.args.wallet as Address),
+            },
+          };
+        case 'SocialFeeClaimed':
+          return {
+            ...envelope,
+            kind: 'SocialFeeClaimed',
+            args: {
+              token: getAddress(d.args.token as Address),
+              handleHash: (d.args.handleHash as Hex).toLowerCase() as Hex,
+              quoteAsset: getAddress(d.args.quoteAsset as Address),
+              recipient: getAddress(d.args.recipient as Address),
+              amount: d.args.amount as bigint,
+            },
+          };
+        case 'BoundWalletTransferred':
+          return {
+            ...envelope,
+            kind: 'BoundWalletTransferred',
+            args: {
+              handleHash: (d.args.handleHash as Hex).toLowerCase() as Hex,
+              previousWallet: getAddress(d.args.previousWallet as Address),
+              newWallet: getAddress(d.args.newWallet as Address),
+            },
+          };
+        case 'ExpiredSocialFeeSwept':
+          return {
+            ...envelope,
+            kind: 'ExpiredSocialFeeSwept',
+            args: {
+              token: getAddress(d.args.token as Address),
+              handleHash: (d.args.handleHash as Hex).toLowerCase() as Hex,
+              quoteAsset: getAddress(d.args.quoteAsset as Address),
+              amount: d.args.amount as bigint,
+            },
+          };
+        default:
+          return null;
+      }
+    }
+
+    case 'referralVault': {
+      const d = tryDecode(REFERRAL_VAULT_ABI, log);
+      if (!d) return null;
+      if (d.eventName === 'ReferralCredited') {
+        return {
+          ...envelope,
+          kind: 'ReferralCredited',
+          args: {
+            referrer: getAddress(d.args.referrer as Address),
+            asset: getAddress(d.args.asset as Address),
+            amount: d.args.amount as bigint,
+          },
+        };
+      }
+      if (d.eventName === 'ReferralClaimed') {
+        return {
+          ...envelope,
+          kind: 'ReferralClaimed',
+          args: {
+            referrer: getAddress(d.args.referrer as Address),
+            asset: getAddress(d.args.asset as Address),
+            amount: d.args.amount as bigint,
+          },
+        };
+      }
+      return null;
+    }
+
+    case 'dailyArena': {
+      const d = tryDecode(DAILY_ARENA_ABI, log);
+      if (!d) return null;
+      switch (d.eventName) {
+        case 'HypeSwapRecorded':
+          return {
+            ...envelope,
+            kind: 'HypeSwapRecorded',
+            args: {
+              epoch: d.args.epoch as bigint,
+              token: getAddress(d.args.token as Address),
+              buyer: getAddress(d.args.buyer as Address),
+              referrer: getAddress(d.args.referrer as Address),
+              buyHypeVolume: d.args.buyHypeVolume as bigint,
+              protocolFeeHype: d.args.protocolFeeHype as bigint,
+              potContributionHype: d.args.potContributionHype as bigint,
+              isCtoDayOne: Boolean(d.args.isCtoDayOne),
+            },
+          };
+        case 'PotFunded':
+          return {
+            ...envelope,
+            kind: 'PotFunded',
+            args: {
+              epoch: d.args.epoch as bigint,
+              funder: getAddress(d.args.funder as Address),
+              amount: d.args.amount as bigint,
+            },
+          };
+        case 'EpochPotCredited':
+          return {
+            ...envelope,
+            kind: 'EpochPotCredited',
+            args: {
+              targetEpoch: d.args.targetEpoch as bigint,
+              requestedEpoch: d.args.requestedEpoch as bigint,
+              amount: d.args.amount as bigint,
+            },
+          };
+        case 'TokenWinnerProposed':
+          return {
+            ...envelope,
+            kind: 'TokenWinnerProposed',
+            args: {
+              epoch: d.args.epoch as bigint,
+              token: getAddress(d.args.token as Address),
+              score: d.args.score as bigint,
+              proposer: getAddress(d.args.proposer as Address),
+            },
+          };
+        case 'TopReferrerProposed':
+          return {
+            ...envelope,
+            kind: 'TopReferrerProposed',
+            args: {
+              epoch: d.args.epoch as bigint,
+              referrer: getAddress(d.args.referrer as Address),
+              score: d.args.score as bigint,
+              rank: d.args.rank as bigint,
+              proposer: getAddress(d.args.proposer as Address),
+            },
+          };
+        case 'EpochFinalized':
+          return {
+            ...envelope,
+            kind: 'EpochFinalized',
+            args: {
+              epoch: d.args.epoch as bigint,
+              winningToken: getAddress(d.args.winningToken as Address),
+              buybackAmount: d.args.buybackAmount as bigint,
+              referrerTotalAwarded: d.args.referrerTotalAwarded as bigint,
+              surplusRolledOver: d.args.surplusRolledOver as bigint,
+            },
+          };
+        case 'PrizeClaimed':
+          return {
+            ...envelope,
+            kind: 'PrizeClaimed',
+            args: {
+              referrer: getAddress(d.args.referrer as Address),
+              amount: d.args.amount as bigint,
+            },
+          };
+        default:
+          return null;
+      }
+    }
+
+    case 'protoBuybackVault': {
+      const d = tryDecode(PROTO_BUYBACK_VAULT_ABI, log);
+      if (!d) return null;
+      switch (d.eventName) {
+        case 'FeeAccrued':
+          return {
+            ...envelope,
+            kind: 'ProtoFeeAccrued',
+            args: {
+              asset: getAddress(d.args.asset as Address),
+              sender: getAddress(d.args.sender as Address),
+              amount: d.args.amount as bigint,
+            },
+          };
+        case 'Erc20ConvertedToHype':
+          return {
+            ...envelope,
+            kind: 'ProtoErc20Converted',
+            args: {
+              asset: getAddress(d.args.asset as Address),
+              clipAmount: d.args.clipAmount as bigint,
+              hypeReceived: d.args.hypeReceived as bigint,
+            },
+          };
+        case 'ProtoBuybackBurned':
+          return {
+            ...envelope,
+            kind: 'ProtoBuybackBurned',
+            args: {
+              protoToken: getAddress(d.args.protoToken as Address),
+              poolId: (d.args.poolId as Hex).toLowerCase() as Hex,
+              hypeSpent: d.args.hypeSpent as bigint,
+              protoBurned: d.args.protoBurned as bigint,
+            },
+          };
+        default:
+          return null;
+      }
+    }
+  }
+}
