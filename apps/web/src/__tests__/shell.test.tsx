@@ -495,6 +495,7 @@ describe('Navbar', () => {
 
     const drawerArenaLink = drawer!.querySelector('a[href="/arena"]');
     expect(drawerArenaLink).not.toBeNull();
+    drawerArenaLink!.addEventListener('click', (event) => event.preventDefault());
     fireEvent.click(drawerArenaLink!);
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
   });
