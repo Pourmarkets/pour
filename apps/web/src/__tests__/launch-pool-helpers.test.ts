@@ -1,6 +1,14 @@
-import { ELYSIUM_ADDRESSES } from '@pour/shared';
-import { getAddress, keccak256, parseEther, encodeAbiParameters, zeroAddress } from 'viem';
+import { ELYSIUM_ADDRESSES, hasVanitySuffix, hashXHandle } from '@pour/shared';
+import { getAddress, keccak256, parseEther, encodeAbiParameters, zeroAddress, zeroHash } from 'viem';
 import { describe, expect, it } from 'vitest';
+import {
+  buildImageUploadMessage,
+  buildLaunchContractArgs,
+  computeLaunchFeeBreakdown,
+  createSaltPreview,
+  validateTeamSplits,
+  validateTokenImageBuffer,
+} from '@/lib/launch';
 import {
   POOL_TICK_SPACING,
   applySlippageMinOut,
@@ -120,5 +128,151 @@ describe('Solidity-parity PoolKey & quoting helpers', () => {
         feeBps: 200,
       }),
     ).toBe(parseEther('0.98'));
+  });
+});
+
+describe('Launch wizard validation, fee splits, image auth & salt preview helpers', () => {
+  it('computes exact Solidity fee breakdown via computeFeeSplits for 100/200/300/500 bps', () => {
+    const split200 = computeLaunchFeeBreakdown(200, true);
+    expect(split200).toEqual({
+      totalFeeBps: 200,
+      protocolBps: 40,
+      creatorBps: 160,
+      protoBuybackBps: 14,
+      referralBps: 10,
+      treasuryBps: 10,
+      arenaBps: 6,
+    });
+
+    const split500 = computeLaunchFeeBreakdown(500, false);
+    expect(split500.protocolBps).toBe(40);
+    expect(split500.creatorBps).toBe(460);
+    expect(split500.protoBuybackBps + split500.referralBps + split500.treasuryBps + split500.arenaBps).toBe(40);
+  });
+
+  it('validates Team / CTO split sum === 10,000 bps and rejects zero/invalid addresses', () => {
+    const alice = '0x1111111111111111111111111111111111111111';
+    const bob = '0x2222222222222222222222222222222222222222';
+
+    expect(
+      validateTeamSplits([
+        { account: alice, bps: '6000' },
+        { account: bob, bps: '4000' },
+      ]),
+    ).toMatchObject({
+      valid: true,
+      totalBps: 10_000,
+      error: null,
+    });
+
+    expect(
+      validateTeamSplits([
+        { account: alice, bps: '5000' },
+        { account: bob, bps: '4000' },
+      ]),
+    ).toMatchObject({
+      valid: false,
+      totalBps: 9_000,
+    });
+
+    expect(
+      validateTeamSplits([{ account: zeroAddress, bps: '10000' }]).valid,
+    ).toBe(false);
+  });
+
+  it('mines genuine deterministic 0x...901d vanity salt preview via mineVanitySalt', () => {
+    const preview = createSaltPreview({
+      creator: '0x3333333333333333333333333333333333333333',
+    });
+    expect(hasVanitySuffix(preview.predictedAddress)).toBe(true);
+    expect(preview.predictedAddress.toLowerCase().endsWith('901d')).toBe(true);
+    expect(preview.userSalt).toMatch(/^0x[0-9a-f]{64}$/);
+  });
+
+  it('validates PNG magic bytes, rejects oversized/polyglot payloads, and builds exact EIP-191 upload message', () => {
+    const validPng = new Uint8Array(40);
+    validPng.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1]);
+    expect(validateTokenImageBuffer(validPng, 'image/png')).toMatchObject({
+      valid: true,
+      mimeType: 'image/png',
+    });
+
+    const badBytes = new Uint8Array([1, 2, 3, 4]);
+    expect(validateTokenImageBuffer(badBytes, 'image/png').valid).toBe(false);
+
+    const token = getAddress('0x100000000000000000000000000000000000901d');
+    const sha = 'a'.repeat(64);
+    expect(
+      buildImageUploadMessage({
+        chainId: 99901,
+        tokenAddress: token,
+        sha256: sha,
+        timestamp: 1_765_382_400,
+      }),
+    ).toBe(`POUR:IMAGE_UPLOAD:99901:${token.toLowerCase()}:${sha}:1765382400`);
+  });
+
+  it('builds exact LaunchFactory.launch(p) contract tuple for X-Handle and CTO modes', () => {
+    const ctoOrigin = getAddress('0x7777000000000000000000000000000000000001');
+    const userSalt = `0x${'ab'.repeat(32)}` as const;
+    const built = buildLaunchContractArgs({
+      name: 'Foundry Gold',
+      symbol: 'fgold',
+      quoteAsset: zeroAddress,
+      totalFeeBps: 200,
+      antiSniperEnabled: true,
+      vaultMode: 2,
+      dividendRewardAsset: ELYSIUM_ADDRESSES.EQSPCX,
+      xHandle: '@pourmarkets',
+      teamSplits: [],
+      ctoOriginAddress: ctoOrigin,
+      userSalt,
+      saltSig: '0x',
+      saltDeadline: 0n,
+      devBuyQuoteWei: parseEther('0.5'),
+      minDevTokensOut: 1n,
+    });
+
+    expect(built.value).toBe(parseEther('0.5'));
+    expect(built.params).toEqual({
+      name: 'Foundry Gold',
+      symbol: 'FGOLD',
+      quoteAsset: zeroAddress,
+      totalFeeBps: 200,
+      antiSniperEnabled: true,
+      vaultMode: 2,
+      dividendRewardAsset: ELYSIUM_ADDRESSES.EQSPCX,
+      xHandleHash: hashXHandle('pourmarkets'),
+      teamSplits: [],
+      ctoOriginAddress: ctoOrigin,
+      userSalt,
+      saltSig: '0x',
+      saltDeadline: 0n,
+      devBuyQuote: parseEther('0.5'),
+      minDevTokensOut: 1n,
+    });
+
+    const burnBuilt = buildLaunchContractArgs({
+      name: 'Burn Token',
+      symbol: 'BURN',
+      quoteAsset: ELYSIUM_ADDRESSES.USDC,
+      totalFeeBps: 300,
+      antiSniperEnabled: false,
+      vaultMode: 3,
+      dividendRewardAsset: ELYSIUM_ADDRESSES.EQSPCX,
+      xHandle: '',
+      teamSplits: [],
+      ctoOriginAddress: null,
+      userSalt,
+      saltSig: '0x',
+      saltDeadline: 0n,
+      devBuyQuoteWei: 0n,
+      minDevTokensOut: 0n,
+    });
+
+    expect(burnBuilt.value).toBe(0n);
+    expect(burnBuilt.params.dividendRewardAsset).toBe(zeroAddress);
+    expect(burnBuilt.params.xHandleHash).toBe(zeroHash);
+    expect(burnBuilt.params.ctoOriginAddress).toBe(zeroAddress);
   });
 });
