@@ -131,7 +131,6 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
   const [formError, setFormError] = useState<string | null>(null);
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
   const [uploadedImageUrl, setUploadedImageUrl] = useState<string | null>(null);
-  const [isApproving, setIsApproving] = useState(false);
 
   const autoUploadedTokenRef = useRef<string | null>(null);
 
@@ -189,7 +188,25 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
   const allowanceInsufficient = needsQuoteApproval && currentAllowance < devBuyWei;
 
   const {
-    writeContractAsync,
+    writeContractAsync: writeApproveAsync,
+    data: approveTxHash,
+    isPending: isApproveWriting,
+  } = useWriteContract();
+  const {
+    isLoading: isApproveConfirming,
+    isSuccess: isApproveConfirmed,
+  } = useWaitForTransactionReceipt({
+    hash: approveTxHash,
+  });
+
+  useEffect(() => {
+    if (isApproveConfirmed) {
+      void refetchAllowance();
+    }
+  }, [isApproveConfirmed, refetchAllowance]);
+
+  const {
+    writeContractAsync: writeLaunchAsync,
     data: launchTxHash,
     isPending: isWriting,
   } = useWriteContract();
@@ -290,7 +307,9 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
 
   const predictedParts = vanitySalt ? splitVanityAddress(vanitySalt.predictedAddress) : null;
   const rewardMeta = resolveAssetMeta(dividendRewardAsset);
-  const txBusy = isWriting || isConfirming || isApproving;
+  const isApproving = isApproveWriting || isApproveConfirming;
+  const isLaunching = isWriting || isConfirming;
+  const txBusy = isApproving || isLaunching;
 
   async function handleFileSelect(event: ChangeEvent<HTMLInputElement>): Promise<void> {
     setIconError(null);
@@ -325,19 +344,15 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
   async function handleApproveQuote(): Promise<void> {
     setFormError(null);
     if (!contractsReady || !isConnected || !address || devBuyWei <= 0n) return;
-    setIsApproving(true);
     try {
-      await writeContractAsync({
+      await writeApproveAsync({
         address: quoteAsset,
         abi: ERC20_ABI,
         functionName: 'approve',
         args: [launchFactoryAddress, devBuyWei],
       });
-      await refetchAllowance();
     } catch (error) {
       setFormError(error instanceof Error ? error.message : 'Quote asset approval failed.');
-    } finally {
-      setIsApproving(false);
     }
   }
 
@@ -404,6 +419,19 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
       setFormError(`Switch your wallet to ${webConfig.chain.name} (${webConfig.chainId}) to launch.`);
       return;
     }
+    if (vanitySalt.isPreview || !memeTokenImpl) {
+      setFormError(
+        'Live LaunchFactory implementation is not loaded or salt is still in preview mode; wait a moment and re-reserve or re-mine a fresh 0x...901d salt.',
+      );
+      return;
+    }
+    const nowSeconds = BigInt(Math.floor(Date.now() / 1000));
+    if (vanitySalt.source === 'api' && nowSeconds >= vanitySalt.saltDeadline) {
+      setFormError(
+        'Your API-signed 0x...901d vanity salt reservation has expired; re-reserve or re-mine a fresh 0x...901d salt.',
+      );
+      return;
+    }
     if (allowanceInsufficient) {
       setFormError(`Approve ${selectedQuoteMeta.symbol} spending for LaunchFactory before launching.`);
       return;
@@ -429,7 +457,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
         contractsConfigured: contractsReady,
       });
 
-      await writeContractAsync({
+      await writeLaunchAsync({
         address: launchFactoryAddress,
         abi: LAUNCH_FACTORY_ABI,
         functionName: 'launch',
@@ -873,6 +901,31 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
               </div>
             )}
 
+            {approveTxHash && (
+              <div
+                role="status"
+                className="flex items-center justify-between gap-2 rounded-2xl border border-[#047857]/20 bg-[#ECFDF5] px-3.5 py-2.5 text-xs font-semibold text-[#047857]"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>
+                    {isApproveConfirmed
+                      ? `${selectedQuoteMeta.symbol} approved for LaunchFactory!`
+                      : `Approving ${selectedQuoteMeta.symbol}...`}
+                  </span>
+                </span>
+                <a
+                  href={`${EXPLORER_BASE}/tx/${approveTxHash}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 font-mono underline"
+                >
+                  <span>Explorer</span>
+                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                </a>
+              </div>
+            )}
+
             {launchTxHash && (
               <div
                 role="status"
@@ -955,11 +1008,13 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
             >
               <Rocket className="h-4 w-4" aria-hidden="true" />
               <span>
-                {txBusy
+                {isLaunching
                   ? 'Launching on Elysium...'
-                  : devBuyWei > 0n && quoteAsset === zeroAddress
-                    ? `Launch Token — ${devBuyInput.trim()} HYPE Dev Buy`
-                    : 'Launch Token — 0 HYPE'}
+                  : isApproving
+                    ? `Approving ${selectedQuoteMeta.symbol}...`
+                    : devBuyWei > 0n && quoteAsset === zeroAddress
+                      ? `Launch Token — ${devBuyInput.trim()} HYPE Dev Buy`
+                      : 'Launch Token — 0 HYPE'}
               </span>
             </button>
           </div>

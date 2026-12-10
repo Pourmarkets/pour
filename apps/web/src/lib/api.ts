@@ -137,9 +137,11 @@ function createBodyPayload(file: Blob | Uint8Array): BodyInit {
 
 /** Creates a Zod-validated POUR REST API client with automatic read fallback to preview fixtures. */
 export function createApiClient(options: ApiClientOptions = {}) {
-  const resolvedApiUrl = options.apiUrl !== undefined ? options.apiUrl : getWebConfig().apiUrl;
-  const baseUrl = resolvedApiUrl ? resolvedApiUrl.replace(/\/+$/, '') : null;
-  const fetchFn = options.fetchImpl ?? fetch;
+  const resolveBaseUrl = (): string | null => {
+    const resolved = options.apiUrl !== undefined ? options.apiUrl : getWebConfig().apiUrl;
+    return resolved ? resolved.replace(/\/+$/, '') : null;
+  };
+  const fetchFn: typeof fetch = (input, init) => (options.fetchImpl ?? fetch)(input, init);
 
   async function readJsonWithFallback<T>(params: {
     readonly path: string;
@@ -149,6 +151,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
     readonly allowNotFound?: boolean;
     readonly fallback: () => T;
   }): Promise<ApiReadResult<T | null>> {
+    const baseUrl = resolveBaseUrl();
     if (!baseUrl) {
       return { data: params.fallback(), isPreview: true };
     }
@@ -178,6 +181,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
   }
 
   function requireLiveBaseUrl(): string {
+    const baseUrl = resolveBaseUrl();
     if (!baseUrl) {
       throw new ApiClientError(
         503,
