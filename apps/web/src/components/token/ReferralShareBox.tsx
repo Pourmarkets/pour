@@ -1,0 +1,239 @@
+'use client';
+
+import { REFERRAL_VAULT_ABI } from '@pour/shared';
+import { Check, CheckCircle2, Copy, ExternalLink, Gift, Share2 } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { getAddress, zeroAddress } from 'viem';
+import {
+  useAccount,
+  useChainId,
+  useReadContract,
+  useWaitForTransactionReceipt,
+  useWriteContract,
+} from 'wagmi';
+import { useMounted } from '@/hooks/useMounted';
+import { getWebConfig } from '@/lib/config';
+import { formatHypeFromWei } from '@/lib/format';
+import { EXPLORER_BASE } from '@/lib/launch';
+import { buildReferralUrl } from '@/lib/referral';
+
+export interface ReferralShareBoxProps {
+  readonly tokenAddress: string;
+  readonly className?: string;
+}
+
+/** 1-Click referral link generator (`?ref=`) paired with live `ReferralVault.claimable` and `claim(0x0)`. */
+export function ReferralShareBox({ tokenAddress, className = '' }: ReferralShareBoxProps) {
+  const mounted = useMounted();
+  const { address, isConnected } = useAccount();
+  const chainId = useChainId();
+  const [copied, setCopied] = useState(false);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (resetTimerRef.current !== null) {
+        clearTimeout(resetTimerRef.current);
+      }
+    };
+  }, []);
+
+  const webConfig = getWebConfig();
+  const referralVaultAddress = webConfig.contracts.referralVault;
+  const contractsReady = webConfig.contractsConfigured && referralVaultAddress !== zeroAddress;
+  const onConfiguredChain = chainId === webConfig.chainId;
+  const walletReady = mounted && isConnected && Boolean(address);
+
+  const { data: claimableData, refetch } = useReadContract({
+    address: referralVaultAddress,
+    abi: REFERRAL_VAULT_ABI,
+    functionName: 'claimable',
+    args: address ? [address, zeroAddress] : undefined,
+    query: {
+      enabled: mounted && isConnected && Boolean(address) && contractsReady && onConfiguredChain,
+    },
+  });
+
+  const { writeContractAsync, data: txHash, isPending: isWriting } = useWriteContract();
+  const { isLoading: isConfirming, isSuccess: isConfirmed } = useWaitForTransactionReceipt({
+    hash: txHash,
+  });
+
+  useEffect(() => {
+    if (isConfirmed) {
+      void refetch();
+    }
+  }, [isConfirmed, refetch]);
+
+  const claimableWei = typeof claimableData === 'bigint' ? claimableData : 0n;
+  const txBusy = isWriting || isConfirming;
+  const origin =
+    mounted && typeof window !== 'undefined' ? window.location.origin : webConfig.siteUrl;
+  const normalizedToken = getAddress(tokenAddress);
+  const shareUrl =
+    walletReady && address
+      ? buildReferralUrl(origin, `/token/${normalizedToken}`, address)
+      : null;
+
+  async function handleCopyReferral(): Promise<void> {
+    setFeedback(null);
+    if (!walletReady || !shareUrl) {
+      setFeedback('Connect your wallet in the top bar to generate your personal ?ref= link.');
+      return;
+    }
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+      setFeedback(`Share link: ${shareUrl}`);
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setCopied(true);
+      if (resetTimerRef.current !== null) {
+        clearTimeout(resetTimerRef.current);
+      }
+      resetTimerRef.current = setTimeout(() => {
+        setCopied(false);
+      }, 1_800);
+    } catch {
+      setFeedback('Clipboard access blocked by browser permissions.');
+    }
+  }
+
+  async function handleClaimReferral(): Promise<void> {
+    setFeedback(null);
+    if (!contractsReady) {
+      setFeedback(
+        'Preview Mode: Configure NEXT_PUBLIC_REFERRAL_VAULT_ADDRESS to claim referral HYPE on-chain.',
+      );
+      return;
+    }
+    if (!walletReady) {
+      setFeedback('Connect your wallet first to claim referral HYPE.');
+      return;
+    }
+    if (!onConfiguredChain) {
+      setFeedback(`Switch wallet to ${webConfig.chain.name} (${webConfig.chainId}) to claim.`);
+      return;
+    }
+
+    try {
+      await writeContractAsync({
+        address: referralVaultAddress,
+        abi: REFERRAL_VAULT_ABI,
+        functionName: 'claim',
+        args: [zeroAddress],
+      });
+    } catch (error) {
+      setFeedback(error instanceof Error ? error.message : 'Referral claim transaction failed.');
+    }
+  }
+
+  return (
+    <section
+      aria-label="Referral link and rewards"
+      className={`card-porcelain min-w-0 space-y-4 rounded-3xl p-5 ${className}`.trim()}
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#FEF3C7] text-[#B45309]">
+            <Share2 className="h-4 w-4" aria-hidden="true" />
+          </span>
+          <div>
+            <h3 className="font-display text-sm font-extrabold text-[#141210]">
+              Share &amp; Earn 25% Instant HYPE
+            </h3>
+            <p className="text-[11px] text-[#6B655D]">
+              25% of protocol swap fees + Top-5 Daily Arena bonuses
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <button
+        type="button"
+        onClick={() => {
+          void handleCopyReferral();
+        }}
+        className="btn-molten flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl px-4 py-3 text-xs font-extrabold"
+      >
+        {copied ? (
+          <>
+            <Check className="h-4 w-4 shrink-0 text-[#047857]" aria-hidden="true" />
+            <span>Referral Link Copied</span>
+          </>
+        ) : (
+          <>
+            <Copy className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>Copy Referral Link · Earn 25% Instant HYPE</span>
+          </>
+        )}
+      </button>
+
+      {shareUrl && (
+        <p className="truncate rounded-xl border border-[#EAE2D6] bg-[#FAF7F2] px-3 py-2 font-mono text-[11px] text-[#6B655D]">
+          {shareUrl}
+        </p>
+      )}
+
+      <div className="rounded-2xl border border-[#EAE2D6] bg-[#FAF7F2] p-3.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#6B655D]">
+            <Gift className="h-3.5 w-3.5 text-[#B45309]" aria-hidden="true" />
+            <span>Claimable Referral HYPE</span>
+          </span>
+          <span className="font-mono text-sm font-extrabold tabular-nums text-[#141210]">
+            {walletReady ? `${formatHypeFromWei(claimableWei, 4)} HYPE` : '— HYPE'}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          disabled={
+            txBusy ||
+            !walletReady ||
+            !contractsReady ||
+            !onConfiguredChain ||
+            claimableWei === 0n
+          }
+          onClick={() => {
+            void handleClaimReferral();
+          }}
+          className="btn-porcelain mt-3 flex w-full cursor-pointer items-center justify-center rounded-xl px-3.5 py-2 text-xs font-bold disabled:cursor-not-allowed disabled:opacity-55"
+        >
+          {txBusy ? 'Claiming Referral HYPE...' : 'Claim Referral HYPE'}
+        </button>
+      </div>
+
+      {feedback && (
+        <div
+          role="alert"
+          className="rounded-2xl border border-[#B45309]/25 bg-[#FEF3C7] px-3.5 py-2 text-xs font-medium text-[#92400E]"
+        >
+          {feedback}
+        </div>
+      )}
+
+      {txHash && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#047857]/20 bg-[#ECFDF5] px-3.5 py-2 text-xs font-semibold text-[#047857]"
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{isConfirmed ? 'Referral HYPE claimed!' : 'Claim pending...'}</span>
+          </span>
+          <a
+            href={`${EXPLORER_BASE}/tx/${txHash}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 font-mono underline"
+          >
+            <span>Explorer</span>
+            <ExternalLink className="h-3 w-3" aria-hidden="true" />
+          </a>
+        </div>
+      )}
+    </section>
+  );
+}
