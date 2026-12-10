@@ -5,6 +5,7 @@
 node_modules
 **/node_modules
 **/dist
+**/.next
 contracts/out
 contracts/cache
 contracts/broadcast

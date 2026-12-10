@@ -12,6 +12,7 @@ const securityHeaders = [
 ];
 
 const nextConfig: NextConfig = {
+  output: 'standalone',
   outputFileTracingRoot: workspaceRoot,
   transpilePackages: ['@pour/shared'],
   poweredByHeader: false,
