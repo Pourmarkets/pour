@@ -1,13 +1,15 @@
-import { ELYSIUM_ADDRESSES } from '@pour/shared';
+import { ELYSIUM_ADDRESSES, hashXHandle } from '@pour/shared';
 import { QueryClient } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { type ReactElement, useCallback, useState } from 'react';
+import { type ReactElement, StrictMode, useCallback, useState } from 'react';
 import { renderToString } from 'react-dom/server';
 import { type Address, getAddress, parseEther, parseUnits, zeroAddress } from 'viem';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Providers } from '@/components/Providers';
+import { XClaimModal } from '@/components/claim/XClaimModal';
 import { LaunchForm } from '@/components/launch/LaunchForm';
 import { VaultModeSelector } from '@/components/launch/VaultModeSelector';
+import { XBeneficiaryCard } from '@/components/token/XBeneficiaryCard';
 import { ZapTradePanel } from '@/components/token/ZapTradePanel';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { buildLaunchContractArgs, type TeamSplitRowInput, type VaultModeId } from '@/lib/launch';
@@ -17,6 +19,7 @@ import {
   PREVIEW_SILVER_ADDRESS,
   PREVIEW_TOKENS,
   getPreviewStats,
+  listPreviewUnclaimedXVaults,
 } from '@/lib/previewData';
 import { OAuthStartResponseSchema } from '@/lib/schemas';
 
@@ -865,6 +868,137 @@ describe('Whole-branch audit regressions', () => {
 
       fireEvent.click(screen.getByRole('button', { name: '5 HYPE' }));
       expect(screen.getByTestId('zap-price-impact-warning')).toHaveTextContent(/>= 2%/i);
+    });
+  });
+
+  describe('[I1] XClaimModal React 19 StrictMode OAuth attestation', () => {
+    it('completes single-use claim attestation under StrictMode and parent re-renders without discarding result or sticking attesting=true', async () => {
+      const recipient = getAddress('0x8888000000000000000000000000000000000001');
+      const vault = listPreviewUnclaimedXVaults({ limit: 1 }).items[0]!;
+      const handleHash = hashXHandle('pourmarkets');
+
+      let resolveFetch!: (res: Response) => void;
+      const deferredFetch = new Promise<Response>((resolve) => {
+        resolveFetch = resolve;
+      });
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockReturnValueOnce(deferredFetch);
+      const onClearCallback = vi.fn();
+
+      try {
+        await withConfiguredEnv(
+          async () => {
+            wagmiMock.isConnected = true;
+            wagmiMock.address = recipient;
+
+            const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+            function ModalHost() {
+              const [, setTick] = useState(0);
+              return (
+                <>
+                  <button type="button" onClick={() => setTick((t) => t + 1)}>
+                    Trigger Parent Render
+                  </button>
+                  <XClaimModal
+                    open={true}
+                    vault={vault}
+                    oauthCallback={{ code: 'single-use-oauth-code', state: 'state-123' }}
+                    onClearCallback={() => onClearCallback()}
+                    onClose={() => {}}
+                  />
+                </>
+              );
+            }
+
+            render(
+              <StrictMode>
+                <Providers queryClient={queryClient}>
+                  <ModalHost />
+                </Providers>
+              </StrictMode>,
+            );
+
+            await waitFor(() => {
+              expect(fetchSpy).toHaveBeenCalledTimes(1);
+            });
+
+            // Re-render parent with fresh oauthCallback/onClearCallback identities while single-use exchange is in flight
+            fireEvent.click(screen.getByRole('button', { name: /Trigger Parent Render/i }));
+
+            resolveFetch(
+              new Response(
+                JSON.stringify({
+                  handle: 'pourmarkets',
+                  handleHash,
+                  xUserId: '123456789',
+                  recipient,
+                  nonce: '0',
+                  deadline: Math.floor(Date.now() / 1000) + 600,
+                  signature: `0x${'ab'.repeat(65)}`,
+                  typedData: {
+                    domain: {},
+                    types: {},
+                    primaryType: 'ClaimAttestation',
+                    message: {
+                      handleHash,
+                      xUserId: '123456789',
+                      recipient,
+                      nonce: '0',
+                      deadline: String(Math.floor(Date.now() / 1000) + 600),
+                    },
+                  },
+                }),
+                { status: 200 },
+              ),
+            );
+
+            await waitFor(() => {
+              expect(screen.getByText(/Verified as @pourmarkets/i)).toBeInTheDocument();
+            });
+            expect(onClearCallback).toHaveBeenCalledTimes(1);
+            expect(screen.getByRole('button', { name: /Bind Wallet & Claim On-Chain/i })).toBeEnabled();
+          },
+          { NEXT_PUBLIC_API_URL: 'https://api.pour.sh' },
+        );
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+  });
+
+  describe('[M1] XBeneficiaryCard formats quoteAsset decimals and symbol', () => {
+    it('formats escrowed unclaimedWei with exact quote decimals and symbol (USDC 6 dec, EQSPCX 8 dec)', async () => {
+      await withConfiguredEnv(async () => {
+        const usdcToken = {
+          ...PREVIEW_TOKENS[1]!, // vaultMode 1
+          quoteAsset: ELYSIUM_ADDRESSES.USDC,
+        };
+        const spacexToken = {
+          ...PREVIEW_TOKENS[1]!,
+          quoteAsset: ELYSIUM_ADDRESSES.EQSPCX,
+        };
+
+        wagmiMock.readContractHandler = ({ functionName }) => {
+          if (functionName === 'boundWallet') return { data: zeroAddress };
+          if (functionName === 'unclaimed') return { data: 2_500_000n }; // 2.5 USDC (6 dec)
+          return { data: undefined };
+        };
+
+        const { rerender } = renderWithProviders(<XBeneficiaryCard token={usdcToken} />);
+        expect(screen.getByText(/Escrowed: 2\.5 USDC/i)).toBeInTheDocument();
+
+        wagmiMock.readContractHandler = ({ functionName }) => {
+          if (functionName === 'boundWallet') return { data: zeroAddress };
+          if (functionName === 'unclaimed') return { data: 150_000_000n }; // 1.5 EQSPCX (8 dec)
+          return { data: undefined };
+        };
+
+        rerender(
+          <Providers>
+            <XBeneficiaryCard token={spacexToken} />
+          </Providers>,
+        );
+        expect(screen.getByText(/Escrowed: 1\.5 EQSPCX/i)).toBeInTheDocument();
+      });
     });
   });
 });

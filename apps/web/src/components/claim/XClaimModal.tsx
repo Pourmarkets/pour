@@ -63,7 +63,21 @@ export function XClaimModal({
   const [attestation, setAttestation] = useState<ClaimAttestationResponse | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const processedCallbackKeyRef = useRef<string | null>(null);
+  const activeRequestKeyRef = useRef<string | null>(null);
+  const isMountedRef = useRef(true);
+  const onClearCallbackRef = useRef(onClearCallback);
   const lastVaultKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    onClearCallbackRef.current = onClearCallback;
+  }, [onClearCallback]);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const vaultKey = vault ? `${vault.handleHash}:${vault.token}:${vault.quoteAsset}` : null;
   useEffect(() => {
@@ -97,12 +111,16 @@ export function XClaimModal({
   }, [open, onClose]);
 
   useEffect(() => {
-    if (!open || !mounted || !address || !oauthCallback) return;
-    const callbackKey = `${oauthCallback.state}:${oauthCallback.code}`;
-    if (processedCallbackKeyRef.current === callbackKey) return;
-    processedCallbackKeyRef.current = callbackKey;
+    if (!open) {
+      setAttesting(false);
+      return;
+    }
+    if (!mounted || !address || !oauthCallback) return;
+    const requestKey = `${oauthCallback.state}:${oauthCallback.code}:${address.toLowerCase()}`;
+    if (processedCallbackKeyRef.current === requestKey) return;
+    processedCallbackKeyRef.current = requestKey;
+    activeRequestKeyRef.current = requestKey;
 
-    let cancelled = false;
     setAttesting(true);
     setFeedback(null);
 
@@ -112,12 +130,12 @@ export function XClaimModal({
       recipient: address,
     })
       .then((res) => {
-        if (cancelled) return;
+        if (!isMountedRef.current || activeRequestKeyRef.current !== requestKey) return;
         setAttestation(res);
-        onClearCallback?.();
+        onClearCallbackRef.current?.();
       })
       .catch((error: unknown) => {
-        if (cancelled) return;
+        if (!isMountedRef.current || activeRequestKeyRef.current !== requestKey) return;
         if (error instanceof ApiClientError && error.code === 'PREVIEW_MODE_READONLY') {
           setFeedback(
             'Preview Mode: Attestation exchange requires a live POUR API connection (NEXT_PUBLIC_API_URL).',
@@ -127,18 +145,14 @@ export function XClaimModal({
             error instanceof Error ? error.message : 'Failed to exchange X OAuth2 code for attestation.',
           );
         }
-        onClearCallback?.();
+        onClearCallbackRef.current?.();
       })
       .finally(() => {
-        if (!cancelled) {
+        if (isMountedRef.current && activeRequestKeyRef.current === requestKey) {
           setAttesting(false);
         }
       });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [address, mounted, oauthCallback, onClearCallback, open]);
+  }, [address, mounted, oauthCallback, open]);
 
   if (!open || !vault) {
     return null;

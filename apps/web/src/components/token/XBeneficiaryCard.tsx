@@ -5,9 +5,11 @@ import { ArrowRight, AtSign, Clock, ShieldCheck } from 'lucide-react';
 import Link from 'next/link';
 import { type Address, type Hex, getAddress, zeroAddress } from 'viem';
 import { useReadContract } from 'wagmi';
+import { resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { useMounted } from '@/hooks/useMounted';
 import { getWebConfig } from '@/lib/config';
 import { formatTokenAmount, shortenAddress } from '@/lib/format';
+import { getAssetDecimals } from '@/lib/pool';
 import type { TokenSummary } from '@/lib/schemas';
 
 export interface XBeneficiaryCardProps {
@@ -54,6 +56,9 @@ export function XBeneficiaryCard({ token, className = '' }: XBeneficiaryCardProp
       : null;
   const unclaimedWei = typeof unclaimedData === 'bigint' ? unclaimedData : 0n;
   const handleLabel = token.xHandle ? `@${token.xHandle}` : shortenAddress(token.xHandleHash);
+  const quoteMeta = resolveAssetMeta(token.quoteAsset);
+  const quoteDecimals = getAssetDecimals(token.quoteAsset);
+  const quoteMaxFractionDigits = quoteDecimals === 8 ? 6 : 4;
 
   return (
     <section
@@ -99,7 +104,8 @@ export function XBeneficiaryCard({ token, className = '' }: XBeneficiaryCardProp
 
         {contractsReady && unclaimedWei > 0n && (
           <p className="font-mono text-xs font-bold tabular-nums text-[#141210]">
-            Escrowed: {formatTokenAmount(unclaimedWei, 18, 4)}
+            Escrowed: {formatTokenAmount(unclaimedWei, quoteDecimals, quoteMaxFractionDigits)}{' '}
+            {quoteMeta.symbol}
           </p>
         )}
       </div>
