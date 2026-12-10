@@ -1,15 +1,23 @@
 import { ELYSIUM_ADDRESSES } from '@pour/shared';
 import { QueryClient } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { type ReactElement, useCallback, useState } from 'react';
+import { renderToString } from 'react-dom/server';
 import { type Address, getAddress, parseEther, parseUnits, zeroAddress } from 'viem';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Providers } from '@/components/Providers';
 import { LaunchForm } from '@/components/launch/LaunchForm';
 import { VaultModeSelector } from '@/components/launch/VaultModeSelector';
+import { ZapTradePanel } from '@/components/token/ZapTradePanel';
+import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { buildLaunchContractArgs, type TeamSplitRowInput, type VaultModeId } from '@/lib/launch';
 import { deriveHypeUsdPrice, getAssetDecimals } from '@/lib/pool';
-import { PREVIEW_GOLD_ADDRESS, PREVIEW_SILVER_ADDRESS } from '@/lib/previewData';
+import {
+  PREVIEW_GOLD_ADDRESS,
+  PREVIEW_SILVER_ADDRESS,
+  PREVIEW_TOKENS,
+  getPreviewStats,
+} from '@/lib/previewData';
 import { OAuthStartResponseSchema } from '@/lib/schemas';
 
 const navigationMock = vi.hoisted(() => ({
@@ -638,6 +646,156 @@ describe('Whole-branch audit regressions', () => {
       } finally {
         fetchSpy.mockRestore();
       }
+    });
+  });
+
+  describe('[C2] ZapTradePanel active 15-minute Anti-Sniper decay quoting', () => {
+    it('shows amber Anti-Sniper badge after mount, quotes with decayed fee bps, updates minOut on submit, and hides badge once decayed', async () => {
+      vi.useFakeTimers();
+      const baseNowMs = 1_765_400_000_000;
+      vi.setSystemTime(baseNowMs);
+      const nowSec = Math.floor(baseNowMs / 1000);
+
+      const sniperToken = {
+        ...PREVIEW_TOKENS[0]!,
+        antiSniperEnabled: true,
+        totalFeeBps: 200,
+        launchedAt: nowSec - 450, // halfway through 900s decay -> (9900 - 200) * 450 / 900 + 200 = 5050 bps (50.50%)
+        priceUsd: '0.01',
+      };
+
+      const ssrHtml = renderToString(
+        <Providers>
+          <ZapTradePanel token={sniperToken} />
+        </Providers>,
+      );
+      expect(ssrHtml).not.toContain('Sniper Protection Active');
+
+      await withConfiguredEnv(async () => {
+        wagmiMock.isConnected = true;
+        wagmiMock.address = getAddress('0x8888000000000000000000000000000000000001');
+        wagmiMock.writeContractAsync.mockResolvedValue(`0x${'ee'.repeat(32)}`);
+
+        renderWithProviders(<ZapTradePanel token={sniperToken} />);
+
+        expect(
+          screen.getByText(/Sniper Protection Active: 50\.50% buy fee · decays in 07:30/i),
+        ).toBeInTheDocument();
+
+        // At 1 HYPE ($25) and $0.01 price: 25 / 0.01 = 2500 raw -> with 50.50% fee => 1237.5 tokens (vs 2450 at 2% fee)
+        fireEvent.click(screen.getByRole('button', { name: '1 HYPE' }));
+        expect(screen.getByTestId('zap-estimated-out')).toHaveTextContent(/~1,237\.5 \$AURE/i);
+
+        fireEvent.click(screen.getByRole('button', { name: /Buy \$AURE with 1 HYPE/i }));
+        await act(async () => {
+          await Promise.resolve();
+        });
+
+        expect(wagmiMock.writeContractAsync).toHaveBeenCalledTimes(1);
+        const call = wagmiMock.writeContractAsync.mock.calls[0]?.[0] as {
+          functionName: string;
+          args: [unknown, bigint, Address, number, bigint];
+        };
+        expect(call.functionName).toBe('buyExactHype');
+        // 1% slippage on 1237.5 tokens = 1225.125 tokens (must be strictly <= 1237.5 ether, not ~2425 ether!)
+        expect(call.args[1]).toBe(parseEther('1225.125'));
+
+        // Advance past remaining 450s -> decay completes
+        act(() => {
+          vi.advanceTimersByTime(451_000);
+        });
+        expect(screen.queryByText(/Sniper Protection Active/i)).not.toBeInTheDocument();
+        expect(screen.getByTestId('zap-estimated-out')).toHaveTextContent(/~2,450 \$AURE/i);
+      });
+    });
+  });
+
+  describe('[C3] ZapTradePanel quoteAsset decimals, symbol, and live HYPE USD rate', () => {
+    it('derives hypeUsdPrice from /v1/stats and formats keepQuote outputs in EQSPCX/UBTC (8 dec) and kHYPE (18 dec) instead of HYPE', async () => {
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      queryClient.setQueryData(pourQueryKeys.stats(), {
+        data: {
+          ...getPreviewStats(),
+          dailyPotUsd: '10000.00',
+          dailyPotHype: (200n * 10n ** 18n).toString(), // 50 USD / HYPE
+        },
+        isPreview: false,
+      });
+
+      const sqrtPriceX96 = 1n << 96n; // 1 raw token = 1 raw quote unit
+      const slot0Hex = `0x${'00'.repeat(24)}${sqrtPriceX96.toString(16).padStart(40, '0')}` as const;
+
+      const spacexQuoteToken = {
+        ...PREVIEW_TOKENS[3]!,
+        symbol: 'ORBT',
+        quoteAsset: ELYSIUM_ADDRESSES.EQSPCX,
+        antiSniperEnabled: false,
+        totalFeeBps: 200,
+        priceUsd: '0.01',
+      };
+
+      const { rerender } = render(
+        <Providers queryClient={queryClient}>
+          <ZapTradePanel token={spacexQuoteToken} />
+        </Providers>,
+      );
+
+      // Buy 1 HYPE at derived $50 HYPE/USD and $0.01 token price, 2% fee -> 4,900 tokens (vs 2,450 at hardcoded $25)
+      fireEvent.click(screen.getByRole('button', { name: '1 HYPE' }));
+      expect(screen.getByTestId('zap-estimated-out')).toHaveTextContent(/~4,900 \$ORBT/i);
+
+      // Now verify Sell keepQuote with on-chain slot0 sqrtPriceX96 = 2^96 for 8-decimal EQSPCX
+      wagmiMock.readContractHandler = ({ functionName }) =>
+        functionName === 'extsload' ? { data: slot0Hex } : { data: undefined };
+
+      // Amount 10^-10 * 10^18 = 10^8 raw tokens -> 1:1 net 0.98 * 10^8 = 98_000_000 (0.98 EQSPCX in 8 decimals!)
+      const ubtcQuoteToken = {
+        ...spacexQuoteToken,
+        quoteAsset: ELYSIUM_ADDRESSES.UBTC,
+      };
+      const khypeQuoteToken = {
+        ...spacexQuoteToken,
+        quoteAsset: ELYSIUM_ADDRESSES.KHYPE,
+      };
+
+      await withConfiguredEnv(() => {
+        rerender(
+          <Providers queryClient={queryClient}>
+            <ZapTradePanel token={spacexQuoteToken} />
+          </Providers>,
+        );
+
+        fireEvent.click(screen.getByRole('tab', { name: /Sell/i }));
+        fireEvent.click(screen.getByRole('switch', { name: /Keep Quote Asset/i }));
+        fireEvent.change(screen.getByLabelText(/Sell ORBT amount/i), {
+          target: { value: '0.0000000001' }, // 10^8 wei -> 98_000_000 raw EQSPCX -> 0.98 EQSPCX
+        });
+
+        expect(screen.getByTestId('zap-estimated-out')).toHaveTextContent('~0.98 EQSPCX');
+        expect(screen.getByTestId('zap-min-out')).toHaveTextContent('0.9702 EQSPCX');
+        expect(screen.getByTestId('zap-estimated-out').textContent).not.toContain('HYPE');
+
+        // UBTC (8 decimals)
+        rerender(
+          <Providers queryClient={queryClient}>
+            <ZapTradePanel token={ubtcQuoteToken} />
+          </Providers>,
+        );
+        expect(screen.getByTestId('zap-estimated-out')).toHaveTextContent('~0.98 UBTC');
+        expect(screen.getByTestId('zap-min-out')).toHaveTextContent('0.9702 UBTC');
+
+        // kHYPE (18 decimals)
+        rerender(
+          <Providers queryClient={queryClient}>
+            <ZapTradePanel token={khypeQuoteToken} />
+          </Providers>,
+        );
+        fireEvent.change(screen.getByLabelText(/Sell ORBT amount/i), {
+          target: { value: '1' },
+        });
+        expect(screen.getByTestId('zap-estimated-out')).toHaveTextContent('~0.98 kHYPE');
+        expect(screen.getByTestId('zap-min-out')).toHaveTextContent('0.9702 kHYPE');
+      });
     });
   });
 });
