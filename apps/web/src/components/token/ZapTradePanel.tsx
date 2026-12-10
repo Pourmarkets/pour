@@ -87,7 +87,6 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
   const [slippageBps, setSlippageBps] = useState(100);
   const [keepQuote, setKeepQuote] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
-  const [isApproving, setIsApproving] = useState(false);
   const [nowSeconds, setNowSeconds] = useState<number | null>(null);
   const amountInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -198,9 +197,31 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
     },
   });
 
-  const { writeContractAsync, data: txHash, isPending: isWriting } = useWriteContract();
+  const {
+    writeContractAsync: writeApproveAsync,
+    data: approveTxHash,
+    isPending: isApproveWriting,
+  } = useWriteContract();
+  const {
+    isLoading: isApproveConfirming,
+    isSuccess: isApproveConfirmed,
+  } = useWaitForTransactionReceipt({
+    hash: approveTxHash,
+  });
+
+  useEffect(() => {
+    if (isApproveConfirmed) {
+      void refetchAllowance();
+    }
+  }, [isApproveConfirmed, refetchAllowance]);
+
+  const {
+    writeContractAsync: writeSwapAsync,
+    data: swapTxHash,
+    isPending: isWriting,
+  } = useWriteContract();
   const { isLoading: isConfirming, isSuccess: isConfirmed } = useWaitForTransactionReceipt({
-    hash: txHash,
+    hash: swapTxHash,
   });
 
   useEffect(() => {
@@ -352,13 +373,32 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
   const minBuyOut = estimatedMemeOut > 0n ? applySlippageMinOut(estimatedMemeOut, slippageBps) : 0n;
   const minSellOut = estimatedSellOut > 0n ? applySlippageMinOut(estimatedSellOut, slippageBps) : 0n;
 
+  const estimatedOrderUsd =
+    side === 'buy'
+      ? Number(formatUnits(hypeInWei, 18)) * hypeUsdPrice
+      : Number.isFinite(Number(token.priceUsd)) && Number(token.priceUsd) > 0
+        ? Number(formatUnits(memeSellWei, 18)) * Number(token.priceUsd)
+        : 0;
+  const poolMarketCapUsd = Number(token.marketCapUsd);
+  const highPriceImpact =
+    estimatedOrderUsd > 0 &&
+    ((Number.isFinite(poolMarketCapUsd) &&
+      poolMarketCapUsd > 0 &&
+      estimatedOrderUsd / poolMarketCapUsd >= 0.01) ||
+      estimatedOrderUsd >= 1_000 ||
+      (Number.isFinite(poolMarketCapUsd) &&
+        poolMarketCapUsd > 0 &&
+        poolMarketCapUsd < 25_000));
+
   const needsApproval =
     side === 'sell' &&
     memeSellWei > 0n &&
     contractsReady &&
     onConfiguredChain &&
     currentAllowanceWei < memeSellWei;
-  const txBusy = isWriting || isConfirming || isApproving;
+  const isApproving = isApproveWriting || isApproveConfirming;
+  const isSwapping = isWriting || isConfirming;
+  const txBusy = isApproving || isSwapping;
 
   function focusTradePanel(targetSide: 'buy' | 'sell'): void {
     setSide(targetSide);
@@ -382,19 +422,15 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
   async function handleApprove(): Promise<void> {
     setFeedback(null);
     if (!contractsReady || !isConnected || !address || memeSellWei <= 0n) return;
-    setIsApproving(true);
     try {
-      await writeContractAsync({
+      await writeApproveAsync({
         address: tokenAddress,
         abi: ERC20_ABI,
         functionName: 'approve',
         args: [zapRouterAddress, memeSellWei],
       });
-      await refetchAllowance();
     } catch (error) {
       setFeedback(error instanceof Error ? error.message : 'Token approval failed.');
-    } finally {
-      setIsApproving(false);
     }
   }
 
@@ -433,7 +469,7 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
         });
         const submitEstimatedOut = computeBuyMemeEstimate(submitFeeBps);
         const minMemeOut = applySlippageMinOut(submitEstimatedOut, slippageBps);
-        await writeContractAsync({
+        await writeSwapAsync({
           address: zapRouterAddress,
           abi: ZAP_ROUTER_ABI,
           functionName: 'buyExactHype',
@@ -450,7 +486,7 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
           return;
         }
         const minOut = applySlippageMinOut(estimatedSellOut, slippageBps);
-        await writeContractAsync({
+        await writeSwapAsync({
           address: zapRouterAddress,
           abi: ZAP_ROUTER_ABI,
           functionName: 'sellExactMeme',
@@ -742,6 +778,20 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
           </div>
         </div>
 
+        {highPriceImpact && (
+          <div
+            data-testid="zap-price-impact-warning"
+            role="note"
+            className="flex items-start gap-2 rounded-2xl border border-[#D97706]/30 bg-[#FFFBEB] px-3.5 py-2.5 text-[11px] font-medium text-[#92400E]"
+          >
+            <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#B45309]" aria-hidden="true" />
+            <span>
+              Large order relative to pool depth — V4 price impact may be elevated. Recommend &gt;=
+              2% slippage on low-liquidity pools.
+            </span>
+          </div>
+        )}
+
         {feedback && (
           <div
             role="alert"
@@ -751,7 +801,28 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
           </div>
         )}
 
-        {txHash && (
+        {approveTxHash && (
+          <div
+            role="status"
+            className="flex items-center justify-between gap-2 rounded-2xl border border-[#047857]/20 bg-[#ECFDF5] px-3.5 py-2.5 text-xs font-semibold text-[#047857]"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>{isApproveConfirmed ? 'Approval confirmed!' : 'Approval pending...'}</span>
+            </span>
+            <a
+              href={`${EXPLORER_BASE}/tx/${approveTxHash}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 font-mono underline"
+            >
+              <span>Explorer</span>
+              <ExternalLink className="h-3 w-3" aria-hidden="true" />
+            </a>
+          </div>
+        )}
+
+        {swapTxHash && (
           <div
             role="status"
             className="flex items-center justify-between gap-2 rounded-2xl border border-[#047857]/20 bg-[#ECFDF5] px-3.5 py-2.5 text-xs font-semibold text-[#047857]"
@@ -761,7 +832,7 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
               <span>{isConfirmed ? 'Swap confirmed!' : 'Swap pending...'}</span>
             </span>
             <a
-              href={`${EXPLORER_BASE}/tx/${txHash}`}
+              href={`${EXPLORER_BASE}/tx/${swapTxHash}`}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1 font-mono underline"
@@ -804,20 +875,24 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
             <>
               <Zap className="h-4 w-4" aria-hidden="true" />
               <span>
-                {txBusy
+                {isSwapping
                   ? 'Swapping...'
-                  : `Buy $${token.symbol} with ${buyAmountInput || '0'} HYPE`}
+                  : isApproving
+                    ? `Approving $${token.symbol}...`
+                    : `Buy $${token.symbol} with ${buyAmountInput || '0'} HYPE`}
               </span>
             </>
           ) : (
             <>
               <ArrowDownUp className="h-4 w-4" aria-hidden="true" />
               <span>
-                {txBusy
+                {isSwapping
                   ? 'Selling...'
-                  : keepQuote && !isNativeQuote
-                    ? `Sell $${token.symbol} -> ${quoteMeta.symbol}`
-                    : `Sell $${token.symbol} -> HYPE`}
+                  : isApproving
+                    ? `Approving $${token.symbol}...`
+                    : keepQuote && !isNativeQuote
+                      ? `Sell $${token.symbol} -> ${quoteMeta.symbol}`
+                      : `Sell $${token.symbol} -> HYPE`}
               </span>
             </>
           )}
