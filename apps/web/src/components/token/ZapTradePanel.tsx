@@ -5,17 +5,21 @@ import {
   ERC20_ABI,
   LAUNCH_HOOK_ABI,
   POOL_MANAGER_ABI,
+  SNIPER_DECAY_DURATION,
   ZAP_ROUTER_ABI,
+  computeEffectiveFeeBps,
 } from '@pour/shared';
+import { useQuery } from '@tanstack/react-query';
 import {
   ArrowDownUp,
   CheckCircle2,
   ExternalLink,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Zap,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   type Address,
   type Hex,
@@ -33,22 +37,27 @@ import {
   useWriteContract,
 } from 'wagmi';
 import { resolveAssetMeta } from '@/components/ui/AssetBadge';
+import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { useReferral } from '@/hooks/useReferral';
+import { fetchStats } from '@/lib/api';
 import { getWebConfig } from '@/lib/config';
-import { formatHypeFromWei, formatTokenAmount, formatUsd, shortenAddress } from '@/lib/format';
+import { formatBps, formatTokenAmount, formatUsd, shortenAddress } from '@/lib/format';
 import { EXPLORER_BASE } from '@/lib/launch';
 import {
   type V4PoolKey,
   applySlippageMinOut,
   computeV4PoolStateSlot,
   decodeV4SqrtPriceX96,
+  deriveHypeUsdPrice,
   derivePoolKey,
   estimateBuyMemeOut,
   estimateSellQuoteOut,
+  getAssetDecimals,
   quoteFromSqrtPriceX96,
   resolveV3FeeTier,
 } from '@/lib/pool';
+import { getPreviewStats } from '@/lib/previewData';
 import type { TokenSummary } from '@/lib/schemas';
 
 const HYPE_PRESETS = ['0.1', '0.5', '1', '5'] as const;
@@ -59,7 +68,6 @@ const SLIPPAGE_PRESETS = [
   { label: '2%', bps: 200 },
   { label: '5%', bps: 500 },
 ] as const;
-const PREVIEW_HYPE_USD = 25;
 
 export interface ZapTradePanelProps {
   readonly token: TokenSummary;
@@ -80,7 +88,42 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
   const [keepQuote, setKeepQuote] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [isApproving, setIsApproving] = useState(false);
+  const [nowSeconds, setNowSeconds] = useState<number | null>(null);
   const amountInputRef = useRef<HTMLInputElement | null>(null);
+
+  const { data: statsResult } = useQuery({
+    queryKey: pourQueryKeys.stats(),
+    queryFn: fetchStats,
+    placeholderData: () => ({ data: getPreviewStats(), isPreview: true }),
+  });
+  const hypeUsdPrice = deriveHypeUsdPrice(statsResult?.data);
+
+  const decayEndSeconds = token.launchedAt + Number(SNIPER_DECAY_DURATION);
+
+  useEffect(() => {
+    if (!mounted) {
+      setNowSeconds(null);
+      return;
+    }
+    const updateClock = (): number => {
+      const current = Math.floor(Date.now() / 1000);
+      setNowSeconds(current);
+      return current;
+    };
+    const initial = updateClock();
+    if (!token.antiSniperEnabled || initial >= decayEndSeconds) {
+      return;
+    }
+    const timer = setInterval(() => {
+      const current = updateClock();
+      if (current >= decayEndSeconds) {
+        clearInterval(timer);
+      }
+    }, 1_000);
+    return () => {
+      clearInterval(timer);
+    };
+  }, [decayEndSeconds, mounted, token.antiSniperEnabled]);
 
   const webConfig = getWebConfig();
   const zapRouterAddress = webConfig.contracts.zapRouter;
@@ -94,6 +137,11 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
   const quoteAddress = getAddress(token.quoteAsset);
   const isNativeQuote = quoteAddress === zeroAddress;
   const quoteMeta = resolveAssetMeta(quoteAddress);
+  const quoteDecimals = getAssetDecimals(quoteAddress);
+  const sellOutputDecimals = keepQuote && !isNativeQuote ? quoteDecimals : 18;
+  const sellOutputSymbol = keepQuote && !isNativeQuote ? quoteMeta.symbol : 'HYPE';
+  const sellMaxFractionDigits =
+    sellOutputDecimals === 6 ? 2 : sellOutputDecimals === 8 ? 6 : 4;
 
   const derivedPool = useMemo(
     () =>
@@ -214,30 +262,62 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
     }
   }, [sellAmountInput]);
 
-  const estimatedMemeOut = useMemo(() => {
-    if (hypeInWei <= 0n) return 0n;
-    if (isNativeQuote && liveSqrtPriceX96 > 0n) {
-      return quoteFromSqrtPriceX96({
-        amountIn: hypeInWei,
-        sqrtPriceX96: liveSqrtPriceX96,
-        zeroForOne: !derivedPool.tokenIsCurrency0,
-        feeBps: BigInt(token.totalFeeBps),
-      });
+  const effectiveBuyFeeBps = useMemo(() => {
+    if (!mounted || nowSeconds === null) {
+      return BigInt(token.totalFeeBps);
     }
-    return estimateBuyMemeOut({
-      hypeInWei,
-      priceUsd: token.priceUsd,
-      hypeUsd: PREVIEW_HYPE_USD,
-      feeBps: token.totalFeeBps,
+    return computeEffectiveFeeBps({
+      baseFeeBps: BigInt(token.totalFeeBps),
+      antiSniperEnabled: token.antiSniperEnabled,
+      isBuyingMeme: true,
+      launchedAt: BigInt(token.launchedAt),
+      timestamp: BigInt(nowSeconds),
     });
   }, [
-    derivedPool.tokenIsCurrency0,
-    hypeInWei,
-    isNativeQuote,
-    liveSqrtPriceX96,
-    token.priceUsd,
+    mounted,
+    nowSeconds,
+    token.antiSniperEnabled,
+    token.launchedAt,
     token.totalFeeBps,
   ]);
+
+  const isAntiSniperActive = effectiveBuyFeeBps > BigInt(token.totalFeeBps);
+  const sniperRemainingSeconds =
+    isAntiSniperActive && nowSeconds !== null ? Math.max(0, decayEndSeconds - nowSeconds) : 0;
+  const sniperCountdownMmSs = `${String(Math.floor(sniperRemainingSeconds / 60)).padStart(2, '0')}:${String(sniperRemainingSeconds % 60).padStart(2, '0')}`;
+
+  const computeBuyMemeEstimate = useCallback(
+    (feeBps: bigint): bigint => {
+      if (hypeInWei <= 0n) return 0n;
+      if (isNativeQuote && liveSqrtPriceX96 > 0n) {
+        return quoteFromSqrtPriceX96({
+          amountIn: hypeInWei,
+          sqrtPriceX96: liveSqrtPriceX96,
+          zeroForOne: !derivedPool.tokenIsCurrency0,
+          feeBps,
+        });
+      }
+      return estimateBuyMemeOut({
+        hypeInWei,
+        priceUsd: token.priceUsd,
+        hypeUsd: hypeUsdPrice,
+        feeBps: Number(feeBps),
+      });
+    },
+    [
+      derivedPool.tokenIsCurrency0,
+      hypeInWei,
+      hypeUsdPrice,
+      isNativeQuote,
+      liveSqrtPriceX96,
+      token.priceUsd,
+    ],
+  );
+
+  const estimatedMemeOut = useMemo(
+    () => computeBuyMemeEstimate(effectiveBuyFeeBps),
+    [computeBuyMemeEstimate, effectiveBuyFeeBps],
+  );
 
   const estimatedSellOut = useMemo(() => {
     if (memeSellWei <= 0n) return 0n;
@@ -252,20 +332,25 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
     return estimateSellQuoteOut({
       memeInWei: memeSellWei,
       priceUsd: token.priceUsd,
-      quoteUsd: keepQuote && quoteMeta.symbol === 'USDC' ? 1 : PREVIEW_HYPE_USD,
-      quoteDecimals: keepQuote && quoteMeta.symbol === 'USDC' ? 6 : 18,
+      quoteUsd: keepQuote && quoteMeta.symbol === 'USDC' ? 1 : hypeUsdPrice,
+      quoteDecimals: sellOutputDecimals,
       feeBps: token.totalFeeBps,
     });
   }, [
     derivedPool.tokenIsCurrency0,
+    hypeUsdPrice,
     isNativeQuote,
     keepQuote,
     liveSqrtPriceX96,
     memeSellWei,
     quoteMeta.symbol,
+    sellOutputDecimals,
     token.priceUsd,
     token.totalFeeBps,
   ]);
+
+  const minBuyOut = estimatedMemeOut > 0n ? applySlippageMinOut(estimatedMemeOut, slippageBps) : 0n;
+  const minSellOut = estimatedSellOut > 0n ? applySlippageMinOut(estimatedSellOut, slippageBps) : 0n;
 
   const needsApproval =
     side === 'sell' &&
@@ -330,7 +415,8 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
       return;
     }
 
-    const deadline = BigInt(Math.floor(Date.now() / 1000) + 300);
+    const submitTimestamp = Math.floor(Date.now() / 1000);
+    const deadline = BigInt(submitTimestamp + 300);
 
     try {
       if (side === 'buy') {
@@ -338,7 +424,15 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
           setFeedback('Enter a HYPE amount greater than zero.');
           return;
         }
-        const minMemeOut = applySlippageMinOut(estimatedMemeOut, slippageBps);
+        const submitFeeBps = computeEffectiveFeeBps({
+          baseFeeBps: BigInt(token.totalFeeBps),
+          antiSniperEnabled: token.antiSniperEnabled,
+          isBuyingMeme: true,
+          launchedAt: BigInt(token.launchedAt),
+          timestamp: BigInt(submitTimestamp),
+        });
+        const submitEstimatedOut = computeBuyMemeEstimate(submitFeeBps);
+        const minMemeOut = applySlippageMinOut(submitEstimatedOut, slippageBps);
         await writeContractAsync({
           address: zapRouterAddress,
           abi: ZAP_ROUTER_ABI,
@@ -437,6 +531,19 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
           </div>
         )}
 
+        {isAntiSniperActive && (
+          <div
+            role="status"
+            className="flex items-center gap-2 rounded-2xl border border-[#D97706]/30 bg-[#FEF3C7] px-3 py-2 text-[11px] font-bold text-[#92400E]"
+          >
+            <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-[#B45309]" aria-hidden="true" />
+            <span>
+              Sniper Protection Active: {formatBps(effectiveBuyFeeBps)} buy fee · decays in{' '}
+              {sniperCountdownMmSs}
+            </span>
+          </div>
+        )}
+
         {side === 'buy' ? (
           <div className="space-y-3">
             <div className="rounded-2xl border border-[#EAE2D6] bg-[#FAF7F2] p-3.5">
@@ -485,15 +592,27 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
               </div>
             </div>
 
-            <div className="rounded-2xl border border-[#EAE2D6] bg-white p-3.5 text-xs">
+            <div className="space-y-1.5 rounded-2xl border border-[#EAE2D6] bg-white p-3.5 text-xs">
               <div className="flex items-center justify-between gap-2 text-[#6B655D]">
                 <span>Estimated Receive</span>
-                <span className="font-mono font-bold tabular-nums text-[#141210]">
+                <span
+                  data-testid="zap-estimated-out"
+                  className="font-mono font-bold tabular-nums text-[#141210]"
+                >
                   ~{formatTokenAmount(estimatedMemeOut, 18, 2)} ${token.symbol}
                 </span>
               </div>
+              <div className="flex items-center justify-between gap-2 text-[11px] text-[#6B655D]">
+                <span>Minimum Received</span>
+                <span
+                  data-testid="zap-min-out"
+                  className="font-mono font-semibold tabular-nums text-[#141210]"
+                >
+                  {formatTokenAmount(minBuyOut, 18, 2)} ${token.symbol}
+                </span>
+              </div>
               {!isNativeQuote && (
-                <p className="mt-1 text-[11px] text-[#6B655D]">
+                <p className="pt-0.5 text-[11px] text-[#6B655D]">
                   Auto-routes HYPE -&gt; {quoteMeta.symbol} (V3 {v3FeeTier / 10_000}%) -&gt; V4 pool.
                 </p>
               )}
@@ -573,14 +692,25 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
               </button>
             </div>
 
-            <div className="rounded-2xl border border-[#EAE2D6] bg-white p-3.5 text-xs">
+            <div className="space-y-1.5 rounded-2xl border border-[#EAE2D6] bg-white p-3.5 text-xs">
               <div className="flex items-center justify-between gap-2 text-[#6B655D]">
                 <span>Estimated Receive</span>
-                <span className="font-mono font-bold tabular-nums text-[#141210]">
-                  ~
-                  {keepQuote && quoteMeta.symbol === 'USDC'
-                    ? `${formatTokenAmount(estimatedSellOut, 6, 2)} USDC`
-                    : `${formatHypeFromWei(estimatedSellOut, 4)} HYPE`}
+                <span
+                  data-testid="zap-estimated-out"
+                  className="font-mono font-bold tabular-nums text-[#141210]"
+                >
+                  ~{formatTokenAmount(estimatedSellOut, sellOutputDecimals, sellMaxFractionDigits)}{' '}
+                  {sellOutputSymbol}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 text-[11px] text-[#6B655D]">
+                <span>Minimum Received</span>
+                <span
+                  data-testid="zap-min-out"
+                  className="font-mono font-semibold tabular-nums text-[#141210]"
+                >
+                  {formatTokenAmount(minSellOut, sellOutputDecimals, sellMaxFractionDigits)}{' '}
+                  {sellOutputSymbol}
                 </span>
               </div>
             </div>
