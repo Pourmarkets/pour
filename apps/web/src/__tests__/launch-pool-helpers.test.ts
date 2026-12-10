@@ -1,6 +1,7 @@
 import { ELYSIUM_ADDRESSES, hasVanitySuffix, hashXHandle } from '@pour/shared';
 import { getAddress, keccak256, parseEther, encodeAbiParameters, zeroAddress, zeroHash } from 'viem';
 import { describe, expect, it } from 'vitest';
+import { aggregateCandles } from '@/lib/candles';
 import {
   buildImageUploadMessage,
   buildLaunchContractArgs,
@@ -274,5 +275,83 @@ describe('Launch wizard validation, fee splits, image auth & salt preview helper
     expect(burnBuilt.params.dividendRewardAsset).toBe(zeroAddress);
     expect(burnBuilt.params.xHandleHash).toBe(zeroHash);
     expect(burnBuilt.params.ctoOriginAddress).toBe(zeroAddress);
+  });
+});
+
+describe('Deterministic OHLCV candle aggregator', () => {
+  const sampleCandles = [
+    {
+      bucket: 3600,
+      open: '0.0040',
+      high: '0.0045',
+      low: '0.0038',
+      close: '0.0042',
+      volumeQuote: '10.00',
+      volumeUsd: '250.00',
+      trades: 4,
+    },
+    {
+      bucket: 3660,
+      open: '0.0042',
+      high: '0.0049',
+      low: '0.0041',
+      close: '0.0047',
+      volumeQuote: '12.50',
+      volumeUsd: '312.50',
+      trades: 7,
+    },
+    {
+      bucket: 3900,
+      open: '0.0047',
+      high: '0.0048',
+      low: '0.0035',
+      close: '0.0039',
+      volumeQuote: '8.00',
+      volumeUsd: '200.00',
+      trades: 3,
+    },
+  ] as const;
+
+  it('aggregates 1m candles deterministically across 1m, 5m, 15m, and 1h timeframes', () => {
+    expect(aggregateCandles([], '5m')).toEqual([]);
+
+    const tf1m = aggregateCandles(sampleCandles, '1m');
+    expect(tf1m).toHaveLength(3);
+    expect(tf1m[0]).toMatchObject({ bucket: 3600, open: 0.004, close: 0.0042 });
+
+    const tf5m = aggregateCandles(sampleCandles, '5m');
+    expect(tf5m).toHaveLength(2);
+    expect(tf5m[0]).toMatchObject({
+      bucket: 3600,
+      open: 0.004,
+      high: 0.0049,
+      low: 0.0038,
+      close: 0.0047,
+      volumeUsd: 562.5,
+      trades: 11,
+    });
+    expect(tf5m[1]).toMatchObject({
+      bucket: 3900,
+      open: 0.0047,
+      close: 0.0039,
+      volumeUsd: 200,
+      trades: 3,
+    });
+
+    const tf15m = aggregateCandles(sampleCandles, '15m');
+    expect(tf15m).toHaveLength(1);
+    expect(tf15m[0]).toMatchObject({
+      bucket: 3600,
+      open: 0.004,
+      high: 0.0049,
+      low: 0.0035,
+      close: 0.0039,
+      volumeUsd: 762.5,
+      trades: 14,
+    });
+
+    const tf1h = aggregateCandles(sampleCandles, '1h');
+    expect(tf1h).toHaveLength(1);
+    expect(tf1h[0]?.trades).toBe(14);
   });
 });
