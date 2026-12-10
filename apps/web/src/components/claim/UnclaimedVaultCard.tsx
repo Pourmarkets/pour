@@ -1,0 +1,324 @@
+'use client';
+
+import { HARD_ASSET_CATALOG, SOCIAL_FEE_VAULT_ABI, type UnclaimedXVault } from '@pour/shared';
+import { CheckCircle2, Clock, ExternalLink, Lock, ShieldCheck } from 'lucide-react';
+import Link from 'next/link';
+import { useEffect, useState } from 'react';
+import { type Address, type Hex, getAddress, zeroAddress } from 'viem';
+import {
+  useAccount,
+  useChainId,
+  useWaitForTransactionReceipt,
+  useWriteContract,
+} from 'wagmi';
+import { resolveAssetMeta } from '@/components/ui/AssetBadge';
+import { CopyAddress } from '@/components/ui/CopyAddress';
+import { useMounted } from '@/hooks/useMounted';
+import { getWebConfig } from '@/lib/config';
+import {
+  formatDaysHours,
+  formatTokenAmount,
+  formatUsd,
+  shortenAddress,
+} from '@/lib/format';
+import { PREVIEW_NOW_SECONDS } from '@/lib/previewData';
+
+const ESCROW_WINDOW_SECONDS = 60 * 86_400;
+const EXPLORER_BASE = 'https://explorer.elysium.kinetiq.xyz';
+
+const QUOTE_DECIMALS_BY_ADDRESS = new Map<string, number>(
+  HARD_ASSET_CATALOG.map((asset) => [asset.address.toLowerCase(), asset.decimals]),
+);
+
+export function resolveVaultQuoteDecimals(quoteAsset: string): number {
+  if (quoteAsset.toLowerCase() === zeroAddress) {
+    return 18;
+  }
+  return QUOTE_DECIMALS_BY_ADDRESS.get(quoteAsset.toLowerCase()) ?? 18;
+}
+
+export interface VaultExpiryState {
+  readonly mounted: boolean;
+  readonly expired: boolean;
+  readonly secondsRemaining: number;
+  readonly progressPercent: number;
+  readonly label: string;
+}
+
+/** Computes hydration-safe 60-day X escrow countdown and progress bar percentage. */
+export function computeVaultExpiryState(
+  vault: Pick<UnclaimedXVault, 'expiresAt' | 'expired'>,
+  options: {
+    readonly mounted: boolean;
+    readonly nowSeconds: number | null;
+    readonly isPreview: boolean;
+  },
+): VaultExpiryState {
+  if (!options.mounted) {
+    return {
+      mounted: false,
+      expired: vault.expired,
+      secondsRemaining: 0,
+      progressPercent: 0,
+      label: vault.expired ? 'Expired' : '60d window',
+    };
+  }
+
+  const clock = options.isPreview
+    ? PREVIEW_NOW_SECONDS
+    : (options.nowSeconds ?? PREVIEW_NOW_SECONDS);
+  const secondsRemaining = Math.max(0, vault.expiresAt - clock);
+  const expired = vault.expired || secondsRemaining === 0;
+  const progressPercent = expired
+    ? 0
+    : Math.min(100, Math.max(4, Math.round((secondsRemaining / ESCROW_WINDOW_SECONDS) * 100)));
+
+  return {
+    mounted: true,
+    expired,
+    secondsRemaining,
+    progressPercent,
+    label: expired ? 'Expired — Sweepable' : `${formatDaysHours(secondsRemaining)} left`,
+  };
+}
+
+export interface UnclaimedVaultCardProps {
+  readonly vault: UnclaimedXVault;
+  readonly isPreview?: boolean;
+  readonly onOpenClaimModal: (vault: UnclaimedXVault) => void;
+  readonly className?: string;
+}
+
+/** Elevated porcelain card for an X-handle fee escrow vault with 60-day expiry tracker and claim action. */
+export function UnclaimedVaultCard({
+  vault,
+  isPreview = false,
+  onOpenClaimModal,
+  className = '',
+}: UnclaimedVaultCardProps) {
+  const mounted = useMounted();
+  const [nowSeconds, setNowSeconds] = useState<number | null>(null);
+  const { address, isConnected } = useAccount();
+  const chainId = useChainId();
+  const { writeContractAsync, data: txHash, isPending: isWriting } = useWriteContract();
+  const { isLoading: isConfirming, isSuccess: isConfirmed } = useWaitForTransactionReceipt({
+    hash: txHash,
+  });
+  const [boundError, setBoundError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!mounted) return;
+    setNowSeconds(Math.floor(Date.now() / 1000));
+  }, [mounted]);
+
+  const expiry = computeVaultExpiryState(vault, {
+    mounted,
+    nowSeconds,
+    isPreview,
+  });
+
+  const quoteMeta = resolveAssetMeta(vault.quoteAsset);
+  const quoteDecimals = resolveVaultQuoteDecimals(vault.quoteAsset);
+  const formattedQuote = formatTokenAmount(vault.unclaimedAmount, quoteDecimals, 4);
+
+  const webConfig = getWebConfig();
+  const vaultContract = webConfig.contracts.socialFeeVault;
+  const contractsReady = webConfig.contractsConfigured && vaultContract !== zeroAddress;
+  const onConfiguredChain = chainId === webConfig.chainId;
+  const isBound = vault.boundWallet !== null;
+  const isBoundToConnected =
+    mounted &&
+    isConnected &&
+    Boolean(address) &&
+    vault.boundWallet !== null &&
+    getAddress(vault.boundWallet) === getAddress(address!);
+
+  const txBusy = isWriting || isConfirming;
+  const urgentWindow = !expiry.expired && expiry.mounted && expiry.secondsRemaining < 7 * 86_400;
+
+  async function handleClaimBound(): Promise<void> {
+    setBoundError(null);
+    if (!contractsReady) {
+      setBoundError('Preview Mode: Configure NEXT_PUBLIC_SOCIAL_FEE_VAULT_ADDRESS to claim bound fees.');
+      return;
+    }
+    if (!onConfiguredChain) {
+      setBoundError(`Switch wallet to ${webConfig.chain.name} (${webConfig.chainId}) to claim.`);
+      return;
+    }
+
+    try {
+      await writeContractAsync({
+        address: vaultContract,
+        abi: SOCIAL_FEE_VAULT_ABI,
+        functionName: 'claimBound',
+        args: [
+          vault.token as Address,
+          vault.handleHash as Hex,
+          vault.quoteAsset as Address,
+        ],
+      });
+    } catch (error) {
+      setBoundError(error instanceof Error ? error.message : 'Claim transaction failed.');
+    }
+  }
+
+  return (
+    <article
+      className={`card-porcelain-interactive flex min-w-0 flex-col justify-between gap-4 rounded-2xl p-5 ${className}`.trim()}
+    >
+      <div className="space-y-4">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h3 className="truncate font-display text-lg font-extrabold text-[#141210]">
+              {vault.xHandle ? `@${vault.xHandle}` : shortenAddress(vault.handleHash)}
+            </h3>
+            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[#6B655D]">
+              <Link
+                href={`/token/${vault.token}`}
+                className="inline-flex items-center rounded-lg border border-[#EAE2D6] bg-[#FAF7F2] px-2 py-0.5 font-mono font-bold text-[#141210] transition-colors hover:border-[#D9CEBC] hover:text-[#B45309]"
+              >
+                ${vault.tokenSymbol}
+              </Link>
+              <CopyAddress address={vault.token} className="px-2 py-0.5 text-[11px]" />
+            </div>
+          </div>
+
+          <span
+            className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold whitespace-nowrap ${
+              isBound
+                ? 'border-[#047857]/20 bg-[#ECFDF5] text-[#047857]'
+                : 'border-[#EAE2D6] bg-[#F4EFE6] text-[#141210]'
+            }`}
+          >
+            {isBound ? (
+              <>
+                <ShieldCheck className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span>Bound to {shortenAddress(vault.boundWallet!)}</span>
+              </>
+            ) : (
+              <>
+                <Lock className="h-3 w-3 shrink-0 text-[#B45309]" aria-hidden="true" />
+                <span>Unbound Escrow</span>
+              </>
+            )}
+          </span>
+        </div>
+
+        <div className="rounded-2xl border border-[#EAE2D6] bg-gradient-to-br from-[#FFFBEB] via-[#FAF7F2] to-[#F4EFE6] p-4">
+          <p className="text-[11px] font-semibold tracking-wider text-[#6B655D] uppercase">
+            Unclaimed Creator Fees
+          </p>
+          <div className="mt-1 flex flex-wrap items-baseline justify-between gap-2">
+            <span className="font-display text-2xl font-extrabold tabular-nums text-[#141210]">
+              {formatUsd(vault.unclaimedUsd)}
+            </span>
+            <span className="font-mono text-xs font-bold tabular-nums text-[#B45309]">
+              {formattedQuote} {quoteMeta.symbol}
+            </span>
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="inline-flex items-center gap-1 font-medium text-[#6B655D]">
+              <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>60-Day Escrow</span>
+            </span>
+            <span
+              className={`font-mono text-xs font-semibold tabular-nums ${
+                expiry.expired
+                  ? 'text-[#B91C1C]'
+                  : urgentWindow
+                    ? 'text-[#C2410C]'
+                    : 'text-[#141210]'
+              }`}
+            >
+              {expiry.label}
+            </span>
+          </div>
+
+          <div
+            role="progressbar"
+            aria-label="60-day escrow time remaining"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={expiry.progressPercent}
+            className="h-2 w-full overflow-hidden rounded-full bg-[#EAE2D6]"
+          >
+            <div
+              className={`h-full rounded-full transition-all ${
+                expiry.expired
+                  ? 'bg-[#DC2626]'
+                  : urgentWindow
+                    ? 'bg-[#EA580C]'
+                    : 'bg-[#F59E0B]'
+              }`}
+              style={{ width: `${expiry.progressPercent}%` }}
+            />
+          </div>
+        </div>
+
+        {boundError && (
+          <div
+            role="alert"
+            className="rounded-xl border border-[#B45309]/25 bg-[#FEF3C7] px-3 py-2 text-xs font-medium text-[#92400E]"
+          >
+            {boundError}
+          </div>
+        )}
+
+        {txHash && (
+          <div
+            role="status"
+            className="flex items-center justify-between gap-2 rounded-xl border border-[#047857]/20 bg-[#ECFDF5] px-3 py-2 text-xs font-semibold text-[#047857]"
+          >
+            <span className="inline-flex items-center gap-1">
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{isConfirmed ? 'Claimed!' : 'Claim pending...'}</span>
+            </span>
+            <a
+              href={`${EXPLORER_BASE}/tx/${txHash}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 font-mono underline"
+            >
+              <span>Explorer</span>
+              <ExternalLink className="h-3 w-3" aria-hidden="true" />
+            </a>
+          </div>
+        )}
+      </div>
+
+      {isBoundToConnected ? (
+        <button
+          type="button"
+          disabled={txBusy || !contractsReady}
+          onClick={() => {
+            void handleClaimBound();
+          }}
+          className="btn-molten flex w-full cursor-pointer items-center justify-center rounded-xl px-4 py-2.5 text-sm disabled:cursor-not-allowed disabled:opacity-55"
+        >
+          {txBusy ? 'Claiming Bound Fees...' : 'Claim Bound Fees'}
+        </button>
+      ) : isBound ? (
+        <button
+          type="button"
+          disabled
+          className="btn-porcelain flex w-full cursor-not-allowed items-center justify-center rounded-xl px-4 py-2.5 text-xs text-[#6B655D] opacity-70"
+        >
+          Bound to {shortenAddress(vault.boundWallet!)}
+        </button>
+      ) : (
+        <button
+          type="button"
+          disabled={expiry.expired}
+          onClick={() => onOpenClaimModal(vault)}
+          className="btn-molten flex w-full cursor-pointer items-center justify-center rounded-xl px-4 py-2.5 text-sm disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {expiry.expired ? 'Expired · Sweepable to Buyback' : 'Verify @handle & Claim'}
+        </button>
+      )}
+    </article>
+  );
+}

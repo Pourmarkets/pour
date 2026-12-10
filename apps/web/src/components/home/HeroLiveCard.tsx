@@ -1,19 +1,20 @@
 'use client';
 
-import { HARD_ASSET_CATALOG } from '@pour/shared';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowRight, Clock, Flame, Sparkles } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useId, useState } from 'react';
-import { zeroAddress } from 'viem';
 import { GoldenGooseMark } from '@/components/brand/GoldenGooseMark';
+import {
+  computeVaultExpiryState,
+  resolveVaultQuoteDecimals,
+} from '@/components/claim/UnclaimedVaultCard';
 import { AssetBadge, resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { useUtcCountdown } from '@/hooks/useUtcCountdown';
 import { fetchArenaLeaderboard, fetchUnclaimedXVaults } from '@/lib/api';
 import {
-  formatDaysHours,
   formatHypeFromWei,
   formatTokenAmount,
   formatUsd,
@@ -31,17 +32,6 @@ const UNCLAIMED_TOP_QUERY = {
   sort: 'amount',
   includeExpired: false,
 } as const;
-
-const QUOTE_DECIMALS_BY_ADDRESS = new Map<string, number>(
-  HARD_ASSET_CATALOG.map((asset) => [asset.address.toLowerCase(), asset.decimals]),
-);
-
-function resolveQuoteDecimals(quoteAsset: string): number {
-  if (quoteAsset.toLowerCase() === zeroAddress) {
-    return 18;
-  }
-  return QUOTE_DECIMALS_BY_ADDRESS.get(quoteAsset.toLowerCase()) ?? 18;
-}
 
 export interface HeroLiveCardProps {
   readonly className?: string;
@@ -81,6 +71,7 @@ export function HeroLiveCard({ className = '' }: HeroLiveCardProps) {
   const arena = arenaResult?.data ?? getPreviewArenaLeaderboard();
   const topContenders = arena.tokens.slice(0, 3);
   const unclaimedVaults = (unclaimedResult?.data ?? listPreviewUnclaimedXVaults(UNCLAIMED_TOP_QUERY)).items.slice(0, 3);
+  const unclaimedIsPreview = unclaimedResult?.isPreview ?? true;
 
   return (
     <aside
@@ -251,13 +242,12 @@ export function HeroLiveCard({ className = '' }: HeroLiveCardProps) {
           <div className="space-y-2">
             {unclaimedVaults.map((vault) => {
               const quoteMeta = resolveAssetMeta(vault.quoteAsset);
-              const quoteDecimals = resolveQuoteDecimals(vault.quoteAsset);
-              const remainingLabel =
-                !mounted || nowSeconds === null
-                  ? '60d window'
-                  : vault.expired || vault.expiresAt <= nowSeconds
-                    ? 'Expired'
-                    : `${formatDaysHours(vault.expiresAt - nowSeconds)} left`;
+              const quoteDecimals = resolveVaultQuoteDecimals(vault.quoteAsset);
+              const expiry = computeVaultExpiryState(vault, {
+                mounted,
+                nowSeconds,
+                isPreview: unclaimedIsPreview,
+              });
 
               return (
                 <Link
@@ -275,7 +265,7 @@ export function HeroLiveCard({ className = '' }: HeroLiveCardProps) {
                       </span>
                     </div>
                     <p className="mt-0.5 font-mono text-[11px] tabular-nums text-[#6B655D]">
-                      {remainingLabel}
+                      {expiry.label}
                     </p>
                   </div>
 
