@@ -16,6 +16,24 @@ import { z } from 'zod';
 
 const HEX_DATA_SCHEMA = z.string().regex(/^0x[0-9a-fA-F]+$/, 'Expected 0x-prefixed hex data');
 
+function isAllowedXAuthorizeUrl(value: string): boolean {
+  if (!value.startsWith('https://x.com/') && !value.startsWith('https://twitter.com/')) {
+    return false;
+  }
+  try {
+    const parsed = new URL(value);
+    return (
+      parsed.protocol === 'https:' &&
+      (parsed.hostname === 'x.com' || parsed.hostname === 'twitter.com') &&
+      parsed.username === '' &&
+      parsed.password === '' &&
+      parsed.port === ''
+    );
+  } catch {
+    return false;
+  }
+}
+
 export const TokenSwapItemSchema = z.object({
   id: z.string().min(1),
   blockNumber: z.number().int().nonnegative(),
@@ -72,7 +90,13 @@ export const SaltPoolStatsSchema = z.object({
 });
 
 export const OAuthStartResponseSchema = z.object({
-  authorizeUrl: z.string().url(),
+  authorizeUrl: z
+    .string()
+    .url()
+    .refine(
+      isAllowedXAuthorizeUrl,
+      'OAuth authorizeUrl must start with https://x.com/ or https://twitter.com/',
+    ),
   state: z.string().min(1),
   expiresAt: z.number().int().nonnegative(),
 });
