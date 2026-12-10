@@ -12,9 +12,6 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@fontsource-variable/bricolage-grotesque": "^5.1.0",
-    "@fontsource-variable/jetbrains-mono": "^5.1.0",
-    "@fontsource-variable/plus-jakarta-sans": "^5.1.0",
     "@pour/shared": "workspace:*",
     "@tanstack/react-query": "^5.66.0",
     "lucide-react": "^0.475.0",
