@@ -117,7 +117,7 @@ export function TokenDirectory({ className = '' }: TokenDirectoryProps) {
         </div>
 
         <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
-          <div className="relative min-w-0 sm:w-64">
+          <div className="relative min-w-0 sm:w-72">
             <Search
               className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#6B655D]"
               aria-hidden="true"
