@@ -70,6 +70,7 @@ import {
   buildLaunchContractArgs,
   computeImageSha256Hex,
   computeLaunchFeeBreakdown,
+  isPreviewBullionAsset,
   validateTeamSplits,
   validateTokenImageBuffer,
 } from '@/lib/launch';
@@ -388,6 +389,13 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
       );
       return;
     }
+    const usesDividends = vaultMode === 0 || vaultMode === 2;
+    if (usesDividends && isPreviewBullionAsset(dividendRewardAsset)) {
+      setFormError(
+        'Preview GOLD/SILVER sentinels are unavailable on live contracts; select an on-chain Hard Asset such as EQSPCX or kHYPE.',
+      );
+      return;
+    }
     if (!mounted || !isConnected || !address) {
       setFormError('Connect your creator wallet in the top bar before launching.');
       return;
@@ -418,6 +426,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
         saltDeadline: vanitySalt.saltDeadline,
         devBuyQuoteWei: devBuyWei,
         minDevTokensOut: devBuyWei > 0n ? 1n : 0n,
+        contractsConfigured: contractsReady,
       });
 
       await writeContractAsync({

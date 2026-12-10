@@ -111,6 +111,9 @@ export function VaultModeSelector({
     const whypeLower = ELYSIUM_ADDRESSES.WHYPE.toLowerCase();
     const isNativeQuote = quoteAsset.toLowerCase() === zeroAddress;
     return HARD_ASSET_LAUNCH_OPTIONS.filter((asset) => {
+      if (contractsConfigured && asset.isPreviewBullion) {
+        return false;
+      }
       if (isNativeQuote && asset.address.toLowerCase() === whypeLower) {
         return false;
       }
@@ -121,7 +124,22 @@ export function VaultModeSelector({
       }
       return asset.category === 'crypto' || asset.category === 'native';
     });
-  }, [assetCategory, quoteAsset]);
+  }, [assetCategory, contractsConfigured, quoteAsset]);
+
+  const categoryButtons = (
+    contractsConfigured
+      ? ([
+          ['all', 'All'],
+          ['equity', 'Equities & SpaceX'],
+          ['crypto', 'HYPE & Crypto'],
+        ] as const)
+      : ([
+          ['all', 'All'],
+          ['metal', 'Gold & Silver'],
+          ['equity', 'Equities & SpaceX'],
+          ['crypto', 'HYPE & Crypto'],
+        ] as const)
+  );
 
   const xValidation = useMemo(() => {
     if (xHandle.trim().length === 0) {
@@ -236,14 +254,7 @@ export function VaultModeSelector({
             </div>
 
             <div role="group" aria-label="Filter hard assets" className="flex flex-wrap gap-1.5">
-              {(
-                [
-                  ['all', 'All'],
-                  ['metal', 'Gold & Silver'],
-                  ['equity', 'Equities & SpaceX'],
-                  ['crypto', 'HYPE & Crypto'],
-                ] as const
-              ).map(([key, label]) => (
+              {categoryButtons.map(([key, label]) => (
                 <button
                   key={key}
                   type="button"
@@ -261,43 +272,49 @@ export function VaultModeSelector({
             </div>
           </div>
 
-          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
-            {filteredAssets.map((asset) => {
-              const selected =
-                getAddress(dividendRewardAsset) === getAddress(asset.address);
-              return (
-                <button
-                  key={asset.address}
-                  type="button"
-                  aria-pressed={selected}
-                  aria-label={`${asset.name} (${asset.symbol})`}
-                  onClick={() => onDividendRewardAssetChange(asset.address)}
-                  className={`flex cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left transition-all ${
-                    selected
-                      ? 'border-[#F59E0B] bg-[#FFFBEB] ring-1 ring-[#F59E0B]/40'
-                      : 'border-[#EAE2D6] bg-white hover:border-[#D9CEBC]'
-                  }`}
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <AssetBadge address={asset.address} size="sm" />
-                      {asset.isPreviewBullion && (
-                        <span className="rounded bg-[#F4EFE6] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#6B655D]">
-                          {contractsConfigured ? 'Filler' : 'Preview'}
-                        </span>
-                      )}
+          {filteredAssets.length === 0 ? (
+            <p className="mt-3 rounded-xl border border-[#EAE2D6] bg-white px-3.5 py-3 text-xs text-[#6B655D]">
+              No matching hard-asset options on this network. Select &quot;All&quot;, Equities, or Crypto.
+            </p>
+          ) : (
+            <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
+              {filteredAssets.map((asset) => {
+                const selected =
+                  getAddress(dividendRewardAsset) === getAddress(asset.address);
+                return (
+                  <button
+                    key={asset.address}
+                    type="button"
+                    aria-pressed={selected}
+                    aria-label={`${asset.name} (${asset.symbol})`}
+                    onClick={() => onDividendRewardAssetChange(asset.address)}
+                    className={`flex cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left transition-all ${
+                      selected
+                        ? 'border-[#F59E0B] bg-[#FFFBEB] ring-1 ring-[#F59E0B]/40'
+                        : 'border-[#EAE2D6] bg-white hover:border-[#D9CEBC]'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <AssetBadge address={asset.address} size="sm" />
+                        {asset.isPreviewBullion && (
+                          <span className="rounded bg-[#F4EFE6] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#6B655D]">
+                            Preview
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-1 truncate text-xs font-medium text-[#6B655D]">
+                        {asset.name}
+                      </p>
                     </div>
-                    <p className="mt-1 truncate text-xs font-medium text-[#6B655D]">
-                      {asset.name}
-                    </p>
-                  </div>
-                  <span className="shrink-0 font-mono text-[11px] font-bold text-[#141210]">
-                    {asset.symbol}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+                    <span className="shrink-0 font-mono text-[11px] font-bold text-[#141210]">
+                      {asset.symbol}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
