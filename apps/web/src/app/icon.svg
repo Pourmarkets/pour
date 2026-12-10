@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
+  <defs>
+    <linearGradient id="pour-icon-gold" x1="6" y1="6" x2="27" y2="27" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF7A18" />
+      <stop offset="52%" stop-color="#F59E0B" />
+      <stop offset="100%" stop-color="#FACC15" />
+    </linearGradient>
+    <linearGradient id="pour-icon-drop" x1="21" y1="17" x2="27" y2="26" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FACC15" />
+      <stop offset="55%" stop-color="#F59E0B" />
+      <stop offset="100%" stop-color="#EA580C" />
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="30" height="30" rx="8" fill="#141210" />
+  <rect x="1.5" y="1.5" width="29" height="29" rx="7.5" stroke="#2D2722" stroke-width="1" />
+  <path
+    fill-rule="evenodd"
+    clip-rule="evenodd"
+    d="M7.5 8.5C7.5 7.4 8.4 6.5 9.5 6.5H18.2C22 6.5 24.4 8.5 24.5 11.6L26.2 12.6L24 14.6C22.9 16.6 20.9 17.6 18 17.6H12V24C12 24.9 11.3 25.5 10.4 25.5H9.1C8.2 25.5 7.5 24.9 7.5 24V8.5ZM12 10.2V14.1H17.3C19.1 14.1 20.1 13.3 20.1 12.15C20.1 11 19.1 10.2 17.3 10.2H12Z"
+    fill="url(#pour-icon-gold)"
+  />
+  <path
+    d="M24 17.2C24 18.8 21.2 20.6 21.2 22.6C21.2 24.15 22.45 25.4 24 25.4C25.55 25.4 26.8 24.15 26.8 22.6C26.8 20.6 24 18.8 24 17.2Z"
+    fill="url(#pour-icon-drop)"
+  />
+  <path
+    d="M22.7 21.9C22.35 22.65 22.55 23.45 23.2 23.85"
+    stroke="#FFFBEB"
+    stroke-width="1"
+    stroke-linecap="round"
+    opacity="0.9"
+  />
+</svg>
