@@ -3,7 +3,7 @@
 import { REFERRAL_VAULT_ABI } from '@pour/shared';
 import { Check, CheckCircle2, Copy, ExternalLink, Gift, Share2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { getAddress, zeroAddress } from 'viem';
+import { type Address, getAddress, isAddress, zeroAddress } from 'viem';
 import {
   useAccount,
   useChainId,
@@ -11,19 +11,26 @@ import {
   useWaitForTransactionReceipt,
   useWriteContract,
 } from 'wagmi';
+import { resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { useMounted } from '@/hooks/useMounted';
 import { getWebConfig } from '@/lib/config';
-import { formatHypeFromWei } from '@/lib/format';
+import { formatHypeFromWei, formatTokenAmount } from '@/lib/format';
 import { EXPLORER_BASE } from '@/lib/launch';
+import { getAssetDecimals } from '@/lib/pool';
 import { buildReferralUrl } from '@/lib/referral';
 
 export interface ReferralShareBoxProps {
   readonly tokenAddress: string;
+  readonly quoteAsset?: Address | string;
   readonly className?: string;
 }
 
-/** 1-Click referral link generator (`?ref=`) paired with live `ReferralVault.claimable` and `claim(0x0)`. */
-export function ReferralShareBox({ tokenAddress, className = '' }: ReferralShareBoxProps) {
+/** 1-Click referral link generator (`?ref=`) paired with live `ReferralVault.claimable` and `claim`/`claimBatch`. */
+export function ReferralShareBox({
+  tokenAddress,
+  quoteAsset = zeroAddress,
+  className = '',
+}: ReferralShareBoxProps) {
   const mounted = useMounted();
   const { address, isConnected } = useAccount();
   const chainId = useChainId();
@@ -44,14 +51,35 @@ export function ReferralShareBox({ tokenAddress, className = '' }: ReferralShare
   const contractsReady = webConfig.contractsConfigured && referralVaultAddress !== zeroAddress;
   const onConfiguredChain = chainId === webConfig.chainId;
   const walletReady = mounted && isConnected && Boolean(address);
+  const normalizedQuoteAsset = isAddress(quoteAsset) ? getAddress(quoteAsset) : zeroAddress;
+  const hasNonNativeQuote = normalizedQuoteAsset !== zeroAddress;
+  const quoteMeta = resolveAssetMeta(normalizedQuoteAsset);
+  const quoteDecimals = getAssetDecimals(normalizedQuoteAsset);
+  const quoteMaxFractionDigits = quoteDecimals === 8 ? 6 : 4;
 
-  const { data: claimableData, refetch } = useReadContract({
+  const { data: claimableData, refetch: refetchNative } = useReadContract({
     address: referralVaultAddress,
     abi: REFERRAL_VAULT_ABI,
     functionName: 'claimable',
     args: address ? [address, zeroAddress] : undefined,
     query: {
       enabled: mounted && isConnected && Boolean(address) && contractsReady && onConfiguredChain,
+    },
+  });
+
+  const { data: quoteClaimableData, refetch: refetchQuote } = useReadContract({
+    address: referralVaultAddress,
+    abi: REFERRAL_VAULT_ABI,
+    functionName: 'claimable',
+    args: address ? [address, normalizedQuoteAsset] : undefined,
+    query: {
+      enabled:
+        mounted &&
+        isConnected &&
+        Boolean(address) &&
+        contractsReady &&
+        onConfiguredChain &&
+        hasNonNativeQuote,
     },
   });
 
@@ -62,11 +90,24 @@ export function ReferralShareBox({ tokenAddress, className = '' }: ReferralShare
 
   useEffect(() => {
     if (isConfirmed) {
-      void refetch();
+      void refetchNative();
+      if (hasNonNativeQuote) {
+        void refetchQuote();
+      }
     }
-  }, [isConfirmed, refetch]);
+  }, [hasNonNativeQuote, isConfirmed, refetchNative, refetchQuote]);
 
-  const claimableWei = typeof claimableData === 'bigint' ? claimableData : 0n;
+  const nativeClaimableWei = typeof claimableData === 'bigint' ? claimableData : 0n;
+  const quoteClaimableWei =
+    hasNonNativeQuote && typeof quoteClaimableData === 'bigint' ? quoteClaimableData : 0n;
+  const claimableAssets: Address[] = [];
+  if (nativeClaimableWei > 0n) {
+    claimableAssets.push(zeroAddress);
+  }
+  if (hasNonNativeQuote && quoteClaimableWei > 0n) {
+    claimableAssets.push(normalizedQuoteAsset);
+  }
+  const hasAnyClaimable = claimableAssets.length > 0;
   const txBusy = isWriting || isConfirming;
   const origin =
     mounted && typeof window !== 'undefined' ? window.location.origin : webConfig.siteUrl;
@@ -117,13 +158,26 @@ export function ReferralShareBox({ tokenAddress, className = '' }: ReferralShare
       return;
     }
 
+    if (claimableAssets.length === 0) {
+      return;
+    }
+
     try {
-      await writeContractAsync({
-        address: referralVaultAddress,
-        abi: REFERRAL_VAULT_ABI,
-        functionName: 'claim',
-        args: [zeroAddress],
-      });
+      if (claimableAssets.length > 1) {
+        await writeContractAsync({
+          address: referralVaultAddress,
+          abi: REFERRAL_VAULT_ABI,
+          functionName: 'claimBatch',
+          args: [claimableAssets],
+        });
+      } else {
+        await writeContractAsync({
+          address: referralVaultAddress,
+          abi: REFERRAL_VAULT_ABI,
+          functionName: 'claim',
+          args: [claimableAssets[0]!],
+        });
+      }
     } catch (error) {
       setFeedback(error instanceof Error ? error.message : 'Referral claim transaction failed.');
     }
@@ -177,14 +231,29 @@ export function ReferralShareBox({ tokenAddress, className = '' }: ReferralShare
       )}
 
       <div className="rounded-2xl border border-[#EAE2D6] bg-[#FAF7F2] p-3.5">
-        <div className="flex items-center justify-between gap-2">
-          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#6B655D]">
-            <Gift className="h-3.5 w-3.5 text-[#B45309]" aria-hidden="true" />
-            <span>Claimable Referral HYPE</span>
-          </span>
-          <span className="font-mono text-sm font-extrabold tabular-nums text-[#141210]">
-            {walletReady ? `${formatHypeFromWei(claimableWei, 4)} HYPE` : '— HYPE'}
-          </span>
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#6B655D]">
+              <Gift className="h-3.5 w-3.5 text-[#B45309]" aria-hidden="true" />
+              <span>Claimable Referral HYPE</span>
+            </span>
+            <span className="font-mono text-sm font-extrabold tabular-nums text-[#141210]">
+              {walletReady ? `${formatHypeFromWei(nativeClaimableWei, 4)} HYPE` : '— HYPE'}
+            </span>
+          </div>
+
+          {hasNonNativeQuote && (
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#6B655D]">
+                Claimable {quoteMeta.symbol}
+              </span>
+              <span className="font-mono text-sm font-extrabold tabular-nums text-[#141210]">
+                {walletReady
+                  ? `${formatTokenAmount(quoteClaimableWei, quoteDecimals, quoteMaxFractionDigits)} ${quoteMeta.symbol}`
+                  : `— ${quoteMeta.symbol}`}
+              </span>
+            </div>
+          )}
         </div>
 
         <button
@@ -194,14 +263,20 @@ export function ReferralShareBox({ tokenAddress, className = '' }: ReferralShare
             !walletReady ||
             !contractsReady ||
             !onConfiguredChain ||
-            claimableWei === 0n
+            !hasAnyClaimable
           }
           onClick={() => {
             void handleClaimReferral();
           }}
           className="btn-porcelain mt-3 flex w-full cursor-pointer items-center justify-center rounded-xl px-3.5 py-2 text-xs font-bold disabled:cursor-not-allowed disabled:opacity-55"
         >
-          {txBusy ? 'Claiming Referral HYPE...' : 'Claim Referral HYPE'}
+          {txBusy
+            ? 'Claiming Referral Rewards...'
+            : claimableAssets.length > 1
+              ? `Claim Referral HYPE & ${quoteMeta.symbol}`
+              : hasNonNativeQuote && quoteClaimableWei > 0n
+                ? `Claim Referral ${quoteMeta.symbol}`
+                : 'Claim Referral HYPE'}
         </button>
       </div>
 
