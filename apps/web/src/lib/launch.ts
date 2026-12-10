@@ -87,6 +87,16 @@ export const DIRECT_QUOTE_OPTIONS = HARD_ASSET_CATALOG.filter(
   (asset) => asset.directQuoteDefault,
 );
 
+const PREVIEW_BULLION_ADDRESS_SET = new Set<string>([
+  PREVIEW_GOLD_ADDRESS.toLowerCase(),
+  PREVIEW_SILVER_ADDRESS.toLowerCase(),
+]);
+
+/** Returns true when `assetAddress` is a preview-only GOLD/SILVER sentinel (`0x9000...0001`/`0x9000...0002`). */
+export function isPreviewBullionAsset(assetAddress: string): boolean {
+  return PREVIEW_BULLION_ADDRESS_SET.has(assetAddress.trim().toLowerCase());
+}
+
 export interface LaunchFeeBreakdown {
   readonly totalFeeBps: number;
   readonly protocolBps: number;
@@ -429,6 +439,7 @@ export interface BuildLaunchArgsInput {
   readonly saltDeadline: bigint;
   readonly devBuyQuoteWei: bigint;
   readonly minDevTokensOut: bigint;
+  readonly contractsConfigured?: boolean;
 }
 
 export interface BuiltLaunchContractCall {
@@ -469,6 +480,13 @@ export function buildLaunchContractArgs(input: BuildLaunchArgsInput): BuiltLaunc
   const usesTeamSplits = input.vaultMode === 4;
 
   const dividendRewardAsset = usesDividends ? getAddress(input.dividendRewardAsset) : zeroAddress;
+  if (
+    usesDividends &&
+    input.contractsConfigured !== false &&
+    isPreviewBullionAsset(dividendRewardAsset)
+  ) {
+    throw new RangeError('Preview GOLD/SILVER sentinels are not supported on live contracts');
+  }
   if (
     usesDividends &&
     ((quoteAsset === zeroAddress && dividendRewardAsset === getAddress(ELYSIUM_ADDRESSES.WHYPE)) ||
