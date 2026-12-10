@@ -1,0 +1,241 @@
+import { getAddress, isAddress } from 'viem';
+import { z } from 'zod';
+import {
+  ArenaLeaderboardSchema,
+  CanonicalStatsSchema,
+  TokenSummarySchema,
+  TokenSwapItemSchema,
+} from './schemas';
+
+export const WS_MIN_BACKOFF_MS = 1_000;
+export const WS_MAX_BACKOFF_MS = 15_000;
+const WS_OPEN_STATE = 1;
+
+export type WsChannel = 'stats' | 'arena' | 'launches' | `token:${string}`;
+export type WsConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'closed';
+
+export interface WsLike {
+  readyState: number;
+  onopen: ((ev: Event) => void) | null;
+  onmessage: ((ev: MessageEvent) => void) | null;
+  onclose: ((ev: CloseEvent) => void) | null;
+  onerror: ((ev: Event) => void) | null;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+}
+
+export type WsConstructor = new (url: string) => WsLike;
+
+const WsBroadcastMessageSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('stats'),
+    channel: z.literal('stats'),
+    data: CanonicalStatsSchema,
+  }),
+  z.object({
+    type: z.literal('arena'),
+    channel: z.literal('arena'),
+    data: ArenaLeaderboardSchema,
+  }),
+  z.object({
+    type: z.literal('launch'),
+    channel: z.literal('launches'),
+    data: TokenSummarySchema,
+  }),
+  z.object({
+    type: z.literal('swap'),
+    channel: z.string().startsWith('token:'),
+    data: z.union([TokenSwapItemSchema, z.record(z.unknown())]),
+  }),
+]);
+
+export type WsServerMessage = z.infer<typeof WsBroadcastMessageSchema>;
+export type WsChannelListener = (message: WsServerMessage) => void;
+
+export interface PourWsClientOptions {
+  readonly WebSocketImpl?: WsConstructor;
+  readonly onStatusChange?: (status: WsConnectionStatus) => void;
+}
+
+/** Validates and checksum-normalizes a WebSocket channel matching `services/api` `WsChannelSchema`. */
+export function normalizeWsChannel(raw: string): WsChannel {
+  if (raw === 'stats' || raw === 'arena' || raw === 'launches') {
+    return raw;
+  }
+  if (raw.startsWith('token:')) {
+    const rawAddr = raw.slice('token:'.length);
+    if (isAddress(rawAddr)) {
+      return `token:${getAddress(rawAddr)}`;
+    }
+  }
+  throw new RangeError(`Unsupported WebSocket channel: "${raw}"`);
+}
+
+/** Reconnecting WebSocket client with bounded backoff (1s -> 15s) and channel ref-counting. */
+export class PourWsClient {
+  private readonly wsCtor: WsConstructor | null;
+  private readonly onStatusChange?: (status: WsConnectionStatus) => void;
+  private readonly listeners = new Map<WsChannel, Set<WsChannelListener>>();
+  private socket: WsLike | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectAttempt = 0;
+  private closed = false;
+
+  constructor(
+    private readonly url: string,
+    options: PourWsClientOptions = {},
+  ) {
+    const defaultCtor =
+      typeof WebSocket !== 'undefined' ? (WebSocket as unknown as WsConstructor) : null;
+    this.wsCtor = options.WebSocketImpl ?? defaultCtor;
+    this.onStatusChange = options.onStatusChange;
+  }
+
+  subscribe(channelInput: string, listener: WsChannelListener): () => void {
+    const channel = normalizeWsChannel(channelInput);
+    if (this.closed) {
+      return () => {};
+    }
+
+    let channelSet = this.listeners.get(channel);
+    const isFirstSubscriber = !channelSet || channelSet.size === 0;
+    if (!channelSet) {
+      channelSet = new Set<WsChannelListener>();
+      this.listeners.set(channel, channelSet);
+    }
+    channelSet.add(listener);
+
+    if (isFirstSubscriber) {
+      if (this.socket && this.socket.readyState === WS_OPEN_STATE) {
+        this.sendCommand({ type: 'subscribe', channel });
+      } else {
+        this.ensureConnected();
+      }
+    }
+
+    let unsubscribed = false;
+    return () => {
+      if (unsubscribed) return;
+      unsubscribed = true;
+      const activeSet = this.listeners.get(channel);
+      if (!activeSet) return;
+      activeSet.delete(listener);
+      if (activeSet.size === 0) {
+        this.listeners.delete(channel);
+        if (this.socket && this.socket.readyState === WS_OPEN_STATE && !this.closed) {
+          this.sendCommand({ type: 'unsubscribe', channel });
+        }
+      }
+    };
+  }
+
+  close(): void {
+    this.closed = true;
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.listeners.clear();
+    if (this.socket) {
+      const active = this.socket;
+      this.socket = null;
+      active.onopen = null;
+      active.onmessage = null;
+      active.onclose = null;
+      active.onerror = null;
+      try {
+        active.close(1000, 'Client closed');
+      } catch {
+        // Ignore close errors on already-terminated sockets
+      }
+    }
+    this.onStatusChange?.('closed');
+  }
+
+  private ensureConnected(): void {
+    if (this.closed || this.socket || this.reconnectTimer !== null || !this.wsCtor) {
+      return;
+    }
+
+    this.onStatusChange?.(this.reconnectAttempt > 0 ? 'reconnecting' : 'connecting');
+    const sock = new this.wsCtor(this.url);
+    this.socket = sock;
+
+    sock.onopen = () => {
+      if (this.closed || this.socket !== sock) return;
+      this.reconnectAttempt = 0;
+      this.onStatusChange?.('connected');
+      for (const [channel, subs] of this.listeners.entries()) {
+        if (subs.size > 0) {
+          this.sendCommand({ type: 'subscribe', channel });
+        }
+      }
+    };
+
+    sock.onmessage = (event: MessageEvent) => {
+      if (this.closed || typeof event.data !== 'string') return;
+      let rawJson: unknown;
+      try {
+        rawJson = JSON.parse(event.data);
+      } catch {
+        return;
+      }
+      const parsed = WsBroadcastMessageSchema.safeParse(rawJson);
+      if (!parsed.success) return;
+
+      let channelKey: WsChannel;
+      try {
+        channelKey = normalizeWsChannel(parsed.data.channel);
+      } catch {
+        return;
+      }
+      const subs = this.listeners.get(channelKey);
+      if (!subs || subs.size === 0) return;
+
+      const msg: WsServerMessage =
+        parsed.data.type === 'swap'
+          ? { ...parsed.data, channel: channelKey }
+          : parsed.data;
+
+      for (const listener of [...subs]) {
+        listener(msg);
+      }
+    };
+
+    sock.onclose = () => {
+      if (this.socket === sock) {
+        this.socket = null;
+      }
+      if (this.closed) return;
+      this.scheduleReconnect();
+    };
+
+    sock.onerror = () => {
+      // Transport errors trigger onclose in browsers; let onclose drive bounded backoff.
+    };
+  }
+
+  private scheduleReconnect(): void {
+    if (this.closed || this.reconnectTimer !== null || this.listeners.size === 0) {
+      return;
+    }
+    const delayMs = Math.min(WS_MAX_BACKOFF_MS, WS_MIN_BACKOFF_MS * 2 ** this.reconnectAttempt);
+    this.reconnectAttempt += 1;
+    this.onStatusChange?.('reconnecting');
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.ensureConnected();
+    }, delayMs);
+  }
+
+  private sendCommand(payload: { type: 'subscribe' | 'unsubscribe'; channel: WsChannel }): void {
+    if (!this.socket || this.socket.readyState !== WS_OPEN_STATE) {
+      return;
+    }
+    try {
+      this.socket.send(JSON.stringify(payload));
+    } catch {
+      // Ignore send failure on closing sockets
+    }
+  }
+}
