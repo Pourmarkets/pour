@@ -1,24 +1,14 @@
 'use client';
 
-import { HARD_ASSET_CATALOG } from '@pour/shared';
 import { Activity, Coins, ExternalLink } from 'lucide-react';
 import { useState } from 'react';
-import { zeroAddress } from 'viem';
 import { AssetBadge, resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { CopyAddress } from '@/components/ui/CopyAddress';
 import { formatCandleTimeUtc } from '@/lib/candles';
 import { formatBps, formatTokenAmount, formatUsd } from '@/lib/format';
 import { EXPLORER_BASE } from '@/lib/launch';
+import { getAssetDecimals } from '@/lib/pool';
 import type { TokenDividendItem, TokenSummary, TokenSwapItem } from '@/lib/schemas';
-
-const DECIMALS_BY_ADDRESS = new Map<string, number>(
-  HARD_ASSET_CATALOG.map((asset) => [asset.address.toLowerCase(), asset.decimals]),
-);
-
-function getDecimals(addr: string): number {
-  if (addr.toLowerCase() === zeroAddress) return 18;
-  return DECIMALS_BY_ADDRESS.get(addr.toLowerCase()) ?? 18;
-}
 
 export interface TradeAndDividendFeedProps {
   readonly token: TokenSummary;
@@ -36,7 +26,7 @@ export function TradeAndDividendFeed({
 }: TradeAndDividendFeedProps) {
   const [tab, setTab] = useState<'swaps' | 'dividends'>('swaps');
   const quoteMeta = resolveAssetMeta(token.quoteAsset);
-  const quoteDecimals = getDecimals(token.quoteAsset);
+  const quoteDecimals = getAssetDecimals(token.quoteAsset);
 
   return (
     <section
@@ -184,12 +174,12 @@ export function TradeAndDividendFeed({
                     </td>
 
                     <td className="px-3 py-3 text-right font-mono font-bold tabular-nums whitespace-nowrap text-[#047857]">
-                      {formatTokenAmount(conv.rewardReceived, getDecimals(conv.rewardAsset), 4)}{' '}
+                      {formatTokenAmount(conv.rewardReceived, getAssetDecimals(conv.rewardAsset), 4)}{' '}
                       {rewardMeta.symbol}
                     </td>
 
                     <td className="px-3 py-3 text-right font-mono tabular-nums whitespace-nowrap text-[#6B655D]">
-                      {formatTokenAmount(conv.quoteSpent, getDecimals(conv.quoteAsset), 4)}{' '}
+                      {formatTokenAmount(conv.quoteSpent, getAssetDecimals(conv.quoteAsset), 4)}{' '}
                       {convQuoteMeta.symbol}
                     </td>
 
