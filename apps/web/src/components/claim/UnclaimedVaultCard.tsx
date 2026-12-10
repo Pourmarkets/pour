@@ -1,6 +1,6 @@
 'use client';
 
-import { HARD_ASSET_CATALOG, SOCIAL_FEE_VAULT_ABI, type UnclaimedXVault } from '@pour/shared';
+import { SOCIAL_FEE_VAULT_ABI, type UnclaimedXVault } from '@pour/shared';
 import { CheckCircle2, Clock, ExternalLink, Lock, ShieldCheck } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
@@ -21,20 +21,14 @@ import {
   formatUsd,
   shortenAddress,
 } from '@/lib/format';
+import { getAssetDecimals } from '@/lib/pool';
 import { PREVIEW_NOW_SECONDS } from '@/lib/previewData';
 
 const ESCROW_WINDOW_SECONDS = 60 * 86_400;
 const EXPLORER_BASE = 'https://explorer.elysium.kinetiq.xyz';
 
-const QUOTE_DECIMALS_BY_ADDRESS = new Map<string, number>(
-  HARD_ASSET_CATALOG.map((asset) => [asset.address.toLowerCase(), asset.decimals]),
-);
-
 export function resolveVaultQuoteDecimals(quoteAsset: string): number {
-  if (quoteAsset.toLowerCase() === zeroAddress) {
-    return 18;
-  }
-  return QUOTE_DECIMALS_BY_ADDRESS.get(quoteAsset.toLowerCase()) ?? 18;
+  return getAssetDecimals(quoteAsset);
 }
 
 export interface VaultExpiryState {

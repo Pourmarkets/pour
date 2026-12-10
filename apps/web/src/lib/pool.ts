@@ -1,8 +1,9 @@
-import { ELYSIUM_ADDRESSES } from '@pour/shared';
+import { type CanonicalStats, ELYSIUM_ADDRESSES, HARD_ASSET_CATALOG } from '@pour/shared';
 import {
   type Address,
   type Hex,
   encodeAbiParameters,
+  formatUnits,
   getAddress,
   keccak256,
   zeroAddress,
@@ -98,6 +99,48 @@ export function derivePoolKey(params: {
     poolId: computePoolId(poolKey),
     tokenIsCurrency0,
   };
+}
+
+export const DEFAULT_HYPE_USD_FALLBACK = 25;
+
+const ASSET_DECIMALS_BY_ADDRESS = new Map<string, number>(
+  HARD_ASSET_CATALOG.map((asset) => [asset.address.toLowerCase(), asset.decimals]),
+);
+
+/** Resolves asset decimals (`6` for USDC, `8` for UBTC/EQSPCX/EQTSLA, `18` default) from `HARD_ASSET_CATALOG`. */
+export function getAssetDecimals(assetAddress: string): number {
+  const normalized = assetAddress.trim().toLowerCase();
+  if (normalized === zeroAddress) {
+    return 18;
+  }
+  return ASSET_DECIMALS_BY_ADDRESS.get(normalized) ?? 18;
+}
+
+/** Derives spot HYPE USD price from canonical `/v1/stats` (`dailyPotUsd / dailyPotHype`), falling back to `25`. */
+export function deriveHypeUsdPrice(
+  stats: Pick<CanonicalStats, 'dailyPotUsd' | 'dailyPotHype'> | null | undefined,
+): number {
+  if (!stats) {
+    return DEFAULT_HYPE_USD_FALLBACK;
+  }
+  const potUsd = Number(stats.dailyPotUsd);
+  if (!Number.isFinite(potUsd) || potUsd <= 0) {
+    return DEFAULT_HYPE_USD_FALLBACK;
+  }
+  try {
+    const potHypeWei = BigInt(stats.dailyPotHype.trim());
+    if (potHypeWei <= 0n) {
+      return DEFAULT_HYPE_USD_FALLBACK;
+    }
+    const potHype = Number(formatUnits(potHypeWei, 18));
+    if (!Number.isFinite(potHype) || potHype <= 0) {
+      return DEFAULT_HYPE_USD_FALLBACK;
+    }
+    const derived = potUsd / potHype;
+    return Number.isFinite(derived) && derived > 0 ? derived : DEFAULT_HYPE_USD_FALLBACK;
+  } catch {
+    return DEFAULT_HYPE_USD_FALLBACK;
+  }
 }
 
 /** Resolves the Uniswap V3 routing fee tier matching `DeployPour.s.sol` canonical Elysium asset configs. */

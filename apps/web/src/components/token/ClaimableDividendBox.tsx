@@ -1,6 +1,6 @@
 'use client';
 
-import { HARD_ASSET_CATALOG, HARD_ASSET_DIVIDEND_VAULT_ABI } from '@pour/shared';
+import { HARD_ASSET_DIVIDEND_VAULT_ABI } from '@pour/shared';
 import { CheckCircle2, Coins, ExternalLink, Sparkles } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { getAddress, zeroAddress } from 'viem';
@@ -16,16 +16,8 @@ import { useMounted } from '@/hooks/useMounted';
 import { getWebConfig } from '@/lib/config';
 import { formatTokenAmount, formatUsd } from '@/lib/format';
 import { EXPLORER_BASE } from '@/lib/launch';
+import { getAssetDecimals } from '@/lib/pool';
 import type { TokenSummary } from '@/lib/schemas';
-
-const DECIMALS_BY_ADDRESS = new Map<string, number>(
-  HARD_ASSET_CATALOG.map((asset) => [asset.address.toLowerCase(), asset.decimals]),
-);
-
-function resolveRewardDecimals(rewardAddress: string): number {
-  if (rewardAddress.toLowerCase() === zeroAddress) return 18;
-  return DECIMALS_BY_ADDRESS.get(rewardAddress.toLowerCase()) ?? 18;
-}
 
 export interface ClaimableDividendBoxProps {
   readonly token: TokenSummary;
@@ -73,7 +65,7 @@ export function ClaimableDividendBox({ token, className = '' }: ClaimableDividen
   }, [isConfirmed, refetch]);
 
   const rewardMeta = resolveAssetMeta(token.dividendRewardAsset);
-  const rewardDecimals = resolveRewardDecimals(token.dividendRewardAsset);
+  const rewardDecimals = getAssetDecimals(token.dividendRewardAsset);
   const pendingWei = typeof pendingData === 'bigint' ? pendingData : 0n;
   const walletReady = mounted && isConnected && Boolean(address);
   const txBusy = isWriting || isConfirming;
