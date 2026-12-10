@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
+import { Providers } from '@/components/Providers';
 import { bricolage, jakarta, jetbrains } from './fonts';
 import './globals.css';
 
@@ -55,7 +56,7 @@ export default function RootLayout({ children }: Readonly<{ children: ReactNode 
       className={`${bricolage.variable} ${jakarta.variable} ${jetbrains.variable}`}
     >
       <body className="min-h-screen bg-[#FAF7F2] text-[#141210] font-sans antialiased selection:bg-amber-200/70 selection:text-[#141210]">
-        {children}
+        <Providers>{children}</Providers>
       </body>
     </html>
   );
