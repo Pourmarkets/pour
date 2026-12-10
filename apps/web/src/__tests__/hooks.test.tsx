@@ -171,4 +171,54 @@ describe('Providers and useLiveStream', () => {
     unmount();
     expect(sock.readyState).toBe(3);
   });
+
+  it('respects subscribeArena option (subscribes when true, skips arena when false)', () => {
+    const sent: string[] = [];
+    const sockets: MockWs[] = [];
+    class MockWs implements WsLike {
+      readyState = 0;
+      onopen: ((ev: Event) => void) | null = null;
+      onmessage: ((ev: MessageEvent) => void) | null = null;
+      onclose: ((ev: CloseEvent) => void) | null = null;
+      onerror: ((ev: Event) => void) | null = null;
+      constructor(readonly url: string) {
+        sockets.push(this);
+      }
+      send(data: string): void {
+        sent.push(data);
+      }
+      close(): void {
+        this.readyState = 3;
+      }
+      emitOpen(): void {
+        this.readyState = 1;
+        this.onopen?.({} as Event);
+      }
+    }
+
+    const queryClient = new QueryClient();
+    const wrapper = ({ children }: { readonly children: ReactNode }) => (
+      <Providers queryClient={queryClient}>{children}</Providers>
+    );
+
+    const { unmount } = renderHook(
+      () =>
+        useLiveStream({
+          wsUrl: 'wss://api.pour.sh/ws',
+          subscribeArena: false,
+          WebSocketImpl: MockWs as unknown as WsConstructor,
+        }),
+      { wrapper },
+    );
+
+    act(() => {
+      sockets[0]!.emitOpen();
+    });
+
+    const channels = sent.map((raw) => (JSON.parse(raw) as { channel: string }).channel);
+    expect(channels).toContain('stats');
+    expect(channels).toContain('launches');
+    expect(channels).not.toContain('arena');
+    unmount();
+  });
 });

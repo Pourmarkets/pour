@@ -24,6 +24,7 @@ export const pourQueryKeys = {
 export interface UseLiveStreamOptions {
   readonly wsUrl?: string | null;
   readonly tokenAddress?: string | null;
+  readonly subscribeArena?: boolean;
   readonly enabled?: boolean;
   readonly WebSocketImpl?: WsConstructor;
 }
@@ -38,6 +39,7 @@ export function useLiveStream(options: UseLiveStreamOptions = {}): UseLiveStream
   const mounted = useMounted();
   const queryClient = useQueryClient();
   const enabled = options.enabled ?? true;
+  const subscribeArena = options.subscribeArena ?? true;
   const resolvedWsUrl = options.wsUrl !== undefined ? options.wsUrl : getWebConfig().wsUrl;
   const normalizedToken =
     options.tokenAddress && isAddress(options.tokenAddress)
@@ -66,13 +68,15 @@ export function useLiveStream(options: UseLiveStreamOptions = {}): UseLiveStream
       }
     });
 
-    const unsubArena = client.subscribe('arena', (msg) => {
-      if (msg.type === 'arena') {
-        const entry = { data: msg.data, isPreview: false };
-        queryClient.setQueryData(pourQueryKeys.arena(), entry);
-        queryClient.setQueryData(pourQueryKeys.arena(msg.data.epoch), entry);
-      }
-    });
+    const unsubArena = subscribeArena
+      ? client.subscribe('arena', (msg) => {
+          if (msg.type === 'arena') {
+            const entry = { data: msg.data, isPreview: false };
+            queryClient.setQueryData(pourQueryKeys.arena(), entry);
+            queryClient.setQueryData(pourQueryKeys.arena(msg.data.epoch), entry);
+          }
+        })
+      : () => {};
 
     const unsubLaunches = client.subscribe('launches', (msg) => {
       if (msg.type === 'launch') {
@@ -101,7 +105,7 @@ export function useLiveStream(options: UseLiveStreamOptions = {}): UseLiveStream
       unsubStats();
       client.close();
     };
-  }, [enabled, mounted, normalizedToken, options.WebSocketImpl, queryClient, resolvedWsUrl]);
+  }, [enabled, mounted, normalizedToken, options.WebSocketImpl, queryClient, resolvedWsUrl, subscribeArena]);
 
   return {
     connected: status === 'connected',
