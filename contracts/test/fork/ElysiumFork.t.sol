@@ -21,6 +21,7 @@ import {ProtoBuybackVault} from "../../src/ProtoBuybackVault.sol";
 import {ReferralVault} from "../../src/ReferralVault.sol";
 import {SocialFeeVault} from "../../src/SocialFeeVault.sol";
 import {ZapRouter} from "../../src/ZapRouter.sol";
+import {MontraRegistryAdapter} from "../../src/adapters/MontraRegistryAdapter.sol";
 import {
     AssetConfig,
     IMontraRegistry,
@@ -28,6 +29,7 @@ import {
     SplitRecipient,
     VaultMode
 } from "../../src/interfaces/IPourInterfaces.sol";
+import {PourErrors} from "../../src/libraries/PourErrors.sol";
 import {VanityCloneLib} from "../../src/libraries/VanityCloneLib.sol";
 
 /// @notice Minimal interface observed on Elysium's deployed Montra Protocol Registry (`0xF1E2...2aa7`).
@@ -61,6 +63,8 @@ contract ElysiumForkTest is Test {
     address internal constant SAFE_L2 = 0x29fcB43b46531BcA003ddC8FCB67FFE91900C762;
     address internal constant ARACHNID_CREATE2 = 0x4e59b44847b379578588920cA78FbF26c0B4956C;
     address internal constant MONTRA_PROTOCOL_REGISTRY = 0xF1E2FA75422F889e565F3142bdbf60B28dce2aa7;
+    address internal constant MONTRA_METAKID = 0xC172756E82cDA7d36dFb48EF1702D22f40B3cD31;
+    address internal constant MONTRA_LIQUITITTY = 0xFdEb23F6F3D9bce2775A7325192d12CefD481ff0;
 
     // Canonical Elysium (99901) bridged quotes and hard assets.
     address internal constant WHYPE = 0xbA876237B0F021A6c6D852d6c26E107997cC5E81;
@@ -165,102 +169,126 @@ contract ElysiumForkTest is Test {
         assertFalse(ok, "expected raw Montra Protocol Directory to revert on isRegistered(address)");
     }
 
+    struct ForkStack {
+        AssetRegistry registry;
+        ReferralVault referralVault;
+        SocialFeeVault socialFeeVault;
+        HardAssetFiller filler;
+        HardAssetDividendVault dividendVault;
+        DailyArena dailyArena;
+        ProtoBuybackVault protoBuybackVault;
+        MemeToken memeImpl;
+        LaunchHook hook;
+        ZapRouter zapRouter;
+        MontraRegistryAdapter montraAdapter;
+        LaunchFactory factory;
+    }
+
+    function test_montraRegistryAdapterLiveElysiumVerification() public {
+        ForkStack memory s = _deployForkStack();
+        IMontraProtocolDirectory dir = IMontraProtocolDirectory(MONTRA_PROTOCOL_REGISTRY);
+
+        // 1. Live lens resolution against canonical Montra Protocol Directory.
+        address resolvedLens = s.montraAdapter.resolveLens();
+        assertEq(resolvedLens, dir.get(dir.LENS()), "resolved lens mismatch");
+        assertGt(resolvedLens.code.length, 0, "resolved lens missing bytecode");
+
+        // 2. Real live Montra tokens verify true with valid sorted PoolKeys and known Montra hooks.
+        address[2] memory montraTokens = [MONTRA_METAKID, MONTRA_LIQUITITTY];
+        for (uint256 i; i < montraTokens.length; ++i) {
+            address origin = montraTokens[i];
+            assertTrue(s.montraAdapter.isRegistered(origin), "expected live Montra token registered");
+            (bool registered, PoolKey memory key) = s.montraAdapter.getMontraPoolKey(origin);
+            assertTrue(registered, "getMontraPoolKey must return true");
+            address c0 = Currency.unwrap(key.currency0);
+            address c1 = Currency.unwrap(key.currency1);
+            assertTrue(c0 == origin || c1 == origin, "PoolKey must reference Montra token");
+            assertTrue(c0 < c1, "PoolKey currencies must be strictly sorted");
+            assertTrue(dir.isKnownHook(address(key.hooks)), "PoolKey hook must be known Montra hook");
+        }
+
+        // 3. Non-Montra tokens, precompiles, and address(0) return false without reverting.
+        address[5] memory nonMontra = [USDC, WHYPE, WNVDAX, address(1), address(0)];
+        for (uint256 i; i < nonMontra.length; ++i) {
+            assertFalse(s.montraAdapter.isRegistered(nonMontra[i]), "expected non-Montra address unregistered");
+        }
+
+        address[] memory batch = new address[](7);
+        batch[0] = MONTRA_METAKID;
+        batch[1] = USDC;
+        batch[2] = MONTRA_LIQUITITTY;
+        batch[3] = WHYPE;
+        batch[4] = WNVDAX;
+        batch[5] = address(1);
+        batch[6] = address(0);
+        bool[] memory batchResults = s.montraAdapter.isRegisteredBatch(batch);
+        assertTrue(batchResults[0] && !batchResults[1] && batchResults[2] && !batchResults[3]);
+        assertTrue(!batchResults[4] && !batchResults[5] && !batchResults[6]);
+
+        // 4. Live CTO LaunchFactory.launch verification using MontraRegistryAdapter.
+        vm.deal(creator, 10 ether);
+        SplitRecipient[] memory splits = new SplitRecipient[](1);
+        splits[0] = SplitRecipient({account: creator, bps: 10_000});
+
+        (bytes32 salt1,) = _mineClientSalt(address(s.memeImpl), address(s.factory), creator, 1);
+        LaunchParams memory spoofParams = LaunchParams({
+            name: "Spoof CTO",
+            symbol: "SCTO",
+            quoteAsset: address(0),
+            totalFeeBps: 200,
+            antiSniperEnabled: false,
+            vaultMode: VaultMode.TEAM_CTO_SPLIT,
+            dividendRewardAsset: address(0),
+            xHandleHash: bytes32(0),
+            teamSplits: splits,
+            ctoOriginAddress: USDC,
+            userSalt: salt1,
+            saltSig: "",
+            saltDeadline: 0,
+            devBuyQuote: 0,
+            minDevTokensOut: 0
+        });
+
+        vm.prank(creator);
+        vm.expectRevert(PourErrors.InvalidMontraOrigin.selector);
+        s.factory.launch(spoofParams);
+
+        LaunchParams memory ctoParams = spoofParams;
+        ctoParams.name = "Metakid CTO";
+        ctoParams.symbol = "MKCTO";
+        ctoParams.ctoOriginAddress = MONTRA_METAKID;
+
+        vm.prank(creator);
+        (address ctoToken, bytes32 rawPoolId) = s.factory.launch(ctoParams);
+
+        (,,,,,,, bool isCto,,,,) = s.hook.poolConfigs(PoolId.wrap(rawPoolId));
+        assertTrue(isCto, "LaunchHook poolConfig must mark isCto true");
+        assertEq(s.factory.tokenCtoOrigin(ctoToken), MONTRA_METAKID, "tokenCtoOrigin mismatch");
+        assertTrue(s.factory.ctoUsed(MONTRA_METAKID), "ctoUsed must mark origin claimed");
+
+        (bytes32 salt2,) = _mineClientSalt(address(s.memeImpl), address(s.factory), creator, 500_000);
+        LaunchParams memory duplicateParams = ctoParams;
+        duplicateParams.userSalt = salt2;
+
+        vm.prank(creator);
+        vm.expectRevert(PourErrors.CtoAlreadyClaimed.selector);
+        s.factory.launch(duplicateParams);
+    }
+
     function test_fullPourStackEndToEndOnLiveElysiumPoolManager() public {
-        AssetRegistry registry = new AssetRegistry(governance);
-        ReferralVault referralVault = new ReferralVault();
-        SocialFeeVault socialFeeVault = new SocialFeeVault(governance, oauthAttestor);
-        HardAssetFiller filler = new HardAssetFiller(governance, treasury, keeper);
-        HardAssetDividendVault dividendVault =
-            new HardAssetDividendVault(governance, keeper, address(registry), SWAP_ROUTER_02, WHYPE, address(filler));
-        DailyArena dailyArena = new DailyArena();
-        ProtoBuybackVault protoBuybackVault =
-            new ProtoBuybackVault(governance, keeper, address(registry), SWAP_ROUTER_02, WHYPE, 50 ether, 300);
-        MemeToken memeImpl = new MemeToken();
-
-        // Deploy LaunchHook through Elysium's live Arachnid Deterministic Deployer with exact 0x20CC flag bits.
-        bytes memory hookCreationCode = abi.encodePacked(
-            type(LaunchHook).creationCode,
-            abi.encode(
-                POOL_MANAGER,
-                address(registry),
-                address(referralVault),
-                address(socialFeeVault),
-                address(dividendVault),
-                address(dailyArena),
-                address(protoBuybackVault),
-                treasury,
-                governance,
-                keeper,
-                address(this)
-            )
-        );
-        (bytes32 hookSalt, address predictedHook) = _mineHookSalt(ARACHNID_CREATE2, keccak256(hookCreationCode));
-        (bool deployedOk, bytes memory deployRet) = ARACHNID_CREATE2.call(abi.encodePacked(hookSalt, hookCreationCode));
-        require(deployedOk && deployRet.length == 20, "ARACHNID_HOOK_DEPLOY_FAILED");
-        address deployedHook = address(bytes20(deployRet));
-        assertEq(deployedHook, predictedHook, "CREATE2 predicted hook mismatch");
-        assertEq(uint160(deployedHook) & Hooks.ALL_HOOK_MASK, HOOK_FLAGS, "hook flag mask mismatch");
-        LaunchHook hook = LaunchHook(payable(deployedHook));
-
-        ZapRouter zapRouter = new ZapRouter(POOL_MANAGER, address(hook), SWAP_ROUTER_02, WHYPE);
-        LaunchFactory factory = new LaunchFactory(
-            POOL_MANAGER,
-            address(registry),
-            address(hook),
-            address(dividendVault),
-            address(memeImpl),
-            WHYPE,
-            MONTRA_PROTOCOL_REGISTRY,
-            governance,
-            address(0)
-        );
-
-        factory.setZapRouterOnce(address(zapRouter));
-        hook.setLaunchFactoryOnce(address(factory));
-        referralVault.setHookOnce(address(hook));
-        socialFeeVault.setHookOnce(address(hook));
-        dividendVault.setFactoryAndHookOnce(address(factory), address(hook));
-        dailyArena.setHookOnce(address(hook));
-        filler.setDividendVaultOnce(address(dividendVault));
-
-        vm.startPrank(governance);
-        registry.setAssetConfig(
-            address(0),
-            AssetConfig({
-                directQuoteEnabled: true,
-                dividendRewardEnabled: true,
-                startTick: 60_000,
-                lpRangeTicks: 60_000,
-                maxImpactBps: 300,
-                cooldownSeconds: 300,
-                minConvertAmount: 0.05 ether,
-                maxClipQuote: 10 ether,
-                twapPool: address(0),
-                v3FeeTier: 3000
-            })
-        );
-        registry.setAssetConfig(
-            WNVDAX,
-            AssetConfig({
-                directQuoteEnabled: true,
-                dividendRewardEnabled: true,
-                startTick: 60_000,
-                lpRangeTicks: 60_000,
-                maxImpactBps: 300,
-                cooldownSeconds: 300,
-                minConvertAmount: 0.05 ether,
-                maxClipQuote: 10 ether,
-                twapPool: address(0),
-                v3FeeTier: 3000
-            })
-        );
-        vm.stopPrank();
+        ForkStack memory s = _deployForkStack();
+        LaunchHook hook = s.hook;
+        LaunchFactory factory = s.factory;
+        ZapRouter zapRouter = s.zapRouter;
+        ReferralVault referralVault = s.referralVault;
+        DailyArena dailyArena = s.dailyArena;
+        HardAssetDividendVault dividendVault = s.dividendVault;
 
         vm.deal(creator, 100 ether);
         vm.deal(trader, 100 ether);
 
         // Launch a real 0x...901d vanity token paying wNVDAx Hard-Asset Dividends with atomic devBuy.
-        (bytes32 userSalt, address predictedToken) = _mineClientSalt(address(memeImpl), address(factory), creator, 1);
+        (bytes32 userSalt, address predictedToken) = _mineClientSalt(address(s.memeImpl), address(factory), creator, 1);
         LaunchParams memory params = LaunchParams({
             name: "Elysium Nvidia",
             symbol: "ENVDA",
@@ -348,6 +376,102 @@ contract ElysiumForkTest is Test {
 
         assertEq(address(zapRouter).balance, 0, "ZapRouter must hold 0 stranded HYPE");
         assertEq(IERC20(token).balanceOf(address(zapRouter)), 0, "ZapRouter must hold 0 stranded MemeToken");
+    }
+
+    function _deployForkStack() internal returns (ForkStack memory s) {
+        s.registry = new AssetRegistry(governance);
+        s.referralVault = new ReferralVault();
+        s.socialFeeVault = new SocialFeeVault(governance, oauthAttestor);
+        s.filler = new HardAssetFiller(governance, treasury, keeper);
+        s.dividendVault = new HardAssetDividendVault(
+            governance, keeper, address(s.registry), SWAP_ROUTER_02, WHYPE, address(s.filler)
+        );
+        s.dailyArena = new DailyArena();
+        s.protoBuybackVault =
+            new ProtoBuybackVault(governance, keeper, address(s.registry), SWAP_ROUTER_02, WHYPE, 50 ether, 300);
+        s.memeImpl = new MemeToken();
+
+        // Deploy LaunchHook through Elysium's live Arachnid Deterministic Deployer with exact 0x20CC flag bits.
+        bytes memory hookCreationCode = abi.encodePacked(
+            type(LaunchHook).creationCode,
+            abi.encode(
+                POOL_MANAGER,
+                address(s.registry),
+                address(s.referralVault),
+                address(s.socialFeeVault),
+                address(s.dividendVault),
+                address(s.dailyArena),
+                address(s.protoBuybackVault),
+                treasury,
+                governance,
+                keeper,
+                address(this)
+            )
+        );
+        (bytes32 hookSalt, address predictedHook) = _mineHookSalt(ARACHNID_CREATE2, keccak256(hookCreationCode));
+        (bool deployedOk, bytes memory deployRet) = ARACHNID_CREATE2.call(abi.encodePacked(hookSalt, hookCreationCode));
+        require(deployedOk && deployRet.length == 20, "ARACHNID_HOOK_DEPLOY_FAILED");
+        address deployedHook = address(bytes20(deployRet));
+        assertEq(deployedHook, predictedHook, "CREATE2 predicted hook mismatch");
+        assertEq(uint160(deployedHook) & Hooks.ALL_HOOK_MASK, HOOK_FLAGS, "hook flag mask mismatch");
+        s.hook = LaunchHook(payable(deployedHook));
+
+        s.zapRouter = new ZapRouter(POOL_MANAGER, address(s.hook), SWAP_ROUTER_02, WHYPE);
+        s.montraAdapter = new MontraRegistryAdapter(MONTRA_PROTOCOL_REGISTRY);
+        s.factory = new LaunchFactory(
+            POOL_MANAGER,
+            address(s.registry),
+            address(s.hook),
+            address(s.dividendVault),
+            address(s.memeImpl),
+            WHYPE,
+            address(s.montraAdapter),
+            governance,
+            address(0)
+        );
+
+        s.factory.setZapRouterOnce(address(s.zapRouter));
+        s.hook.setLaunchFactoryOnce(address(s.factory));
+        s.referralVault.setHookOnce(address(s.hook));
+        s.socialFeeVault.setHookOnce(address(s.hook));
+        s.dividendVault.setFactoryAndHookOnce(address(s.factory), address(s.hook));
+        s.dailyArena.setHookOnce(address(s.hook));
+        s.filler.setDividendVaultOnce(address(s.dividendVault));
+
+        vm.startPrank(governance);
+        s.registry
+            .setAssetConfig(
+                address(0),
+                AssetConfig({
+                    directQuoteEnabled: true,
+                    dividendRewardEnabled: true,
+                    startTick: 60_000,
+                    lpRangeTicks: 60_000,
+                    maxImpactBps: 300,
+                    cooldownSeconds: 300,
+                    minConvertAmount: 0.05 ether,
+                    maxClipQuote: 10 ether,
+                    twapPool: address(0),
+                    v3FeeTier: 3000
+                })
+            );
+        s.registry
+            .setAssetConfig(
+                WNVDAX,
+                AssetConfig({
+                    directQuoteEnabled: true,
+                    dividendRewardEnabled: true,
+                    startTick: 60_000,
+                    lpRangeTicks: 60_000,
+                    maxImpactBps: 300,
+                    cooldownSeconds: 300,
+                    minConvertAmount: 0.05 ether,
+                    maxClipQuote: 10 ether,
+                    twapPool: address(0),
+                    v3FeeTier: 3000
+                })
+            );
+        vm.stopPrank();
     }
 
     function _mineHookSalt(address create2Deployer, bytes32 initCodeHash)
