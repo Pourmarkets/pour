@@ -1,5 +1,4 @@
 import { GoldenGooseMark } from '@/components/brand/GoldenGooseMark';
-import { PourLogo } from '@/components/brand/PourLogo';
 
 const ASSET_PILLS = [
   { label: 'Gold · XAUT0', className: 'badge-asset badge-gold' },
@@ -12,18 +11,8 @@ const ASSET_PILLS = [
 
 export default function HomePage() {
   return (
-    <main className="foundry-surface min-h-screen px-4 py-8 sm:px-6 lg:px-8">
-      <div className="mx-auto max-w-5xl space-y-8">
-        <header className="flex flex-wrap items-center justify-between gap-4 border-b border-[#EAE2D6] pb-5">
-          <PourLogo />
-          <div className="inline-flex items-center gap-2 rounded-full border border-[#EAE2D6] bg-white px-3 py-1.5 text-xs font-medium text-[#6B655D]">
-            <span className="h-2 w-2 rounded-full bg-amber-500" aria-hidden="true" />
-            <span>Kinetiq Elysium</span>
-            <span className="font-mono tabular-nums text-[#141210]">99901</span>
-          </div>
-        </header>
-
-        <section className="card-porcelain rounded-3xl p-6 sm:p-10">
+    <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
+      <section className="card-porcelain rounded-3xl p-6 sm:p-10">
           <div className="flex flex-col gap-6 sm:flex-row sm:items-start sm:justify-between">
             <div className="max-w-2xl space-y-4">
               <div className="inline-flex items-center gap-2 rounded-full border border-[#EAE2D6] bg-[#F4EFE6] px-3 py-1 text-xs font-semibold text-[#6B655D]">
@@ -68,10 +57,9 @@ export default function HomePage() {
               <span className="mt-0.5 font-mono text-xs tabular-nums text-[#6B655D]">
                 0.40% Protocol Fee
               </span>
-            </div>
           </div>
-        </section>
-      </div>
-    </main>
+        </div>
+      </section>
+    </div>
   );
 }
