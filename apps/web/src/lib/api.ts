@@ -1,0 +1,372 @@
+import { type Address, getAddress, isAddress, zeroAddress } from 'viem';
+import type { z } from 'zod';
+import { getWebConfig } from './config';
+import {
+  type PreviewCandlesQuery,
+  type PreviewTokensQuery,
+  type PreviewUnclaimedQuery,
+  getPreviewArenaLeaderboard,
+  getPreviewSaltStats,
+  getPreviewStats,
+  getPreviewTokenCandles,
+  getPreviewTokenDetail,
+  listPreviewTokens,
+  listPreviewUnclaimedXVaults,
+} from './previewData';
+import {
+  ApiErrorPayloadSchema,
+  type ArenaLeaderboard,
+  ArenaLeaderboardSchema,
+  type CanonicalStats,
+  CanonicalStatsSchema,
+  type ClaimAttestationResponse,
+  ClaimAttestationResponseSchema,
+  type OAuthStartResponse,
+  OAuthStartResponseSchema,
+  type ReserveSaltResponse,
+  ReserveSaltResponseSchema,
+  type SaltPoolStats,
+  SaltPoolStatsSchema,
+  type TokenCandles,
+  TokenCandlesSchema,
+  type TokenDetail,
+  TokenDetailSchema,
+  type TokenPage,
+  TokenPageSchema,
+  type UnclaimedXVaultPage,
+  UnclaimedXVaultPageSchema,
+  type UploadTokenImageResponse,
+  UploadTokenImageResponseSchema,
+} from './schemas';
+
+const READ_TIMEOUT_MS = 8_000;
+const WRITE_TIMEOUT_MS = 20_000;
+
+export class ApiClientError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'ApiClientError';
+  }
+}
+
+export interface ApiReadResult<T> {
+  readonly data: T;
+  readonly isPreview: boolean;
+}
+
+export interface ApiClientOptions {
+  readonly apiUrl?: string | null;
+  readonly fetchImpl?: typeof fetch;
+}
+
+export interface ClaimAttestationInput {
+  readonly state: string;
+  readonly code: string;
+  readonly recipient: Address | string;
+}
+
+export interface UploadTokenImageInput {
+  readonly tokenAddress: Address | string;
+  readonly file: Blob | Uint8Array;
+  readonly signature: string;
+  readonly timestamp: number;
+}
+
+function normalizeNonZeroAddress(raw: Address | string, label: string): Address {
+  if (!isAddress(raw)) {
+    throw new ApiClientError(400, 'INVALID_ADDRESS', `Invalid EVM ${label} address`);
+  }
+  const normalized = getAddress(raw);
+  if (normalized === zeroAddress) {
+    throw new ApiClientError(400, 'INVALID_ADDRESS', `${label} cannot be the zero address`);
+  }
+  return normalized;
+}
+
+function buildUrl(baseUrl: string, path: string, params?: URLSearchParams): string {
+  const query = params?.toString();
+  return query && query.length > 0 ? `${baseUrl}${path}?${query}` : `${baseUrl}${path}`;
+}
+
+async function parseErrorResponse(res: Response): Promise<ApiClientError> {
+  try {
+    const json: unknown = await res.json();
+    const parsed = ApiErrorPayloadSchema.safeParse(json);
+    if (parsed.success) {
+      return new ApiClientError(res.status, parsed.data.error.code, parsed.data.error.message);
+    }
+  } catch {
+    // Fall through to generic HTTP error when body is non-JSON
+  }
+  return new ApiClientError(res.status, `HTTP_${res.status}`, res.statusText || `HTTP error ${res.status}`);
+}
+
+function parseWithSchema<T>(schema: z.ZodType<T>, payload: unknown, context: string): T {
+  const parsed = schema.safeParse(payload);
+  if (!parsed.success) {
+    throw new ApiClientError(502, 'INVALID_API_RESPONSE', `Malformed ${context} payload from API`);
+  }
+  return parsed.data;
+}
+
+function resolveUploadMimeType(file: Blob | Uint8Array): string {
+  if (typeof Blob !== 'undefined' && file instanceof Blob && file.type.length > 0) {
+    return file.type;
+  }
+  return 'application/octet-stream';
+}
+
+function createBodyPayload(file: Blob | Uint8Array): BodyInit {
+  if (file instanceof Uint8Array) {
+    return new Uint8Array(file);
+  }
+  return file;
+}
+
+/** Creates a Zod-validated POUR REST API client with automatic read fallback to preview fixtures. */
+export function createApiClient(options: ApiClientOptions = {}) {
+  const resolvedApiUrl = options.apiUrl !== undefined ? options.apiUrl : getWebConfig().apiUrl;
+  const baseUrl = resolvedApiUrl ? resolvedApiUrl.replace(/\/+$/, '') : null;
+  const fetchFn = options.fetchImpl ?? fetch;
+
+  async function readJsonWithFallback<T>(params: {
+    readonly path: string;
+    readonly search?: URLSearchParams;
+    readonly schema: z.ZodType<T>;
+    readonly context: string;
+    readonly allowNotFound?: boolean;
+    readonly fallback: () => T;
+  }): Promise<ApiReadResult<T | null>> {
+    if (!baseUrl) {
+      return { data: params.fallback(), isPreview: true };
+    }
+
+    let res: Response;
+    try {
+      res = await fetchFn(buildUrl(baseUrl, params.path, params.search), {
+        method: 'GET',
+        signal: AbortSignal.timeout(READ_TIMEOUT_MS),
+      });
+    } catch {
+      return { data: params.fallback(), isPreview: true };
+    }
+
+    if (params.allowNotFound && res.status === 404) {
+      return { data: null, isPreview: false };
+    }
+    if (!res.ok) {
+      throw await parseErrorResponse(res);
+    }
+
+    const json: unknown = await res.json();
+    return {
+      data: parseWithSchema(params.schema, json, params.context),
+      isPreview: false,
+    };
+  }
+
+  function requireLiveBaseUrl(): string {
+    if (!baseUrl) {
+      throw new ApiClientError(
+        503,
+        'PREVIEW_MODE_READONLY',
+        'This action requires a live POUR API connection',
+      );
+    }
+    return baseUrl;
+  }
+
+  return {
+    async fetchStats(): Promise<ApiReadResult<CanonicalStats>> {
+      const result = await readJsonWithFallback({
+        path: '/v1/stats',
+        schema: CanonicalStatsSchema,
+        context: 'canonical stats',
+        fallback: () => getPreviewStats(),
+      });
+      return { data: result.data!, isPreview: result.isPreview };
+    },
+
+    async fetchTokens(query: PreviewTokensQuery = {}): Promise<ApiReadResult<TokenPage>> {
+      const search = new URLSearchParams();
+      if (query.cursor) search.set('cursor', query.cursor);
+      if (query.limit !== undefined) search.set('limit', String(query.limit));
+      if (query.filter) search.set('filter', query.filter);
+      if (query.sort) search.set('sort', query.sort);
+      if (query.q && query.q.trim().length > 0) search.set('q', query.q.trim());
+
+      const result = await readJsonWithFallback({
+        path: '/v1/tokens',
+        search,
+        schema: TokenPageSchema,
+        context: 'token page',
+        fallback: () => listPreviewTokens(query),
+      });
+      return { data: result.data!, isPreview: result.isPreview };
+    },
+
+    async fetchTokenDetail(address: Address | string): Promise<ApiReadResult<TokenDetail | null>> {
+      const normalized = normalizeNonZeroAddress(address, 'token');
+      return readJsonWithFallback({
+        path: `/v1/tokens/${normalized}`,
+        schema: TokenDetailSchema,
+        context: 'token detail',
+        allowNotFound: true,
+        fallback: () => getPreviewTokenDetail(normalized),
+      });
+    },
+
+    async fetchTokenCandles(
+      address: Address | string,
+      query: PreviewCandlesQuery = {},
+    ): Promise<ApiReadResult<TokenCandles | null>> {
+      const normalized = normalizeNonZeroAddress(address, 'token');
+      const search = new URLSearchParams();
+      if (query.from !== undefined) search.set('from', String(query.from));
+      if (query.to !== undefined) search.set('to', String(query.to));
+      if (query.limit !== undefined) search.set('limit', String(query.limit));
+
+      return readJsonWithFallback({
+        path: `/v1/tokens/${normalized}/candles`,
+        search,
+        schema: TokenCandlesSchema,
+        context: 'token candles',
+        allowNotFound: true,
+        fallback: () => getPreviewTokenCandles(normalized, query),
+      });
+    },
+
+    async fetchArenaLeaderboard(epoch?: number): Promise<ApiReadResult<ArenaLeaderboard>> {
+      const path = epoch !== undefined ? `/v1/arena/${epoch}` : '/v1/arena/current';
+      const result = await readJsonWithFallback({
+        path,
+        schema: ArenaLeaderboardSchema,
+        context: 'arena leaderboard',
+        fallback: () => getPreviewArenaLeaderboard(epoch),
+      });
+      return { data: result.data!, isPreview: result.isPreview };
+    },
+
+    async fetchUnclaimedXVaults(
+      query: PreviewUnclaimedQuery = {},
+    ): Promise<ApiReadResult<UnclaimedXVaultPage>> {
+      const search = new URLSearchParams();
+      if (query.cursor) search.set('cursor', query.cursor);
+      if (query.limit !== undefined) search.set('limit', String(query.limit));
+      if (query.q && query.q.trim().length > 0) search.set('q', query.q.trim());
+      if (query.includeExpired !== undefined) {
+        search.set('includeExpired', query.includeExpired ? 'true' : 'false');
+      }
+      if (query.sort) search.set('sort', query.sort);
+
+      const result = await readJsonWithFallback({
+        path: '/v1/social/unclaimed',
+        search,
+        schema: UnclaimedXVaultPageSchema,
+        context: 'unclaimed X vaults',
+        fallback: () => listPreviewUnclaimedXVaults(query),
+      });
+      return { data: result.data!, isPreview: result.isPreview };
+    },
+
+    async fetchSaltStats(): Promise<ApiReadResult<SaltPoolStats>> {
+      const result = await readJsonWithFallback({
+        path: '/v1/salts/stats',
+        schema: SaltPoolStatsSchema,
+        context: 'salt pool stats',
+        fallback: () => getPreviewSaltStats(),
+      });
+      return { data: result.data!, isPreview: result.isPreview };
+    },
+
+    async startSocialOAuth(recipient: Address | string): Promise<OAuthStartResponse> {
+      const normalized = normalizeNonZeroAddress(recipient, 'recipient');
+      const liveUrl = requireLiveBaseUrl();
+      const res = await fetchFn(buildUrl(liveUrl, '/v1/social/oauth/start'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ recipient: normalized }),
+        signal: AbortSignal.timeout(WRITE_TIMEOUT_MS),
+      });
+      if (!res.ok) {
+        throw await parseErrorResponse(res);
+      }
+      return parseWithSchema(OAuthStartResponseSchema, await res.json(), 'OAuth start');
+    },
+
+    async requestClaimAttestation(payload: ClaimAttestationInput): Promise<ClaimAttestationResponse> {
+      const normalized = normalizeNonZeroAddress(payload.recipient, 'recipient');
+      const liveUrl = requireLiveBaseUrl();
+      const res = await fetchFn(buildUrl(liveUrl, '/v1/social/claim-attestation'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          state: payload.state,
+          code: payload.code,
+          recipient: normalized,
+        }),
+        signal: AbortSignal.timeout(WRITE_TIMEOUT_MS),
+      });
+      if (!res.ok) {
+        throw await parseErrorResponse(res);
+      }
+      return parseWithSchema(ClaimAttestationResponseSchema, await res.json(), 'claim attestation');
+    },
+
+    async reserveVanitySalt(creator: Address | string): Promise<ReserveSaltResponse> {
+      const normalized = normalizeNonZeroAddress(creator, 'creator');
+      const liveUrl = requireLiveBaseUrl();
+      const res = await fetchFn(buildUrl(liveUrl, '/v1/salts/reserve'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ creator: normalized }),
+        signal: AbortSignal.timeout(WRITE_TIMEOUT_MS),
+      });
+      if (!res.ok) {
+        throw await parseErrorResponse(res);
+      }
+      return parseWithSchema(ReserveSaltResponseSchema, await res.json(), 'vanity salt reservation');
+    },
+
+    async uploadTokenImage(input: UploadTokenImageInput): Promise<UploadTokenImageResponse> {
+      const normalized = normalizeNonZeroAddress(input.tokenAddress, 'token');
+      const liveUrl = requireLiveBaseUrl();
+      const res = await fetchFn(buildUrl(liveUrl, `/v1/tokens/${normalized}/image`), {
+        method: 'PUT',
+        headers: {
+          'Content-Type': resolveUploadMimeType(input.file),
+          'x-pour-signature': input.signature,
+          'x-pour-timestamp': String(input.timestamp),
+        },
+        body: createBodyPayload(input.file),
+        signal: AbortSignal.timeout(WRITE_TIMEOUT_MS),
+      });
+      if (!res.ok) {
+        throw await parseErrorResponse(res);
+      }
+      return parseWithSchema(UploadTokenImageResponseSchema, await res.json(), 'token image upload');
+    },
+  };
+}
+
+const defaultApiClient = createApiClient();
+
+export const fetchStats = () => defaultApiClient.fetchStats();
+export const fetchTokens = (query?: PreviewTokensQuery) => defaultApiClient.fetchTokens(query);
+export const fetchTokenDetail = (address: Address | string) => defaultApiClient.fetchTokenDetail(address);
+export const fetchTokenCandles = (address: Address | string, query?: PreviewCandlesQuery) =>
+  defaultApiClient.fetchTokenCandles(address, query);
+export const fetchArenaLeaderboard = (epoch?: number) => defaultApiClient.fetchArenaLeaderboard(epoch);
+export const fetchUnclaimedXVaults = (query?: PreviewUnclaimedQuery) =>
+  defaultApiClient.fetchUnclaimedXVaults(query);
+export const fetchSaltStats = () => defaultApiClient.fetchSaltStats();
+export const startSocialOAuth = (recipient: Address | string) => defaultApiClient.startSocialOAuth(recipient);
+export const requestClaimAttestation = (payload: ClaimAttestationInput) =>
+  defaultApiClient.requestClaimAttestation(payload);
+export const reserveVanitySalt = (creator: Address | string) => defaultApiClient.reserveVanitySalt(creator);
+export const uploadTokenImage = (input: UploadTokenImageInput) =>
+  defaultApiClient.uploadTokenImage(input);
