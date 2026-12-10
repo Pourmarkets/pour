@@ -29,7 +29,8 @@ import { PREVIEW_TOKENS } from '@/lib/previewData';
 type CtoEligibilityStatus =
   | 'empty'
   | 'invalid'
-  | 'loading'
+  | 'checking'
+  | 'unverified'
   | 'eligible'
   | 'already-migrated'
   | 'not-registered';
@@ -66,23 +67,32 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
 
   const invalidInput = trimmed.length > 0 && validOrigin === null;
 
-  const { data: factoryRegistryData } = useReadContract({
+  const needsFactoryRegistryLookup = webConfig.contracts.montraRegistry === zeroAddress;
+
+  const {
+    data: factoryRegistryData,
+    isLoading: factoryRegistryLoading,
+    isError: factoryRegistryError,
+  } = useReadContract({
     address: launchFactoryAddress,
     abi: LAUNCH_FACTORY_ABI,
     functionName: 'montraRegistry',
     query: {
-      enabled: mounted && contractsReady && webConfig.contracts.montraRegistry === zeroAddress,
+      enabled: mounted && contractsReady && needsFactoryRegistryLookup,
     },
   });
 
-  const resolvedRegistry: Address =
-    webConfig.contracts.montraRegistry !== zeroAddress
-      ? webConfig.contracts.montraRegistry
-      : typeof factoryRegistryData === 'string' && isAddress(factoryRegistryData)
-        ? getAddress(factoryRegistryData)
-        : zeroAddress;
+  const resolvedRegistry: Address = !needsFactoryRegistryLookup
+    ? webConfig.contracts.montraRegistry
+    : typeof factoryRegistryData === 'string' && isAddress(factoryRegistryData)
+      ? getAddress(factoryRegistryData)
+      : zeroAddress;
 
-  const { data: ctoUsedData, isLoading: ctoUsedLoading } = useReadContract({
+  const {
+    data: ctoUsedData,
+    isLoading: ctoUsedLoading,
+    isError: ctoUsedError,
+  } = useReadContract({
     address: launchFactoryAddress,
     abi: LAUNCH_FACTORY_ABI,
     functionName: 'ctoUsed',
@@ -92,7 +102,11 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
     },
   });
 
-  const { data: registeredData, isLoading: registeredLoading } = useReadContract({
+  const {
+    data: registeredData,
+    isLoading: registeredLoading,
+    isError: registeredError,
+  } = useReadContract({
     address: resolvedRegistry,
     abi: MONTRA_REGISTRY_ABI,
     functionName: 'isRegistered',
@@ -111,19 +125,35 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
     if (invalidInput || validOrigin === null) return 'invalid';
 
     if (contractsReady) {
-      if (ctoUsedLoading || (resolvedRegistry !== zeroAddress && registeredLoading)) {
-        return 'loading';
+      if ((needsFactoryRegistryLookup && factoryRegistryLoading) || ctoUsedLoading) {
+        return 'checking';
       }
       if (ctoUsedData === true) {
         return 'already-migrated';
       }
-      if (resolvedRegistry !== zeroAddress && registeredData === false) {
+      if (
+        factoryRegistryError ||
+        ctoUsedError ||
+        registeredError ||
+        resolvedRegistry === zeroAddress
+      ) {
+        return 'unverified';
+      }
+      if (registeredLoading) {
+        return 'checking';
+      }
+      if (registeredData === false) {
         return 'not-registered';
       }
-      if (ctoUsedData === false && (resolvedRegistry === zeroAddress || registeredData === true)) {
+      if (
+        !factoryRegistryLoading &&
+        resolvedRegistry !== zeroAddress &&
+        ctoUsedData === false &&
+        registeredData === true
+      ) {
         return 'eligible';
       }
-      return 'loading';
+      return 'checking';
     }
 
     const lower = validOrigin.toLowerCase();
@@ -137,9 +167,14 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
   }, [
     contractsReady,
     ctoUsedData,
+    ctoUsedError,
     ctoUsedLoading,
+    factoryRegistryError,
+    factoryRegistryLoading,
     invalidInput,
+    needsFactoryRegistryLookup,
     registeredData,
+    registeredError,
     registeredLoading,
     resolvedRegistry,
     trimmed.length,
@@ -239,9 +274,31 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
             </div>
           )}
 
-          {status === 'loading' && (
+          {status === 'checking' && (
             <div className="rounded-2xl border border-[#EAE2D6] bg-[#FAF7F2] p-5 text-xs font-semibold text-[#6B655D]">
               Checking IMontraRegistry.isRegistered and LaunchFactory.ctoUsed on Elysium...
+            </div>
+          )}
+
+          {status === 'unverified' && validOrigin && (
+            <div
+              role="alert"
+              className="space-y-2 rounded-2xl border border-[#B45309]/25 bg-[#FEF3C7] p-5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <AlertTriangle className="h-5 w-5 shrink-0 text-[#B45309]" aria-hidden="true" />
+                  <h2 className="font-display text-base font-extrabold text-[#92400E]">
+                    Registry Check Unavailable
+                  </h2>
+                </div>
+                <CopyAddress address={validOrigin} />
+              </div>
+              <p className="text-xs leading-relaxed text-[#92400E]">
+                Could not confirm <code className="font-mono">LaunchFactory.montraRegistry()</code>{' '}
+                or <code className="font-mono">IMontraRegistry.isRegistered</code> from RPC. Retry
+                once your Elysium RPC connection responds.
+              </p>
             </div>
           )}
 

@@ -6,7 +6,10 @@ import { renderToString } from 'react-dom/server';
 import { type Address, getAddress, parseEther, parseUnits, zeroAddress } from 'viem';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Providers } from '@/components/Providers';
+import { ArenaReferrerTable } from '@/components/arena/ArenaReferrerTable';
+import { ArenaView } from '@/components/arena/ArenaView';
 import { XClaimModal } from '@/components/claim/XClaimModal';
+import { CtoVerifyFlow } from '@/components/cto/CtoVerifyFlow';
 import { LaunchForm } from '@/components/launch/LaunchForm';
 import { VaultModeSelector } from '@/components/launch/VaultModeSelector';
 import { WalletModal } from '@/components/layout/WalletModal';
@@ -20,6 +23,7 @@ import {
   PREVIEW_GOLD_ADDRESS,
   PREVIEW_SILVER_ADDRESS,
   PREVIEW_TOKENS,
+  getPreviewArenaLeaderboard,
   getPreviewStats,
   listPreviewUnclaimedXVaults,
 } from '@/lib/previewData';
@@ -1095,6 +1099,127 @@ describe('Whole-branch audit regressions', () => {
       renderWithProviders(<WalletModal open={true} onClose={() => {}} />);
       expect(screen.getByRole('heading', { name: /Wallet Connected/i })).toBeInTheDocument();
       expect(screen.getByText(/Active Account/i)).toBeInTheDocument();
+    });
+  });
+
+  describe('[I4] CtoVerifyFlow waits for LaunchFactory.montraRegistry before eligible', () => {
+    it('shows checking while montraRegistry is loading, unverified when registry fails/zero, and eligible only after isRegistered=true', async () => {
+      const origin = getAddress('0x7777000000000000000000000000000000000099');
+      const liveRegistry = getAddress('0x9999000000000000000000000000000000000099');
+
+      await withConfiguredEnv(
+        async () => {
+          // 1. While montraRegistry is loading, MUST NOT return eligible even if ctoUsed=false
+          wagmiMock.readContractHandler = ({ functionName }) => {
+            if (functionName === 'montraRegistry') return { data: undefined, isLoading: true };
+            if (functionName === 'ctoUsed') return { data: false, isLoading: false };
+            return { data: undefined };
+          };
+
+          const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+          const { rerender } = render(
+            <Providers queryClient={queryClient}>
+              <CtoVerifyFlow />
+            </Providers>,
+          );
+
+          fireEvent.change(screen.getByLabelText(/Montra Origin Token Address/i), {
+            target: { value: origin },
+          });
+
+          expect(screen.queryByText(/Eligible for Verified Montra CTO/i)).not.toBeInTheDocument();
+          expect(screen.getByText(/Checking IMontraRegistry/i)).toBeInTheDocument();
+
+          // 2. When montraRegistry call fails -> unverified (never eligible!)
+          wagmiMock.readContractHandler = ({ functionName }) => {
+            if (functionName === 'montraRegistry') {
+              return { data: undefined, isLoading: false, isError: true };
+            }
+            if (functionName === 'ctoUsed') return { data: false, isLoading: false };
+            return { data: undefined };
+          };
+          rerender(
+            <Providers queryClient={queryClient}>
+              <CtoVerifyFlow />
+            </Providers>,
+          );
+
+          expect(screen.queryByText(/Eligible for Verified Montra CTO/i)).not.toBeInTheDocument();
+          expect(screen.getByText(/Registry Check Unavailable/i)).toBeInTheDocument();
+
+          // 3. Once montraRegistry resolves and isRegistered returns true -> eligible
+          wagmiMock.readContractHandler = ({ functionName }) => {
+            if (functionName === 'montraRegistry') return { data: liveRegistry, isLoading: false };
+            if (functionName === 'ctoUsed') return { data: false, isLoading: false };
+            if (functionName === 'isRegistered') return { data: true, isLoading: false };
+            return { data: undefined };
+          };
+          rerender(
+            <Providers queryClient={queryClient}>
+              <CtoVerifyFlow />
+            </Providers>,
+          );
+
+          expect(
+            screen.getByText(/Eligible for Verified Montra CTO · 1\.2x Day-1 Arena Ranking Boost/i),
+          ).toBeInTheDocument();
+        },
+        { NEXT_PUBLIC_MONTRA_REGISTRY_ADDRESS: undefined },
+      );
+    });
+  });
+
+  describe('[I5] ArenaReferrerTable & ArenaView permissionless proposeTopReferrer', () => {
+    it('renders Propose Top Referrer buttons during challenge status and submits DailyArena.proposeTopReferrer', async () => {
+      await withConfiguredEnv(async () => {
+        const arena = getPreviewArenaLeaderboard(20431);
+        const firstRef = getAddress(arena.referrers[0]!.referrer);
+        wagmiMock.isConnected = true;
+        wagmiMock.address = getAddress('0x8888000000000000000000000000000000000001');
+        wagmiMock.readContractData = 0n;
+        wagmiMock.writeContractAsync.mockResolvedValueOnce(`0x${'fe'.repeat(32)}`);
+
+        renderWithProviders(<ArenaReferrerTable arena={arena} status="challenge" />);
+
+        const proposeButtons = screen.getAllByRole('button', { name: /Propose Top Referrer/i });
+        expect(proposeButtons.length).toBe(arena.referrers.length);
+        fireEvent.click(proposeButtons[0]!);
+
+        await waitFor(() => {
+          expect(wagmiMock.writeContractAsync).toHaveBeenCalledWith(
+            expect.objectContaining({
+              address: getAddress('0x1111000000000000000000000000000000000007'),
+              functionName: 'proposeTopReferrer',
+              args: [BigInt(arena.epoch), firstRef],
+            }),
+          );
+        });
+      });
+    });
+
+    it('passes challenge status from ArenaView into ArenaReferrerTable', async () => {
+      vi.useFakeTimers();
+      const baseEpoch = 20431;
+      const arena = getPreviewArenaLeaderboard(baseEpoch);
+      // Put clock right inside the 15-minute challenge window: [epochEnd, challengeWindowEnd)
+      vi.setSystemTime((arena.epochEnd + 120) * 1000);
+
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      queryClient.setQueryData(pourQueryKeys.arena(), {
+        data: arena,
+        isPreview: false,
+      });
+
+      render(
+        <Providers queryClient={queryClient}>
+          <ArenaView />
+        </Providers>,
+      );
+
+      expect(screen.getByText('15m Challenge Open')).toBeInTheDocument();
+      expect(
+        screen.getAllByRole('button', { name: /Propose Top Referrer/i }).length,
+      ).toBeGreaterThan(0);
     });
   });
 });
