@@ -31,7 +31,7 @@ export function TopLiveStrip({ className = '' }: TopLiveStripProps) {
       aria-label="Live protocol telemetry"
       className={`w-full border-b border-[#EAE2D6] bg-[#F4EFE6] text-[#6B655D] ${className}`.trim()}
     >
-      <div className="mx-auto flex w-full max-w-7xl items-center justify-between gap-4 overflow-x-auto px-4 py-2 text-[11px] whitespace-nowrap sm:px-6 sm:text-xs lg:px-8">
+      <div className="mx-auto flex w-full max-w-7xl items-center justify-between gap-4 overflow-x-auto px-4 py-2 text-[11px] whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:px-6 sm:text-xs lg:px-8">
         <div className="flex shrink-0 items-center gap-4 sm:gap-6">
           <span className="inline-flex items-center gap-2">
             <span className="relative flex h-2 w-2 shrink-0 items-center justify-center" aria-hidden="true">
