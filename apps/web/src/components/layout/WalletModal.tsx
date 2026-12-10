@@ -86,6 +86,7 @@ export function WalletModal({ open, onClose }: WalletModalProps) {
     connectors.find((connector) => connector.type === 'injected' || connector.id === 'injected') ??
     connectors[0];
 
+  const showConnected = mounted && isConnected && Boolean(address);
   const isElysiumMainnet = chainId === 99901;
   const isElysiumTestnet = chainId === 99801;
 
@@ -172,7 +173,7 @@ export function WalletModal({ open, onClose }: WalletModalProps) {
               id={titleId}
               className="font-display text-xl font-extrabold tracking-tight text-[#141210]"
             >
-              {isConnected && address ? 'Wallet Connected' : 'Connect Wallet'}
+              {showConnected ? 'Wallet Connected' : 'Connect Wallet'}
             </h2>
           </div>
 
@@ -195,7 +196,7 @@ export function WalletModal({ open, onClose }: WalletModalProps) {
           </div>
         )}
 
-        {isConnected && address ? (
+        {showConnected && address ? (
           <div className="mt-5 space-y-4">
             <div className="rounded-2xl border border-[#EAE2D6] bg-[#F4EFE6] p-4">
               <div className="mb-2 flex items-center justify-between gap-2 text-xs font-semibold text-[#6B655D]">

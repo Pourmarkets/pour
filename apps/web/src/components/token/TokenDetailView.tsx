@@ -265,7 +265,7 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
             <ZapTradePanel token={token} />
             <ClaimableDividendBox token={token} />
             <XBeneficiaryCard token={token} />
-            <ReferralShareBox tokenAddress={token.address} />
+            <ReferralShareBox tokenAddress={token.address} quoteAsset={token.quoteAsset} />
           </div>
         </aside>
       </div>

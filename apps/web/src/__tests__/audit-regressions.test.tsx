@@ -9,6 +9,8 @@ import { Providers } from '@/components/Providers';
 import { XClaimModal } from '@/components/claim/XClaimModal';
 import { LaunchForm } from '@/components/launch/LaunchForm';
 import { VaultModeSelector } from '@/components/launch/VaultModeSelector';
+import { WalletModal } from '@/components/layout/WalletModal';
+import { ReferralShareBox } from '@/components/token/ReferralShareBox';
 import { XBeneficiaryCard } from '@/components/token/XBeneficiaryCard';
 import { ZapTradePanel } from '@/components/token/ZapTradePanel';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
@@ -999,6 +1001,100 @@ describe('Whole-branch audit regressions', () => {
         );
         expect(screen.getByText(/Escrowed: 1\.5 EQSPCX/i)).toBeInTheDocument();
       });
+    });
+  });
+
+  describe('[I3] ReferralShareBox supports token.quoteAsset + native HYPE claims', () => {
+    it('displays USDC referral balance with 6 decimals, claims single ERC-20 via claim(usdc), and claims dual balances via claimBatch', async () => {
+      await withConfiguredEnv(async () => {
+        const userAddr = getAddress('0x8888000000000000000000000000000000000001');
+        const tokenAddr = PREVIEW_TOKENS[3]!.address;
+        wagmiMock.isConnected = true;
+        wagmiMock.address = userAddr;
+        wagmiMock.writeContractAsync.mockResolvedValue(`0x${'ab'.repeat(32)}`);
+
+        // Case 1: Only USDC claimable (0 HYPE, 12.5 USDC) -> claim(USDC)
+        wagmiMock.readContractHandler = ({ args }) => {
+          const asset = args?.[1] as string | undefined;
+          if (asset?.toLowerCase() === ELYSIUM_ADDRESSES.USDC.toLowerCase()) {
+            return { data: 12_500_000n };
+          }
+          return { data: 0n };
+        };
+
+        const { rerender } = renderWithProviders(
+          <ReferralShareBox tokenAddress={tokenAddr} quoteAsset={ELYSIUM_ADDRESSES.USDC} />,
+        );
+
+        expect(screen.getByText('0 HYPE')).toBeInTheDocument();
+        expect(screen.getByText('12.5 USDC')).toBeInTheDocument();
+
+        const claimSingleBtn = screen.getByRole('button', { name: /Claim Referral/i });
+        expect(claimSingleBtn).toBeEnabled();
+        fireEvent.click(claimSingleBtn);
+
+        await waitFor(() => {
+          expect(wagmiMock.writeContractAsync).toHaveBeenCalledWith(
+            expect.objectContaining({
+              functionName: 'claim',
+              args: [getAddress(ELYSIUM_ADDRESSES.USDC)],
+            }),
+          );
+        });
+
+        // Case 2: Both native HYPE and EQSPCX claimable -> claimBatch([zeroAddress, EQSPCX])
+        wagmiMock.writeContractAsync.mockClear();
+        wagmiMock.readContractHandler = ({ args }) => {
+          const asset = args?.[1] as string | undefined;
+          if (asset?.toLowerCase() === zeroAddress) {
+            return { data: parseEther('1.25') };
+          }
+          if (asset?.toLowerCase() === ELYSIUM_ADDRESSES.EQSPCX.toLowerCase()) {
+            return { data: 250_000_000n }; // 2.5 EQSPCX (8 dec)
+          }
+          return { data: 0n };
+        };
+
+        rerender(
+          <Providers>
+            <ReferralShareBox tokenAddress={tokenAddr} quoteAsset={ELYSIUM_ADDRESSES.EQSPCX} />
+          </Providers>,
+        );
+
+        expect(screen.getByText('1.25 HYPE')).toBeInTheDocument();
+        expect(screen.getByText('2.5 EQSPCX')).toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole('button', { name: /Claim/i }));
+
+        await waitFor(() => {
+          expect(wagmiMock.writeContractAsync).toHaveBeenCalledWith(
+            expect.objectContaining({
+              functionName: 'claimBatch',
+              args: [[zeroAddress, getAddress(ELYSIUM_ADDRESSES.EQSPCX)]],
+            }),
+          );
+        });
+      });
+    });
+  });
+
+  describe('[M2] WalletModal gates connected state behind useMounted for SSR safety', () => {
+    it('renders disconnected Connect Wallet markup on SSR even when wagmi reports isConnected=true, then renders Wallet Connected on client mount', () => {
+      wagmiMock.isConnected = true;
+      wagmiMock.address = getAddress('0x8888000000000000000000000000000000000001');
+
+      const ssrHtml = renderToString(
+        <Providers>
+          <WalletModal open={true} onClose={() => {}} />
+        </Providers>,
+      );
+      expect(ssrHtml).toContain('Connect Wallet');
+      expect(ssrHtml).not.toContain('Wallet Connected');
+      expect(ssrHtml).not.toContain('Active Account');
+
+      renderWithProviders(<WalletModal open={true} onClose={() => {}} />);
+      expect(screen.getByRole('heading', { name: /Wallet Connected/i })).toBeInTheDocument();
+      expect(screen.getByText(/Active Account/i)).toBeInTheDocument();
     });
   });
 });
