@@ -2,7 +2,7 @@ import { ELYSIUM_ADDRESSES } from '@pour/shared';
 import { QueryClient } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { type ReactElement, useCallback, useState } from 'react';
-import { type Address, getAddress, parseEther, zeroAddress } from 'viem';
+import { type Address, getAddress, parseEther, parseUnits, zeroAddress } from 'viem';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Providers } from '@/components/Providers';
 import { LaunchForm } from '@/components/launch/LaunchForm';
@@ -449,6 +449,195 @@ describe('Whole-branch audit regressions', () => {
         });
         expect(wagmiMock.writeContractAsync).not.toHaveBeenCalled();
       });
+    });
+  });
+
+  describe('[C1] LaunchForm separate ERC-20 approve hook & receipt', () => {
+    it('isolates ERC-20 approve from launchTxHash, refetches allowance on confirm, and never triggers launched banner or icon upload', async () => {
+      await withConfiguredEnv(
+        async () => {
+          const creator = getAddress('0x8888000000000000000000000000000000000001');
+          const impl = getAddress('0x3333000000000000000000000000000000000001');
+          const approveHash = `0x${'aa'.repeat(32)}` as const;
+
+          wagmiMock.isConnected = true;
+          wagmiMock.address = creator;
+          wagmiMock.receiptByHash.set(approveHash, {
+            data: undefined,
+            isLoading: false,
+            isSuccess: true,
+          });
+
+          let allowanceValue = 0n;
+          const allowanceRefetch = vi.fn(async () => {
+            allowanceValue = parseUnits('100', 6);
+            return { data: allowanceValue };
+          });
+
+          wagmiMock.readContractHandler = ({ functionName }) => {
+            if (functionName === 'memeTokenImpl') {
+              return { data: impl };
+            }
+            if (functionName === 'allowance') {
+              return { data: allowanceValue, refetch: allowanceRefetch };
+            }
+            return { data: undefined };
+          };
+
+          wagmiMock.writeContractAsync.mockResolvedValueOnce(approveHash);
+
+          renderWithProviders(<LaunchForm />);
+
+          fireEvent.change(screen.getByLabelText(/Pool Quote Currency/i), {
+            target: { value: ELYSIUM_ADDRESSES.USDC },
+          });
+          fireEvent.change(screen.getByLabelText(/Optional Atomic Dev Buy/i), {
+            target: { value: '100' },
+          });
+
+          // Attach valid PNG token icon so any erroneous launch confirmation would invoke signMessageAsync
+          const validPng = new Uint8Array(40);
+          validPng.set([
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0,
+            0, 0, 1, 0, 0, 0, 1,
+          ]);
+          const pngFile = new File([validPng], 'token.png', { type: 'image/png' });
+          Object.defineProperty(pngFile, 'arrayBuffer', {
+            value: async () => validPng.buffer,
+          });
+          fireEvent.change(screen.getByLabelText(/Token Icon/i), {
+            target: { files: [pngFile] },
+          });
+
+          await waitFor(() => {
+            expect(screen.getByText(/Ready: token\.png/i)).toBeInTheDocument();
+          });
+
+          const approveBtn = await screen.findByRole('button', {
+            name: /Approve USDC for Dev Buy/i,
+          });
+          fireEvent.click(approveBtn);
+
+          await waitFor(() => {
+            expect(wagmiMock.writeContractAsync).toHaveBeenCalledWith(
+              expect.objectContaining({
+                address: ELYSIUM_ADDRESSES.USDC,
+                functionName: 'approve',
+                args: [
+                  getAddress('0x1111000000000000000000000000000000000001'),
+                  parseUnits('100', 6),
+                ],
+              }),
+            );
+          });
+
+          await waitFor(() => {
+            expect(allowanceRefetch).toHaveBeenCalledTimes(1);
+          });
+
+          expect(screen.queryByText(/Token launched on Elysium!/i)).not.toBeInTheDocument();
+          expect(screen.queryByText(/Open Terminal/i)).not.toBeInTheDocument();
+          expect(wagmiMock.signMessageAsync).not.toHaveBeenCalled();
+          expect(screen.getByText(/USDC approved for LaunchFactory!/i)).toBeInTheDocument();
+        },
+        { NEXT_PUBLIC_API_URL: 'https://api.pour.sh' },
+      );
+    });
+  });
+
+  describe('[C5] LaunchForm blocks preview or expired vanity salts on live launches', () => {
+    it('blocks LaunchFactory.launch when memeTokenImpl is unloaded (vanitySalt.isPreview is true)', async () => {
+      await withConfiguredEnv(async () => {
+        wagmiMock.isConnected = true;
+        wagmiMock.address = getAddress('0x8888000000000000000000000000000000000001');
+        wagmiMock.readContractData = undefined; // memeTokenImpl not resolved
+
+        renderWithProviders(<LaunchForm />);
+
+        fireEvent.change(screen.getByLabelText(/Token Name/i), {
+          target: { value: 'Preview Salt Block' },
+        });
+        fireEvent.change(screen.getByLabelText(/Ticker Symbol/i), {
+          target: { value: 'PSBK' },
+        });
+
+        await waitFor(() => {
+          expect(screen.getByTestId('vanity-predicted-address').textContent?.toLowerCase()).toMatch(
+            /^0x[0-9a-f]{36}901d$/,
+          );
+        });
+
+        fireEvent.click(screen.getByRole('button', { name: /Launch Token — 0 HYPE/i }));
+
+        await waitFor(() => {
+          expect(screen.getByRole('alert')).toHaveTextContent(/901d/i);
+        });
+        expect(wagmiMock.writeContractAsync).not.toHaveBeenCalled();
+      });
+    });
+
+    it('blocks LaunchFactory.launch when a reserved API vanity salt deadline has expired', async () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch');
+      const creator = getAddress('0x8888000000000000000000000000000000000001');
+      const impl = getAddress('0x3333000000000000000000000000000000000001');
+      const expiredDeadline = Math.floor(Date.now() / 1000) - 10;
+
+      fetchSpy.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            userSalt: `0x${'12'.repeat(32)}`,
+            predictedAddress: getAddress('0x0000000000000000000000000000000000ab901d'),
+            creator,
+            deadline: expiredDeadline,
+            signature: `0x${'cd'.repeat(65)}`,
+            typedData: {
+              domain: {},
+              types: {},
+              primaryType: 'SaltReservation',
+              message: {
+                userSalt: `0x${'12'.repeat(32)}`,
+                creator,
+                deadline: String(expiredDeadline),
+              },
+            },
+          }),
+          { status: 200 },
+        ),
+      );
+
+      try {
+        await withConfiguredEnv(
+          async () => {
+            wagmiMock.isConnected = true;
+            wagmiMock.address = creator;
+            wagmiMock.readContractHandler = ({ functionName }) =>
+              functionName === 'memeTokenImpl' ? { data: impl } : { data: undefined };
+
+            renderWithProviders(<LaunchForm />);
+
+            fireEvent.click(screen.getByRole('button', { name: /Reserve Signed 901d Salt/i }));
+            await waitFor(() => {
+              expect(screen.getByText(/Reservation Expired/i)).toBeInTheDocument();
+            });
+
+            fireEvent.change(screen.getByLabelText(/Token Name/i), {
+              target: { value: 'Expired Salt Token' },
+            });
+            fireEvent.change(screen.getByLabelText(/Ticker Symbol/i), {
+              target: { value: 'EXPD' },
+            });
+            fireEvent.click(screen.getByRole('button', { name: /Launch Token — 0 HYPE/i }));
+
+            await waitFor(() => {
+              expect(screen.getByRole('alert')).toHaveTextContent(/expired/i);
+            });
+            expect(wagmiMock.writeContractAsync).not.toHaveBeenCalled();
+          },
+          { NEXT_PUBLIC_API_URL: 'https://api.pour.sh' },
+        );
+      } finally {
+        fetchSpy.mockRestore();
+      }
     });
   });
 });

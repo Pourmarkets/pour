@@ -562,6 +562,7 @@ describe('On-chain writeContract parity & SSR safety', () => {
     await withConfiguredContracts(async () => {
       wagmiMock.isConnected = true;
       wagmiMock.address = getAddress('0x8888000000000000000000000000000000000001');
+      wagmiMock.readContractData = getAddress('0x3333000000000000000000000000000000000001');
       wagmiMock.writeContractAsync.mockResolvedValueOnce(`0x${'ab'.repeat(32)}`);
 
       renderWithProviders(<LaunchForm />);
