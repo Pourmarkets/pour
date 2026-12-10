@@ -5,6 +5,7 @@ import { type ReactElement, StrictMode, useCallback, useState } from 'react';
 import { renderToString } from 'react-dom/server';
 import { type Address, getAddress, parseEther, parseUnits, zeroAddress } from 'viem';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import NotFound from '@/app/not-found';
 import { Providers } from '@/components/Providers';
 import { ArenaReferrerTable } from '@/components/arena/ArenaReferrerTable';
 import { ArenaView } from '@/components/arena/ArenaView';
@@ -1220,6 +1221,24 @@ describe('Whole-branch audit regressions', () => {
       expect(
         screen.getAllByRole('button', { name: /Propose Top Referrer/i }).length,
       ).toBeGreaterThan(0);
+    });
+  });
+
+  describe('[Part B] Sunlit Foundry 404 NotFound page', () => {
+    it('renders GoldenGooseMark, 404 copy, zero data URIs, and Back to Explore Molten Gold CTA', () => {
+      const ssrHtml = renderToString(<NotFound />);
+      expect(ssrHtml).toContain('404');
+      expect(ssrHtml).toContain('Back to Explore');
+      expect(ssrHtml.toLowerCase()).not.toContain('data:image');
+
+      render(<NotFound />);
+
+      expect(screen.getByRole('img', { name: /POUR Golden Goose/i })).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: /404|Crucible Page Not Found/i })).toBeInTheDocument();
+
+      const exploreLink = screen.getByRole('link', { name: /Back to Explore/i });
+      expect(exploreLink).toHaveAttribute('href', '/');
+      expect(exploreLink.className).toContain('btn-molten');
     });
   });
 });
