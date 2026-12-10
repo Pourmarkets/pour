@@ -1,0 +1,104 @@
+import { ELYSIUM_MAINNET, ELYSIUM_TESTNET } from '@pour/shared';
+import { getAddress, zeroAddress } from 'viem';
+import { describe, expect, it } from 'vitest';
+import { deriveWsUrl, getWebConfig, isContractsConfigured } from '@/lib/config';
+import { createWagmiConfig } from '@/lib/wagmi';
+
+describe('getWebConfig and contract helpers', () => {
+  it('defaults safely to mainnet, https://pour.sh, null API/WS, and zeroAddress contracts', () => {
+    const cfg = getWebConfig({});
+
+    expect(cfg.chainId).toBe(99901);
+    expect(cfg.chain.id).toBe(ELYSIUM_MAINNET.id);
+    expect(cfg.rpcUrl).toBe(ELYSIUM_MAINNET.rpcUrls.default.http[0]);
+    expect(cfg.siteUrl).toBe('https://pour.sh');
+    expect(cfg.apiUrl).toBeNull();
+    expect(cfg.wsUrl).toBeNull();
+    expect(cfg.contractsConfigured).toBe(false);
+    expect(cfg.contracts).toEqual({
+      launchFactory: zeroAddress,
+      launchHook: zeroAddress,
+      zapRouter: zeroAddress,
+      dividendVault: zeroAddress,
+      socialFeeVault: zeroAddress,
+      referralVault: zeroAddress,
+      dailyArena: zeroAddress,
+      montraRegistry: zeroAddress,
+    });
+  });
+
+  it('derives ws/wss URLs automatically from NEXT_PUBLIC_API_URL when NEXT_PUBLIC_WS_URL is omitted', () => {
+    expect(deriveWsUrl('https://api.pour.sh')).toBe('wss://api.pour.sh/ws');
+    expect(deriveWsUrl('http://localhost:4000/')).toBe('ws://localhost:4000/ws');
+    expect(deriveWsUrl('https://pour.sh/api/')).toBe('wss://pour.sh/api/ws');
+
+    const prod = getWebConfig({ NEXT_PUBLIC_API_URL: 'https://api.pour.sh/' });
+    expect(prod.apiUrl).toBe('https://api.pour.sh');
+    expect(prod.wsUrl).toBe('wss://api.pour.sh/ws');
+
+    const customWs = getWebConfig({
+      NEXT_PUBLIC_API_URL: 'https://api.pour.sh',
+      NEXT_PUBLIC_WS_URL: 'wss://stream.pour.sh/ws',
+    });
+    expect(customWs.wsUrl).toBe('wss://stream.pour.sh/ws');
+  });
+
+  it('supports testnet 99801, checksums valid contract addresses, and reports isContractsConfigured', () => {
+    const lowerAddrs = {
+      NEXT_PUBLIC_CHAIN_ID: '99801',
+      NEXT_PUBLIC_RPC_URL: 'https://custom-testnet.elysium.network/',
+      NEXT_PUBLIC_SITE_URL: 'https://testnet.pour.sh/',
+      NEXT_PUBLIC_LAUNCH_FACTORY_ADDRESS: '0x1111111111111111111111111111111111111111',
+      NEXT_PUBLIC_LAUNCH_HOOK_ADDRESS: '0x22222222222222222222222222222222222220cc',
+      NEXT_PUBLIC_ZAP_ROUTER_ADDRESS: '0x3333333333333333333333333333333333333333',
+      NEXT_PUBLIC_DIVIDEND_VAULT_ADDRESS: '0x4444444444444444444444444444444444444444',
+      NEXT_PUBLIC_SOCIAL_FEE_VAULT_ADDRESS: '0x5555555555555555555555555555555555555555',
+      NEXT_PUBLIC_REFERRAL_VAULT_ADDRESS: '0x6666666666666666666666666666666666666666',
+      NEXT_PUBLIC_DAILY_ARENA_ADDRESS: '0x7777777777777777777777777777777777777777',
+      NEXT_PUBLIC_MONTRA_REGISTRY_ADDRESS: '0xf1e2fa75422f889e565f3142bdbf60b28dce2aa7',
+    };
+
+    const cfg = getWebConfig(lowerAddrs);
+    expect(cfg.chainId).toBe(99801);
+    expect(cfg.chain.id).toBe(ELYSIUM_TESTNET.id);
+    expect(cfg.rpcUrl).toBe('https://custom-testnet.elysium.network');
+    expect(cfg.siteUrl).toBe('https://testnet.pour.sh');
+    expect(cfg.contractsConfigured).toBe(true);
+    expect(isContractsConfigured(cfg.contracts)).toBe(true);
+    expect(cfg.contracts.montraRegistry).toBe(
+      getAddress('0xf1e2fa75422f889e565f3142bdbf60b28dce2aa7'),
+    );
+
+    expect(
+      isContractsConfigured({
+        ...cfg.contracts,
+        zapRouter: zeroAddress,
+      }),
+    ).toBe(false);
+  });
+
+  it('rejects non-http API/RPC URLs and invalid addresses by falling back safely', () => {
+    const cfg = getWebConfig({
+      NEXT_PUBLIC_API_URL: 'javascript:alert(1)',
+      NEXT_PUBLIC_WS_URL: 'http://not-ws.example',
+      NEXT_PUBLIC_RPC_URL: 'ftp://invalid.rpc',
+      NEXT_PUBLIC_LAUNCH_FACTORY_ADDRESS: 'not-an-address',
+    });
+
+    expect(cfg.apiUrl).toBeNull();
+    expect(cfg.wsUrl).toBeNull();
+    expect(cfg.rpcUrl).toBe(ELYSIUM_MAINNET.rpcUrls.default.http[0]);
+    expect(cfg.contracts.launchFactory).toBe(zeroAddress);
+  });
+});
+
+describe('createWagmiConfig', () => {
+  it('configures injected-only connector with Elysium mainnet & testnet and SSR cookieStorage', () => {
+    const config = createWagmiConfig(getWebConfig({}));
+
+    expect(config.chains.map((c) => c.id)).toEqual([ELYSIUM_MAINNET.id, ELYSIUM_TESTNET.id]);
+    expect(config.connectors).toHaveLength(1);
+    expect(config.connectors[0]?.id).toBe('injected');
+    expect(config.storage).not.toBeNull();
+  });
+});

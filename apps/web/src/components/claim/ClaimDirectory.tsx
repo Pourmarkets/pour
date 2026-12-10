@@ -1,0 +1,382 @@
+'use client';
+
+import { UnclaimedXVaultSchema, type UnclaimedXVault } from '@pour/shared';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { Clock, Search, ShieldCheck, Sparkles, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { GoldenGooseMark } from '@/components/brand/GoldenGooseMark';
+import { UnclaimedVaultCard } from '@/components/claim/UnclaimedVaultCard';
+import {
+  type OAuthCallbackParams,
+  PENDING_X_CLAIM_STORAGE_KEY,
+  XClaimModal,
+} from '@/components/claim/XClaimModal';
+import { pourQueryKeys } from '@/hooks/useLiveStream';
+import { useMounted } from '@/hooks/useMounted';
+import { fetchStats, fetchUnclaimedXVaults } from '@/lib/api';
+import { formatUsd } from '@/lib/format';
+import { getPreviewStats } from '@/lib/previewData';
+
+type ClaimSort = 'amount' | 'expiring';
+
+const PAGE_LIMIT = 12;
+const SEARCH_DEBOUNCE_MS = 200;
+
+function readPendingVaultFromStorage(expectedState: string): UnclaimedXVault | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage.getItem(PENDING_X_CLAIM_STORAGE_KEY);
+    if (!raw) return null;
+    window.sessionStorage.removeItem(PENDING_X_CLAIM_STORAGE_KEY);
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      typeof parsed !== 'object' ||
+      parsed === null ||
+      !('state' in parsed) ||
+      !('vault' in parsed) ||
+      (parsed as { state?: unknown }).state !== expectedState
+    ) {
+      return null;
+    }
+    const validated = UnclaimedXVaultSchema.safeParse((parsed as { vault?: unknown }).vault);
+    return validated.success ? validated.data : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface ClaimDirectoryProps {
+  readonly className?: string;
+}
+
+/** Unclaimed X-handle escrow directory with 60-day expiry filtering, cursor pagination, and OAuth callback claim modal. */
+export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
+  const mounted = useMounted();
+  const [searchInput, setSearchInput] = useState('');
+  const [debouncedQ, setDebouncedQ] = useState('');
+  const [sort, setSort] = useState<ClaimSort>('amount');
+  const [includeExpired, setIncludeExpired] = useState(false);
+
+  const [selectedVault, setSelectedVault] = useState<UnclaimedXVault | null>(null);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [oauthCallback, setOauthCallback] = useState<OAuthCallbackParams | null>(null);
+
+  useEffect(() => {
+    const trimmed = searchInput.trim();
+    if (trimmed === debouncedQ) return;
+    const timer = setTimeout(() => {
+      setDebouncedQ(trimmed);
+    }, SEARCH_DEBOUNCE_MS);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [debouncedQ, searchInput]);
+
+  useEffect(() => {
+    if (!mounted || typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get('code')?.trim() ?? '';
+    const state = params.get('state')?.trim() ?? '';
+    if (code.length === 0 || state.length === 0) return;
+
+    const restoredVault = readPendingVaultFromStorage(state);
+    setOauthCallback({ code, state });
+    if (restoredVault) {
+      setSelectedVault(restoredVault);
+      setModalOpen(true);
+    }
+
+    params.delete('code');
+    params.delete('state');
+    const cleanSearch = params.toString();
+    const nextUrl = `${window.location.pathname}${cleanSearch ? `?${cleanSearch}` : ''}${window.location.hash}`;
+    window.history.replaceState({}, '', nextUrl);
+  }, [mounted]);
+
+  const { data: statsResult } = useQuery({
+    queryKey: pourQueryKeys.stats(),
+    queryFn: fetchStats,
+    placeholderData: () => ({ data: getPreviewStats(), isPreview: true }),
+  });
+
+  const stats = statsResult?.data ?? getPreviewStats();
+
+  const activeQuery = {
+    q: debouncedQ.length > 0 ? debouncedQ : undefined,
+    sort,
+    includeExpired,
+    limit: PAGE_LIMIT,
+  };
+
+  const {
+    data,
+    isPending,
+    isError,
+    error,
+    hasNextPage,
+    isFetchingNextPage,
+    fetchNextPage,
+    refetch,
+  } = useInfiniteQuery({
+    queryKey: pourQueryKeys.unclaimedX(activeQuery),
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) =>
+      fetchUnclaimedXVaults({
+        ...activeQuery,
+        cursor: pageParam,
+      }),
+    getNextPageParam: (lastPage) =>
+      lastPage.data.hasMore ? (lastPage.data.nextCursor ?? undefined) : undefined,
+  });
+
+  const vaults = useMemo(
+    () => data?.pages.flatMap((page) => page.data.items) ?? [],
+    [data],
+  );
+  const isPreview = data?.pages[0]?.isPreview ?? statsResult?.isPreview ?? true;
+
+  useEffect(() => {
+    if (!oauthCallback || selectedVault !== null || vaults.length === 0) return;
+    const firstActive = vaults.find((item) => !item.expired && item.boundWallet === null);
+    if (firstActive) {
+      setSelectedVault(firstActive);
+      setModalOpen(true);
+    }
+  }, [oauthCallback, selectedVault, vaults]);
+
+  const handleOpenClaimModal = useCallback((vault: UnclaimedXVault): void => {
+    setSelectedVault(vault);
+    setModalOpen(true);
+  }, []);
+
+  const handleCloseModal = useCallback((): void => {
+    setModalOpen(false);
+  }, []);
+
+  const handleClearCallback = useCallback((): void => {
+    setOauthCallback(null);
+  }, []);
+
+  function handleResetFilters(): void {
+    setSearchInput('');
+    setDebouncedQ('');
+    setSort('amount');
+    setIncludeExpired(false);
+  }
+
+  return (
+    <div className={`min-w-0 space-y-8 ${className}`.trim()}>
+      <section
+        aria-label="Unclaimed X-Handle Fee Vaults overview"
+        className="card-porcelain rounded-3xl p-5 sm:p-8"
+      >
+        <div className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
+          <div className="max-w-2xl space-y-3">
+            <div className="inline-flex items-center gap-2 rounded-full border border-[#EAE2D6] bg-[#F4EFE6] px-3 py-1 text-xs font-semibold text-[#6B655D]">
+              <Sparkles className="h-3.5 w-3.5 text-[#B45309]" aria-hidden="true" />
+              <span>60-Day Non-Custodial X Fee Escrow</span>
+            </div>
+
+            <h1 className="font-display text-2xl font-extrabold tracking-tight text-[#141210] sm:text-4xl">
+              Unclaimed X-Handle Fee Vaults
+            </h1>
+
+            <p className="text-sm leading-relaxed text-[#6B655D] sm:text-base">
+              Creators earn swap fees on tokens launched for their X handle even before connecting
+              a wallet. Verify ownership once via X OAuth2 PKCE to permanently bind your
+              payout wallet, or claim bound fees directly on-chain.
+            </p>
+          </div>
+
+          <div className="shrink-0 rounded-2xl border border-[#EAE2D6] bg-gradient-to-br from-[#FFFBEB] via-[#FAF7F2] to-[#F4EFE6] p-5 lg:min-w-[290px]">
+            <p className="text-[11px] font-semibold tracking-wider text-[#6B655D] uppercase">
+              Total Unclaimed X Fees
+            </p>
+            <p className="mt-1 font-display text-3xl font-extrabold tabular-nums text-[#141210]">
+              {formatUsd(stats.totalUnclaimedXUsd)}
+            </p>
+            <p className="mt-2 flex items-center gap-1.5 text-xs font-medium text-[#6B655D]">
+              <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[#047857]" aria-hidden="true" />
+              <span>Unclaimed balances sweep to token buyback after 60 days</span>
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section aria-label="Search and filter X vaults" className="space-y-5">
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <div className="relative min-w-0 flex-1 lg:max-w-md">
+            <Search
+              className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[#6B655D]"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              value={searchInput}
+              onChange={(event) => setSearchInput(event.target.value)}
+              placeholder="Search @handle, $SYMBOL, or token 0x..."
+              aria-label="Search X fee vaults by handle, token symbol, or address"
+              className="w-full rounded-xl border border-[#EAE2D6] bg-white py-2.5 pr-9 pl-10 text-sm text-[#141210] placeholder:text-[#6B655D]/70 shadow-2xs transition-colors focus:border-[#F59E0B] focus:outline-none"
+            />
+            {searchInput.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchInput('');
+                  setDebouncedQ('');
+                }}
+                aria-label="Clear search"
+                className="absolute top-1/2 right-2.5 inline-flex h-6 w-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-lg text-[#6B655D] hover:bg-[#FAF7F2] hover:text-[#141210]"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div
+              role="group"
+              aria-label="Sort X vaults"
+              className="inline-flex rounded-xl border border-[#EAE2D6] bg-[#F4EFE6] p-1"
+            >
+              <button
+                type="button"
+                aria-pressed={sort === 'amount'}
+                onClick={() => setSort('amount')}
+                className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-bold transition-colors ${
+                  sort === 'amount'
+                    ? 'bg-white text-[#141210] shadow-2xs'
+                    : 'text-[#6B655D] hover:text-[#141210]'
+                }`}
+              >
+                Largest First
+              </button>
+              <button
+                type="button"
+                aria-pressed={sort === 'expiring'}
+                onClick={() => setSort('expiring')}
+                className={`inline-flex cursor-pointer items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-bold transition-colors ${
+                  sort === 'expiring'
+                    ? 'bg-white text-[#141210] shadow-2xs'
+                    : 'text-[#6B655D] hover:text-[#141210]'
+                }`}
+              >
+                <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Expiring Soon</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={includeExpired}
+              onClick={() => setIncludeExpired((prev) => !prev)}
+              className={`inline-flex cursor-pointer items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-bold transition-colors ${
+                includeExpired
+                  ? 'border-[#141210] bg-[#141210] text-white'
+                  : 'border-[#EAE2D6] bg-white text-[#6B655D] hover:bg-[#FAF7F2] hover:text-[#141210]'
+              }`}
+            >
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  includeExpired ? 'bg-[#FACC15]' : 'bg-[#D9CEBC]'
+                }`}
+                aria-hidden="true"
+              />
+              <span>Include Expired</span>
+            </button>
+          </div>
+        </div>
+
+        {isPending ? (
+          <div
+            aria-label="Loading unclaimed X vaults"
+            className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3"
+          >
+            {Array.from({ length: 3 }, (_, idx) => (
+              <div key={idx} className="card-porcelain h-64 animate-pulse rounded-2xl p-5">
+                <div className="h-5 w-36 rounded-md bg-[#F4EFE6]" />
+                <div className="mt-6 h-20 rounded-2xl bg-[#FAF7F2]" />
+                <div className="mt-6 h-9 rounded-xl bg-[#F4EFE6]" />
+              </div>
+            ))}
+          </div>
+        ) : isError ? (
+          <div className="card-porcelain rounded-3xl p-8 text-center">
+            <p className="font-display text-base font-bold text-[#141210]">
+              Unable to load X fee vaults
+            </p>
+            <p className="mt-1 text-sm text-[#6B655D]">
+              {error instanceof Error ? error.message : 'Please retry in a moment.'}
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                void refetch();
+              }}
+              className="btn-porcelain mt-4 inline-flex cursor-pointer items-center rounded-xl px-4 py-2 text-sm"
+            >
+              Retry
+            </button>
+          </div>
+        ) : vaults.length === 0 ? (
+          <div className="card-porcelain flex flex-col items-center rounded-3xl px-6 py-12 text-center">
+            <GoldenGooseMark size={64} title="No matching X vaults" />
+            <h2 className="mt-4 font-display text-lg font-extrabold text-[#141210]">
+              No unclaimed X vaults match your search
+            </h2>
+            <p className="mt-1 max-w-md text-sm text-[#6B655D]">
+              Try searching a different X handle or toggling expired vaults into view.
+            </p>
+            <button
+              type="button"
+              onClick={handleResetFilters}
+              className="btn-molten mt-5 inline-flex cursor-pointer items-center rounded-xl px-5 py-2.5 text-sm"
+            >
+              Reset Filters
+            </button>
+          </div>
+        ) : (
+          <>
+            <div
+              data-testid="claim-vault-grid"
+              className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3"
+            >
+              {vaults.map((vault) => (
+                <UnclaimedVaultCard
+                  key={`${vault.handleHash}-${vault.token}-${vault.quoteAsset}`}
+                  vault={vault}
+                  isPreview={isPreview}
+                  onOpenClaimModal={handleOpenClaimModal}
+                />
+              ))}
+            </div>
+
+            {hasNextPage && (
+              <div className="flex justify-center pt-2">
+                <button
+                  type="button"
+                  disabled={isFetchingNextPage}
+                  onClick={() => {
+                    void fetchNextPage();
+                  }}
+                  className="btn-porcelain inline-flex cursor-pointer items-center rounded-2xl px-6 py-2.5 text-sm font-bold disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {isFetchingNextPage ? 'Loading more...' : 'Load More'}
+                </button>
+              </div>
+            )}
+          </>
+        )}
+      </section>
+
+      <XClaimModal
+        open={modalOpen}
+        vault={selectedVault}
+        oauthCallback={oauthCallback}
+        onClearCallback={handleClearCallback}
+        onClose={handleCloseModal}
+      />
+    </div>
+  );
+}

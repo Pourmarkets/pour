@@ -1,0 +1,351 @@
+'use client';
+
+import {
+  type ArenaLeaderboard,
+  DAILY_ARENA_ABI,
+  MIN_UNIQUE_USERS_REFERRER,
+  REFERRER_WEIGHT_BPS,
+} from '@pour/shared';
+import { Award, CheckCircle2, ExternalLink, Gift, Sparkles } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { type Address, zeroAddress } from 'viem';
+import {
+  useAccount,
+  useChainId,
+  useReadContract,
+  useWaitForTransactionReceipt,
+  useWriteContract,
+} from 'wagmi';
+import type { ArenaEpochStatus } from '@/components/arena/ArenaOverview';
+import { CopyAddress } from '@/components/ui/CopyAddress';
+import { useMounted } from '@/hooks/useMounted';
+import { getWebConfig } from '@/lib/config';
+import { formatHypeFromWei } from '@/lib/format';
+
+const MIN_REF_USERS = Number(MIN_UNIQUE_USERS_REFERRER);
+const EXPLORER_BASE = 'https://explorer.elysium.kinetiq.xyz';
+
+function formatWeightLabel(rank: number): string {
+  const bps = REFERRER_WEIGHT_BPS[rank] ?? 0n;
+  return `#${rank + 1} · ${Number(bps) / 100}%`;
+}
+
+export interface ArenaReferrerTableProps {
+  readonly arena: ArenaLeaderboard;
+  readonly status?: ArenaEpochStatus;
+  readonly className?: string;
+}
+
+/** Top-5 referrer prize leaderboard with challenge-window `proposeTopReferrer` and 1-click `claimPrize`. */
+export function ArenaReferrerTable({
+  arena,
+  status = 'active',
+  className = '',
+}: ArenaReferrerTableProps) {
+  const mounted = useMounted();
+  const { address, isConnected } = useAccount();
+  const chainId = useChainId();
+  const webConfig = getWebConfig();
+  const dailyArenaAddress = webConfig.contracts.dailyArena;
+  const contractsReady = webConfig.contractsConfigured && dailyArenaAddress !== zeroAddress;
+  const onConfiguredChain = chainId === webConfig.chainId;
+
+  const { data: claimableData, refetch } = useReadContract({
+    address: dailyArenaAddress,
+    abi: DAILY_ARENA_ABI,
+    functionName: 'claimablePrizes',
+    args: address ? [address] : undefined,
+    query: {
+      enabled: mounted && isConnected && Boolean(address) && contractsReady && onConfiguredChain,
+    },
+  });
+
+  const { writeContractAsync, data: txHash, isPending: isWriting } = useWriteContract();
+  const { isLoading: isConfirming, isSuccess: isConfirmed } = useWaitForTransactionReceipt({
+    hash: txHash,
+  });
+
+  const [claimError, setClaimError] = useState<string | null>(null);
+  const [activeActionLabel, setActiveActionLabel] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isConfirmed) {
+      void refetch();
+    }
+  }, [isConfirmed, refetch]);
+
+  const claimableWei = typeof claimableData === 'bigint' ? claimableData : 0n;
+  const txBusy = isWriting || isConfirming;
+  const showWalletReady = mounted && isConnected && Boolean(address);
+  const walletReady = showWalletReady && onConfiguredChain;
+
+  async function handleProposeTopReferrer(referrer: Address): Promise<void> {
+    setClaimError(null);
+    if (!contractsReady) {
+      setClaimError(
+        'Preview Mode: Configure NEXT_PUBLIC_DAILY_ARENA_ADDRESS to propose top referrers on-chain.',
+      );
+      return;
+    }
+    if (!showWalletReady) {
+      setClaimError('Connect your wallet in the top bar to propose a top referrer.');
+      return;
+    }
+    if (!onConfiguredChain) {
+      setClaimError(`Switch to ${webConfig.chain.name} (${webConfig.chainId}) to submit proposals.`);
+      return;
+    }
+
+    try {
+      setActiveActionLabel('Top referrer proposal');
+      await writeContractAsync({
+        address: dailyArenaAddress,
+        abi: DAILY_ARENA_ABI,
+        functionName: 'proposeTopReferrer',
+        args: [BigInt(arena.epoch), referrer],
+      });
+    } catch (error) {
+      setClaimError(error instanceof Error ? error.message : 'Top referrer proposal failed.');
+    }
+  }
+
+  async function handleClaimPrize(): Promise<void> {
+    setClaimError(null);
+    if (!contractsReady) {
+      setClaimError('Preview Mode: Configure NEXT_PUBLIC_DAILY_ARENA_ADDRESS to claim referrer prizes on-chain.');
+      return;
+    }
+    if (!showWalletReady) {
+      setClaimError('Connect your wallet in the top bar to claim your HYPE prizes.');
+      return;
+    }
+    if (!onConfiguredChain) {
+      setClaimError(`Switch to ${webConfig.chain.name} (${webConfig.chainId}) to claim prizes.`);
+      return;
+    }
+
+    try {
+      setActiveActionLabel('Prize claim');
+      await writeContractAsync({
+        address: dailyArenaAddress,
+        abi: DAILY_ARENA_ABI,
+        functionName: 'claimPrize',
+      });
+    } catch (error) {
+      setClaimError(error instanceof Error ? error.message : 'Prize claim transaction failed.');
+    }
+  }
+
+  return (
+    <section
+      aria-label="Top-5 Referrer Prize leaderboard"
+      className={`grid min-w-0 grid-cols-1 gap-6 lg:grid-cols-12 ${className}`.trim()}
+    >
+      <div className="card-porcelain min-w-0 rounded-3xl p-5 sm:p-6 lg:col-span-8">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EAE2D6] pb-4">
+          <div>
+            <div className="flex items-center gap-2">
+              <Award className="h-4 w-4 text-[#B45309]" aria-hidden="true" />
+              <h2 className="font-display text-xl font-extrabold tracking-tight text-[#141210]">
+                Top-5 Referrers
+              </h2>
+            </div>
+            <p className="mt-0.5 text-xs text-[#6B655D]">
+              30% of the daily HYPE pot split 40% / 25% / 15% / 10% / 10% (&gt;= {MIN_REF_USERS} referred buyers).
+            </p>
+          </div>
+          <span className="rounded-full border border-[#EAE2D6] bg-[#FAF7F2] px-3 py-1 font-mono text-[11px] font-semibold text-[#6B655D]">
+            20% fee anti-wash cap
+          </span>
+        </div>
+
+        {arena.referrers.length === 0 ? (
+          <div className="py-10 text-center text-sm text-[#6B655D]">
+            No qualifying referrers recorded for Epoch #{arena.epoch} yet.
+          </div>
+        ) : (
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full min-w-[540px] border-collapse text-left text-sm">
+              <thead>
+                <tr className="border-b border-[#EAE2D6] text-[11px] font-bold tracking-wider text-[#6B655D] uppercase">
+                  <th className="py-2.5 pr-3">Slot</th>
+                  <th className="px-3 py-2.5">Referrer</th>
+                  <th className="px-3 py-2.5 text-right">Referred Fees</th>
+                  <th className="px-3 py-2.5">Unique Buyers</th>
+                  <th className="py-2.5 pl-3 text-right">Projected Prize</th>
+                  {status === 'challenge' && (
+                    <th className="py-2.5 pl-3 text-right">Action</th>
+                  )}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#EAE2D6]">
+                {arena.referrers.map((entry) => {
+                  const userProgress = Math.min(100, Math.round((entry.uniqueUsers / MIN_REF_USERS) * 100));
+                  const canPropose =
+                    status === 'challenge' &&
+                    walletReady &&
+                    contractsReady &&
+                    entry.uniqueUsers >= MIN_REF_USERS;
+                  return (
+                    <tr key={`${entry.rank}-${entry.referrer}`} className="hover:bg-[#FAF7F2]/80">
+                      <td className="py-3.5 pr-3 whitespace-nowrap">
+                        <span
+                          className={`inline-flex items-center rounded-xl px-2.5 py-1 font-mono text-xs font-bold tabular-nums ${
+                            entry.rank === 0
+                              ? 'bg-molten-gold text-[#141210]'
+                              : 'border border-[#EAE2D6] bg-[#FAF7F2] text-[#141210]'
+                          }`}
+                        >
+                          {formatWeightLabel(entry.rank)}
+                        </span>
+                      </td>
+
+                      <td className="px-3 py-3.5">
+                        <CopyAddress address={entry.referrer} className="px-2.5 py-1 text-xs" />
+                      </td>
+
+                      <td className="px-3 py-3.5 text-right font-mono text-xs font-semibold tabular-nums whitespace-nowrap text-[#141210]">
+                        {formatHypeFromWei(entry.feesHype, 2)} HYPE
+                      </td>
+
+                      <td className="px-3 py-3.5 whitespace-nowrap">
+                        <div className="flex items-center gap-2">
+                          <div className="h-1.5 w-16 overflow-hidden rounded-full bg-[#EAE2D6]">
+                            <div
+                              className={`h-full rounded-full ${
+                                entry.uniqueUsers >= MIN_REF_USERS ? 'bg-[#059669]' : 'bg-[#F59E0B]'
+                              }`}
+                              style={{ width: `${userProgress}%` }}
+                            />
+                          </div>
+                          <span className="font-mono text-xs font-semibold tabular-nums text-[#141210]">
+                            {entry.uniqueUsers}/{MIN_REF_USERS}
+                          </span>
+                        </div>
+                      </td>
+
+                      <td className="py-3.5 pl-3 text-right font-mono text-xs font-bold tabular-nums whitespace-nowrap text-[#047857]">
+                        {formatHypeFromWei(entry.projectedPrizeHype, 2)} HYPE
+                      </td>
+
+                      {status === 'challenge' && (
+                        <td className="py-3.5 pl-3 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            disabled={txBusy || !canPropose}
+                            title={
+                              !contractsReady
+                                ? 'Configure DailyArena contract to propose on-chain'
+                                : !walletReady
+                                  ? 'Connect Elysium wallet to propose top referrer'
+                                  : entry.uniqueUsers < MIN_REF_USERS
+                                    ? `Requires >= ${MIN_REF_USERS} unique referred buyers`
+                                    : `Propose top referrer for Epoch #${arena.epoch}`
+                            }
+                            onClick={() => {
+                              void handleProposeTopReferrer(entry.referrer as Address);
+                            }}
+                            className="btn-molten inline-flex cursor-pointer items-center rounded-xl px-3 py-1.5 text-xs disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            Propose Top Referrer
+                          </button>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      <aside className="card-porcelain flex min-w-0 flex-col justify-between gap-4 rounded-3xl p-5 sm:p-6 lg:col-span-4">
+        <div className="space-y-4">
+          <div className="flex items-center gap-2">
+            <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-[#FEF3C7] text-[#B45309]">
+              <Gift className="h-4 w-4" aria-hidden="true" />
+            </span>
+            <div>
+              <h2 className="font-display text-lg font-extrabold text-[#141210]">
+                Your Referrer Arena Prizes
+              </h2>
+              <p className="text-xs text-[#6B655D]">Pull-claim settled HYPE rewards anytime</p>
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-[#EAE2D6] bg-gradient-to-br from-[#FFFBEB] via-[#FAF7F2] to-[#F4EFE6] p-4">
+            <p className="text-[11px] font-semibold tracking-wider text-[#6B655D] uppercase">
+              Claimable Arena Balance
+            </p>
+            <p className="mt-1 font-display text-2xl font-extrabold tabular-nums text-[#141210]">
+              {showWalletReady ? `${formatHypeFromWei(claimableWei, 4)} HYPE` : '— HYPE'}
+            </p>
+            <p className="mt-1 text-xs text-[#6B655D]">
+              {!showWalletReady
+                ? 'Connect your wallet in the top bar to check claimable prizes.'
+                : !contractsReady
+                  ? 'Preview Mode active — live prizes unlock once DailyArena deploys.'
+                  : !onConfiguredChain
+                    ? `Switch wallet to ${webConfig.chain.name} (${webConfig.chainId}).`
+                    : claimableWei > 0n
+                      ? 'Ready to claim directly to your wallet.'
+                      : 'Share ?ref= links to earn instant 25% fees + top-5 arena prizes.'}
+            </p>
+          </div>
+
+          {claimError && (
+            <div
+              role="alert"
+              className="rounded-2xl border border-[#B45309]/25 bg-[#FEF3C7] px-3.5 py-2.5 text-xs font-medium text-[#92400E]"
+            >
+              {claimError}
+            </div>
+          )}
+
+          {txHash && (
+            <div
+              role="status"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#047857]/20 bg-[#ECFDF5] px-3.5 py-2.5 text-xs font-semibold text-[#047857]"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>
+                  {activeActionLabel ?? 'Arena transaction'}{' '}
+                  {isConfirmed ? 'confirmed!' : 'pending...'}
+                </span>
+              </span>
+              <a
+                href={`${EXPLORER_BASE}/tx/${txHash}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-mono underline"
+              >
+                <span>Explorer</span>
+                <ExternalLink className="h-3 w-3" aria-hidden="true" />
+              </a>
+            </div>
+          )}
+        </div>
+
+        <button
+          type="button"
+          disabled={
+            txBusy ||
+            !showWalletReady ||
+            !contractsReady ||
+            !onConfiguredChain ||
+            claimableWei === 0n
+          }
+          onClick={() => {
+            void handleClaimPrize();
+          }}
+          className="btn-molten flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl px-4 py-3 text-sm disabled:cursor-not-allowed disabled:opacity-55"
+        >
+          <Sparkles className="h-4 w-4" aria-hidden="true" />
+          <span>{txBusy ? 'Claiming Prize...' : 'Claim HYPE Prize'}</span>
+        </button>
+      </aside>
+    </section>
+  );
+}
