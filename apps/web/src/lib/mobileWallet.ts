@@ -1,0 +1,107 @@
+import { ELYSIUM_MAINNET, ELYSIUM_TESTNET } from '@pour/shared';
+import type { SupportedChainId } from './config';
+
+export interface MobileWalletDeepLink {
+  readonly id: 'metamask' | 'rabby' | 'okx' | 'coinbase';
+  readonly name: string;
+  readonly href: string;
+}
+
+export interface AddEthereumChainParams {
+  readonly chainId: `0x${string}`;
+  readonly chainName: string;
+  readonly nativeCurrency: {
+    readonly name: string;
+    readonly symbol: string;
+    readonly decimals: number;
+  };
+  readonly rpcUrls: readonly [string];
+}
+
+const MOBILE_UA_PATTERN = /android|iphone|ipad|ipod|iemobile|opera mini|mobile/i;
+
+/** Returns true when the user-agent string represents a mobile or tablet device. */
+export function isMobileUserAgent(ua: string | null | undefined): boolean {
+  if (!ua) return false;
+  return MOBILE_UA_PATTERN.test(ua);
+}
+
+/** Returns true when an EIP-1193 injected provider (`window.ethereum`) is present in the browser. */
+export function hasInjectedEthereum(): boolean {
+  if (typeof window === 'undefined') return false;
+  const win = window as Window & { ethereum?: unknown };
+  return typeof win.ethereum !== 'undefined' && win.ethereum !== null;
+}
+
+function parseSafeHttpUrl(rawUrl: string): URL | null {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (trimmed.length === 0) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    if (parsed.username.length > 0 || parsed.password.length > 0) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+/** Generates validated 1-tap mobile wallet dApp deep-links for MetaMask, Rabby, OKX, and Coinbase Wallet. */
+export function getMobileWalletDeepLinks(currentUrl: string): readonly MobileWalletDeepLink[] {
+  const parsed = parseSafeHttpUrl(currentUrl);
+  if (!parsed) {
+    return [];
+  }
+
+  const normalizedUrl = parsed.toString();
+  const encodedUrl = encodeURIComponent(normalizedUrl);
+  const hostAndPath = `${parsed.host}${parsed.pathname}${parsed.search}${parsed.hash}`;
+
+  return [
+    {
+      id: 'metamask',
+      name: 'MetaMask',
+      href: `https://metamask.app.link/dapp/${hostAndPath}`,
+    },
+    {
+      id: 'rabby',
+      name: 'Rabby',
+      href: `https://mobile.rabby.io/dapp?url=${encodedUrl}`,
+    },
+    {
+      id: 'okx',
+      name: 'OKX Wallet',
+      href: `https://www.okx.com/download?deeplink=${encodeURIComponent(`okx://wallet/dapp/url?dappUrl=${encodedUrl}`)}`,
+    },
+    {
+      id: 'coinbase',
+      name: 'Coinbase Wallet',
+      href: `https://go.cb-w.com/dapp?cb_url=${encodedUrl}`,
+    },
+  ];
+}
+
+/** Builds EIP-3085 `wallet_addEthereumChain` parameters for Kinetiq Elysium (`99901` / `99801`). */
+export function buildAddElysiumChainParams(
+  chainId: SupportedChainId = 99901,
+  rpcUrlOverride?: string,
+): AddEthereumChainParams {
+  const chain = chainId === 99801 ? ELYSIUM_TESTNET : ELYSIUM_MAINNET;
+  const rpcUrl = rpcUrlOverride ?? chain.rpcUrls.default.http[0] ?? 'https://rpc.elysium.network';
+
+  return {
+    chainId: `0x${chain.id.toString(16)}`,
+    chainName: chain.name,
+    nativeCurrency: {
+      name: chain.nativeCurrency.name,
+      symbol: chain.nativeCurrency.symbol,
+      decimals: chain.nativeCurrency.decimals,
+    },
+    rpcUrls: [rpcUrl],
+  };
+}
