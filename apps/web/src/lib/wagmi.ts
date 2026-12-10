@@ -1,6 +1,5 @@
 import { ELYSIUM_MAINNET, ELYSIUM_TESTNET } from '@pour/shared';
-import { cookieStorage, createConfig, createStorage, http } from 'wagmi';
-import { injected } from 'wagmi/connectors';
+import { cookieStorage, createConfig, createStorage, http, injected } from 'wagmi';
 import { type WebConfig, getWebConfig } from './config';
 
 /** Creates the minimal injected-only Wagmi config with cookie SSR persistence and Elysium transports. */

@@ -113,6 +113,14 @@ function parseWithSchema<T>(schema: z.ZodType<T>, payload: unknown, context: str
   return parsed.data;
 }
 
+async function readJsonBody(res: Response, context: string): Promise<unknown> {
+  try {
+    return await res.json();
+  } catch {
+    throw new ApiClientError(502, 'INVALID_API_RESPONSE', `Invalid JSON in ${context} response from API`);
+  }
+}
+
 function resolveUploadMimeType(file: Blob | Uint8Array): string {
   if (typeof Blob !== 'undefined' && file instanceof Blob && file.type.length > 0) {
     return file.type;
@@ -162,7 +170,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
       throw await parseErrorResponse(res);
     }
 
-    const json: unknown = await res.json();
+    const json = await readJsonBody(res, params.context);
     return {
       data: parseWithSchema(params.schema, json, params.context),
       isPreview: false,
@@ -295,7 +303,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
       if (!res.ok) {
         throw await parseErrorResponse(res);
       }
-      return parseWithSchema(OAuthStartResponseSchema, await res.json(), 'OAuth start');
+      return parseWithSchema(OAuthStartResponseSchema, await readJsonBody(res, 'OAuth start'), 'OAuth start');
     },
 
     async requestClaimAttestation(payload: ClaimAttestationInput): Promise<ClaimAttestationResponse> {
@@ -314,7 +322,11 @@ export function createApiClient(options: ApiClientOptions = {}) {
       if (!res.ok) {
         throw await parseErrorResponse(res);
       }
-      return parseWithSchema(ClaimAttestationResponseSchema, await res.json(), 'claim attestation');
+      return parseWithSchema(
+        ClaimAttestationResponseSchema,
+        await readJsonBody(res, 'claim attestation'),
+        'claim attestation',
+      );
     },
 
     async reserveVanitySalt(creator: Address | string): Promise<ReserveSaltResponse> {
@@ -329,7 +341,11 @@ export function createApiClient(options: ApiClientOptions = {}) {
       if (!res.ok) {
         throw await parseErrorResponse(res);
       }
-      return parseWithSchema(ReserveSaltResponseSchema, await res.json(), 'vanity salt reservation');
+      return parseWithSchema(
+        ReserveSaltResponseSchema,
+        await readJsonBody(res, 'vanity salt reservation'),
+        'vanity salt reservation',
+      );
     },
 
     async uploadTokenImage(input: UploadTokenImageInput): Promise<UploadTokenImageResponse> {
@@ -348,7 +364,11 @@ export function createApiClient(options: ApiClientOptions = {}) {
       if (!res.ok) {
         throw await parseErrorResponse(res);
       }
-      return parseWithSchema(UploadTokenImageResponseSchema, await res.json(), 'token image upload');
+      return parseWithSchema(
+        UploadTokenImageResponseSchema,
+        await readJsonBody(res, 'token image upload'),
+        'token image upload',
+      );
     },
   };
 }
