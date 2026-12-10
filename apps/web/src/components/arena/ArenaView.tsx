@@ -74,7 +74,7 @@ export function ArenaView() {
         isPreview={isPreview}
       />
       <ArenaTokenTable arena={arena} status={status} />
-      <ArenaReferrerTable arena={arena} />
+      <ArenaReferrerTable arena={arena} status={status} />
     </div>
   );
 }

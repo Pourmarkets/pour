@@ -8,7 +8,7 @@ import {
 } from '@pour/shared';
 import { Award, CheckCircle2, ExternalLink, Gift, Sparkles } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { zeroAddress } from 'viem';
+import { type Address, zeroAddress } from 'viem';
 import {
   useAccount,
   useChainId,
@@ -16,6 +16,7 @@ import {
   useWaitForTransactionReceipt,
   useWriteContract,
 } from 'wagmi';
+import type { ArenaEpochStatus } from '@/components/arena/ArenaOverview';
 import { CopyAddress } from '@/components/ui/CopyAddress';
 import { useMounted } from '@/hooks/useMounted';
 import { getWebConfig } from '@/lib/config';
@@ -31,11 +32,16 @@ function formatWeightLabel(rank: number): string {
 
 export interface ArenaReferrerTableProps {
   readonly arena: ArenaLeaderboard;
+  readonly status?: ArenaEpochStatus;
   readonly className?: string;
 }
 
-/** Top-5 referrer prize leaderboard paired with connected-wallet `DailyArena.claimablePrizes` and 1-click `claimPrize`. */
-export function ArenaReferrerTable({ arena, className = '' }: ArenaReferrerTableProps) {
+/** Top-5 referrer prize leaderboard with challenge-window `proposeTopReferrer` and 1-click `claimPrize`. */
+export function ArenaReferrerTable({
+  arena,
+  status = 'active',
+  className = '',
+}: ArenaReferrerTableProps) {
   const mounted = useMounted();
   const { address, isConnected } = useAccount();
   const chainId = useChainId();
@@ -60,6 +66,7 @@ export function ArenaReferrerTable({ arena, className = '' }: ArenaReferrerTable
   });
 
   const [claimError, setClaimError] = useState<string | null>(null);
+  const [activeActionLabel, setActiveActionLabel] = useState<string | null>(null);
 
   useEffect(() => {
     if (isConfirmed) {
@@ -70,6 +77,37 @@ export function ArenaReferrerTable({ arena, className = '' }: ArenaReferrerTable
   const claimableWei = typeof claimableData === 'bigint' ? claimableData : 0n;
   const txBusy = isWriting || isConfirming;
   const showWalletReady = mounted && isConnected && Boolean(address);
+  const walletReady = showWalletReady && onConfiguredChain;
+
+  async function handleProposeTopReferrer(referrer: Address): Promise<void> {
+    setClaimError(null);
+    if (!contractsReady) {
+      setClaimError(
+        'Preview Mode: Configure NEXT_PUBLIC_DAILY_ARENA_ADDRESS to propose top referrers on-chain.',
+      );
+      return;
+    }
+    if (!showWalletReady) {
+      setClaimError('Connect your wallet in the top bar to propose a top referrer.');
+      return;
+    }
+    if (!onConfiguredChain) {
+      setClaimError(`Switch to ${webConfig.chain.name} (${webConfig.chainId}) to submit proposals.`);
+      return;
+    }
+
+    try {
+      setActiveActionLabel('Top referrer proposal');
+      await writeContractAsync({
+        address: dailyArenaAddress,
+        abi: DAILY_ARENA_ABI,
+        functionName: 'proposeTopReferrer',
+        args: [BigInt(arena.epoch), referrer],
+      });
+    } catch (error) {
+      setClaimError(error instanceof Error ? error.message : 'Top referrer proposal failed.');
+    }
+  }
 
   async function handleClaimPrize(): Promise<void> {
     setClaimError(null);
@@ -87,6 +125,7 @@ export function ArenaReferrerTable({ arena, className = '' }: ArenaReferrerTable
     }
 
     try {
+      setActiveActionLabel('Prize claim');
       await writeContractAsync({
         address: dailyArenaAddress,
         abi: DAILY_ARENA_ABI,
@@ -134,11 +173,19 @@ export function ArenaReferrerTable({ arena, className = '' }: ArenaReferrerTable
                   <th className="px-3 py-2.5 text-right">Referred Fees</th>
                   <th className="px-3 py-2.5">Unique Buyers</th>
                   <th className="py-2.5 pl-3 text-right">Projected Prize</th>
+                  {status === 'challenge' && (
+                    <th className="py-2.5 pl-3 text-right">Action</th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#EAE2D6]">
                 {arena.referrers.map((entry) => {
                   const userProgress = Math.min(100, Math.round((entry.uniqueUsers / MIN_REF_USERS) * 100));
+                  const canPropose =
+                    status === 'challenge' &&
+                    walletReady &&
+                    contractsReady &&
+                    entry.uniqueUsers >= MIN_REF_USERS;
                   return (
                     <tr key={`${entry.rank}-${entry.referrer}`} className="hover:bg-[#FAF7F2]/80">
                       <td className="py-3.5 pr-3 whitespace-nowrap">
@@ -180,6 +227,30 @@ export function ArenaReferrerTable({ arena, className = '' }: ArenaReferrerTable
                       <td className="py-3.5 pl-3 text-right font-mono text-xs font-bold tabular-nums whitespace-nowrap text-[#047857]">
                         {formatHypeFromWei(entry.projectedPrizeHype, 2)} HYPE
                       </td>
+
+                      {status === 'challenge' && (
+                        <td className="py-3.5 pl-3 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            disabled={txBusy || !canPropose}
+                            title={
+                              !contractsReady
+                                ? 'Configure DailyArena contract to propose on-chain'
+                                : !walletReady
+                                  ? 'Connect Elysium wallet to propose top referrer'
+                                  : entry.uniqueUsers < MIN_REF_USERS
+                                    ? `Requires >= ${MIN_REF_USERS} unique referred buyers`
+                                    : `Propose top referrer for Epoch #${arena.epoch}`
+                            }
+                            onClick={() => {
+                              void handleProposeTopReferrer(entry.referrer as Address);
+                            }}
+                            className="btn-molten inline-flex cursor-pointer items-center rounded-xl px-3 py-1.5 text-xs disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            Propose Top Referrer
+                          </button>
+                        </td>
+                      )}
                     </tr>
                   );
                 })}
@@ -239,7 +310,10 @@ export function ArenaReferrerTable({ arena, className = '' }: ArenaReferrerTable
             >
               <span className="inline-flex items-center gap-1.5">
                 <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>{isConfirmed ? 'Prize claimed!' : 'Claim pending...'}</span>
+                <span>
+                  {activeActionLabel ?? 'Arena transaction'}{' '}
+                  {isConfirmed ? 'confirmed!' : 'pending...'}
+                </span>
               </span>
               <a
                 href={`${EXPLORER_BASE}/tx/${txHash}`}
