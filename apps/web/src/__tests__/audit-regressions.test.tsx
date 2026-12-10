@@ -798,4 +798,73 @@ describe('Whole-branch audit regressions', () => {
       });
     });
   });
+
+  describe('[I2] ZapTradePanel separate ERC-20 approve hook & V4 price-impact caution', () => {
+    it('shows Approval confirmed! (never Swap confirmed!) and refetches allowance when ERC-20 approve confirms', async () => {
+      await withConfiguredEnv(async () => {
+        const userAddr = getAddress('0x8888000000000000000000000000000000000001');
+        const approveHash = `0x${'12'.repeat(32)}` as const;
+        const sellToken = PREVIEW_TOKENS[0]!;
+
+        wagmiMock.isConnected = true;
+        wagmiMock.address = userAddr;
+        wagmiMock.receiptByHash.set(approveHash, {
+          isLoading: false,
+          isSuccess: true,
+        });
+
+        let currentAllowance = 0n;
+        const allowanceRefetch = vi.fn(async () => {
+          currentAllowance = parseEther('1000');
+          return { data: currentAllowance };
+        });
+
+        wagmiMock.readContractHandler = ({ functionName }) => {
+          if (functionName === 'balanceOf') return { data: parseEther('5000') };
+          if (functionName === 'allowance') return { data: currentAllowance, refetch: allowanceRefetch };
+          return { data: undefined };
+        };
+        wagmiMock.writeContractAsync.mockResolvedValueOnce(approveHash);
+
+        renderWithProviders(<ZapTradePanel token={sellToken} />);
+
+        fireEvent.click(screen.getByRole('tab', { name: /Sell/i }));
+        fireEvent.change(screen.getByLabelText(/Sell AURE amount/i), {
+          target: { value: '500' },
+        });
+
+        const approveBtn = await screen.findByRole('button', { name: /Approve \$AURE/i });
+        fireEvent.click(approveBtn);
+
+        await waitFor(() => {
+          expect(wagmiMock.writeContractAsync).toHaveBeenCalledWith(
+            expect.objectContaining({
+              address: getAddress(sellToken.address),
+              functionName: 'approve',
+            }),
+          );
+        });
+
+        await waitFor(() => {
+          expect(allowanceRefetch).toHaveBeenCalledTimes(1);
+        });
+
+        expect(screen.getByText(/Approval confirmed!/i)).toBeInTheDocument();
+        expect(screen.queryByText(/Swap confirmed!/i)).not.toBeInTheDocument();
+      });
+    });
+
+    it('displays V4 price-impact caution recommending >= 2% slippage on large or low-liquidity orders', () => {
+      const lowLiqToken = {
+        ...PREVIEW_TOKENS[0]!,
+        marketCapUsd: '5000',
+        antiSniperEnabled: false,
+      };
+
+      renderWithProviders(<ZapTradePanel token={lowLiqToken} />);
+
+      fireEvent.click(screen.getByRole('button', { name: '5 HYPE' }));
+      expect(screen.getByTestId('zap-price-impact-warning')).toHaveTextContent(/>= 2%/i);
+    });
+  });
 });
