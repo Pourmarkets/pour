@@ -11,7 +11,7 @@ export interface CopyAddressProps {
   readonly className?: string;
 }
 
-/** Displays a checksummed EVM address (`901d` suffix highlighted in molten amber) and copies on click. */
+/** Displays a checksummed EVM address (`901d` suffix highlighted in gold) and copies cleanly on click. */
 export function CopyAddress({ address, truncate = true, className = '' }: CopyAddressProps) {
   const [copied, setCopied] = useState(false);
   const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -62,24 +62,24 @@ export function CopyAddress({ address, truncate = true, className = '' }: CopyAd
       }}
       title={checksummed}
       aria-label={copied ? `Copied ${checksummed}` : `Copy address ${checksummed}`}
-      className={`group inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-xl border border-[#EAE2D6] bg-white px-2.5 py-1 font-mono text-xs tabular-nums text-[#141210] shadow-2xs transition-colors hover:border-[#D9CEBC] hover:bg-[#FAF7F2] ${className}`.trim()}
+      className={`group inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-lg border border-hairline bg-[var(--pour-surface)] px-2 py-1 font-mono text-[11px] tabular-nums text-ink transition-colors hover:border-[var(--pour-border-strong)] hover:bg-[var(--pour-surface-secondary)] ${className}`.trim()}
     >
       <span className={truncate ? 'truncate' : 'break-all'}>
         {visiblePrefix}
         {parts.isVanity && (
-          <span className="ml-0.5 inline-block rounded bg-[#FEF3C7] px-1 py-0.5 font-semibold text-[#B45309]">
+          <span className="ml-0.5 inline-block rounded bg-[var(--pour-accent-soft)] px-1 py-0.2 font-semibold text-[var(--pour-accent)]">
             {parts.suffix}
           </span>
         )}
       </span>
       {copied ? (
-        <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-sans font-semibold text-[#047857]">
-          <Check className="h-3.5 w-3.5" aria-hidden="true" />
+        <span className="inline-flex shrink-0 items-center gap-0.5 font-sans text-[10px] font-semibold text-[var(--pour-positive)]">
+          <Check className="h-3 w-3" aria-hidden="true" />
           <span>Copied</span>
         </span>
       ) : (
         <Copy
-          className="h-3.5 w-3.5 shrink-0 text-[#6B655D] transition-colors group-hover:text-[#141210]"
+          className="h-3 w-3 shrink-0 text-ink-muted transition-colors group-hover:text-ink"
           aria-hidden="true"
         />
       )}

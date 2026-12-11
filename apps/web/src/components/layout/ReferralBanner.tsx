@@ -10,7 +10,7 @@ export interface ReferralBannerProps {
   readonly className?: string;
 }
 
-/** Hydration-safe dismissible warm-sand banner displayed when a valid non-self referrer is active. */
+/** Hydration-safe dismissible referral attribution bar displayed when a valid non-self referrer is active. */
 export function ReferralBanner({ className = '' }: ReferralBannerProps) {
   const { mounted, effectiveReferrer } = useReferral();
   const [dismissed, setDismissed] = useState(false);
@@ -23,17 +23,17 @@ export function ReferralBanner({ className = '' }: ReferralBannerProps) {
     <div
       role="status"
       aria-label="Referral attribution notice"
-      className={`w-full border-b border-[#EAE2D6] bg-[#F4EFE6] text-xs text-[#6B655D] ${className}`.trim()}
+      className={`w-full border-b border-hairline bg-[var(--pour-surface-secondary)] text-xs text-ink-secondary ${className}`.trim()}
     >
-      <div className="mx-auto flex w-full max-w-7xl items-center justify-between gap-3 px-4 py-2 sm:px-6 lg:px-8">
+      <div className="mx-auto flex w-full max-w-[1360px] items-center justify-between gap-3 px-4 py-2 sm:px-6 lg:px-8">
         <div className="flex min-w-0 items-center gap-2">
-          <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#B45309]" aria-hidden="true" />
+          <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--pour-accent)]" aria-hidden="true" />
           <p className="truncate sm:whitespace-normal">
             Referred by{' '}
-            <span className="font-mono font-semibold tabular-nums text-[#141210]">
+            <span className="font-mono font-semibold tabular-nums text-ink">
               {shortenAddress(effectiveReferrer)}
             </span>{' '}
-            · 25% of protocol fees routed to your referrer at zero extra cost
+            · 25% of protocol fees go to your referrer at zero extra cost
           </p>
         </div>
 
@@ -41,7 +41,7 @@ export function ReferralBanner({ className = '' }: ReferralBannerProps) {
           type="button"
           onClick={() => setDismissed(true)}
           aria-label="Dismiss referral banner"
-          className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[#6B655D] transition-colors hover:bg-[#EAE2D6]/60 hover:text-[#141210]"
+          className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-ink-muted transition-colors hover:bg-[var(--pour-surface)] hover:text-ink"
         >
           <X className="h-3.5 w-3.5" aria-hidden="true" />
         </button>

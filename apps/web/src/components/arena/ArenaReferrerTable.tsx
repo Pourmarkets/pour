@@ -141,33 +141,33 @@ export function ArenaReferrerTable({
       aria-label="Top-5 Referrer Prize leaderboard"
       className={`grid min-w-0 grid-cols-1 gap-6 lg:grid-cols-12 ${className}`.trim()}
     >
-      <div className="card-porcelain min-w-0 rounded-3xl p-5 sm:p-6 lg:col-span-8">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EAE2D6] pb-4">
+      <div className="card-porcelain min-w-0 rounded-2xl p-5 sm:p-6 lg:col-span-8">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline pb-4">
           <div>
             <div className="flex items-center gap-2">
               <Award className="h-4 w-4 text-[#B45309]" aria-hidden="true" />
-              <h2 className="font-display text-xl font-extrabold tracking-tight text-[#141210]">
+              <h2 className="font-display text-xl font-extrabold tracking-tight text-ink">
                 Top-5 Referrers
               </h2>
             </div>
-            <p className="mt-0.5 text-xs text-[#6B655D]">
+            <p className="mt-0.5 text-xs text-ink-secondary">
               30% of the daily HYPE pot split 40% / 25% / 15% / 10% / 10% (&gt;= {MIN_REF_USERS} referred buyers).
             </p>
           </div>
-          <span className="rounded-full border border-[#EAE2D6] bg-[#FAF7F2] px-3 py-1 font-mono text-[11px] font-semibold text-[#6B655D]">
+          <span className="rounded-full border border-hairline bg-[var(--pour-surface-secondary)]/65 px-3 py-1 font-mono text-[11px] font-semibold text-ink-secondary">
             20% fee anti-wash cap
           </span>
         </div>
 
         {arena.referrers.length === 0 ? (
-          <div className="py-10 text-center text-sm text-[#6B655D]">
+          <div className="py-10 text-center text-sm text-ink-secondary">
             No qualifying referrers recorded for Epoch #{arena.epoch} yet.
           </div>
         ) : (
           <div className="mt-4 overflow-x-auto">
             <table className="w-full min-w-[540px] border-collapse text-left text-sm">
               <thead>
-                <tr className="border-b border-[#EAE2D6] text-[11px] font-bold tracking-wider text-[#6B655D] uppercase">
+                <tr className="border-b border-hairline text-[11px] font-bold tracking-wider text-ink-secondary uppercase">
                   <th className="py-2.5 pr-3">Slot</th>
                   <th className="px-3 py-2.5">Referrer</th>
                   <th className="px-3 py-2.5 text-right">Referred Fees</th>
@@ -187,13 +187,13 @@ export function ArenaReferrerTable({
                     contractsReady &&
                     entry.uniqueUsers >= MIN_REF_USERS;
                   return (
-                    <tr key={`${entry.rank}-${entry.referrer}`} className="hover:bg-[#FAF7F2]/80">
+                    <tr key={`${entry.rank}-${entry.referrer}`} className="hover:bg-[var(--pour-surface-secondary)]/65/80">
                       <td className="py-3.5 pr-3 whitespace-nowrap">
                         <span
                           className={`inline-flex items-center rounded-xl px-2.5 py-1 font-mono text-xs font-bold tabular-nums ${
                             entry.rank === 0
-                              ? 'bg-molten-gold text-[#141210]'
-                              : 'border border-[#EAE2D6] bg-[#FAF7F2] text-[#141210]'
+                              ? 'bg-molten-gold text-ink'
+                              : 'border border-hairline bg-[var(--pour-surface-secondary)]/65 text-ink'
                           }`}
                         >
                           {formatWeightLabel(entry.rank)}
@@ -204,7 +204,7 @@ export function ArenaReferrerTable({
                         <CopyAddress address={entry.referrer} className="px-2.5 py-1 text-xs" />
                       </td>
 
-                      <td className="px-3 py-3.5 text-right font-mono text-xs font-semibold tabular-nums whitespace-nowrap text-[#141210]">
+                      <td className="px-3 py-3.5 text-right font-mono text-xs font-semibold tabular-nums whitespace-nowrap text-ink">
                         {formatHypeFromWei(entry.feesHype, 2)} HYPE
                       </td>
 
@@ -218,7 +218,7 @@ export function ArenaReferrerTable({
                               style={{ width: `${userProgress}%` }}
                             />
                           </div>
-                          <span className="font-mono text-xs font-semibold tabular-nums text-[#141210]">
+                          <span className="font-mono text-xs font-semibold tabular-nums text-ink">
                             {entry.uniqueUsers}/{MIN_REF_USERS}
                           </span>
                         </div>
@@ -260,28 +260,28 @@ export function ArenaReferrerTable({
         )}
       </div>
 
-      <aside className="card-porcelain flex min-w-0 flex-col justify-between gap-4 rounded-3xl p-5 sm:p-6 lg:col-span-4">
+      <aside className="card-porcelain flex min-w-0 flex-col justify-between gap-4 rounded-2xl p-5 sm:p-6 lg:col-span-4">
         <div className="space-y-4">
           <div className="flex items-center gap-2">
             <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-[#FEF3C7] text-[#B45309]">
               <Gift className="h-4 w-4" aria-hidden="true" />
             </span>
             <div>
-              <h2 className="font-display text-lg font-extrabold text-[#141210]">
+              <h2 className="font-display text-lg font-extrabold text-ink">
                 Your Referrer Arena Prizes
               </h2>
-              <p className="text-xs text-[#6B655D]">Pull-claim settled HYPE rewards anytime</p>
+              <p className="text-xs text-ink-secondary">Pull-claim settled HYPE rewards anytime</p>
             </div>
           </div>
 
-          <div className="rounded-2xl border border-[#EAE2D6] bg-gradient-to-br from-[#FFFBEB] via-[#FAF7F2] to-[#F4EFE6] p-4">
-            <p className="text-[11px] font-semibold tracking-wider text-[#6B655D] uppercase">
+          <div className="rounded-2xl border border-hairline bg-gradient-to-br from-[#FFFBEB] via-[#FAF7F2] to-[#F4EFE6] p-4">
+            <p className="text-[11px] font-semibold tracking-wider text-ink-secondary uppercase">
               Claimable Arena Balance
             </p>
-            <p className="mt-1 font-display text-2xl font-extrabold tabular-nums text-[#141210]">
+            <p className="mt-1 font-display text-2xl font-extrabold tabular-nums text-ink">
               {showWalletReady ? `${formatHypeFromWei(claimableWei, 4)} HYPE` : '— HYPE'}
             </p>
-            <p className="mt-1 text-xs text-[#6B655D]">
+            <p className="mt-1 text-xs text-ink-secondary">
               {!showWalletReady
                 ? 'Connect your wallet in the top bar to check claimable prizes.'
                 : !contractsReady

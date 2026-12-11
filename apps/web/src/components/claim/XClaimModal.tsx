@@ -276,21 +276,21 @@ export function XClaimModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="card-porcelain relative max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-3xl p-6 shadow-xl"
+        className="card-porcelain relative max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl p-6 shadow-xl"
       >
-        <div className="flex items-start justify-between gap-3 border-b border-[#EAE2D6] pb-4">
+        <div className="flex items-start justify-between gap-3 border-b border-hairline pb-4">
           <div className="min-w-0 space-y-1">
-            <div className="inline-flex items-center gap-1.5 rounded-full border border-[#EAE2D6] bg-[#F4EFE6] px-2.5 py-0.5 text-[11px] font-semibold text-[#6B655D]">
+            <div className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-[var(--pour-surface-secondary)] px-2.5 py-0.5 text-[11px] font-semibold text-ink-secondary">
               <KeyRound className="h-3 w-3 text-[#B45309]" aria-hidden="true" />
               <span>X OAuth2 PKCE Claim</span>
             </div>
             <h2
               id={titleId}
-              className="truncate font-display text-xl font-extrabold tracking-tight text-[#141210]"
+              className="truncate font-display text-xl font-extrabold tracking-tight text-ink"
             >
               Claim Fees for {handleDisplay}
             </h2>
-            <p className="font-mono text-xs tabular-nums text-[#6B655D]">
+            <p className="font-mono text-xs tabular-nums text-ink-secondary">
               {formatUsd(vault.unclaimedUsd)} ({formatTokenAmount(vault.unclaimedAmount, quoteDecimals, 4)}{' '}
               {quoteMeta.symbol}) · ${vault.tokenSymbol}
             </p>
@@ -300,7 +300,7 @@ export function XClaimModal({
             type="button"
             onClick={handleClose}
             aria-label="Close X claim modal"
-            className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-[#EAE2D6] bg-white text-[#6B655D] transition-colors hover:bg-[#FAF7F2] hover:text-[#141210]"
+            className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-hairline bg-[var(--pour-surface)] text-ink-secondary transition-colors hover:bg-[var(--pour-surface-secondary)]/65 hover:text-ink"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -317,13 +317,13 @@ export function XClaimModal({
 
         <div className="mt-5 space-y-4">
           {/* Step 1 */}
-          <div className="rounded-2xl border border-[#EAE2D6] bg-[#FAF7F2] p-4">
+          <div className="rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#141210] font-mono text-xs font-bold text-white">
                   1
                 </span>
-                <span className="font-display text-sm font-extrabold text-[#141210]">
+                <span className="font-display text-sm font-extrabold text-ink">
                   Confirm Recipient Wallet
                 </span>
               </div>
@@ -345,7 +345,7 @@ export function XClaimModal({
                 )}
               </div>
             ) : (
-              <p className="mt-2.5 flex items-center gap-1.5 text-xs text-[#6B655D]">
+              <p className="mt-2.5 flex items-center gap-1.5 text-xs text-ink-secondary">
                 <Wallet className="h-3.5 w-3.5 shrink-0 text-[#B45309]" aria-hidden="true" />
                 <span>
                   Connect your self-custodial wallet via the top bar before verifying with X.
@@ -355,13 +355,13 @@ export function XClaimModal({
           </div>
 
           {/* Step 2 */}
-          <div className="rounded-2xl border border-[#EAE2D6] bg-[#FAF7F2] p-4">
+          <div className="rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#141210] font-mono text-xs font-bold text-white">
                   2
                 </span>
-                <span className="font-display text-sm font-extrabold text-[#141210]">
+                <span className="font-display text-sm font-extrabold text-ink">
                   Verify with X (OAuth2 PKCE)
                 </span>
               </div>
@@ -372,9 +372,9 @@ export function XClaimModal({
               )}
             </div>
 
-            <p className="mt-2 text-xs leading-relaxed text-[#6B655D]">
+            <p className="mt-2 text-xs leading-relaxed text-ink-secondary">
               Sign in with X using PKCE to mint a short-lived EIP-712 claim attestation binding{' '}
-              <span className="font-semibold text-[#141210]">{handleDisplay}</span> permanently to
+              <span className="font-semibold text-ink">{handleDisplay}</span> permanently to
               your wallet.
             </p>
 
@@ -405,18 +405,18 @@ export function XClaimModal({
           </div>
 
           {/* Step 3 */}
-          <div className="rounded-2xl border border-[#EAE2D6] bg-[#FAF7F2] p-4">
+          <div className="rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-4">
             <div className="flex items-center gap-2">
               <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#141210] font-mono text-xs font-bold text-white">
                 3
               </span>
-              <span className="font-display text-sm font-extrabold text-[#141210]">
+              <span className="font-display text-sm font-extrabold text-ink">
                 Bind Wallet &amp; Claim On-Chain
               </span>
             </div>
 
-            <p className="mt-2 text-xs leading-relaxed text-[#6B655D]">
-              Executes <span className="font-mono text-[#141210]">SocialFeeVault.claimWithAttestation</span>{' '}
+            <p className="mt-2 text-xs leading-relaxed text-ink-secondary">
+              Executes <span className="font-mono text-ink">SocialFeeVault.claimWithAttestation</span>{' '}
               to permanently bind your wallet and transfer accrued fees. Future claims skip OAuth.
             </p>
 

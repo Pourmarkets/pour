@@ -106,7 +106,7 @@ export function ClaimableDividendBox({ token, className = '' }: ClaimableDividen
   return (
     <section
       aria-label="Claimable hard-asset dividends"
-      className={`card-porcelain min-w-0 space-y-4 rounded-3xl p-5 ${className}`.trim()}
+      className={`card-porcelain min-w-0 space-y-4 rounded-2xl p-5 ${className}`.trim()}
     >
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-2">
@@ -114,10 +114,10 @@ export function ClaimableDividendBox({ token, className = '' }: ClaimableDividen
             <Coins className="h-4 w-4" aria-hidden="true" />
           </span>
           <div>
-            <h3 className="font-display text-sm font-extrabold text-[#141210]">
+            <h3 className="font-display text-sm font-extrabold text-ink">
               Your Claimable Hard-Asset Dividends
             </h3>
-            <p className="text-[11px] text-[#6B655D]">
+            <p className="text-[11px] text-ink-secondary">
               Total distributed: {formatUsd(token.totalDividendsUsd)}
             </p>
           </div>
@@ -127,7 +127,7 @@ export function ClaimableDividendBox({ token, className = '' }: ClaimableDividen
       </div>
 
       {!supportsDividends ? (
-        <div className="rounded-2xl border border-[#EAE2D6] bg-[#FAF7F2] p-3.5 text-xs text-[#6B655D]">
+        <div className="rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-3.5 text-xs text-ink-secondary">
           {token.vaultMode === 1
             ? 'Mode B X-Handle Escrow pool — 100% of creator fees accrue to the beneficiary X handle.'
             : token.vaultMode === 3
@@ -136,16 +136,16 @@ export function ClaimableDividendBox({ token, className = '' }: ClaimableDividen
         </div>
       ) : (
         <>
-          <div className="rounded-2xl border border-[#EAE2D6] bg-gradient-to-br from-[#FFFBEB] via-[#FAF7F2] to-[#F4EFE6] p-4">
-            <p className="text-[11px] font-semibold tracking-wider text-[#6B655D] uppercase">
+          <div className="rounded-2xl border border-hairline bg-gradient-to-br from-[#FFFBEB] via-[#FAF7F2] to-[#F4EFE6] p-4">
+            <p className="text-[11px] font-semibold tracking-wider text-ink-secondary uppercase">
               Pending {rewardMeta.label} Balance
             </p>
-            <p className="mt-1 font-mono text-2xl font-extrabold tabular-nums text-[#141210]">
+            <p className="mt-1 font-mono text-2xl font-extrabold tabular-nums text-ink">
               {walletReady
                 ? `${formatTokenAmount(pendingWei, rewardDecimals, 6)} ${rewardMeta.symbol}`
                 : `— ${rewardMeta.symbol}`}
             </p>
-            <p className="mt-1 text-xs text-[#6B655D]">
+            <p className="mt-1 text-xs text-ink-secondary">
               {!walletReady
                 ? 'Connect your wallet to inspect pending O(1) holder dividends.'
                 : !contractsReady

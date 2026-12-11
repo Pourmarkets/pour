@@ -164,13 +164,13 @@ export function UnclaimedVaultCard({
       <div className="space-y-4">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <h3 className="truncate font-display text-lg font-extrabold text-[#141210]">
+            <h3 className="truncate font-display text-lg font-extrabold text-ink">
               {vault.xHandle ? `@${vault.xHandle}` : shortenAddress(vault.handleHash)}
             </h3>
-            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[#6B655D]">
+            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-ink-secondary">
               <Link
                 href={`/token/${vault.token}`}
-                className="inline-flex items-center rounded-lg border border-[#EAE2D6] bg-[#FAF7F2] px-2 py-0.5 font-mono font-bold text-[#141210] transition-colors hover:border-[#D9CEBC] hover:text-[#B45309]"
+                className="inline-flex items-center rounded-lg border border-hairline bg-[var(--pour-surface-secondary)]/65 px-2 py-0.5 font-mono font-bold text-ink transition-colors hover:border-[var(--pour-border-strong)] hover:text-[#B45309]"
               >
                 ${vault.tokenSymbol}
               </Link>
@@ -182,7 +182,7 @@ export function UnclaimedVaultCard({
             className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold whitespace-nowrap ${
               isBound
                 ? 'border-[#047857]/20 bg-[#ECFDF5] text-[#047857]'
-                : 'border-[#EAE2D6] bg-[#F4EFE6] text-[#141210]'
+                : 'border-hairline bg-[var(--pour-surface-secondary)] text-ink'
             }`}
           >
             {isBound ? (
@@ -199,12 +199,12 @@ export function UnclaimedVaultCard({
           </span>
         </div>
 
-        <div className="rounded-2xl border border-[#EAE2D6] bg-gradient-to-br from-[#FFFBEB] via-[#FAF7F2] to-[#F4EFE6] p-4">
-          <p className="text-[11px] font-semibold tracking-wider text-[#6B655D] uppercase">
+        <div className="rounded-2xl border border-hairline bg-gradient-to-br from-[#FFFBEB] via-[#FAF7F2] to-[#F4EFE6] p-4">
+          <p className="text-[11px] font-semibold tracking-wider text-ink-secondary uppercase">
             Unclaimed Creator Fees
           </p>
           <div className="mt-1 flex flex-wrap items-baseline justify-between gap-2">
-            <span className="font-display text-2xl font-extrabold tabular-nums text-[#141210]">
+            <span className="font-display text-2xl font-extrabold tabular-nums text-ink">
               {formatUsd(vault.unclaimedUsd)}
             </span>
             <span className="font-mono text-xs font-bold tabular-nums text-[#B45309]">
@@ -215,7 +215,7 @@ export function UnclaimedVaultCard({
 
         <div className="space-y-1.5">
           <div className="flex items-center justify-between gap-2 text-xs">
-            <span className="inline-flex items-center gap-1 font-medium text-[#6B655D]">
+            <span className="inline-flex items-center gap-1 font-medium text-ink-secondary">
               <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span>60-Day Escrow</span>
             </span>
@@ -225,7 +225,7 @@ export function UnclaimedVaultCard({
                   ? 'text-[#B91C1C]'
                   : urgentWindow
                     ? 'text-[#C2410C]'
-                    : 'text-[#141210]'
+                    : 'text-ink'
               }`}
             >
               {expiry.label}
@@ -299,7 +299,7 @@ export function UnclaimedVaultCard({
         <button
           type="button"
           disabled
-          className="btn-porcelain flex w-full cursor-not-allowed items-center justify-center rounded-xl px-4 py-2.5 text-xs text-[#6B655D] opacity-70"
+          className="btn-porcelain flex w-full cursor-not-allowed items-center justify-center rounded-xl px-4 py-2.5 text-xs text-ink-secondary opacity-70"
         >
           Bound to {shortenAddress(vault.boundWallet!)}
         </button>

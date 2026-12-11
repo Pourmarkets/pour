@@ -37,23 +37,23 @@ interface StatusBadgeMeta {
 const STATUS_META: Record<ArenaEpochStatus, StatusBadgeMeta> = {
   active: {
     label: 'Active Epoch',
-    pillClass: 'border-[#047857]/20 bg-[#ECFDF5] text-[#047857]',
-    dotClass: 'bg-[#059669]',
+    pillClass: 'border-emerald-500/25 bg-emerald-500/10 text-[var(--pour-positive)]',
+    dotClass: 'bg-emerald-500',
   },
   challenge: {
     label: '15m Challenge Open',
-    pillClass: 'border-[#B45309]/25 bg-[#FEF3C7] text-[#B45309]',
-    dotClass: 'bg-[#F59E0B]',
+    pillClass: 'border-amber-500/30 bg-amber-500/10 text-[var(--pour-accent)]',
+    dotClass: 'bg-amber-500',
   },
   ready: {
     label: 'Ready to Finalize',
-    pillClass: 'border-[#1D4ED8]/20 bg-[#DBEAFE] text-[#1D4ED8]',
-    dotClass: 'bg-[#2563EB]',
+    pillClass: 'border-blue-500/25 bg-blue-500/10 text-blue-600 dark:text-blue-400',
+    dotClass: 'bg-blue-500',
   },
   finalized: {
     label: 'Finalized',
-    pillClass: 'border-[#EAE2D6] bg-[#F4EFE6] text-[#141210]',
-    dotClass: 'bg-[#6B655D]',
+    pillClass: 'border-hairline bg-[var(--pour-surface-secondary)] text-ink',
+    dotClass: 'bg-[var(--pour-ink-muted)]',
   },
 };
 
@@ -141,7 +141,7 @@ export function ArenaOverview({
       aria-label="Daily HYPE Buyback Arena overview"
       className={`min-w-0 space-y-6 ${className}`.trim()}
     >
-      <div className="card-porcelain rounded-3xl p-5 sm:p-8">
+      <div className="card-porcelain rounded-2xl p-5 sm:p-8">
         <div className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex min-w-0 items-start gap-4">
             <GoldenGooseMark size={56} title="Daily HYPE Buyback Arena Golden Goose" />
@@ -158,15 +158,15 @@ export function ArenaOverview({
                   <span>{statusMeta.label}</span>
                 </span>
 
-                <span className="inline-flex items-center gap-1 rounded-full border border-[#EAE2D6] bg-[#FAF7F2] px-3 py-1 font-mono text-xs font-semibold tabular-nums text-[#6B655D]">
+                <span className="inline-flex items-center gap-1 rounded-full border border-hairline bg-[var(--pour-surface-secondary)]/65 px-3 py-1 font-mono text-xs font-semibold tabular-nums text-ink-secondary">
                   Epoch #{arena.epoch}
                 </span>
               </div>
 
-              <h1 className="font-display text-2xl font-extrabold tracking-tight text-[#141210] sm:text-4xl">
+              <h1 className="font-serif-editorial text-3xl font-normal tracking-tight text-ink sm:text-4xl">
                 Daily HYPE Buyback Arena
               </h1>
-              <p className="max-w-2xl text-sm leading-relaxed text-[#6B655D] sm:text-base">
+              <p className="max-w-2xl text-sm leading-relaxed text-ink-secondary sm:text-base">
                 Every native HYPE swap feeds today’s King-of-the-Hill pot. After UTC midnight,
                 anyone can propose top contenders during the 15-minute challenge window and
                 finalize buyback-and-burn payouts on-chain.
@@ -175,27 +175,27 @@ export function ArenaOverview({
           </div>
 
           <div className="grid shrink-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:min-w-[330px]">
-            <div className="rounded-2xl border border-[#EAE2D6] bg-gradient-to-br from-[#FFFBEB] via-[#FAF7F2] to-[#F4EFE6] p-4">
-              <p className="text-[11px] font-semibold tracking-wider text-[#6B655D] uppercase">
+            <div className="rounded-2xl border border-[var(--pour-accent)]/25 bg-[var(--pour-accent-soft)] p-4">
+              <p className="text-[11px] font-semibold tracking-wider text-ink-secondary uppercase">
                 Epoch Prize Pot
               </p>
-              <p className="mt-1 font-display text-2xl font-extrabold tabular-nums text-[#141210]">
+              <p className="mt-1 font-display text-2xl font-extrabold tabular-nums text-ink">
                 {formatUsd(arena.potUsd)}
               </p>
-              <p className="mt-0.5 font-mono text-xs font-bold tabular-nums text-[#B45309]">
+              <p className="mt-0.5 font-mono text-xs font-bold tabular-nums text-[var(--pour-accent)]">
                 {formatHypeFromWei(arena.potHype, 2)} HYPE
               </p>
             </div>
 
-            <div className="rounded-2xl border border-[#EAE2D6] bg-[#FAF7F2] p-4">
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-[#6B655D] uppercase">
+            <div className="rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-4">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-ink-secondary uppercase">
                 <Clock className="h-3.5 w-3.5 text-[#B45309]" aria-hidden="true" />
                 <span>{countdownLabel}</span>
               </div>
-              <p className="mt-1 font-mono text-2xl font-extrabold tabular-nums text-[#141210]">
+              <p className="mt-1 font-mono text-2xl font-extrabold tabular-nums text-ink">
                 {countdownText}
               </p>
-              <p className="mt-0.5 flex items-center gap-1 text-[11px] font-medium text-[#6B655D]">
+              <p className="mt-0.5 flex items-center gap-1 text-[11px] font-medium text-ink-secondary">
                 <ShieldCheck className="h-3 w-3 text-[#047857]" aria-hidden="true" />
                 <span>24h UTC · 15m challenge</span>
               </p>
@@ -203,7 +203,7 @@ export function ArenaOverview({
           </div>
         </div>
 
-        <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-[#EAE2D6] pt-4">
+        <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-hairline pt-4">
           <div
             role="group"
             aria-label="Epoch selector"
@@ -215,8 +215,8 @@ export function ArenaOverview({
               onClick={() => onSelectEpoch(undefined)}
               className={`shrink-0 cursor-pointer rounded-xl border px-3.5 py-1.5 text-xs font-bold whitespace-nowrap transition-colors ${
                 isCurrentSelection
-                  ? 'border-[#141210] bg-[#141210] text-white'
-                  : 'border-[#EAE2D6] bg-white text-[#6B655D] hover:bg-[#FAF7F2] hover:text-[#141210]'
+                  ? 'border-[var(--pour-ink)] bg-[var(--pour-ink)] text-[var(--pour-canvas)]'
+                  : 'border-hairline bg-[var(--pour-surface)] text-ink-secondary hover:bg-[var(--pour-surface-secondary)]/65 hover:text-ink'
               }`}
             >
               Current (#{currentEpoch})
@@ -232,8 +232,8 @@ export function ArenaOverview({
                   onClick={() => onSelectEpoch(ep)}
                   className={`shrink-0 cursor-pointer rounded-xl border px-3.5 py-1.5 font-mono text-xs font-semibold tabular-nums whitespace-nowrap transition-colors ${
                     active
-                      ? 'border-[#141210] bg-[#141210] text-white'
-                      : 'border-[#EAE2D6] bg-white text-[#6B655D] hover:bg-[#FAF7F2] hover:text-[#141210]'
+                      ? 'border-[var(--pour-ink)] bg-[var(--pour-ink)] text-[var(--pour-canvas)]'
+                      : 'border-hairline bg-[var(--pour-surface)] text-ink-secondary hover:bg-[var(--pour-surface-secondary)]/65 hover:text-ink'
                   }`}
                 >
                   Epoch #{ep}
@@ -242,7 +242,7 @@ export function ArenaOverview({
             })}
           </div>
 
-          <span className="font-mono text-[11px] text-[#6B655D]">
+          <span className="font-mono text-[11px] text-ink-secondary">
             Score = fees × √uniqueBuyers
           </span>
         </div>
@@ -256,15 +256,15 @@ export function ArenaOverview({
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Icon className={`h-4 w-4 shrink-0 ${rule.tone}`} aria-hidden="true" />
-                  <h2 className="font-display text-sm font-extrabold text-[#141210]">
+                  <h2 className="font-display text-sm font-extrabold text-ink">
                     {rule.title}
                   </h2>
                 </div>
-                <span className="rounded-full border border-[#EAE2D6] bg-[#FAF7F2] px-2 py-0.5 font-mono text-[10px] font-semibold text-[#6B655D]">
+                <span className="rounded-full border border-hairline bg-[var(--pour-surface-secondary)]/65 px-2 py-0.5 font-mono text-[10px] font-semibold text-ink-secondary">
                   {rule.cap}
                 </span>
               </div>
-              <p className="mt-2 text-xs leading-relaxed text-[#6B655D]">{rule.body}</p>
+              <p className="mt-2 text-xs leading-relaxed text-ink-secondary">{rule.body}</p>
             </div>
           );
         })}

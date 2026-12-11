@@ -6,7 +6,7 @@ import { FreshnessPill } from '@/components/ui/FreshnessPill';
 import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
 import { fetchStats, fetchTokens } from '@/lib/api';
 import { formatCompactUsd, formatHypeFromWei, formatUsd } from '@/lib/format';
-import { getPreviewStats, getPreviewTokens } from '@/lib/previewData';
+import { getPreviewStats, listPreviewTokens } from '@/lib/previewData';
 import { useUtcCountdown } from '@/hooks/useUtcCountdown';
 
 export interface TopLiveStripProps {
@@ -28,7 +28,7 @@ export function TopLiveStrip({ className = '' }: TopLiveStripProps) {
     queryKey: pourQueryKeys.tokens({ filter: 'all', sort: 'trending', limit: 8 }),
     queryFn: () => fetchTokens({ filter: 'all', sort: 'trending', limit: 8 }),
     placeholderData: () => ({
-      data: getPreviewTokens({ filter: 'all', sort: 'trending', limit: 8 }),
+      data: listPreviewTokens({ filter: 'all', sort: 'trending', limit: 8 }),
       isPreview: true,
     }),
   });

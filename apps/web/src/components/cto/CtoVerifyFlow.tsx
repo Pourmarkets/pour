@@ -186,44 +186,44 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
 
   return (
     <div className={`min-w-0 space-y-6 ${className}`.trim()}>
-      <header className="card-porcelain rounded-3xl p-5 sm:p-8">
+      <header className="card-porcelain rounded-2xl p-5 sm:p-8">
         <div className="flex flex-wrap items-center gap-2">
           <AssetBadge tag="cto" label="Verified Montra CTO" />
-          <span className="rounded-full border border-[#EAE2D6] bg-[#FAF7F2] px-3 py-1 font-mono text-xs font-semibold text-[#6B655D]">
+          <span className="rounded-full border border-hairline bg-[var(--pour-surface-secondary)]/65 px-3 py-1 font-mono text-xs font-semibold text-ink-secondary">
             1.2x Day-1 Arena Boost · 0 HYPE
           </span>
         </div>
 
-        <h1 className="mt-3 font-display text-2xl font-extrabold tracking-tight text-[#141210] sm:text-4xl">
+        <h1 className="mt-3 font-serif-editorial text-3xl font-normal tracking-tight text-ink sm:text-4xl">
           Verified Montra CTO Migrate
         </h1>
-        <p className="mt-2 max-w-2xl text-sm leading-relaxed text-[#6B655D] sm:text-base">
+        <p className="mt-2 max-w-2xl text-sm leading-relaxed text-ink-secondary sm:text-base">
           Migrate an existing Montra community takeover onto POUR in one transaction. Provenance
-          is verified directly against <span className="font-mono text-[#141210]">IMontraRegistry</span>{' '}
-          and <span className="font-mono text-[#141210]">LaunchFactory.ctoUsed</span>.
+          is verified directly against <span className="font-mono text-ink">IMontraRegistry</span>{' '}
+          and <span className="font-mono text-ink">LaunchFactory.ctoUsed</span>.
         </p>
       </header>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <section
           aria-label="Montra CTO origin verification"
-          className="card-porcelain min-w-0 space-y-5 rounded-3xl p-5 sm:p-6 lg:col-span-7"
+          className="card-porcelain min-w-0 space-y-5 rounded-2xl p-5 sm:p-6 lg:col-span-7"
         >
           <div>
             <label
               htmlFor="cto-origin-input"
-              className="block font-display text-base font-extrabold text-[#141210]"
+              className="block font-display text-base font-extrabold text-ink"
             >
               Montra Origin Token Address
             </label>
-            <p className="mt-0.5 text-xs text-[#6B655D]">
-              Paste the original Montra token address (<code className="font-mono text-[#141210]">0x...</code>) to check registry status and
+            <p className="mt-0.5 text-xs text-ink-secondary">
+              Paste the original Montra token address (<code className="font-mono text-ink">0x...</code>) to check registry status and
               one-time migration availability.
             </p>
 
             <div className="relative mt-3">
               <Search
-                className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[#6B655D]"
+                className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-ink-secondary"
                 aria-hidden="true"
               />
               <input
@@ -232,12 +232,12 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
                 value={rawOrigin}
                 onChange={(event) => setRawOrigin(event.target.value)}
                 placeholder="0x7777000000000000000000000000000000000099"
-                className="w-full rounded-2xl border border-[#EAE2D6] bg-white py-3 pr-4 pl-10 font-mono text-sm text-[#141210] placeholder:text-[#6B655D]/60 focus:border-[#F59E0B] focus:outline-none"
+                className="w-full rounded-2xl border border-hairline bg-[var(--pour-surface)] py-3 pr-4 pl-10 font-mono text-sm text-ink placeholder:text-ink-secondary/60 focus:border-[#F59E0B] focus:outline-none"
               />
             </div>
 
             <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
-              <span className="font-semibold text-[#6B655D]">Quick samples:</span>
+              <span className="font-semibold text-ink-secondary">Quick samples:</span>
               <button
                 type="button"
                 onClick={() => setRawOrigin(SAMPLE_ELIGIBLE_ORIGIN)}
@@ -265,7 +265,7 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
           {invalidInput && (
             <div
               role="alert"
-              className="flex items-start gap-2.5 rounded-2xl border border-[#B91C1C]/20 bg-[#FEE2E2] p-4 text-xs font-medium text-[#991B1B]"
+              className="flex items-start gap-2.5 rounded-2xl border border-red-500/30 bg-red-500/10 p-4 text-xs font-medium text-[var(--pour-negative)]"
             >
               <XCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
               <span>
@@ -275,7 +275,7 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
           )}
 
           {status === 'checking' && (
-            <div className="rounded-2xl border border-[#EAE2D6] bg-[#FAF7F2] p-5 text-xs font-semibold text-[#6B655D]">
+            <div className="rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-5 text-xs font-semibold text-ink-secondary">
               Checking IMontraRegistry.isRegistered and LaunchFactory.ctoUsed on Elysium...
             </div>
           )}
@@ -283,38 +283,38 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
           {status === 'unverified' && validOrigin && (
             <div
               role="alert"
-              className="space-y-2 rounded-2xl border border-[#B45309]/25 bg-[#FEF3C7] p-5"
+              className="space-y-2 rounded-2xl border border-amber-500/30 bg-amber-500/10 p-5"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <AlertTriangle className="h-5 w-5 shrink-0 text-[#B45309]" aria-hidden="true" />
-                  <h2 className="font-display text-base font-extrabold text-[#92400E]">
+                  <AlertTriangle className="h-5 w-5 shrink-0 text-[var(--pour-accent)]" aria-hidden="true" />
+                  <h2 className="font-display text-base font-extrabold text-ink">
                     Registry Check Unavailable
                   </h2>
                 </div>
                 <CopyAddress address={validOrigin} />
               </div>
-              <p className="text-xs leading-relaxed text-[#92400E]">
-                Could not confirm <code className="font-mono">LaunchFactory.montraRegistry()</code>{' '}
-                or <code className="font-mono">IMontraRegistry.isRegistered</code> from RPC. Retry
+              <p className="text-xs leading-relaxed text-ink-secondary">
+                Could not confirm <code className="font-mono text-ink">LaunchFactory.montraRegistry()</code>{' '}
+                or <code className="font-mono text-ink">IMontraRegistry.isRegistered</code> from RPC. Retry
                 once your Elysium RPC connection responds.
               </p>
             </div>
           )}
 
           {status === 'eligible' && validOrigin && (
-            <div className="space-y-4 rounded-2xl border border-[#047857]/25 bg-[#ECFDF5] p-5">
+            <div className="space-y-4 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-5">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="flex items-start gap-2.5">
                   <CheckCircle2
-                    className="mt-0.5 h-5 w-5 shrink-0 text-[#047857]"
+                    className="mt-0.5 h-5 w-5 shrink-0 text-[var(--pour-positive)]"
                     aria-hidden="true"
                   />
                   <div>
-                    <h2 className="font-display text-base font-extrabold text-[#065F46]">
+                    <h2 className="font-display text-base font-extrabold text-ink">
                       Eligible for Verified Montra CTO · 1.2x Day-1 Arena Ranking Boost
                     </h2>
-                    <p className="mt-1 text-xs text-[#047857]">
+                    <p className="mt-1 text-xs text-[var(--pour-positive)]">
                       {contractsReady
                         ? 'Confirmed registered on IMontraRegistry and unclaimed on LaunchFactory.'
                         : 'Preview Mode check: valid unused origin ready to prefill Launch Wizard.'}
@@ -335,79 +335,79 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
           )}
 
           {status === 'already-migrated' && validOrigin && (
-            <div className="space-y-2 rounded-2xl border border-[#B45309]/25 bg-[#FEF3C7] p-5">
+            <div className="space-y-2 rounded-2xl border border-amber-500/30 bg-amber-500/10 p-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <AlertTriangle className="h-5 w-5 shrink-0 text-[#B45309]" aria-hidden="true" />
-                  <h2 className="font-display text-base font-extrabold text-[#92400E]">
+                  <AlertTriangle className="h-5 w-5 shrink-0 text-[var(--pour-accent)]" aria-hidden="true" />
+                  <h2 className="font-display text-base font-extrabold text-ink">
                     Already Migrated
                   </h2>
                 </div>
                 <CopyAddress address={validOrigin} />
               </div>
-              <p className="text-xs leading-relaxed text-[#92400E]">
-                <code className="font-mono">LaunchFactory.ctoUsed</code> is already marked true for this Montra origin address. Each
+              <p className="text-xs leading-relaxed text-ink-secondary">
+                <code className="font-mono text-ink">LaunchFactory.ctoUsed</code> is already marked true for this Montra origin address. Each
                 Montra token may only mint one Verified CTO launch on POUR.
               </p>
             </div>
           )}
 
           {status === 'not-registered' && validOrigin && (
-            <div className="space-y-2 rounded-2xl border border-[#B91C1C]/20 bg-[#FEE2E2] p-5">
+            <div className="space-y-2 rounded-2xl border border-red-500/30 bg-red-500/10 p-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <XCircle className="h-5 w-5 shrink-0 text-[#B91C1C]" aria-hidden="true" />
-                  <h2 className="font-display text-base font-extrabold text-[#991B1B]">
+                  <XCircle className="h-5 w-5 shrink-0 text-[var(--pour-negative)]" aria-hidden="true" />
+                  <h2 className="font-display text-base font-extrabold text-ink">
                     Not Registered on Montra
                   </h2>
                 </div>
                 <CopyAddress address={validOrigin} />
               </div>
-              <p className="text-xs leading-relaxed text-[#991B1B]">
-                <code className="font-mono">IMontraRegistry.isRegistered</code> returned false for this address. Only registered
+              <p className="text-xs leading-relaxed text-ink-secondary">
+                <code className="font-mono text-ink">IMontraRegistry.isRegistered</code> returned false for this address. Only registered
                 Montra origin tokens qualify for the Verified CTO provenance badge and Day-1 boost.
               </p>
             </div>
           )}
         </section>
 
-        <aside className="card-porcelain min-w-0 space-y-4 rounded-3xl p-5 sm:p-6 lg:col-span-5">
+        <aside className="card-porcelain min-w-0 space-y-4 rounded-2xl p-5 sm:p-6 lg:col-span-5">
           <div className="flex items-center gap-2">
             <Crown className="h-5 w-5 text-[#B45309]" aria-hidden="true" />
-            <h2 className="font-display text-lg font-extrabold text-[#141210]">
+            <h2 className="font-display text-lg font-extrabold text-ink">
               Montra CTO Protocol Rules
             </h2>
           </div>
 
-          <ul className="space-y-3 text-xs leading-relaxed text-[#6B655D]">
-            <li className="rounded-2xl border border-[#EAE2D6] bg-[#FAF7F2] p-3.5">
-              <p className="font-display text-sm font-extrabold text-[#141210]">
+          <ul className="space-y-3 text-xs leading-relaxed text-ink-secondary">
+            <li className="rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-3.5">
+              <p className="font-display text-sm font-extrabold text-ink">
                 1.2x Strictly Ranking Multiplier ({boostHours}h Day-1)
               </p>
               <p className="mt-1">
-                Verified CTO launches earn a 1.2x ranking multiplier on <code className="font-mono text-[#141210]">DailyArena.tokenScore</code> during
+                Verified CTO launches earn a 1.2x ranking multiplier on <code className="font-mono text-ink">DailyArena.tokenScore</code> during
                 their first 24 hours live (12 / 10), never altering swap fees or payouts.
               </p>
             </li>
 
-            <li className="rounded-2xl border border-[#EAE2D6] bg-[#FAF7F2] p-3.5">
-              <p className="font-display text-sm font-extrabold text-[#141210]">
+            <li className="rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-3.5">
+              <p className="font-display text-sm font-extrabold text-ink">
                 {washCapPct}% Anti-Wash Cap Unchanged
               </p>
               <p className="mt-1">
                 Daily Arena buyback awards remain strictly capped at {washCapPct}% of the winning token&apos;s
-                epoch HYPE fees (<code className="font-mono text-[#141210]">ANTI_WASH_CAP_BPS</code>), with &gt;= 15 unique qualifying buyers required.
+                epoch HYPE fees (<code className="font-mono text-ink">ANTI_WASH_CAP_BPS</code>), with &gt;= 15 unique qualifying buyers required.
               </p>
             </li>
 
-            <li className="rounded-2xl border border-[#EAE2D6] bg-[#FAF7F2] p-3.5">
-              <p className="font-display text-sm font-extrabold text-[#141210]">
+            <li className="rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-3.5">
+              <p className="font-display text-sm font-extrabold text-ink">
                 One-Time On-Chain Provenance
               </p>
               <p className="mt-1 flex items-center gap-1.5">
                 <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[#047857]" aria-hidden="true" />
                 <span>
-                  <code className="font-mono text-[#141210]">LaunchFactory.tokenCtoOrigin</code> permanently records provenance on-chain at $0
+                  <code className="font-mono text-ink">LaunchFactory.tokenCtoOrigin</code> permanently records provenance on-chain at $0
                   platform launch fee.
                 </span>
               </p>

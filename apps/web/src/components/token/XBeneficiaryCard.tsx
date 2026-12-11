@@ -63,7 +63,7 @@ export function XBeneficiaryCard({ token, className = '' }: XBeneficiaryCardProp
   return (
     <section
       aria-label="X-Handle fee beneficiary"
-      className={`card-porcelain min-w-0 space-y-4 rounded-3xl p-5 ${className}`.trim()}
+      className={`card-porcelain min-w-0 space-y-4 rounded-2xl p-5 ${className}`.trim()}
     >
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-2.5">
@@ -71,7 +71,7 @@ export function XBeneficiaryCard({ token, className = '' }: XBeneficiaryCardProp
             <AtSign className="h-4 w-4" aria-hidden="true" />
           </span>
           <div className="min-w-0">
-            <h3 className="font-display text-sm font-extrabold text-[#141210]">
+            <h3 className="font-display text-sm font-extrabold text-ink">
               X-Handle Beneficiary
             </h3>
             <p className="truncate font-mono text-xs font-bold text-[#B45309]">{handleLabel}</p>
@@ -84,8 +84,8 @@ export function XBeneficiaryCard({ token, className = '' }: XBeneficiaryCardProp
         </span>
       </div>
 
-      <div className="space-y-1.5 rounded-2xl border border-[#EAE2D6] bg-[#FAF7F2] p-3.5 text-xs">
-        <p className="text-[#6B655D]">
+      <div className="space-y-1.5 rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-3.5 text-xs">
+        <p className="text-ink-secondary">
           {token.vaultMode === 2
             ? '50% of creator swap fees accrue in SocialFeeVault for this X handle.'
             : '100% of creator swap fees accrue in SocialFeeVault for this X handle.'}
@@ -97,13 +97,13 @@ export function XBeneficiaryCard({ token, className = '' }: XBeneficiaryCardProp
             <span>Bound to {shortenAddress(boundWallet)}</span>
           </p>
         ) : (
-          <p className="font-mono text-[11px] text-[#6B655D]">
+          <p className="font-mono text-[11px] text-ink-secondary">
             Hash: {shortenAddress(token.xHandleHash)}
           </p>
         )}
 
         {contractsReady && unclaimedWei > 0n && (
-          <p className="font-mono text-xs font-bold tabular-nums text-[#141210]">
+          <p className="font-mono text-xs font-bold tabular-nums text-ink">
             Escrowed: {formatTokenAmount(unclaimedWei, quoteDecimals, quoteMaxFractionDigits)}{' '}
             {quoteMeta.symbol}
           </p>

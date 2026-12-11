@@ -101,17 +101,17 @@ export function ArenaTokenTable({ arena, status, className = '' }: ArenaTokenTab
   return (
     <section
       aria-label="Token contender leaderboard"
-      className={`card-porcelain min-w-0 rounded-3xl p-5 sm:p-6 ${className}`.trim()}
+      className={`card-porcelain min-w-0 rounded-2xl p-5 sm:p-6 ${className}`.trim()}
     >
-      <div className="flex flex-col gap-3 border-b border-[#EAE2D6] pb-4 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-3 border-b border-hairline pb-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <div className="flex items-center gap-2">
             <Trophy className="h-4 w-4 text-[#B45309]" aria-hidden="true" />
-            <h2 className="font-display text-xl font-extrabold tracking-tight text-[#141210]">
+            <h2 className="font-display text-xl font-extrabold tracking-tight text-ink">
               Token Contenders
             </h2>
           </div>
-          <p className="mt-0.5 text-xs text-[#6B655D]">
+          <p className="mt-0.5 text-xs text-ink-secondary">
             #1 qualifying token (&gt;= {MIN_BUYERS} buyers) wins 70% of the daily HYPE pot for buyback-and-burn.
           </p>
         </div>
@@ -165,14 +165,14 @@ export function ArenaTokenTable({ arena, status, className = '' }: ArenaTokenTab
       )}
 
       {arena.tokens.length === 0 ? (
-        <div className="py-10 text-center text-sm text-[#6B655D]">
+        <div className="py-10 text-center text-sm text-ink-secondary">
           No qualifying HYPE swaps recorded for Epoch #{arena.epoch} yet.
         </div>
       ) : (
         <div className="mt-4 overflow-x-auto">
           <table className="w-full min-w-[680px] border-collapse text-left text-sm">
             <thead>
-              <tr className="border-b border-[#EAE2D6] text-[11px] font-bold tracking-wider text-[#6B655D] uppercase">
+              <tr className="border-b border-hairline text-[11px] font-bold tracking-wider text-ink-secondary uppercase">
                 <th className="py-2.5 pr-3">Rank</th>
                 <th className="px-3 py-2.5">Token</th>
                 <th className="px-3 py-2.5 text-right">Swap Fees</th>
@@ -198,14 +198,14 @@ export function ArenaTokenTable({ arena, status, className = '' }: ArenaTokenTab
                 return (
                   <tr
                     key={entry.token}
-                    className={isLeader ? 'bg-[#FFFBEB]/60' : 'hover:bg-[#FAF7F2]/80'}
+                    className={isLeader ? 'bg-[#FFFBEB]/60' : 'hover:bg-[var(--pour-surface-secondary)]/65/80'}
                   >
                     <td className="py-3.5 pr-3 whitespace-nowrap">
                       <span
                         className={`inline-flex h-7 w-7 items-center justify-center rounded-xl font-mono text-xs font-bold tabular-nums ${
                           idx === 0
-                            ? 'bg-molten-gold text-[#141210] shadow-2xs'
-                            : 'border border-[#EAE2D6] bg-[#FAF7F2] text-[#6B655D]'
+                            ? 'bg-molten-gold text-ink shadow-2xs'
+                            : 'border border-hairline bg-[var(--pour-surface-secondary)]/65 text-ink-secondary'
                         }`}
                       >
                         {idx === 0 ? (
@@ -220,7 +220,7 @@ export function ArenaTokenTable({ arena, status, className = '' }: ArenaTokenTab
                       <div className="flex flex-wrap items-center gap-2">
                         <Link
                           href={`/token/${entry.token}`}
-                          className="font-display text-sm font-extrabold text-[#141210] hover:text-[#B45309]"
+                          className="font-display text-sm font-extrabold text-ink hover:text-[#B45309]"
                         >
                           ${entry.symbol}
                         </Link>
@@ -231,7 +231,7 @@ export function ArenaTokenTable({ arena, status, className = '' }: ArenaTokenTab
                       </div>
                     </td>
 
-                    <td className="px-3 py-3.5 text-right font-mono text-xs font-semibold tabular-nums whitespace-nowrap text-[#141210]">
+                    <td className="px-3 py-3.5 text-right font-mono text-xs font-semibold tabular-nums whitespace-nowrap text-ink">
                       {formatHypeFromWei(entry.feesHype, 2)} HYPE
                     </td>
 
@@ -245,13 +245,13 @@ export function ArenaTokenTable({ arena, status, className = '' }: ArenaTokenTab
                             style={{ width: `${buyerProgress}%` }}
                           />
                         </div>
-                        <span className="font-mono text-xs font-semibold tabular-nums text-[#141210]">
+                        <span className="font-mono text-xs font-semibold tabular-nums text-ink">
                           {entry.uniqueBuyers}/{MIN_BUYERS}
                         </span>
                       </div>
                     </td>
 
-                    <td className="px-3 py-3.5 text-right font-mono text-xs font-semibold tabular-nums whitespace-nowrap text-[#6B655D]">
+                    <td className="px-3 py-3.5 text-right font-mono text-xs font-semibold tabular-nums whitespace-nowrap text-ink-secondary">
                       {formatTokenAmount(entry.score, 18, 0)}
                     </td>
 

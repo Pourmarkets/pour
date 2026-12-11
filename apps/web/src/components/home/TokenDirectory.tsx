@@ -14,7 +14,7 @@ import { TokenAvatar } from '@/components/ui/TokenAvatar';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { fetchTokens } from '@/lib/api';
 import { formatBps, formatCompactUsd, formatUsd } from '@/lib/format';
-import { getPreviewTokens } from '@/lib/previewData';
+import { listPreviewTokens } from '@/lib/previewData';
 import type { TokenFilter, TokenSort, TokenSummary } from '@/lib/schemas';
 
 const PAGE_LIMIT = 12;
@@ -99,7 +99,7 @@ export function TokenDirectory({ className = '' }: TokenDirectoryProps) {
     queryKey: pourQueryKeys.tokens({ filter: 'all', sort: 'trending', limit: 5 }),
     queryFn: () => fetchTokens({ filter: 'all', sort: 'trending', limit: 5 }),
     placeholderData: () => ({
-      data: getPreviewTokens({ filter: 'all', sort: 'trending', limit: 5 }),
+      data: listPreviewTokens({ filter: 'all', sort: 'trending', limit: 5 }),
       isPreview: true,
     }),
   });
@@ -166,7 +166,7 @@ export function TokenDirectory({ className = '' }: TokenDirectoryProps) {
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
             {trendingTokens.map((item, idx) => {
-              const positive = item.volume24hUsd >= item.marketCapUsd * 0.08;
+              const positive = Number(item.volume24hUsd) >= Number(item.marketCapUsd) * 0.08;
               return (
                 <Link
                   key={item.address}
@@ -408,7 +408,7 @@ export function TokenDirectory({ className = '' }: TokenDirectoryProps) {
                 </thead>
                 <tbody className="divide-y divide-[var(--pour-border)]">
                   {tokens.map((token) => {
-                    const positive = token.volume24hUsd >= token.marketCapUsd * 0.08;
+                    const positive = Number(token.volume24hUsd) >= Number(token.marketCapUsd) * 0.08;
                     return (
                       <tr
                         key={token.address}

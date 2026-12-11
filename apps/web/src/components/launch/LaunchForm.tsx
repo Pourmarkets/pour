@@ -627,7 +627,6 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                   <div className="flex flex-wrap items-center gap-4">
                     <div className="relative flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-dashed border-[var(--pour-border-strong)] bg-[var(--pour-surface-secondary)]">
                       {preparedIcon?.previewUrl ? (
-                        // eslint-disable-next-line @next/next/no-img-element
                         <img
                           src={preparedIcon.previewUrl}
                           alt={name || 'Token preview'}
@@ -823,8 +822,8 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-semibold text-ink">Swap fee</span>
                       <span className="font-mono text-[11px] text-ink-secondary tabular-nums">
-                        {formatBps(feeBreakdown.creatorFeeBps)} to vault ·{' '}
-                        {formatBps(feeBreakdown.protocolFeeBps)} protocol
+                        {formatBps(feeBreakdown.creatorBps)} to vault ·{' '}
+                        {formatBps(feeBreakdown.protocolBps)} protocol
                       </span>
                     </div>
                     <div className="grid grid-cols-4 gap-2">
@@ -883,7 +882,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                             <p className="text-xs font-semibold text-ink">Anti-sniper shield</p>
                             <p className="mt-0.5 text-[11px] leading-relaxed text-ink-secondary">
                               Starts at {formatBps(SNIPER_START_FEE_BPS)} and decays linearly over{' '}
-                              {Math.round(SNIPER_DECAY_DURATION / 60)} minutes so bots can&apos;t
+                              {Math.round(Number(SNIPER_DECAY_DURATION) / 60)} minutes so bots can&apos;t
                               front-run your pool.
                             </p>
                           </div>
@@ -998,6 +997,16 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                     </button>
                   )}
 
+                  {isApproveConfirmed && !allowanceInsufficient && (
+                    <div
+                      role="status"
+                      className="flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2 text-xs font-medium text-[var(--pour-positive)]"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>{selectedQuoteMeta.symbol} approved for first buy.</span>
+                    </div>
+                  )}
+
                   {/* Footer Action Buttons */}
                   <div className="flex items-center justify-between gap-3 pt-2">
                     <button
@@ -1021,7 +1030,9 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                       <span>
                         {isLaunching
                           ? 'Launching on Elysium...'
-                          : 'Launch Token · 0 HYPE'}
+                          : devBuyWei > 0n
+                            ? `Launch + Buy ${devBuyInput.trim()} ${selectedQuoteMeta.symbol}`
+                            : 'Launch Token · 0 HYPE'}
                       </span>
                     </button>
                   </div>
@@ -1097,7 +1108,6 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
             <div className="card-porcelain space-y-5 rounded-2xl p-5 sm:p-6">
               <div className="flex items-center gap-3.5">
                 {preparedIcon?.previewUrl ? (
-                  // eslint-disable-next-line @next/next/no-img-element
                   <img
                     src={preparedIcon.previewUrl}
                     alt={name || 'Token icon'}

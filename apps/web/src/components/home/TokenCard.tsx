@@ -21,7 +21,7 @@ export function TokenCard({ token, className = '' }: TokenCardProps) {
   const isBuyback = token.vaultMode === 3;
   const isTeamVault = token.vaultMode === 4;
   const hasRewardAsset = token.dividendRewardAsset.toLowerCase() !== zeroAddress;
-  const positiveTrend = token.volume24hUsd >= token.marketCapUsd * 0.08;
+  const positiveTrend = Number(token.volume24hUsd) >= Number(token.marketCapUsd) * 0.08;
 
   return (
     <article

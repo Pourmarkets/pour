@@ -123,7 +123,7 @@ export function HeroSection({ className = '' }: HeroSectionProps) {
           <div className="rounded-xl border border-hairline bg-[var(--pour-surface)]/85 p-3.5 backdrop-blur-sm">
             <p className="text-[11px] font-medium text-ink-secondary">24h Volume</p>
             <p className="mt-1 font-mono text-lg font-bold tabular-nums text-ink">
-              {formatCompactUsd(stats.volume24hUsd)}
+              {formatCompactUsd(stats.totalVolume24hUsd)}
             </p>
           </div>
 
