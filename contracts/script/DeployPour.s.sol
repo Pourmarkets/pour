@@ -77,6 +77,30 @@ contract DeployPour is Script {
     uint256 public constant XAUT0_USDC_MIN_RATE_E18 = 1e14;
     uint256 public constant XAUT0_USDC_MAX_RATE_E18 = 1e15;
 
+    // Governance safety collars for HardAssetFiller HYPE -> Tier-3 reward conversions.
+    // Reference spot rates derived on Elysium 99901 block 22,694,147 using live Uniswap V4 HYPE/USDC
+    // (`0xb303...65cc`, HYPE = $58.85) and each asset's live Uniswap V4 ASSET/USDC pool on PoolManager.
+    // UETH (18 dec): $1,438.22 via V4 UETH/USDC (`0xb265...e576`, cross-checked Ramses UETH/WHYPE = 0.04094 UETH/HYPE).
+    // Spot ~= 0.04092 UETH/HYPE (4.09e16); collar 0.002 to 0.5 UETH per HYPE.
+    uint256 public constant UETH_HYPE_MIN_RATE_E18 = 0.002 ether;
+    uint256 public constant UETH_HYPE_MAX_RATE_E18 = 0.5 ether;
+    // EQNVDA (8 dec): $126.86 via V4 EQNVDA/USDC (`0xf07e...b082`).
+    // Spot ~= 0.4639 EQNVDA/HYPE (46,387,255); collar 0.02 to 5.0 EQNVDA per HYPE.
+    uint256 public constant EQNVDA_HYPE_MIN_RATE_E18 = 2_000_000;
+    uint256 public constant EQNVDA_HYPE_MAX_RATE_E18 = 500_000_000;
+    // EQANT (8 dec): $119.42 via V4 EQANT/USDC (`0xca64...0228`).
+    // Spot ~= 0.4928 EQANT/HYPE (49,277,060); collar 0.02 to 5.0 EQANT per HYPE.
+    uint256 public constant EQANT_HYPE_MIN_RATE_E18 = 2_000_000;
+    uint256 public constant EQANT_HYPE_MAX_RATE_E18 = 500_000_000;
+    // EQSPY (8 dec): $705.41 via V4 EQSPY/USDC (`0x2757...0517`).
+    // Spot ~= 0.0834 EQSPY/HYPE (8,342,070); collar 0.005 to 1.0 EQSPY per HYPE.
+    uint256 public constant EQSPY_HYPE_MIN_RATE_E18 = 500_000;
+    uint256 public constant EQSPY_HYPE_MAX_RATE_E18 = 100_000_000;
+    // EQQQQ (8 dec): $637.83 via V4 EQQQQ/USDC (`0x4231...c150`).
+    // Spot ~= 0.0923 EQQQQ/HYPE (9,225,963); collar 0.005 to 1.0 EQQQQ per HYPE.
+    uint256 public constant EQQQQ_HYPE_MIN_RATE_E18 = 500_000;
+    uint256 public constant EQQQQ_HYPE_MAX_RATE_E18 = 100_000_000;
+
     uint128 public constant DEFAULT_POUR_BUYBACK_MAX_CLIP_HYPE = 50 ether;
     uint32 public constant DEFAULT_POUR_BUYBACK_COOLDOWN = 300;
 
@@ -421,6 +445,11 @@ contract DeployPour is Script {
             if (seedMainnetAssets) {
                 filler.setRateBounds(address(0), ELYSIUM_XAUT0, XAUT0_HYPE_MIN_RATE_E18, XAUT0_HYPE_MAX_RATE_E18);
                 filler.setRateBounds(ELYSIUM_USDC, ELYSIUM_XAUT0, XAUT0_USDC_MIN_RATE_E18, XAUT0_USDC_MAX_RATE_E18);
+                filler.setRateBounds(address(0), ELYSIUM_UETH, UETH_HYPE_MIN_RATE_E18, UETH_HYPE_MAX_RATE_E18);
+                filler.setRateBounds(address(0), ELYSIUM_EQNVDA, EQNVDA_HYPE_MIN_RATE_E18, EQNVDA_HYPE_MAX_RATE_E18);
+                filler.setRateBounds(address(0), ELYSIUM_EQANT, EQANT_HYPE_MIN_RATE_E18, EQANT_HYPE_MAX_RATE_E18);
+                filler.setRateBounds(address(0), ELYSIUM_EQSPY, EQSPY_HYPE_MIN_RATE_E18, EQSPY_HYPE_MAX_RATE_E18);
+                filler.setRateBounds(address(0), ELYSIUM_EQQQQ, EQQQQ_HYPE_MIN_RATE_E18, EQQQQ_HYPE_MAX_RATE_E18);
             }
             require(registry.configuredAssets().length == assets.length, "ASSET_SEED_MISMATCH");
             require(pourBuybackVault.buybackRouter() == zapRouter, "BUYBACK_ROUTER_UNWIRED");
@@ -434,18 +463,62 @@ contract DeployPour is Script {
             console2.log("  Tx 2 target (PourBuybackVault):", address(pourBuybackVault));
             console2.logBytes(routerCalldata);
             if (seedMainnetAssets) {
-                bytes memory hypeGoldBounds = abi.encodeCall(
-                    HardAssetFiller.setRateBounds,
-                    (address(0), ELYSIUM_XAUT0, XAUT0_HYPE_MIN_RATE_E18, XAUT0_HYPE_MAX_RATE_E18)
+                _logRateBoundsTx(
+                    address(filler),
+                    "  Tx 3 target (HardAssetFiller HYPE->XAUt0 bounds):",
+                    address(0),
+                    ELYSIUM_XAUT0,
+                    XAUT0_HYPE_MIN_RATE_E18,
+                    XAUT0_HYPE_MAX_RATE_E18
                 );
-                bytes memory usdcGoldBounds = abi.encodeCall(
-                    HardAssetFiller.setRateBounds,
-                    (ELYSIUM_USDC, ELYSIUM_XAUT0, XAUT0_USDC_MIN_RATE_E18, XAUT0_USDC_MAX_RATE_E18)
+                _logRateBoundsTx(
+                    address(filler),
+                    "  Tx 4 target (HardAssetFiller USDC->XAUt0 bounds):",
+                    ELYSIUM_USDC,
+                    ELYSIUM_XAUT0,
+                    XAUT0_USDC_MIN_RATE_E18,
+                    XAUT0_USDC_MAX_RATE_E18
                 );
-                console2.log("  Tx 3 target (HardAssetFiller HYPE->XAUt0 bounds):", address(filler));
-                console2.logBytes(hypeGoldBounds);
-                console2.log("  Tx 4 target (HardAssetFiller USDC->XAUt0 bounds):", address(filler));
-                console2.logBytes(usdcGoldBounds);
+                _logRateBoundsTx(
+                    address(filler),
+                    "  Tx 5 target (HardAssetFiller HYPE->UETH bounds):",
+                    address(0),
+                    ELYSIUM_UETH,
+                    UETH_HYPE_MIN_RATE_E18,
+                    UETH_HYPE_MAX_RATE_E18
+                );
+                _logRateBoundsTx(
+                    address(filler),
+                    "  Tx 6 target (HardAssetFiller HYPE->EQNVDA bounds):",
+                    address(0),
+                    ELYSIUM_EQNVDA,
+                    EQNVDA_HYPE_MIN_RATE_E18,
+                    EQNVDA_HYPE_MAX_RATE_E18
+                );
+                _logRateBoundsTx(
+                    address(filler),
+                    "  Tx 7 target (HardAssetFiller HYPE->EQANT bounds):",
+                    address(0),
+                    ELYSIUM_EQANT,
+                    EQANT_HYPE_MIN_RATE_E18,
+                    EQANT_HYPE_MAX_RATE_E18
+                );
+                _logRateBoundsTx(
+                    address(filler),
+                    "  Tx 8 target (HardAssetFiller HYPE->EQSPY bounds):",
+                    address(0),
+                    ELYSIUM_EQSPY,
+                    EQSPY_HYPE_MIN_RATE_E18,
+                    EQSPY_HYPE_MAX_RATE_E18
+                );
+                _logRateBoundsTx(
+                    address(filler),
+                    "  Tx 9 target (HardAssetFiller HYPE->EQQQQ bounds):",
+                    address(0),
+                    ELYSIUM_EQQQQ,
+                    EQQQQ_HYPE_MIN_RATE_E18,
+                    EQQQQ_HYPE_MAX_RATE_E18
+                );
             }
         }
 
@@ -464,6 +537,21 @@ contract DeployPour is Script {
             address(filler),
             "(Silver SLVon 0xa201...F9d2 stays gated until its first HyperEVM bridge deploys L2 bytecode)."
         );
+    }
+
+    function _logRateBoundsTx(
+        address fillerAddr,
+        string memory label,
+        address quoteAsset,
+        address rewardAsset,
+        uint256 minRateE18,
+        uint256 maxRateE18
+    ) internal pure {
+        bytes memory data = abi.encodeCall(
+            HardAssetFiller.setRateBounds, (quoteAsset, rewardAsset, minRateE18, maxRateE18)
+        );
+        console2.log(label, fillerAddr);
+        console2.logBytes(data);
     }
 
     function _testnetAssetConfigs() internal pure returns (address[] memory assets, AssetConfig[] memory configs) {
