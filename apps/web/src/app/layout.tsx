@@ -6,6 +6,7 @@ import { bricolage, instrumentSerif, jakarta, jetbrains } from './fonts';
 import './globals.css';
 
 const SITE_URL = 'https://pourmarkets.xyz';
+const SOCIAL_CARD_IMAGE = '/brand/pour-banner-x-cream-1500x500.png';
 
 export const viewport: Viewport = {
   width: 'device-width',
@@ -42,15 +43,21 @@ export const metadata: Metadata = {
     title: 'POUR — Hard-Asset Token Markets on Elysium',
     description:
       'Launch tokens backed by real assets on Kinetiq Elysium. Zero launch fee, locked Uniswap V4 pools, and X-claimable creator vaults.',
+    images: [
+      {
+        url: SOCIAL_CARD_IMAGE,
+        width: 1500,
+        height: 500,
+        alt: 'POUR — Hard-Asset Token Markets on Elysium',
+      },
+    ],
   },
   twitter: {
     card: 'summary_large_image',
     title: 'POUR — Hard-Asset Token Markets on Elysium',
     description:
       'Launch tokens backed by real assets on Kinetiq Elysium. Zero launch fee, locked Uniswap V4 pools, and X-claimable creator vaults.',
-  },
-  icons: {
-    icon: '/icon.svg',
+    images: [SOCIAL_CARD_IMAGE],
   },
 };
 
