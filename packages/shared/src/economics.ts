@@ -5,7 +5,7 @@ export const BPS_DENOMINATOR = 10_000n;
 export const PROTOCOL_FEE_BPS = 40n;
 export const REFERRAL_BPS = 10n;
 export const ARENA_BPS = 6n;
-export const PROTO_BUYBACK_BPS = 14n;
+export const POUR_BUYBACK_BPS = 14n;
 export const TREASURY_BPS = 10n;
 
 export const SNIPER_START_FEE_BPS = 9_900n;
@@ -52,7 +52,7 @@ export interface FeeSplits {
   readonly treasuryCut: bigint;
   readonly actualRefCut: bigint;
   readonly arenaTotal: bigint;
-  readonly protoCut: bigint;
+  readonly pourCut: bigint;
 }
 
 export interface TokenScoreInput {
@@ -148,7 +148,7 @@ export function computeFeeSplits(input: FeeSplitsInput): FeeSplits {
   const treasuryCut = (protocolFee * TREASURY_BPS) / PROTOCOL_FEE_BPS;
   const refShare = (protocolFee * REFERRAL_BPS) / PROTOCOL_FEE_BPS;
   const arenaShare = (protocolFee * ARENA_BPS) / PROTOCOL_FEE_BPS;
-  let protoCut = protocolFee - treasuryCut - refShare - arenaShare;
+  let pourCut = protocolFee - treasuryCut - refShare - arenaShare;
 
   let actualRefCut = 0n;
   let arenaTotal = 0n;
@@ -158,24 +158,24 @@ export function computeFeeSplits(input: FeeSplitsInput): FeeSplits {
   } else if (isNativeHype) {
     const unrefArena = refShare / 2n;
     arenaTotal += unrefArena;
-    protoCut += refShare - unrefArena;
+    pourCut += refShare - unrefArena;
   } else {
-    protoCut += refShare;
+    pourCut += refShare;
   }
 
   if (isNativeHype) {
     arenaTotal += arenaShare;
   } else {
-    protoCut += arenaShare;
+    pourCut += arenaShare;
   }
 
   if (sniperExcess > 0n) {
     if (isNativeHype) {
       const sniperArena = sniperExcess / 2n;
       arenaTotal += sniperArena;
-      protoCut += sniperExcess - sniperArena;
+      pourCut += sniperExcess - sniperArena;
     } else {
-      protoCut += sniperExcess;
+      pourCut += sniperExcess;
     }
   }
 
@@ -186,7 +186,7 @@ export function computeFeeSplits(input: FeeSplitsInput): FeeSplits {
     treasuryCut,
     actualRefCut,
     arenaTotal,
-    protoCut,
+    pourCut,
   };
 }
 

@@ -24,7 +24,7 @@ import {
   POOL_MANAGER_ABI,
   POUR_ERRORS_ABI,
   POUR_LENS_ABI,
-  PROTO_BUYBACK_VAULT_ABI,
+  POUR_BUYBACK_VAULT_ABI,
   REFERRAL_VAULT_ABI,
   SOCIAL_FEE_VAULT_ABI,
   ZAP_ROUTER_ABI,
@@ -43,7 +43,7 @@ describe('POUR typed contract ABIs', () => {
       SOCIAL_FEE_VAULT_ABI,
       REFERRAL_VAULT_ABI,
       DAILY_ARENA_ABI,
-      PROTO_BUYBACK_VAULT_ABI,
+      POUR_BUYBACK_VAULT_ABI,
       POUR_LENS_ABI,
       MONTRA_REGISTRY_ADAPTER_ABI,
       MULTICALL3_ABI,
@@ -168,12 +168,12 @@ describe('POUR typed contract ABIs', () => {
       DAILY_ARENA_ABI.some((item) => item.type === 'function' && item.name === 'finalizeEpoch'),
     ).toBe(true);
     expect(
-      PROTO_BUYBACK_VAULT_ABI.some(
+      POUR_BUYBACK_VAULT_ABI.some(
         (item) => item.type === 'function' && item.name === 'executeBuybackBurn',
       ),
     ).toBe(true);
     expect(
-      LAUNCH_HOOK_ABI.some((item) => item.type === 'function' && item.name === 'executeProtoBuybackBurn'),
+      LAUNCH_HOOK_ABI.some((item) => item.type === 'function' && item.name === 'executePourBuybackBurn'),
     ).toBe(true);
     expect(
       HARD_ASSET_DIVIDEND_VAULT_ABI.some(
