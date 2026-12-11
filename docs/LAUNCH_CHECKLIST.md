@@ -17,10 +17,12 @@ Complete operational checklist for deploying, verifying, and launching **POUR** 
 
 ### Mainnet (`99901`) Hard Gates (`DeployPour.s.sol`)
 - **Multisig Enforcement (`>= 2-of-3` Safe v1.4.1):** `DeployPour._requireSafeThreshold` reverts unless **both** `POUR_GOVERNANCE` and `POUR_TREASURY` are deployed Safe multisigs returning `getThreshold() >= 2`, `getOwners().length >= 3`, and `threshold <= owners.length`.
-- **`IMontraRegistry` Adapter Requirement:**
+- **Trustless `MontraRegistryAdapter` Auto-Deployment:**
   - The canonical Elysium contract at `0xF1E2FA75422F889e565F3142bdbf60B28dce2aa7` (`MontraProtocolDirectory`) is a key-value contract directory and does **not** implement `IMontraRegistry.isRegistered(address) -> bool` (selector `0xc3c5a547`).
-  - Before broadcasting `DeployPour.s.sol` on Mainnet `99901`, deploy an `IMontraRegistry` adapter contract whose `isRegistered(address token) external view returns (bool)` verifies genuine Montra token provenance, and set `POUR_MONTRA_REGISTRY` to that adapter address.
-  - `DeployPour._requireMontraRegistryInterface` static-calls `isRegistered(address(1))` at deploy time and aborts if the interface check fails.
+  - `contracts/src/adapters/MontraRegistryAdapter.sol` bridges `LaunchFactory` to the live Montra Protocol Directory and Montra Lens (`tokenView(address)` + `isKnownHook(address)` verification) with zero admin keys.
+  - When `POUR_MONTRA_REGISTRY` is omitted on Mainnet `99901`, `DeployPour.s.sol` automatically deploys `MontraRegistryAdapter` bound to `0xF1E2FA75422F889e565F3142bdbf60B28dce2aa7` (or `POUR_MONTRA_DIRECTORY` if overridden) and enforces `_requireMontraRegistryInterface` via static-calling `isRegistered(address(1))`.
+- **Stateless `PourLens` View Aggregator:**
+  - `DeployPour.s.sol` also deploys `contracts/src/periphery/PourLens.sol`, batching token pool state (`StateLibrary.getSlot0` / `getLiquidity`), active anti-sniper fee decay, dividends, X-handle vaults, Daily Arena leaderboards, and account portfolios into single-RPC view calls.
 
 ---
 
@@ -36,14 +38,15 @@ Complete operational checklist for deploying, verifying, and launching **POUR** 
 | Arachnid Deterministic Deployer | `0x4e59b44847b379578588920cA78FbF26c0B4956C` |
 | `Multicall3` | `0xcA11bde05977b3631167028862bE2a173976CA11` |
 | Safe v1.4.1 L2 Singleton | `0x29fcB43b46531BcA003ddC8FCB67FFE91900C762` |
+| Montra Protocol Directory | `0xF1E2FA75422F889e565F3142bdbf60B28dce2aa7` |
 
 ### Deployment Steps
 1. Dry-run deployment simulation against a fork of the target network:
    ```bash
    forge script script/DeployPour.s.sol:DeployPour --rpc-url "$RPC_URL" -vvvv
    ```
-2. Broadcast on Testnet (`99801`) first, record all 11 deployed addresses, and run end-to-end launch, buy/sell zap, X claim, and arena smoke tests.
-3. Broadcast on Mainnet (`99901`) using the dedicated deployer key and verified `Safe` + `IMontraRegistry` adapter inputs:
+2. Broadcast on Testnet (`99801`) first, record all 12 deployed addresses (11 core contracts + `PourLens`, plus `MontraRegistryAdapter` on Mainnet), and run end-to-end launch, buy/sell zap, X claim, and arena smoke tests.
+3. Broadcast on Mainnet (`99901`) using the dedicated deployer key and verified `Safe` multisig inputs (omitting `POUR_MONTRA_REGISTRY` auto-deploys `MontraRegistryAdapter`):
    ```bash
    forge script script/DeployPour.s.sol:DeployPour --rpc-url "$ELYSIUM_RPC_URL" --broadcast --slow -vvvv
    ```
@@ -67,7 +70,7 @@ All contract verifications on Elysium Blockscout MUST use the exact compiler pro
 | Optimizer | `enabled = true`, `runs = 200` |
 | IR Pipeline | `via_ir = true` |
 
-Verify every deployed contract (`AssetRegistry`, `MemeToken`, `ReferralVault`, `SocialFeeVault`, `HardAssetFiller`, `HardAssetDividendVault`, `DailyArena`, `ProtoBuybackVault`, `LaunchHook`, `LaunchFactory`, `ZapRouter`):
+Verify every deployed contract (`MontraRegistryAdapter`, `AssetRegistry`, `MemeToken`, `ReferralVault`, `SocialFeeVault`, `HardAssetFiller`, `HardAssetDividendVault`, `DailyArena`, `ProtoBuybackVault`, `LaunchHook`, `LaunchFactory`, `ZapRouter`, `PourLens`):
 
 ```bash
 forge verify-contract \
