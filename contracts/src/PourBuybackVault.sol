@@ -8,17 +8,17 @@ import {
     AssetConfig,
     IAssetRegistry,
     ILaunchHook,
-    IProtoBuybackRouter,
-    IProtoBuybackVault,
+    IPourBuybackRouter,
+    IPourBuybackVault,
     ISwapRouter02,
     IWHYPE
 } from "./interfaces/IPourInterfaces.sol";
 import {PourErrors} from "./libraries/PourErrors.sol";
 
-/// @title ProtoBuybackVault
+/// @title PourBuybackVault
 /// @notice Immutable walk-away accumulator that converts protocol fees to native `HYPE` and burns `$POUR`.
 /// @dev Strictly omits any owner or governance withdraw/sweep function; funds can only flow to `DEAD_ADDRESS` burns.
-contract ProtoBuybackVault is IProtoBuybackVault, ReentrancyGuard {
+contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
     using SafeERC20 for IERC20;
 
     /// @notice Canonical burn address verified on-chain for every protocol token buyback-and-burn.
@@ -51,14 +51,14 @@ contract ProtoBuybackVault is IProtoBuybackVault, ReentrancyGuard {
     /// @notice Fallback V4 swap router executing `HYPE -> $POUR` burns (immutable once `configLocked` is true).
     address public buybackRouter;
 
-    /// @notice Permanently true after `setProtoPoolOnce` locks `protoToken`, `protoPoolId`, and `buybackRouter`.
+    /// @notice Permanently true after `setPourPoolOnce` locks `pourToken`, `pourPoolId`, and `buybackRouter`.
     bool public configLocked;
 
     /// @notice Protocol token permanently targeted for buyback-and-burn.
-    address public protoToken;
+    address public pourToken;
 
     /// @notice Uniswap V4 pool identifier permanently bound for `$POUR` buybacks.
-    bytes32 public protoPoolId;
+    bytes32 public pourPoolId;
 
     /// @notice Maximum native `HYPE` spent in a single clipped buyback-and-burn execution.
     uint128 public maxClipHype;
@@ -76,7 +76,7 @@ contract ProtoBuybackVault is IProtoBuybackVault, ReentrancyGuard {
     uint256 public totalHypeSpent;
 
     /// @notice Cumulative `$POUR` balance delta verified at `DEAD_ADDRESS` across all burns.
-    uint256 public totalProtoBurned;
+    uint256 public totalPourBurned;
 
     /// @notice Accrued ERC-20 protocol fees awaiting keeper conversion into native `HYPE`.
     mapping(address asset => uint256) public pendingErc20;
@@ -103,7 +103,7 @@ contract ProtoBuybackVault is IProtoBuybackVault, ReentrancyGuard {
     event BuybackRouterUpdated(address indexed previousRouter, address indexed newRouter);
 
     /// @notice Emitted once when the protocol token, V4 pool identifier, and router are permanently locked.
-    event ProtoPoolLocked(address indexed protoToken, bytes32 indexed poolId, address indexed buybackRouter);
+    event PourPoolLocked(address indexed pourToken, bytes32 indexed poolId, address indexed buybackRouter);
 
     /// @notice Emitted whenever protocol fees accrue in native `HYPE` (`address(0)`) or an ERC-20 quote asset.
     event FeeAccrued(address indexed asset, address indexed sender, uint256 amount);
@@ -112,9 +112,7 @@ contract ProtoBuybackVault is IProtoBuybackVault, ReentrancyGuard {
     event Erc20ConvertedToHype(address indexed asset, uint256 clipAmount, uint256 hypeReceived);
 
     /// @notice Emitted whenever a clipped buyback-and-burn delivers verified `$POUR` to `DEAD_ADDRESS`.
-    event ProtoBuybackBurned(
-        address indexed protoToken, bytes32 indexed poolId, uint256 hypeSpent, uint256 protoBurned
-    );
+    event PourBuybackBurned(address indexed pourToken, bytes32 indexed poolId, uint256 hypeSpent, uint256 pourBurned);
 
     modifier onlyGovernance() {
         if (msg.sender != governance) revert PourErrors.Unauthorized();
@@ -209,7 +207,7 @@ contract ProtoBuybackVault is IProtoBuybackVault, ReentrancyGuard {
         emit BurnParamsUpdated(maxClipHype_, cooldownSeconds_);
     }
 
-    /// @inheritdoc IProtoBuybackVault
+    /// @inheritdoc IPourBuybackVault
     function setHookOnce(address hook) external override {
         if (msg.sender != deployer) revert PourErrors.Unauthorized();
         if (launchHook != address(0)) revert PourErrors.ConfigLocked();
@@ -219,8 +217,8 @@ contract ProtoBuybackVault is IProtoBuybackVault, ReentrancyGuard {
         emit HookSet(hook);
     }
 
-    /// @notice Configures the V4 buyback swap router prior to permanent lock via `setProtoPoolOnce`.
-    /// @param router_ Non-zero deployed contract implementing `IProtoBuybackRouter`.
+    /// @notice Configures the V4 buyback swap router prior to permanent lock via `setPourPoolOnce`.
+    /// @param router_ Non-zero deployed contract implementing `IPourBuybackRouter`.
     function setBuybackRouter(address router_) external onlyGovernance {
         if (configLocked) revert PourErrors.ConfigLocked();
         if (router_ == address(0) || router_.code.length == 0) revert PourErrors.ZeroAddress();
@@ -230,24 +228,24 @@ contract ProtoBuybackVault is IProtoBuybackVault, ReentrancyGuard {
         emit BuybackRouterUpdated(previousRouter, router_);
     }
 
-    /// @inheritdoc IProtoBuybackVault
-    function setProtoPoolOnce(address protoToken_, bytes32 poolId_) external override onlyGovernance {
+    /// @inheritdoc IPourBuybackVault
+    function setPourPoolOnce(address pourToken_, bytes32 poolId_) external override onlyGovernance {
         if (configLocked) revert PourErrors.ConfigLocked();
         if (
-            protoToken_ == address(0) || protoToken_.code.length == 0 || poolId_ == bytes32(0)
+            pourToken_ == address(0) || pourToken_.code.length == 0 || poolId_ == bytes32(0)
                 || (buybackRouter == address(0) && launchHook == address(0))
         ) {
             revert PourErrors.ZeroAddress();
         }
 
-        protoToken = protoToken_;
-        protoPoolId = poolId_;
+        pourToken = pourToken_;
+        pourPoolId = poolId_;
         configLocked = true;
 
-        emit ProtoPoolLocked(protoToken_, poolId_, buybackRouter);
+        emit PourPoolLocked(pourToken_, poolId_, buybackRouter);
     }
 
-    /// @inheritdoc IProtoBuybackVault
+    /// @inheritdoc IPourBuybackVault
     /// @dev Native `HYPE` accrual performs zero external calls and intentionally permits reentrant fee routing from
     ///      `LaunchHook` during `executeBuybackBurn` swaps on the protocol token's own Uniswap V4 pool.
     function accrueFee(address asset, uint256 amount) external payable override {
@@ -355,9 +353,9 @@ contract ProtoBuybackVault is IProtoBuybackVault, ReentrancyGuard {
 
     /// @notice Executes a clipped native `HYPE -> $POUR` buyback-and-burn, verifying exact `DEAD_ADDRESS` delta.
     /// @param clipAmount Exact native `HYPE` clip amount (`0 < clipAmount <= min(pendingHype, maxClipHype)`).
-    /// @param minProtoOut Minimum `$POUR` balance increase verified at `DEAD_ADDRESS` (strictly non-zero).
+    /// @param minPourOut Minimum `$POUR` balance increase verified at `DEAD_ADDRESS` (strictly non-zero).
     /// @param deadline Unix timestamp after which execution reverts.
-    function executeBuybackBurn(uint256 clipAmount, uint256 minProtoOut, uint256 deadline)
+    function executeBuybackBurn(uint256 clipAmount, uint256 minPourOut, uint256 deadline)
         external
         onlyKeeper
         nonReentrant
@@ -371,27 +369,27 @@ contract ProtoBuybackVault is IProtoBuybackVault, ReentrancyGuard {
         if (lastBurn != 0 && block.timestamp < uint256(lastBurn) + uint256(cooldownSeconds)) {
             revert PourErrors.CooldownActive();
         }
-        if (minProtoOut == 0) revert PourErrors.SlippageExceeded();
+        if (minPourOut == 0) revert PourErrors.SlippageExceeded();
 
         pendingHype -= clipAmount;
         lastBurnAt = uint40(block.timestamp);
         totalHypeSpent += clipAmount;
 
-        address token = protoToken;
-        bytes32 poolId = protoPoolId;
+        address token = pourToken;
+        bytes32 poolId = pourPoolId;
         uint256 deadBefore = IERC20(token).balanceOf(DEAD_ADDRESS);
 
         address hook = launchHook;
         if (hook != address(0)) {
-            ILaunchHook(hook).executeProtoBuybackBurn{value: clipAmount}(poolId, token, minProtoOut);
+            ILaunchHook(hook).executePourBuybackBurn{value: clipAmount}(poolId, token, minPourOut);
         } else {
-            IProtoBuybackRouter(buybackRouter).buyExactHypeToDead{value: clipAmount}(poolId, token, minProtoOut);
+            IPourBuybackRouter(buybackRouter).buyExactHypeToDead{value: clipAmount}(poolId, token, minPourOut);
         }
 
         uint256 burned = IERC20(token).balanceOf(DEAD_ADDRESS) - deadBefore;
-        if (burned < minProtoOut) revert PourErrors.SlippageExceeded();
+        if (burned < minPourOut) revert PourErrors.SlippageExceeded();
 
-        totalProtoBurned += burned;
-        emit ProtoBuybackBurned(token, poolId, clipAmount, burned);
+        totalPourBurned += burned;
+        emit PourBuybackBurned(token, poolId, clipAmount, burned);
     }
 }

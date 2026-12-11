@@ -21,7 +21,7 @@ import {HardAssetFiller} from "../src/HardAssetFiller.sol";
 import {LaunchFactory} from "../src/LaunchFactory.sol";
 import {LaunchHook} from "../src/LaunchHook.sol";
 import {MemeToken} from "../src/MemeToken.sol";
-import {ProtoBuybackVault} from "../src/ProtoBuybackVault.sol";
+import {PourBuybackVault} from "../src/PourBuybackVault.sol";
 import {ReferralVault} from "../src/ReferralVault.sol";
 import {SocialFeeVault} from "../src/SocialFeeVault.sol";
 import {
@@ -166,7 +166,7 @@ contract LaunchFactoryTest is Test {
     HardAssetFiller internal filler;
     HardAssetDividendVault internal dividendVault;
     DailyArena internal dailyArena;
-    ProtoBuybackVault internal protoBuybackVault;
+    PourBuybackVault internal pourBuybackVault;
     MemeToken internal memeImpl;
     LaunchHook internal hook;
     LaunchFactory internal factory;
@@ -207,7 +207,7 @@ contract LaunchFactoryTest is Test {
             governance, keeper, address(registry), address(v3Router), address(whype), address(filler)
         );
         dailyArena = new DailyArena();
-        protoBuybackVault = new ProtoBuybackVault(
+        pourBuybackVault = new PourBuybackVault(
             governance, keeper, address(registry), address(v3Router), address(whype), 50 ether, 300
         );
         memeImpl = new MemeToken();
@@ -228,7 +228,7 @@ contract LaunchFactoryTest is Test {
                 address(socialFeeVault),
                 address(dividendVault),
                 address(dailyArena),
-                address(protoBuybackVault),
+                address(pourBuybackVault),
                 treasury,
                 governance,
                 keeper,
@@ -541,7 +541,7 @@ contract LaunchFactoryTest is Test {
         assertFalse(hook.devBuyBypass(PoolId.wrap(poolId)), "bypass must reset to false");
         assertEq(address(factory).balance, 0, "factory must not retain native HYPE");
 
-        // Verify devBuy paid base 200 bps (0.2 HYPE total fee = 0.04 proto/arena/treasury + 0.16 creator) immediately.
+        // Verify devBuy paid base 200 bps (0.2 HYPE total fee = 0.04 pour/arena/treasury + 0.16 creator) immediately.
         uint256 expectedTotalFee = (10 ether * 200) / 10_000;
         uint256 expectedProtocolFee = (expectedTotalFee * hook.PROTOCOL_FEE_BPS()) / 200;
         uint256 expectedCreatorFee = expectedTotalFee - expectedProtocolFee;

@@ -19,7 +19,7 @@ import {HardAssetFiller} from "../src/HardAssetFiller.sol";
 import {LaunchFactory} from "../src/LaunchFactory.sol";
 import {LaunchHook} from "../src/LaunchHook.sol";
 import {MemeToken} from "../src/MemeToken.sol";
-import {ProtoBuybackVault} from "../src/ProtoBuybackVault.sol";
+import {PourBuybackVault} from "../src/PourBuybackVault.sol";
 import {ReferralVault} from "../src/ReferralVault.sol";
 import {SocialFeeVault} from "../src/SocialFeeVault.sol";
 import {PourLens} from "../src/periphery/PourLens.sol";
@@ -175,7 +175,7 @@ contract PourLensTest is Test {
     HardAssetFiller internal filler;
     HardAssetDividendVault internal dividendVault;
     DailyArena internal dailyArena;
-    ProtoBuybackVault internal protoBuybackVault;
+    PourBuybackVault internal pourBuybackVault;
     MemeToken internal memeImpl;
     LaunchHook internal hook;
     LaunchFactory internal factory;
@@ -216,7 +216,7 @@ contract PourLensTest is Test {
             governance, keeper, address(registry), address(v3Router), address(whype), address(filler)
         );
         dailyArena = new DailyArena();
-        protoBuybackVault = new ProtoBuybackVault(
+        pourBuybackVault = new PourBuybackVault(
             governance, keeper, address(registry), address(v3Router), address(whype), 50 ether, 300
         );
         memeImpl = new MemeToken();
@@ -233,7 +233,7 @@ contract PourLensTest is Test {
                 address(socialFeeVault),
                 address(dividendVault),
                 address(dailyArena),
-                address(protoBuybackVault),
+                address(pourBuybackVault),
                 treasury,
                 governance,
                 keeper,
@@ -282,7 +282,7 @@ contract PourLensTest is Test {
             address(socialFeeVault),
             address(referralVault),
             address(dailyArena),
-            address(protoBuybackVault)
+            address(pourBuybackVault)
         );
 
         vm.startPrank(governance);
@@ -316,7 +316,7 @@ contract PourLensTest is Test {
                 v3FeeTier: 3000
             })
         );
-        protoBuybackVault.setBuybackRouter(address(zapRouter));
+        pourBuybackVault.setBuybackRouter(address(zapRouter));
         vm.stopPrank();
 
         vm.deal(creator, 1000 ether);
@@ -411,7 +411,7 @@ contract PourLensTest is Test {
             address(socialFeeVault),
             address(referralVault),
             address(dailyArena),
-            address(protoBuybackVault)
+            address(pourBuybackVault)
         ];
 
         for (uint256 i; i < 9; ++i) {
@@ -907,7 +907,7 @@ contract PourLensTest is Test {
 
     function test_getProtocolSnapshot_andAssetConfigs() public {
         (address tokenA,) = _launchHypePool(
-            "Proto Snap",
+            "Pour Snap",
             "PSNP",
             200,
             false,
@@ -921,7 +921,7 @@ contract PourLensTest is Test {
         );
         _buyHype(tokenA, trader, 5 ether, referrer);
 
-        if (hook.pendingProtoFees(address(0)) > 0 || hook.pendingTreasuryFees(address(0)) > 0) {
+        if (hook.pendingPourFees(address(0)) > 0 || hook.pendingTreasuryFees(address(0)) > 0) {
             hook.flushProtocolFees(address(0));
         }
         if (hook.pendingReferralFees(referrer, address(0)) > 0) {
@@ -937,14 +937,14 @@ contract PourLensTest is Test {
         assertEq(snap.vanitySuffix, VanityCloneLib.DEFAULT_VANITY_SUFFIX);
         assertEq(snap.vanityMask, VanityCloneLib.DEFAULT_VANITY_MASK);
         assertEq(snap.currentEpoch, dailyArena.currentEpoch());
-        assertFalse(snap.protoConfigLocked);
-        assertEq(snap.protoBuybackRouter, address(zapRouter));
-        assertGt(snap.protoPendingHype, 0);
-        assertEq(snap.protoMaxClipHype, 50 ether);
-        assertEq(snap.protoCooldownSeconds, 300);
+        assertFalse(snap.pourConfigLocked);
+        assertEq(snap.pourBuybackRouter, address(zapRouter));
+        assertGt(snap.pourPendingHype, 0);
+        assertEq(snap.pourMaxClipHype, 50 ether);
+        assertEq(snap.pourCooldownSeconds, 300);
         assertEq(snap.configuredAssets.length, 2);
         assertEq(snap.quoteBalances.length, 2);
-        assertEq(snap.quoteBalances[0].protoPendingErc20, snap.protoPendingHype);
+        assertEq(snap.quoteBalances[0].pourPendingErc20, snap.pourPendingHype);
         assertGt(snap.quoteBalances[0].referralTotalUnclaimed, 0);
         assertGt(snap.quoteBalances[0].treasuryClaimable, 0);
 

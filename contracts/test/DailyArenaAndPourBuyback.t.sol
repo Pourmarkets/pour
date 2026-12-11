@@ -10,11 +10,11 @@ import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {AssetRegistry} from "../src/AssetRegistry.sol";
 import {DailyArena} from "../src/DailyArena.sol";
-import {ProtoBuybackVault} from "../src/ProtoBuybackVault.sol";
+import {PourBuybackVault} from "../src/PourBuybackVault.sol";
 import {
     AssetConfig,
     ILaunchHook,
-    IProtoBuybackRouter,
+    IPourBuybackRouter,
     ISwapRouter02,
     IWHYPE,
     PoolConfig,
@@ -105,7 +105,7 @@ contract MockArenaSwapRouter02 is ISwapRouter02 {
     }
 }
 
-contract MockProtoBuybackRouter is IProtoBuybackRouter {
+contract MockPourBuybackRouter is IPourBuybackRouter {
     using SafeERC20 for IERC20;
 
     address public constant DEAD_ADDRESS = 0x000000000000000000000000000000000000dEaD;
@@ -114,7 +114,7 @@ contract MockProtoBuybackRouter is IProtoBuybackRouter {
     uint256 public reportedOut;
     bool public useCustomReportedOut;
     bytes32 public lastPoolId;
-    address public lastProtoToken;
+    address public lastPourToken;
     uint256 public lastHypeIn;
     uint256 public callCount;
 
@@ -129,25 +129,25 @@ contract MockProtoBuybackRouter is IProtoBuybackRouter {
         useCustomReportedOut = true;
     }
 
-    function buyExactHypeToDead(bytes32 poolId, address protoToken, uint256 minProtoOut)
+    function buyExactHypeToDead(bytes32 poolId, address pourToken, uint256 minPourOut)
         external
         payable
         override
-        returns (uint256 protoOut)
+        returns (uint256 pourOut)
     {
         lastPoolId = poolId;
-        lastProtoToken = protoToken;
+        lastPourToken = pourToken;
         lastHypeIn = msg.value;
         unchecked {
             ++callCount;
         }
 
         if (nextBurnOut > 0) {
-            IERC20(protoToken).safeTransfer(DEAD_ADDRESS, nextBurnOut);
+            IERC20(pourToken).safeTransfer(DEAD_ADDRESS, nextBurnOut);
         }
 
-        protoOut = useCustomReportedOut ? reportedOut : nextBurnOut;
-        if (!useCustomReportedOut && protoOut < minProtoOut) {
+        pourOut = useCustomReportedOut ? reportedOut : nextBurnOut;
+        if (!useCustomReportedOut && pourOut < minPourOut) {
             revert("BUYBACK_SLIPPAGE");
         }
     }
@@ -175,7 +175,7 @@ contract MockLaunchHook is ILaunchHook {
 
     function setLaunchFactoryOnce(address) external pure override {}
 
-    function executeProtoBuybackBurn(bytes32, address, uint256) external payable override returns (uint256) {
+    function executePourBuybackBurn(bytes32, address, uint256) external payable override returns (uint256) {
         return 0;
     }
 
@@ -216,7 +216,7 @@ contract ReentrantPrizeClaimer {
     }
 }
 
-contract DailyArenaAndProtoBuybackTest is Test {
+contract DailyArenaAndPourBuybackTest is Test {
     address internal constant DEAD_ADDRESS = 0x000000000000000000000000000000000000dEaD;
     uint256 internal constant START_EPOCH = 100;
     uint256 internal constant EPOCH_DURATION = 1 days;
@@ -232,12 +232,12 @@ contract DailyArenaAndProtoBuybackTest is Test {
     AssetRegistry internal registry;
     MockArenaWHYPE internal whype;
     MockArenaSwapRouter02 internal swapRouter;
-    MockProtoBuybackRouter internal buybackRouter;
+    MockPourBuybackRouter internal buybackRouter;
     MockArenaERC20 internal usdc;
-    MockArenaERC20 internal protoToken;
-    ProtoBuybackVault internal vault;
+    MockArenaERC20 internal pourToken;
+    PourBuybackVault internal vault;
 
-    bytes32 internal protoPoolId = keccak256("HYPE_POUR_V4_POOL");
+    bytes32 internal pourPoolId = keccak256("HYPE_POUR_V4_POOL");
 
     function setUp() public {
         vm.warp(START_EPOCH * EPOCH_DURATION + 1 hours);
@@ -247,13 +247,13 @@ contract DailyArenaAndProtoBuybackTest is Test {
         mockHook = new MockLaunchHook();
         arena.setHookOnce(address(mockHook));
 
-        // Deploy ProtoBuybackVault dependencies.
+        // Deploy PourBuybackVault dependencies.
         registry = new AssetRegistry(governance);
         whype = new MockArenaWHYPE();
         swapRouter = new MockArenaSwapRouter02();
-        buybackRouter = new MockProtoBuybackRouter();
+        buybackRouter = new MockPourBuybackRouter();
         usdc = new MockArenaERC20("USD Coin", "USDC", 6);
-        protoToken = new MockArenaERC20("POUR", "POUR", 18);
+        pourToken = new MockArenaERC20("POUR", "POUR", 18);
 
         vm.prank(governance);
         registry.setAssetConfig(
@@ -272,7 +272,7 @@ contract DailyArenaAndProtoBuybackTest is Test {
             })
         );
 
-        vault = new ProtoBuybackVault(
+        vault = new PourBuybackVault(
             governance, keeper, address(registry), address(swapRouter), address(whype), 25 ether, 10 minutes
         );
 
@@ -282,7 +282,7 @@ contract DailyArenaAndProtoBuybackTest is Test {
         vm.deal(address(whype), 500 ether);
         whype.deposit{value: 200 ether}();
         whype.transfer(address(swapRouter), 200 ether);
-        protoToken.mint(address(buybackRouter), 10_000_000 ether);
+        pourToken.mint(address(buybackRouter), 10_000_000 ether);
     }
 
     function _recordSwap(
@@ -608,25 +608,25 @@ contract DailyArenaAndProtoBuybackTest is Test {
         vm.expectRevert(PourErrors.PoolNotAuthorized.selector);
         vault.executeBuybackBurn(10 ether, 1 ether, block.timestamp + 100);
 
-        // setProtoPoolOnce reverts ZeroAddress if buybackRouter is not yet set.
+        // setPourPoolOnce reverts ZeroAddress if buybackRouter is not yet set.
         vm.prank(governance);
         vm.expectRevert(PourErrors.ZeroAddress.selector);
-        vault.setProtoPoolOnce(address(protoToken), protoPoolId);
+        vault.setPourPoolOnce(address(pourToken), pourPoolId);
 
-        // Configure buybackRouter while unlocked, then permanently lock proto pool.
+        // Configure buybackRouter while unlocked, then permanently lock POUR pool.
         vm.prank(governance);
         vault.setBuybackRouter(address(buybackRouter));
 
         vm.prank(governance);
-        vault.setProtoPoolOnce(address(protoToken), protoPoolId);
+        vault.setPourPoolOnce(address(pourToken), pourPoolId);
         assertTrue(vault.configLocked());
-        assertEq(vault.protoToken(), address(protoToken));
-        assertEq(vault.protoPoolId(), protoPoolId);
+        assertEq(vault.pourToken(), address(pourToken));
+        assertEq(vault.pourPoolId(), pourPoolId);
 
-        // Second setProtoPoolOnce MUST revert ConfigLocked.
+        // Second setPourPoolOnce MUST revert ConfigLocked.
         vm.prank(governance);
         vm.expectRevert(PourErrors.ConfigLocked.selector);
-        vault.setProtoPoolOnce(makeAddr("otherToken"), keccak256("OTHER"));
+        vault.setPourPoolOnce(makeAddr("otherToken"), keccak256("OTHER"));
 
         // setBuybackRouter MUST revert ConfigLocked post-lock.
         vm.prank(governance);
@@ -654,7 +654,7 @@ contract DailyArenaAndProtoBuybackTest is Test {
         vm.prank(keeper);
         vault.executeBuybackBurn(15 ether, 1000 ether, t0 + 100);
         assertEq(vault.pendingHype(), 25 ether);
-        assertEq(protoToken.balanceOf(DEAD_ADDRESS), 1500 ether);
+        assertEq(pourToken.balanceOf(DEAD_ADDRESS), 1500 ether);
 
         // Inside 10-minute cooldown reverts CooldownActive (even at cooldown - 1s).
         uint256 tBeforeCooldown = t0 + 10 minutes - 1;
@@ -671,19 +671,19 @@ contract DailyArenaAndProtoBuybackTest is Test {
         vault.executeBuybackBurn(10 ether, 1000 ether, tAtCooldown + 100);
         assertEq(vault.pendingHype(), 15 ether);
         assertEq(vault.totalHypeSpent(), 25 ether);
-        assertEq(vault.totalProtoBurned(), 2500 ether);
-        assertEq(protoToken.balanceOf(DEAD_ADDRESS), 2500 ether);
+        assertEq(vault.totalPourBurned(), 2500 ether);
+        assertEq(pourToken.balanceOf(DEAD_ADDRESS), 2500 ether);
     }
 
     /*//////////////////////////////////////////////////////////////
         REQUIRED TEST 5: ERC-20 CONVERSION & DEAD ADDRESS BURN PROOF
     //////////////////////////////////////////////////////////////*/
 
-    function test_proto_buyback_converts_erc20_fees_and_burns_to_dead_address() public {
-        // Lock proto buyback router & pool.
+    function test_pour_buyback_converts_erc20_fees_and_burns_to_dead_address() public {
+        // Lock POUR buyback router & pool.
         vm.startPrank(governance);
         vault.setBuybackRouter(address(buybackRouter));
-        vault.setProtoPoolOnce(address(protoToken), protoPoolId);
+        vault.setPourPoolOnce(address(pourToken), pourPoolId);
         vm.stopPrank();
 
         // Accrue 5 HYPE native + 2,000 USDC (6 decimals).
@@ -712,25 +712,25 @@ contract DailyArenaAndProtoBuybackTest is Test {
         assertEq(swapRouter.lastFeeTier(), 500);
         assertEq(swapRouter.lastAmountIn(), 2000e6);
 
-        // Lying router that returns >= minProtoOut while delivering < minProtoOut to DEAD_ADDRESS MUST revert!
+        // Lying router that returns >= minPourOut while delivering < minPourOut to DEAD_ADDRESS MUST revert!
         buybackRouter.setLyingBurnOut(499 ether, 1000 ether);
         vm.prank(keeper);
         vm.expectRevert(PourErrors.SlippageExceeded.selector);
         vault.executeBuybackBurn(15 ether, 500 ether, block.timestamp + 100);
 
         // Honest burn: verify exact DEAD_ADDRESS balance delta.
-        uint256 deadBefore = protoToken.balanceOf(DEAD_ADDRESS);
+        uint256 deadBefore = pourToken.balanceOf(DEAD_ADDRESS);
         buybackRouter.setNextBurnOut(7500 ether);
         vm.prank(keeper);
         vault.executeBuybackBurn(15 ether, 7000 ether, block.timestamp + 100);
 
-        uint256 deadDelta = protoToken.balanceOf(DEAD_ADDRESS) - deadBefore;
+        uint256 deadDelta = pourToken.balanceOf(DEAD_ADDRESS) - deadBefore;
         assertEq(deadDelta, 7500 ether);
         assertEq(vault.pendingHype(), 0);
         assertEq(vault.totalHypeSpent(), 15 ether);
-        assertEq(vault.totalProtoBurned(), 7500 ether);
-        assertEq(buybackRouter.lastPoolId(), protoPoolId);
-        assertEq(buybackRouter.lastProtoToken(), address(protoToken));
+        assertEq(vault.totalPourBurned(), 7500 ether);
+        assertEq(buybackRouter.lastPoolId(), pourPoolId);
+        assertEq(buybackRouter.lastPourToken(), address(pourToken));
         assertEq(buybackRouter.lastHypeIn(), 15 ether);
     }
 
@@ -862,7 +862,7 @@ contract DailyArenaAndProtoBuybackTest is Test {
         assertLt(buybackAward + refArenaAward + instantReferralKickback, washFees);
     }
 
-    function test_protoBuyback_governance_two_step_and_whype_direct_unwrap() public {
+    function test_pourBuyback_governance_two_step_and_whype_direct_unwrap() public {
         address newGov = makeAddr("newGovernance");
         address newKeeper = makeAddr("newKeeper");
 
@@ -910,8 +910,8 @@ contract DailyArenaAndProtoBuybackTest is Test {
         assertEq(vault.pendingHype(), 5 ether);
     }
 
-    function test_protoBuyback_erc20_conversion_cooldown_and_eoa_lock_rejection() public {
-        // EOA typos for buybackRouter or protoToken MUST revert ZeroAddress before permanent lock.
+    function test_pourBuyback_erc20_conversion_cooldown_and_eoa_lock_rejection() public {
+        // EOA typos for buybackRouter or pourToken MUST revert ZeroAddress before permanent lock.
         vm.prank(governance);
         vm.expectRevert(PourErrors.ZeroAddress.selector);
         vault.setBuybackRouter(makeAddr("eoaRouter"));
@@ -921,7 +921,7 @@ contract DailyArenaAndProtoBuybackTest is Test {
 
         vm.prank(governance);
         vm.expectRevert(PourErrors.ZeroAddress.selector);
-        vault.setProtoPoolOnce(makeAddr("eoaProtoToken"), protoPoolId);
+        vault.setPourPoolOnce(makeAddr("eoaPourToken"), pourPoolId);
 
         // Accrue 4,000 USDC (configured cooldownSeconds = 300 in setUp).
         usdc.mint(address(this), 4000e6);
@@ -954,7 +954,7 @@ contract DailyArenaAndProtoBuybackTest is Test {
         assertEq(vault.pendingHype(), 20 ether);
     }
 
-    function test_protoBuyback_v3_partial_fill_reverts_without_stranding_erc20() public {
+    function test_pourBuyback_v3_partial_fill_reverts_without_stranding_erc20() public {
         usdc.mint(address(this), 2000e6);
         usdc.approve(address(vault), 2000e6);
         vault.accrueFee(address(usdc), 2000e6);

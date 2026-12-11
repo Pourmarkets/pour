@@ -13,7 +13,7 @@ import {DailyArena} from "../DailyArena.sol";
 import {HardAssetDividendVault} from "../HardAssetDividendVault.sol";
 import {LaunchFactory} from "../LaunchFactory.sol";
 import {LaunchHook} from "../LaunchHook.sol";
-import {ProtoBuybackVault} from "../ProtoBuybackVault.sol";
+import {PourBuybackVault} from "../PourBuybackVault.sol";
 import {ReferralVault} from "../ReferralVault.sol";
 import {SocialFeeVault} from "../SocialFeeVault.sol";
 import {AssetConfig, PoolConfig, SplitRecipient, VaultMode} from "../interfaces/IPourInterfaces.sol";
@@ -158,9 +158,9 @@ contract PourLens {
     /// @notice Per-quote-asset deferred and accumulated protocol balances.
     struct ProtocolQuoteBalance {
         address asset;
-        uint256 pendingHookProtoFees;
+        uint256 pendingHookPourFees;
         uint256 pendingHookTreasuryFees;
-        uint256 protoPendingErc20;
+        uint256 pourPendingErc20;
         uint256 referralTotalUnclaimed;
         uint256 treasuryClaimable;
     }
@@ -173,16 +173,16 @@ contract PourLens {
         uint256 currentEpoch;
         uint256 currentEpochPot;
         uint256 totalArenaClaimablePrizes;
-        bool protoConfigLocked;
-        address protoToken;
-        bytes32 protoPoolId;
-        address protoBuybackRouter;
-        uint256 protoPendingHype;
-        uint256 protoTotalHypeSpent;
-        uint256 protoTotalBurned;
-        uint128 protoMaxClipHype;
-        uint32 protoCooldownSeconds;
-        uint40 protoLastBurnAt;
+        bool pourConfigLocked;
+        address pourToken;
+        bytes32 pourPoolId;
+        address pourBuybackRouter;
+        uint256 pourPendingHype;
+        uint256 pourTotalHypeSpent;
+        uint256 pourTotalBurned;
+        uint128 pourMaxClipHype;
+        uint32 pourCooldownSeconds;
+        uint40 pourLastBurnAt;
         address[] configuredAssets;
         ProtocolQuoteBalance[] quoteBalances;
     }
@@ -211,8 +211,8 @@ contract PourLens {
     /// @notice Canonical POUR `DailyArena`.
     DailyArena public immutable dailyArena;
 
-    /// @notice Canonical POUR `ProtoBuybackVault`.
-    ProtoBuybackVault public immutable protoBuybackVault;
+    /// @notice Canonical POUR `PourBuybackVault`.
+    PourBuybackVault public immutable pourBuybackVault;
 
     /// @notice Deploys `PourLens` bound immutably to the canonical POUR protocol contracts.
     constructor(
@@ -224,7 +224,7 @@ contract PourLens {
         address socialFeeVault_,
         address referralVault_,
         address dailyArena_,
-        address protoBuybackVault_
+        address pourBuybackVault_
     ) {
         _requireContract(poolManager_);
         _requireContract(assetRegistry_);
@@ -234,7 +234,7 @@ contract PourLens {
         _requireContract(socialFeeVault_);
         _requireContract(referralVault_);
         _requireContract(dailyArena_);
-        _requireContract(protoBuybackVault_);
+        _requireContract(pourBuybackVault_);
 
         poolManager = IPoolManager(poolManager_);
         assetRegistry = AssetRegistry(assetRegistry_);
@@ -244,7 +244,7 @@ contract PourLens {
         socialFeeVault = SocialFeeVault(socialFeeVault_);
         referralVault = ReferralVault(referralVault_);
         dailyArena = DailyArena(dailyArena_);
-        protoBuybackVault = ProtoBuybackVault(payable(protoBuybackVault_));
+        pourBuybackVault = PourBuybackVault(payable(pourBuybackVault_));
     }
 
     /// @notice Computes the active buy swap fee in basis points matching `LaunchHook` linear anti-sniper decay.
@@ -499,16 +499,16 @@ contract PourLens {
         snapshot.currentEpochPot = dailyArena.epochPot(currEpoch);
         snapshot.totalArenaClaimablePrizes = dailyArena.totalClaimablePrizes();
 
-        snapshot.protoConfigLocked = protoBuybackVault.configLocked();
-        snapshot.protoToken = protoBuybackVault.protoToken();
-        snapshot.protoPoolId = protoBuybackVault.protoPoolId();
-        snapshot.protoBuybackRouter = protoBuybackVault.buybackRouter();
-        snapshot.protoPendingHype = protoBuybackVault.pendingHype();
-        snapshot.protoTotalHypeSpent = protoBuybackVault.totalHypeSpent();
-        snapshot.protoTotalBurned = protoBuybackVault.totalProtoBurned();
-        snapshot.protoMaxClipHype = protoBuybackVault.maxClipHype();
-        snapshot.protoCooldownSeconds = protoBuybackVault.cooldownSeconds();
-        snapshot.protoLastBurnAt = protoBuybackVault.lastBurnAt();
+        snapshot.pourConfigLocked = pourBuybackVault.configLocked();
+        snapshot.pourToken = pourBuybackVault.pourToken();
+        snapshot.pourPoolId = pourBuybackVault.pourPoolId();
+        snapshot.pourBuybackRouter = pourBuybackVault.buybackRouter();
+        snapshot.pourPendingHype = pourBuybackVault.pendingHype();
+        snapshot.pourTotalHypeSpent = pourBuybackVault.totalHypeSpent();
+        snapshot.pourTotalBurned = pourBuybackVault.totalPourBurned();
+        snapshot.pourMaxClipHype = pourBuybackVault.maxClipHype();
+        snapshot.pourCooldownSeconds = pourBuybackVault.cooldownSeconds();
+        snapshot.pourLastBurnAt = pourBuybackVault.lastBurnAt();
         snapshot.configuredAssets = assetRegistry.configuredAssets();
 
         uint256 len = quoteAssets.length;
@@ -517,11 +517,11 @@ contract PourLens {
             address asset = quoteAssets[i];
             balances[i] = ProtocolQuoteBalance({
                 asset: asset,
-                pendingHookProtoFees: launchHook.pendingProtoFees(asset),
+                pendingHookPourFees: launchHook.pendingPourFees(asset),
                 pendingHookTreasuryFees: launchHook.pendingTreasuryFees(asset),
-                protoPendingErc20: asset == address(0)
-                    ? protoBuybackVault.pendingHype()
-                    : protoBuybackVault.pendingErc20(asset),
+                pourPendingErc20: asset == address(0)
+                    ? pourBuybackVault.pendingHype()
+                    : pourBuybackVault.pendingErc20(asset),
                 referralTotalUnclaimed: referralVault.totalUnclaimed(asset),
                 treasuryClaimable: launchHook.teamClaimable(treasuryAddr, asset)
             });

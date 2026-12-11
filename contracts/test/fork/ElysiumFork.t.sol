@@ -17,7 +17,7 @@ import {HardAssetFiller} from "../../src/HardAssetFiller.sol";
 import {LaunchFactory} from "../../src/LaunchFactory.sol";
 import {LaunchHook} from "../../src/LaunchHook.sol";
 import {MemeToken} from "../../src/MemeToken.sol";
-import {ProtoBuybackVault} from "../../src/ProtoBuybackVault.sol";
+import {PourBuybackVault} from "../../src/PourBuybackVault.sol";
 import {ReferralVault} from "../../src/ReferralVault.sol";
 import {SocialFeeVault} from "../../src/SocialFeeVault.sol";
 import {ZapRouter} from "../../src/ZapRouter.sol";
@@ -177,7 +177,7 @@ contract ElysiumForkTest is Test {
         HardAssetFiller filler;
         HardAssetDividendVault dividendVault;
         DailyArena dailyArena;
-        ProtoBuybackVault protoBuybackVault;
+        PourBuybackVault pourBuybackVault;
         MemeToken memeImpl;
         LaunchHook hook;
         ZapRouter zapRouter;
@@ -388,7 +388,7 @@ contract ElysiumForkTest is Test {
             address(s.socialFeeVault),
             address(referralVault),
             address(dailyArena),
-            address(s.protoBuybackVault)
+            address(s.pourBuybackVault)
         );
 
         PourLens.TokenOverview memory ov = lens.getTokenOverview(token);
@@ -402,10 +402,10 @@ contract ElysiumForkTest is Test {
 
         address[] memory quoteAssets = new address[](1);
         quoteAssets[0] = address(0);
-        PourLens.ProtocolSnapshot memory protoSnap = lens.getProtocolSnapshot(quoteAssets);
-        assertEq(protoSnap.totalLaunches, 1, "PourLens totalLaunches mismatch");
-        assertGt(protoSnap.currentEpochPot, 0, "PourLens currentEpochPot must be positive");
-        assertGt(protoSnap.quoteBalances[0].referralTotalUnclaimed, 0, "PourLens referralTotalUnclaimed mismatch");
+        PourLens.ProtocolSnapshot memory protocolSnap = lens.getProtocolSnapshot(quoteAssets);
+        assertEq(protocolSnap.totalLaunches, 1, "PourLens totalLaunches mismatch");
+        assertGt(protocolSnap.currentEpochPot, 0, "PourLens currentEpochPot must be positive");
+        assertGt(protocolSnap.quoteBalances[0].referralTotalUnclaimed, 0, "PourLens referralTotalUnclaimed mismatch");
     }
 
     function _deployForkStack() internal returns (ForkStack memory s) {
@@ -417,8 +417,8 @@ contract ElysiumForkTest is Test {
             governance, keeper, address(s.registry), SWAP_ROUTER_02, WHYPE, address(s.filler)
         );
         s.dailyArena = new DailyArena();
-        s.protoBuybackVault =
-            new ProtoBuybackVault(governance, keeper, address(s.registry), SWAP_ROUTER_02, WHYPE, 50 ether, 300);
+        s.pourBuybackVault =
+            new PourBuybackVault(governance, keeper, address(s.registry), SWAP_ROUTER_02, WHYPE, 50 ether, 300);
         s.memeImpl = new MemeToken();
 
         // Deploy LaunchHook through Elysium's live Arachnid Deterministic Deployer with exact 0x20CC flag bits.
@@ -431,7 +431,7 @@ contract ElysiumForkTest is Test {
                 address(s.socialFeeVault),
                 address(s.dividendVault),
                 address(s.dailyArena),
-                address(s.protoBuybackVault),
+                address(s.pourBuybackVault),
                 treasury,
                 governance,
                 keeper,
@@ -466,7 +466,7 @@ contract ElysiumForkTest is Test {
         s.socialFeeVault.setHookOnce(address(s.hook));
         s.dividendVault.setFactoryAndHookOnce(address(s.factory), address(s.hook));
         s.dailyArena.setHookOnce(address(s.hook));
-        s.protoBuybackVault.setHookOnce(address(s.hook));
+        s.pourBuybackVault.setHookOnce(address(s.hook));
         s.filler.setDividendVaultOnce(address(s.dividendVault));
 
         vm.startPrank(governance);

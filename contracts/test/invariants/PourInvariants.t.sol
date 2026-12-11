@@ -18,7 +18,7 @@ import {HardAssetFiller} from "../../src/HardAssetFiller.sol";
 import {LaunchFactory} from "../../src/LaunchFactory.sol";
 import {LaunchHook} from "../../src/LaunchHook.sol";
 import {MemeToken} from "../../src/MemeToken.sol";
-import {ProtoBuybackVault} from "../../src/ProtoBuybackVault.sol";
+import {PourBuybackVault} from "../../src/PourBuybackVault.sol";
 import {ReferralVault} from "../../src/ReferralVault.sol";
 import {SocialFeeVault} from "../../src/SocialFeeVault.sol";
 import {ZapRouter} from "../../src/ZapRouter.sol";
@@ -476,7 +476,7 @@ contract PourInvariantsTest is StdInvariant, Test {
     HardAssetFiller internal filler;
     HardAssetDividendVault internal dividendVault;
     DailyArena internal dailyArena;
-    ProtoBuybackVault internal protoBuybackVault;
+    PourBuybackVault internal pourBuybackVault;
     MemeToken internal memeImpl;
     LaunchHook internal hook;
     LaunchFactory internal factory;
@@ -513,7 +513,7 @@ contract PourInvariantsTest is StdInvariant, Test {
             governance, keeper, address(registry), address(v3Router), address(whype), address(filler)
         );
         dailyArena = new DailyArena();
-        protoBuybackVault = new ProtoBuybackVault(
+        pourBuybackVault = new PourBuybackVault(
             governance, keeper, address(registry), address(v3Router), address(whype), 50 ether, 300
         );
         memeImpl = new MemeToken();
@@ -528,7 +528,7 @@ contract PourInvariantsTest is StdInvariant, Test {
                 address(socialFeeVault),
                 address(dividendVault),
                 address(dailyArena),
-                address(protoBuybackVault),
+                address(pourBuybackVault),
                 treasury,
                 governance,
                 keeper,
