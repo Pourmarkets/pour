@@ -28,8 +28,9 @@ export interface ArenaTokenTableProps {
 export function ArenaTokenTable({ arena, status, className = '' }: ArenaTokenTableProps) {
   const mounted = useMounted();
   const queryClient = useQueryClient();
-  const { isConnected } = useAccount();
-  const chainId = useChainId();
+  const { isConnected, chainId: accountChainId } = useAccount();
+  const fallbackChainId = useChainId();
+  const chainId = accountChainId ?? fallbackChainId;
   const { writeContractAsync, data: txHash, isPending: isWriting } = useWriteContract();
   const { isLoading: isConfirming, isSuccess: isConfirmed } = useWaitForTransactionReceipt({
     hash: txHash,
