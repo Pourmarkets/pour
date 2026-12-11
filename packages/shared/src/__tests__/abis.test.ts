@@ -175,6 +175,15 @@ describe('POUR typed contract ABIs', () => {
     expect(
       LAUNCH_HOOK_ABI.some((item) => item.type === 'function' && item.name === 'executePourBuybackBurn'),
     ).toBe(true);
+    for (const fnName of [
+      'POUR_SPLIT_BURN_BPS',
+      'POUR_SPLIT_DIVIDEND_BPS',
+      'POUR_SPLIT_MARKETING_BPS',
+      'POUR_SPLIT_TREASURY_BPS',
+    ]) {
+      expect(LAUNCH_FACTORY_ABI.some((item) => item.type === 'function' && item.name === fnName)).toBe(true);
+      expect(LAUNCH_HOOK_ABI.some((item) => item.type === 'function' && item.name === fnName)).toBe(true);
+    }
     expect(
       HARD_ASSET_DIVIDEND_VAULT_ABI.some(
         (item) => item.type === 'function' && item.name === 'REWARD_STREAM_DURATION',

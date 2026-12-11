@@ -56,6 +56,18 @@ contract LaunchFactory is IUnlockCallback, EIP712, ReentrancyGuard {
     /// @notice Canonical burn address receiving negligible single-sided LP rounding dust.
     address public constant DEAD_ADDRESS = 0x000000000000000000000000000000000000dEaD;
 
+    /// @notice Creator fee share routed to `$POUR` buyback-and-burn in `VaultMode.POUR_SPLIT` (`50%`).
+    uint16 public constant POUR_SPLIT_BURN_BPS = 5000;
+
+    /// @notice Creator fee share routed to native `HYPE` holder dividends in `VaultMode.POUR_SPLIT` (`20%`).
+    uint16 public constant POUR_SPLIT_DIVIDEND_BPS = 2000;
+
+    /// @notice Creator fee share routed to the marketing wallet in `VaultMode.POUR_SPLIT` (`15%`).
+    uint16 public constant POUR_SPLIT_MARKETING_BPS = 1500;
+
+    /// @notice Creator fee share routed to the treasury wallet in `VaultMode.POUR_SPLIT` (`15%`).
+    uint16 public constant POUR_SPLIT_TREASURY_BPS = 1500;
+
     /// @notice EIP-712 typehash authorizing a pre-mined vanity salt reservation for a specific creator.
     bytes32 public constant SALT_RESERVATION_TYPEHASH =
         keccak256("SaltReservation(bytes32 userSalt,address creator,uint256 deadline)");
@@ -75,7 +87,7 @@ contract LaunchFactory is IUnlockCallback, EIP712, ReentrancyGuard {
     /// @notice Canonical POUR Uniswap V4 hook owning all permanent initial LP positions.
     ILaunchHook public immutable launchHook;
 
-    /// @notice Canonical `HardAssetDividendVault` tracking holder dividends for Mode A and Mode C launches.
+    /// @notice Canonical `HardAssetDividendVault` tracking holder dividends for dividend-enabled launches.
     IHardAssetDividendVault public immutable dividendVault;
 
     /// @notice Canonical `MemeToken` EIP-1167 implementation contract.
@@ -285,7 +297,8 @@ contract LaunchFactory is IUnlockCallback, EIP712, ReentrancyGuard {
             tokenCtoOrigin[token] = p.ctoOriginAddress;
         }
 
-        address activeDivVault = (p.vaultMode == VaultMode.HARD_ASSET_DIVIDEND || p.vaultMode == VaultMode.COMBO_50_50)
+        address activeDivVault = (p.vaultMode == VaultMode.HARD_ASSET_DIVIDEND || p.vaultMode == VaultMode.COMBO_50_50
+                || p.vaultMode == VaultMode.POUR_SPLIT)
             ? address(dividendVault)
             : address(0);
         if (activeDivVault != address(0)) {
@@ -435,6 +448,26 @@ contract LaunchFactory is IUnlockCallback, EIP712, ReentrancyGuard {
                 sumBps += p.teamSplits[i].bps;
             }
             if (sumBps != BPS_DENOMINATOR) revert PourErrors.InvalidSplitBps();
+        }
+
+        if (p.vaultMode == VaultMode.POUR_SPLIT) {
+            if (
+                p.dividendRewardAsset != address(0) || !assetRegistry.isDividendRewardEnabled(address(0))
+                    || p.quoteAsset == whype
+            ) {
+                revert PourErrors.AssetNotRewardEnabled();
+            }
+            if (p.teamSplits.length != 2) revert PourErrors.InvalidSplitBps();
+            if (p.teamSplits[0].account == address(0) || p.teamSplits[1].account == address(0)) {
+                revert PourErrors.ZeroAddress();
+            }
+            if (
+                p.teamSplits[0].bps != POUR_SPLIT_MARKETING_BPS || p.teamSplits[1].bps != POUR_SPLIT_TREASURY_BPS
+                    || uint256(POUR_SPLIT_BURN_BPS) + POUR_SPLIT_DIVIDEND_BPS + p.teamSplits[0].bps
+                            + p.teamSplits[1].bps != BPS_DENOMINATOR
+            ) {
+                revert PourErrors.InvalidSplitBps();
+            }
         }
 
         if (p.quoteAsset == address(0)) {

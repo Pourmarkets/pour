@@ -63,7 +63,7 @@ export const TokenSummarySchema = z.object({
   symbol: z.string().min(1).max(16),
   creator: AddressSchema,
   quoteAsset: AddressSchema,
-  vaultMode: z.number().int().min(0).max(4),
+  vaultMode: z.number().int().min(0).max(5),
   dividendRewardAsset: AddressSchema,
   xHandleHash: Bytes32Schema,
   xHandle: z.string().nullable(),

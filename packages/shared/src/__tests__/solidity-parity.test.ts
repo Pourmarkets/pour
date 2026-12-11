@@ -6,9 +6,14 @@ import { getAddress, hashTypedData, keccak256, toBytes } from 'viem';
 import {
   ANTI_WASH_CAP_BPS,
   ARENA_BPS,
+  BPS_DENOMINATOR,
   CHALLENGE_WINDOW,
   EPOCH_DURATION,
   POUR_BUYBACK_BPS,
+  POUR_SPLIT_BURN_BPS,
+  POUR_SPLIT_DIVIDEND_BPS,
+  POUR_SPLIT_MARKETING_BPS,
+  POUR_SPLIT_TREASURY_BPS,
   PROTOCOL_FEE_BPS,
   REF_ANTI_WASH_CAP_BPS,
   REFERRAL_BPS,
@@ -93,6 +98,23 @@ describe('Solidity <-> TypeScript cryptographic & constant parity', () => {
     expect(hookSrc).toContain(`uint16 public constant ARENA_BPS = ${ARENA_BPS};`);
     expect(hookSrc).toContain(`uint16 public constant POUR_BUYBACK_BPS = ${POUR_BUYBACK_BPS};`);
     expect(hookSrc).toContain(`uint16 public constant TREASURY_BPS = ${TREASURY_BPS};`);
+
+    const factorySrc = readSoliditySource('LaunchFactory.sol');
+    const parseSolUint16 = (src: string, name: string): bigint => {
+      const m = src.match(new RegExp(`uint16\\s+public\\s+constant\\s+${name}\\s*=\\s*([0-9_]+);`));
+      expect(m, `${name} missing`).not.toBeNull();
+      return BigInt(m![1]!.replaceAll('_', ''));
+    };
+
+    for (const src of [hookSrc, factorySrc]) {
+      expect(parseSolUint16(src, 'POUR_SPLIT_BURN_BPS')).toBe(POUR_SPLIT_BURN_BPS);
+      expect(parseSolUint16(src, 'POUR_SPLIT_DIVIDEND_BPS')).toBe(POUR_SPLIT_DIVIDEND_BPS);
+      expect(parseSolUint16(src, 'POUR_SPLIT_MARKETING_BPS')).toBe(POUR_SPLIT_MARKETING_BPS);
+      expect(parseSolUint16(src, 'POUR_SPLIT_TREASURY_BPS')).toBe(POUR_SPLIT_TREASURY_BPS);
+    }
+    expect(
+      POUR_SPLIT_BURN_BPS + POUR_SPLIT_DIVIDEND_BPS + POUR_SPLIT_MARKETING_BPS + POUR_SPLIT_TREASURY_BPS,
+    ).toBe(BPS_DENOMINATOR);
 
     const arenaSrc = readSoliditySource('DailyArena.sol');
     expect(arenaSrc).toContain('uint256 public constant EPOCH_DURATION = 1 days;');

@@ -1127,4 +1127,183 @@ contract LaunchFactoryTest is Test {
         assertEq(bytes(MemeToken(boundaryToken).name()).length, 64);
         assertEq(bytes(MemeToken(boundaryToken).symbol()).length, 16);
     }
+
+    function test_pour_split_launch_validation_dividend_registration_and_immutability() public {
+        address marketing = makeAddr("factoryPourMkt");
+        address pourTreasury = makeAddr("factoryPourTrs");
+        (bytes32 salt,) = _mineClientSalt(creator, 5_000_000);
+
+        SplitRecipient[] memory validSplits = new SplitRecipient[](2);
+        validSplits[0] = SplitRecipient({account: marketing, bps: factory.POUR_SPLIT_MARKETING_BPS()});
+        validSplits[1] = SplitRecipient({account: pourTreasury, bps: factory.POUR_SPLIT_TREASURY_BPS()});
+
+        // 1) Non-HYPE dividendRewardAsset reverts AssetNotRewardEnabled.
+        LaunchParams memory p = _baseHypeParams(salt);
+        p.vaultMode = VaultMode.POUR_SPLIT;
+        p.dividendRewardAsset = address(rewardAsset);
+        p.teamSplits = validSplits;
+        vm.prank(creator);
+        vm.expectRevert(PourErrors.AssetNotRewardEnabled.selector);
+        factory.launch(p);
+
+        p.dividendRewardAsset = address(whype);
+        vm.prank(creator);
+        vm.expectRevert(PourErrors.AssetNotRewardEnabled.selector);
+        factory.launch(p);
+
+        // 2) WHYPE quoteAsset with POUR_SPLIT (HYPE dividends) reverts AssetNotRewardEnabled.
+        p = _baseHypeParams(salt);
+        p.vaultMode = VaultMode.POUR_SPLIT;
+        p.quoteAsset = address(whype);
+        p.dividendRewardAsset = address(0);
+        p.teamSplits = validSplits;
+        vm.prank(creator);
+        vm.expectRevert(PourErrors.AssetNotRewardEnabled.selector);
+        factory.launch(p);
+
+        // 3) Wrong split counts (0, 1, 3) revert InvalidSplitBps.
+        p = _baseHypeParams(salt);
+        p.vaultMode = VaultMode.POUR_SPLIT;
+        p.teamSplits = new SplitRecipient[](0);
+        vm.prank(creator);
+        vm.expectRevert(PourErrors.InvalidSplitBps.selector);
+        factory.launch(p);
+
+        p.teamSplits = new SplitRecipient[](1);
+        p.teamSplits[0] = SplitRecipient({account: marketing, bps: 1500});
+        vm.prank(creator);
+        vm.expectRevert(PourErrors.InvalidSplitBps.selector);
+        factory.launch(p);
+
+        p.teamSplits = new SplitRecipient[](3);
+        p.teamSplits[0] = SplitRecipient({account: marketing, bps: 1500});
+        p.teamSplits[1] = SplitRecipient({account: pourTreasury, bps: 1500});
+        p.teamSplits[2] = SplitRecipient({account: creator, bps: 1000});
+        vm.prank(creator);
+        vm.expectRevert(PourErrors.InvalidSplitBps.selector);
+        factory.launch(p);
+
+        // 4) Zero wallet addresses revert ZeroAddress.
+        p = _baseHypeParams(salt);
+        p.vaultMode = VaultMode.POUR_SPLIT;
+        p.teamSplits = new SplitRecipient[](2);
+        p.teamSplits[0] = SplitRecipient({account: address(0), bps: 1500});
+        p.teamSplits[1] = SplitRecipient({account: pourTreasury, bps: 1500});
+        vm.prank(creator);
+        vm.expectRevert(PourErrors.ZeroAddress.selector);
+        factory.launch(p);
+
+        p.teamSplits[0] = SplitRecipient({account: marketing, bps: 1500});
+        p.teamSplits[1] = SplitRecipient({account: address(0), bps: 1500});
+        vm.prank(creator);
+        vm.expectRevert(PourErrors.ZeroAddress.selector);
+        factory.launch(p);
+
+        // 5) Wrong bps revert InvalidSplitBps.
+        p = _baseHypeParams(salt);
+        p.vaultMode = VaultMode.POUR_SPLIT;
+        p.teamSplits = new SplitRecipient[](2);
+        p.teamSplits[0] = SplitRecipient({account: marketing, bps: 2000});
+        p.teamSplits[1] = SplitRecipient({account: pourTreasury, bps: 1000});
+        vm.prank(creator);
+        vm.expectRevert(PourErrors.InvalidSplitBps.selector);
+        factory.launch(p);
+
+        p.teamSplits[0] = SplitRecipient({account: marketing, bps: 1500});
+        p.teamSplits[1] = SplitRecipient({account: pourTreasury, bps: 1499});
+        vm.prank(creator);
+        vm.expectRevert(PourErrors.InvalidSplitBps.selector);
+        factory.launch(p);
+
+        // 6) Disabled native HYPE dividend reward reverts AssetNotRewardEnabled.
+        vm.prank(governance);
+        registry.setAssetConfig(
+            address(0),
+            AssetConfig({
+                directQuoteEnabled: true,
+                dividendRewardEnabled: false,
+                startTick: 60_000,
+                lpRangeTicks: 60_000,
+                maxImpactBps: 300,
+                cooldownSeconds: 300,
+                minConvertAmount: 0.1 ether,
+                maxClipQuote: 10 ether,
+                twapPool: address(0),
+                v3FeeTier: 3000
+            })
+        );
+        p = _baseHypeParams(salt);
+        p.vaultMode = VaultMode.POUR_SPLIT;
+        p.teamSplits = validSplits;
+        vm.prank(creator);
+        vm.expectRevert(PourErrors.AssetNotRewardEnabled.selector);
+        factory.launch(p);
+
+        // Re-enable native HYPE dividend reward and execute valid POUR_SPLIT launch.
+        vm.prank(governance);
+        registry.setAssetConfig(
+            address(0),
+            AssetConfig({
+                directQuoteEnabled: true,
+                dividendRewardEnabled: true,
+                startTick: 60_000,
+                lpRangeTicks: 60_000,
+                maxImpactBps: 300,
+                cooldownSeconds: 300,
+                minConvertAmount: 0.1 ether,
+                maxClipQuote: 10 ether,
+                twapPool: address(0),
+                v3FeeTier: 3000
+            })
+        );
+
+        vm.prank(creator);
+        (address token, bytes32 poolId) = factory.launch(p);
+
+        // Verify HardAssetDividendVault registration with rewardAsset == address(0) and all 4 mandatory exclusions.
+        (address regQuote, address regReward,,,,,,,, bool reg) = dividendVault.tokenStates(token);
+        assertTrue(reg);
+        assertEq(regQuote, address(0));
+        assertEq(regReward, address(0));
+        assertTrue(dividendVault.isExcluded(token, address(poolManager)));
+        assertTrue(dividendVault.isExcluded(token, address(hook)));
+        assertTrue(dividendVault.isExcluded(token, address(factory)));
+        assertTrue(dividendVault.isExcluded(token, address(zapRouter)));
+
+        // Verify stored PoolConfig and immutable split wallets on LaunchHook.
+        (,,,,,,,,, VaultMode storedMode, address storedReward,) = hook.poolConfigs(PoolId.wrap(poolId));
+        assertEq(uint8(storedMode), uint8(VaultMode.POUR_SPLIT));
+        assertEq(storedReward, address(0));
+
+        SplitRecipient[] memory storedSplits = hook.getTeamSplits(PoolId.wrap(poolId));
+        assertEq(storedSplits.length, 2);
+        assertEq(storedSplits[0].account, marketing);
+        assertEq(storedSplits[0].bps, 1500);
+        assertEq(storedSplits[1].account, pourTreasury);
+        assertEq(storedSplits[1].bps, 1500);
+
+        // Execute a real 10 HYPE swap and verify exact 50/20/15/15 creator fee routing.
+        PoolKey memory key = _buildPoolKey(token, address(0));
+        vm.prank(trader, trader);
+        swapRouter.swap{value: 10 ether}(
+            key,
+            IPoolManager.SwapParams({
+                zeroForOne: true, amountSpecified: -10 ether, sqrtPriceLimitX96: TickMath.MIN_SQRT_PRICE + 1
+            }),
+            ""
+        );
+        if (hook.pendingPoolCreatorFees(PoolId.wrap(poolId)) > 0) {
+            hook.flushPoolCreatorFees(PoolId.wrap(poolId));
+        }
+        if (hook.pendingPourFees(address(0)) > 0 || hook.pendingTreasuryFees(address(0)) > 0) {
+            hook.flushProtocolFees(address(0));
+        }
+
+        // Unreferred 10 HYPE swap at 200 bps: protocol pour = 0.019 HYPE, creator burn = 0.08 HYPE.
+        assertEq(pourBuybackVault.pendingHype(), 0.019 ether + 0.08 ether);
+        (,,,, uint256 divPending,,,,,) = dividendVault.tokenStates(token);
+        assertEq(divPending, 0.032 ether);
+        assertEq(hook.teamClaimable(marketing, address(0)), 0.024 ether);
+        assertEq(hook.teamClaimable(pourTreasury, address(0)), 0.024 ether);
+    }
 }

@@ -168,7 +168,7 @@ describe('VanitySaltCard', () => {
 });
 
 describe('VaultModeSelector', () => {
-  it('switches across all 5 Vault Modes, hashes X handle, and validates Team Split 10,000 bps rule', () => {
+  it('switches across all 6 Vault Modes, hashes X handle, validates Team Split 10,000 bps rule, and previews POUR Split 50/20/15/15', () => {
     function Harness() {
       const [mode, setMode] = useState<VaultModeId>(0);
       const [rewardAsset, setRewardAsset] = useState<Address>(ELYSIUM_ADDRESSES.EQSPCX);
@@ -177,6 +177,8 @@ describe('VaultModeSelector', () => {
         { account: '0x1111111111111111111111111111111111111111', bps: '6000' },
         { account: '0x2222222222222222222222222222222222222222', bps: '3000' },
       ]);
+      const [marketingWallet, setMarketingWallet] = useState('');
+      const [treasuryWallet, setTreasuryWallet] = useState('');
 
       return (
         <VaultModeSelector
@@ -189,6 +191,10 @@ describe('VaultModeSelector', () => {
           onXHandleChange={setXHandle}
           teamSplits={teamSplits}
           onTeamSplitsChange={setTeamSplits}
+          pourMarketingWallet={marketingWallet}
+          onPourMarketingWalletChange={setMarketingWallet}
+          pourTreasuryWallet={treasuryWallet}
+          onPourTreasuryWalletChange={setTreasuryWallet}
           contractsConfigured={false}
         />
       );
@@ -224,6 +230,22 @@ describe('VaultModeSelector', () => {
     const secondPctInput = screen.getByLabelText(/Recipient #2 share percent/i);
     fireEvent.change(secondPctInput, { target: { value: '40' } });
     expect(screen.getByText(/100% \/ 100%/i)).toBeInTheDocument();
+
+    // Mode 5: POUR Split (50/20/15/15) previews split from economics.ts and validates immutable wallets
+    fireEvent.click(screen.getByRole('button', { name: /POUR Split \(50\/20\/15\/15\)/i }));
+    expect(screen.getByText('POUR Creator Fee Split')).toBeInTheDocument();
+    expect(screen.getByText('50%')).toBeInTheDocument();
+    expect(screen.getByText('20%')).toBeInTheDocument();
+    expect(screen.getAllByText('15%')).toHaveLength(2);
+    expect(screen.getByText('PourBuybackVault')).toBeInTheDocument();
+    expect(screen.getByText('HYPE Dividends')).toBeInTheDocument();
+
+    const mktgInput = screen.getByLabelText(/Marketing wallet address/i);
+    const trsyInput = screen.getByLabelText(/Treasury wallet address/i);
+    fireEvent.change(mktgInput, { target: { value: '0x1111111111111111111111111111111111111111' } });
+    expect(screen.getByRole('alert')).toHaveTextContent(/Treasury wallet needs a valid 0x address/i);
+    fireEvent.change(trsyInput, { target: { value: '0x2222222222222222222222222222222222222222' } });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });
 

@@ -61,6 +61,9 @@ function renderVaultPill(token: TokenSummary) {
   if (token.vaultMode === 4) {
     return <AssetBadge tag="team" size="sm" label="Team Split" />;
   }
+  if (token.vaultMode === 5) {
+    return <AssetBadge tag="buyback" size="sm" label="POUR Split" />;
+  }
   if (token.vaultMode === 1) {
     return (
       <AssetBadge
