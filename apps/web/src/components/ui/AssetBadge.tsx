@@ -35,6 +35,7 @@ const SPECIAL_TAG_MAP: Record<string, AssetMeta> = {
 const ADDRESS_OVERRIDES: Record<string, AssetMeta> = {
   [ELYSIUM_ADDRESSES.HYPE.toLowerCase()]: { symbol: 'HYPE', label: 'HYPE', tone: 'gold' },
   [ELYSIUM_ADDRESSES.WHYPE.toLowerCase()]: { symbol: 'WHYPE', label: 'WHYPE', tone: 'gold' },
+  [ELYSIUM_ADDRESSES.KNTQ.toLowerCase()]: { symbol: 'KNTQ', label: 'KNTQ', tone: 'cto' },
   [ELYSIUM_ADDRESSES.USDC.toLowerCase()]: { symbol: 'USDC', label: 'USDC', tone: 'spacex' },
   [ELYSIUM_ADDRESSES.KHYPE.toLowerCase()]: { symbol: 'kHYPE', label: 'kHYPE', tone: 'emerald' },
   [ELYSIUM_ADDRESSES.UBTC.toLowerCase()]: { symbol: 'UBTC', label: 'UBTC', tone: 'gold' },

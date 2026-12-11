@@ -43,6 +43,7 @@ export interface DerivedPoolInfo {
 const V3_FEE_TIER_BY_ASSET = new Map<string, number>([
   [ELYSIUM_ADDRESSES.HYPE.toLowerCase(), 0],
   [ELYSIUM_ADDRESSES.WHYPE.toLowerCase(), 0],
+  [ELYSIUM_ADDRESSES.KNTQ.toLowerCase(), 3_000],
   [ELYSIUM_ADDRESSES.USDC.toLowerCase(), 500],
   [ELYSIUM_ADDRESSES.KHYPE.toLowerCase(), 500],
   [ELYSIUM_ADDRESSES.UBTC.toLowerCase(), 3_000],

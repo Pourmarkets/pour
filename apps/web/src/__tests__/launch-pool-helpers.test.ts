@@ -11,6 +11,7 @@ import { getAddress, keccak256, parseEther, encodeAbiParameters, zeroAddress, ze
 import { describe, expect, it } from 'vitest';
 import { aggregateCandles } from '@/lib/candles';
 import {
+  DIRECT_QUOTE_OPTIONS,
   buildImageUploadMessage,
   buildLaunchContractArgs,
   computeLaunchFeeBreakdown,
@@ -95,8 +96,10 @@ describe('Solidity-parity PoolKey & quoting helpers', () => {
     expect(resolveV3FeeTier(ELYSIUM_ADDRESSES.WHYPE)).toBe(0);
     expect(resolveV3FeeTier(ELYSIUM_ADDRESSES.USDC)).toBe(500);
     expect(resolveV3FeeTier(ELYSIUM_ADDRESSES.KHYPE)).toBe(500);
+    expect(resolveV3FeeTier(ELYSIUM_ADDRESSES.KNTQ)).toBe(3000);
     expect(resolveV3FeeTier(ELYSIUM_ADDRESSES.UBTC)).toBe(3000);
     expect(resolveV3FeeTier(ELYSIUM_ADDRESSES.EQSPCX)).toBe(3000);
+    expect(DIRECT_QUOTE_OPTIONS.some((q) => q.symbol === 'KNTQ' && q.address === ELYSIUM_ADDRESSES.KNTQ)).toBe(true);
   });
 
   it('computes V4 slot0 storage key, decodes sqrtPriceX96, and applies >= 1n slippage floor', () => {
