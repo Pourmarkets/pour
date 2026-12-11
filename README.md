@@ -1,36 +1,117 @@
+<div align="center">
+
 # POUR
+
+**Hard-Asset Social Token Launchpad on Kinetiq Elysium (`99901`)**
+
+*Zero launch fee. Permanently locked Uniswap V4 liquidity. Real-asset holder dividends & verifiable X-handle fee escrow.*
 
 [![Contracts CI](https://github.com/Pourmarkets/pour/actions/workflows/contracts-ci.yml/badge.svg)](https://github.com/Pourmarkets/pour/actions/workflows/contracts-ci.yml)
 [![Services CI](https://github.com/Pourmarkets/pour/actions/workflows/services-ci.yml/badge.svg)](https://github.com/Pourmarkets/pour/actions/workflows/services-ci.yml)
 [![Web CI](https://github.com/Pourmarkets/pour/actions/workflows/web-ci.yml/badge.svg)](https://github.com/Pourmarkets/pour/actions/workflows/web-ci.yml)
+[![Solidity](https://img.shields.io/badge/Solidity-0.8.28-363636?logo=solidity)](contracts/foundry.toml)
+[![Network](https://img.shields.io/badge/Elysium-99901-D4951A)](packages/shared/src/chain.ts)
+[![License: MIT](https://img.shields.io/badge/License-MIT-0F766E)](LICENSE)
 
-Hard-asset social token launchpad on Kinetiq Elysium (`99901`).
+[**Launch App**](https://pourmarkets.xyz) · [**Documentation**](https://pourmarkets.xyz/docs) · [**Security Policy**](SECURITY.md) · [**Launch Checklist**](docs/LAUNCH_CHECKLIST.md)
 
-## Overview
+</div>
 
-POUR launches tokens directly into permanently locked Uniswap V4 liquidity pools on Elysium with deterministic `0x...901d` contract addresses, native `HYPE` 1-click zap routing, and composable fee vaults:
+---
 
-- **Hard-Asset Dividend Vault:** Routes swap fees into 15+ on-chain real-world and crypto assets (SpaceX `EQSPCX`, NVIDIA `wNVDAx`, Tesla `EQTSLA`, `UBTC`, `kHYPE`, `USDC`, plus S&P/Nasdaq ETFs and equities) distributed pro-rata on-chain (`O(1)` pull claims).
-- **Social X-Handle Escrow:** Routes creator fees to any verified X handle via EIP-712 OAuth2 PKCE attestation with permanent self-custodial wallet binding and a 60-day unclaimed burn fallback.
-- **Instant Web Referral Kickbacks:** Credits `25%` of protocol fees (`10 bps`) on-chain to referrers in the same block.
-- **Daily `HYPE` Buyback Arena:** Allocates `15%` of protocol fees from native `HYPE` pools to a 24h UTC leaderboard settled via a trustless 15-minute challenge window and `<= 50%` / `<= 20%` anti-wash-trade payout caps.
-- **Periphery & Adapters:** Includes `MontraRegistryAdapter` (trustless live Montra token verification for verified CTO launches) and `PourLens` (stateless single-RPC view aggregator for pools, dividends, portfolios, X vaults, and Daily Arena snapshots).
+## Why POUR
 
-## Repository Structure
+POUR deploys tokens directly into **permanently locked single-sided Uniswap V4 pools** on Kinetiq Elysium (`99901`) with deterministic **`0x...901d`** CREATE2 addresses, **0 HYPE** launch fee, single-click native `HYPE` zap trading across 9 quote assets, and immutable on-chain fee vaults.
 
-```text
-contracts/          Foundry Solidity 0.8.28 smart contracts (11 core contracts, MontraRegistryAdapter, PourLens), invariant fuzzers, and live Elysium fork tests
-packages/shared/    Canonical Elysium chain config, typed ABIs, fee/arena math, EIP-712, and 0x...901d CREATE2 utilities
-services/indexer/   108ms Elysium event ingester, 11-table Drizzle Postgres schema, adaptive -32005 halving, and atomic reorg rollback
-services/api/       Fastify 5 REST + WebSocket hub, cursor pagination, magic-byte image guard, X OAuth2 PKCE attestor, and salt reservation service
-services/keeper/    Clipped dividend conversions, O(1) ERC-6909 flusher, Daily Arena settlement, $POUR burns, on-chain V3/V4 quoter, and low-gas ops alerts
-apps/web/           Next.js 15 Light-First Sunlit Foundry web app (Explore, 0 HYPE Launch Wizard, Token Terminal, X Claim Vaults, Montra CTO Migrate, Daily Arena, 404)
-docs/               Mainnet pre-TGE launch checklist and DEX/social metadata submission guides
+No bonding-curve waiting room. No migration rug risk. No upgrade proxies.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Creator["Creator / Trader"] -->|0 HYPE Launch| Factory["LaunchFactory (CREATE2 0x...901d)"]
+    Creator -->|1-Click HYPE Zap| Zap["ZapRouter"]
+    Factory -->|Single-Sided LP| PM["Uniswap V4 PoolManager"]
+    Zap --> PM
+    PM <--> Hook["LaunchHook (Fees + Anti-Sniper)"]
+    Hook --> Div["HardAssetDividendVault"]
+    Hook --> Social["SocialFeeVault (X Escrow)"]
+    Hook --> Team["TeamVestingVault"]
+    Hook --> Ref["ReferralVault (25% Instant)"]
+    Hook --> Arena["DailyArena (24h UTC Pot)"]
+    Hook --> Burn["ProtoBuybackVault ($POUR Burn)"]
+    PM -.->|108ms Logs| Indexer["Elysium Indexer + Postgres"]
+    Indexer --> API["Fastify REST + WebSocket"]
+    API --> Web["pourmarkets.xyz (Next.js 15)"]
+    Indexer --> Keeper["Settlement Keeper"]
+    Keeper --> Div
+    Keeper --> Arena
+    Keeper --> Burn
 ```
 
-## Development & Verification
+## Composable Fee Vaults
 
-### Smart Contracts (Foundry)
+Every token locks its creator fee route immutably at launch across one of five non-custodial vaults:
+
+| Mode | Vault | Creator Fee Routing | Claim / Settlement |
+| :--- | :--- | :--- | :--- |
+| **0** | **Hard-Asset Dividends** | Converts swap fees into 15+ on-chain assets (`EQSPCX`, `wNVDAx`, `EQTSLA`, `UBTC`, `kHYPE`, `USDC`, S&P/Nasdaq ETFs, equities) | Linearly streamed pro-rata `O(1)` pull claims (`HardAssetDividendVault`) |
+| **1** | **X Creator Vault** | Escrows creator fees to any `@handle` on X | Self-custodial wallet binding via EIP-712 attestation; 60-day unclaimed burn fallback |
+| **2** | **50/50 Combo** | Splits creator fees `50%` to holder hard-asset dividends and `50%` to an X `@handle` | Both pull-claim vaults settle independently |
+| **3** | **Buyback & Burn** | Uses `100%` of creator fees to buy the token from its own V4 pool and burn to `0x...dEaD` | Permissionless fee-exempt execution on `LaunchHook` |
+| **4** | **Team / CTO Split** | Splits creator fees across 1–5 wallets totaling `100%` | Instant pull claims anytime (`TeamVestingVault`) |
+
+## Fee Economics & Fairness
+
+| Parameter | Configuration |
+| :--- | :--- |
+| **Launch Fee** | `0 HYPE` (gas only; fixed `1,000,000,000` token supply) |
+| **Swap Fee Tiers** | `1.00%` · `2.00%` · `3.00%` · `5.00%` (creators may only lower fees post-launch, never raise) |
+| **Protocol Fee** | Fixed `0.40%` (`40 bps`) — split across `25%` instant on-chain referrer kickbacks, `15%` Daily Buyback Arena pot (HYPE pools), `$POUR` buyback-and-burn, and treasury |
+| **Anti-Sniper Shield** | Optional 15-minute launch decay (`99%` → base fee on buys) with rounding-up dust protection |
+| **Daily Buyback Arena** | 24h UTC leaderboard settled via a permissionless 15-minute challenge window with strict anti-wash-trade payout caps (`≤ 50%` winning token buyback, `≤ 20%` top-5 referrers) |
+| **Montra CTO Migration** | Verified on-chain via `MontraRegistryAdapter` for a transparent `1.2x` Day-1 Arena ranking boost |
+
+## Security & Immutability
+
+- **Non-Upgradeable Contracts:** Zero UUPS/transparent proxies across the entire protocol. Liquidity positions lock permanently in `LaunchHook` with no withdraw or pause backdoors.
+- **MEV & Flash-Loan Hardening:** Linear dividend reward streaming (`HardAssetDividendVault`), rounding-up Exact-In fee math (`LaunchHook`), 30-minute Uniswap V3 TWAP guards, and fee-exempt protocol buyback paths.
+- **Privacy-First App & Infrastructure:** Zero analytics SDKs, zero tracking cookies, `localStorage`-only wallet state, `Referrer-Policy: no-referrer`, redacted API request logs, and self-hosted fonts.
+- **Verification & Governance:** Two-step governance transfers, 24-hour timelocked OAuth attestor rotation, `≥ 2-of-3` Safe multisig mainnet deployment gates, invariant fuzzing, and live Elysium fork dry-runs. See [SECURITY.md](SECURITY.md) to report vulnerabilities.
+
+## Smart Contracts (`contracts/src/`)
+
+| Contract | Purpose |
+| :--- | :--- |
+| `LaunchFactory.sol` | Deterministic `0x...901d` CREATE2 deployment, single-sided V4 LP minting, optional dev buy |
+| `LaunchHook.sol` | Uniswap V4 hook enforcing swap fees, anti-sniper decay, ERC-6909 deferrals, and fee-exempt buybacks |
+| `ZapRouter.sol` | Single-transaction native `HYPE` buy/sell router across all 9 direct quote assets |
+| `MemeToken.sol` | Minimal EIP-1167 ERC-20 clone wired to `HardAssetDividendVault` balance hooks |
+| `HardAssetDividendVault.sol` | Non-custodial streamed pro-rata hard-asset dividend accumulator & TWAP emergency converter |
+| `SocialFeeVault.sol` | EIP-712 X-handle fee escrow, permanent wallet binding, and 60-day expiry sweep |
+| `TeamVestingVault.sol` | Multi-recipient creator/CTO fee split pull vault (1–5 wallets) |
+| `ReferralVault.sol` | Same-block `25%` protocol fee kickback pull vault |
+| `DailyArena.sol` | Trustless 24h UTC leaderboard, 15-minute challenge window, and anti-wash payout caps |
+| `ProtoBuybackVault.sol` | Automated `$POUR` buyback-and-burn treasury vault |
+| `AssetRegistry.sol` | Governance registry for whitelisted quote assets, dividend rewards, and V3 TWAP routes |
+| `adapters/MontraRegistryAdapter.sol` | Trustless on-chain verification of Montra origin tokens for CTO migrations |
+| `periphery/PourLens.sol` | Stateless single-RPC view aggregator for markets, dividends, portfolios, X vaults, and Arena state |
+
+## Repository Layout
+
+| Directory | Stack | Responsibility |
+| :--- | :--- | :--- |
+| [`contracts/`](contracts/) | Foundry · Solidity `0.8.28` | 13 smart contracts, unit/invariant fuzz suites, live Elysium fork scripts |
+| [`packages/shared/`](packages/shared/) | TypeScript · Viem · Zod | Canonical Elysium config, typed ABIs, fee/arena math, EIP-712, `0x...901d` CREATE2 |
+| [`services/indexer/`](services/indexer/) | Node 22 · Drizzle · Postgres | 108ms Elysium event ingester, 11-table schema, adaptive log halving, atomic reorg rollback |
+| [`services/api/`](services/api/) | Fastify 5 · WebSocket | REST + live WebSocket broadcaster, image validator, X OAuth2 PKCE attestor, salt reservation |
+| [`services/keeper/`](services/keeper/) | TypeScript · Viem | Arena settlement, clipped dividend conversions, ERC-6909 flusher, `$POUR` buybacks |
+| [`apps/web/`](apps/web/) | Next.js 15 · Wagmi · Three.js | `pourmarkets.xyz` web app — Explore, Launch Wizard, Token Terminal, Portfolio, Arena, Claim X, Docs |
+| [`docs/`](docs/) | Markdown | Mainnet pre-TGE launch checklist and DEX/social metadata submission guides |
+
+## Quickstart
+
+### Smart Contracts
 
 ```bash
 cd contracts
@@ -39,7 +120,7 @@ forge build --sizes
 forge test -vv
 ```
 
-### Monorepo Packages & Backend Services (`pnpm` + Node 22)
+### Monorepo Packages & Services (`pnpm` + Node 22)
 
 ```bash
 pnpm install --frozen-lockfile
@@ -49,30 +130,29 @@ pnpm test
 pnpm run lint:opsec
 ```
 
-### Web Frontend (`@pour/web`)
+### Web Frontend
 
 ```bash
 pnpm --filter @pour/shared build
 pnpm --filter @pour/web dev
-pnpm --filter @pour/web lint
-pnpm --filter @pour/web typecheck
-pnpm --filter @pour/web test
-pnpm --filter @pour/web build
 ```
 
 ### Local Docker Stack
 
-Copy `.env.example` to `.env`, configure your RPC endpoint, deployed contract addresses, and `NEXT_PUBLIC_*` settings, then start PostgreSQL, `indexer`, `api`, `keeper`, and `web` (on port `3000`):
+Copy `.env.example` to `.env`, set your Elysium RPC endpoint and deployed contract addresses, then boot Postgres, `indexer`, `api`, `keeper`, and `web` on `http://localhost:3000`:
 
 ```bash
+cp .env.example .env
 docker compose up --build
 ```
 
-## Operations & Launch Docs
+## Documentation & Operations
 
-- Pre-TGE Testnet -> Mainnet deployment, `IMontraRegistry` adapter, Blockscout `Exact match`, and keeper `< 0.25 HYPE` alert verification: [docs/LAUNCH_CHECKLIST.md](docs/LAUNCH_CHECKLIST.md)
-- DEX Screener, GeckoTerminal, GMGN, and OpenGraph/X Card metadata verification: [docs/METADATA_SUBMISSION.md](docs/METADATA_SUBMISSION.md)
+- **User & Protocol Guide:** [pourmarkets.xyz/docs](https://pourmarkets.xyz/docs)
+- **Mainnet Launch Runbook:** [docs/LAUNCH_CHECKLIST.md](docs/LAUNCH_CHECKLIST.md)
+- **DEX & Social Metadata Guide:** [docs/METADATA_SUBMISSION.md](docs/METADATA_SUBMISSION.md)
+- **Vulnerability Disclosure:** [SECURITY.md](SECURITY.md)
 
 ## License
 
-MIT
+Released under the [MIT License](LICENSE).

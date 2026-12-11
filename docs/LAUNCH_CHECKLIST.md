@@ -95,11 +95,11 @@ Confirm each Blockscout UI page displays **`Exact match`** (not `Partial match`)
 ### Keyed RPC & Environment Checks
 - Confirm `NODE_ENV=production` services (`services/indexer`, `services/api`, `services/keeper`) point to a **keyed EVM RPC** (never public endpoints unless `ALLOW_PUBLIC_RPC=true` is explicitly intended for non-critical testing).
 - Populate all `NEXT_PUBLIC_*_ADDRESS`, `NEXT_PUBLIC_CHAIN_ID`, `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_RPC_URL`, and `NEXT_PUBLIC_SITE_URL` variables prior to building `@pour/web` (`next build` inlines `NEXT_PUBLIC_*` at build time).
-- Verify `/health` on `services/api`, WebSocket `/ws` live frames (`stats`, `tokens`, `arena`), and Postgres schema synchronization (`services/indexer`).
+- Verify `/health` on `services/api`, WebSocket `/ws` live frames (`stats`, `arena`, `launches`, `token:<address>`), and Postgres schema synchronization (`services/indexer`).
 
 ### Vanity Salt Pool & X OAuth2 PKCE
 - Confirm `/v1/salts/stats` reports an active reserve of unused `0x...901d` salts for the live `(LaunchFactory, MemeToken)` pair and verify `/v1/salts/reserve` issues valid EIP-712 `SaltReservation` signatures.
-- Confirm X OAuth2 app callback URL matches `X_REDIRECT_URI`, `SocialFeeVault.oauthAttestor()` matches `ATTESTOR_PRIVATE_KEY`, and authorize URL responses strictly resolve to `https://x.com/` or `https://twitter.com/`.
+- Confirm X OAuth2 app callback URL matches `X_REDIRECT_URI`, `SocialFeeVault.oauthAttestor()` matches `OAUTH_ATTESTOR_PRIVATE_KEY`, and authorize URL responses strictly resolve to `https://x.com/` or `https://twitter.com/`.
 
 ### Keeper Low-Gas `< 0.25 HYPE` Ops Alert Verification
 - Set `TELEGRAM_OPS_BOT_TOKEN`, `TELEGRAM_OPS_CHAT_ID`, `LOW_GAS_THRESHOLD_HYPE=0.25`, and `LOW_GAS_ALERT_COOLDOWN_MS=1800000` in the `keeper` environment (`DRY_RUN=false` in live ops).

@@ -12,7 +12,7 @@ POUR is designed around an immutable, walk-away smart contract architecture on K
 
 Please report suspected smart contract or cryptographic vulnerabilities privately to:
 
-- **Email:** `security@pour.sh`
+- **Email:** `security@pourmarkets.xyz`
 
 Include the following details so the engineering team can reproduce and triage the report promptly:
 
