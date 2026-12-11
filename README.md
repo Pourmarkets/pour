@@ -33,10 +33,10 @@ flowchart LR
     Creator -->|1-Click HYPE Zap| Zap["ZapRouter"]
     Factory -->|Single-Sided LP| PM["Uniswap V4 PoolManager"]
     Zap --> PM
-    PM <--> Hook["LaunchHook (Fees + Anti-Sniper)"]
+    PM <--> Hook["LaunchHook (Fees + Team/CTO Splits)"]
     Hook --> Div["HardAssetDividendVault"]
+    Div <--> Filler["HardAssetFiller"]
     Hook --> Social["SocialFeeVault (X Escrow)"]
-    Hook --> Team["TeamVestingVault"]
     Hook --> Ref["ReferralVault (25% Instant)"]
     Hook --> Arena["DailyArena (24h UTC Pot)"]
     Hook --> Burn["PourBuybackVault ($POUR Burn)"]
@@ -51,15 +51,16 @@ flowchart LR
 
 ## Composable Fee Vaults
 
-Every token locks its creator fee route immutably at launch across one of five non-custodial vaults:
+Every token locks its creator fee route immutably at launch across one of six non-custodial vault modes:
 
 | Mode | Vault | Creator Fee Routing | Claim / Settlement |
 | :--- | :--- | :--- | :--- |
-| **0** | **Hard-Asset Dividends** | Converts swap fees into 15+ on-chain assets (`EQSPCX`, `wNVDAx`, `EQTSLA`, `UBTC`, `kHYPE`, `USDC`, S&P/Nasdaq ETFs, equities) | Linearly streamed pro-rata `O(1)` pull claims (`HardAssetDividendVault`) |
+| **0** | **Hard-Asset Dividends** | Converts swap fees into any of 15 on-chain assets (9 direct quotes: `HYPE`, `USDC`, `kHYPE`, `UBTC`, `wNVDAx`, `EQSPCX`, `wSPYx`, `EQTSLA`, `wQQQx`; plus 6 dividend equities: `EQAAPL`, `EQAMZN`, `EQGOOG`, `EQMETA`, `EQMSFT`, `EQMU`) | Linearly streamed pro-rata `O(1)` pull claims (`HardAssetDividendVault`) |
 | **1** | **X Creator Vault** | Escrows creator fees to any `@handle` on X | Self-custodial wallet binding via EIP-712 attestation; 60-day unclaimed burn fallback |
 | **2** | **50/50 Combo** | Splits creator fees `50%` to holder hard-asset dividends and `50%` to an X `@handle` | Both pull-claim vaults settle independently |
 | **3** | **Buyback & Burn** | Uses `100%` of creator fees to buy the token from its own V4 pool and burn to `0x...dEaD` | Permissionless fee-exempt execution on `LaunchHook` |
-| **4** | **Team / CTO Split** | Splits creator fees across 1–5 wallets totaling `100%` | Instant pull claims anytime (`TeamVestingVault`) |
+| **4** | **Team / CTO Split** | Splits creator fees across 1–5 wallets totaling `100%` | Direct pull claims anytime via `LaunchHook.claimTeamFees` |
+| **5** | **POUR Split (50/20/15/15)** | Routes `50%` to `$POUR` buyback-and-burn (`PourBuybackVault`), `20%` to `HYPE` holder dividends (`HardAssetDividendVault`), `15%` marketing wallet, `15%` treasury wallet | Immutable wallets pull via `LaunchHook.claimTeamFees`; dividends stream on-chain |
 
 ## Fee Economics & Fairness
 
@@ -75,7 +76,7 @@ Every token locks its creator fee route immutably at launch across one of five n
 ## Security & Immutability
 
 - **Non-Upgradeable Contracts:** Zero UUPS/transparent proxies across the entire protocol. Liquidity positions lock permanently in `LaunchHook` with no withdraw or pause backdoors.
-- **MEV & Flash-Loan Hardening:** Linear dividend reward streaming (`HardAssetDividendVault`), rounding-up Exact-In fee math (`LaunchHook`), 30-minute Uniswap V3 TWAP guards, and fee-exempt protocol buyback paths.
+- **MEV & Flash-Loan Hardening:** Linear dividend reward streaming (`HardAssetDividendVault`), rounding-up Exact-In fee math (`LaunchHook`), bounded keeper clips with `HardAssetFiller` rate ceilings on normal conversions, 30-minute Uniswap V3 TWAP bounds on the 24-hour emergency dividend fallback (`HardAssetDividendVault.emergencyConvertWithTwap`), and fee-exempt protocol buyback paths.
 - **Privacy-First App & Infrastructure:** Zero analytics SDKs, zero tracking cookies, `localStorage`-only wallet state, `Referrer-Policy: no-referrer`, redacted API request logs, and self-hosted fonts.
 - **Verification & Governance:** Two-step governance transfers, 24-hour timelocked OAuth attestor rotation, `≥ 2-of-3` Safe multisig mainnet deployment gates, invariant fuzzing, and live Elysium fork dry-runs. See [SECURITY.md](SECURITY.md) to report vulnerabilities.
 
@@ -84,16 +85,16 @@ Every token locks its creator fee route immutably at launch across one of five n
 | Contract | Purpose |
 | :--- | :--- |
 | `LaunchFactory.sol` | Deterministic `0x...901d` CREATE2 deployment, single-sided V4 LP minting, optional dev buy |
-| `LaunchHook.sol` | Uniswap V4 hook enforcing swap fees, anti-sniper decay, ERC-6909 deferrals, and fee-exempt buybacks |
+| `LaunchHook.sol` | Uniswap V4 hook enforcing swap fees, anti-sniper decay, ERC-6909 deferrals, fee-exempt buybacks, and on-chain Team/CTO & `POUR_SPLIT` fee splits (`claimTeamFees`) |
 | `ZapRouter.sol` | Single-transaction native `HYPE` buy/sell router across all 9 direct quote assets |
 | `MemeToken.sol` | Minimal EIP-1167 ERC-20 clone wired to `HardAssetDividendVault` balance hooks |
-| `HardAssetDividendVault.sol` | Non-custodial streamed pro-rata hard-asset dividend accumulator & TWAP emergency converter |
+| `HardAssetDividendVault.sol` | Non-custodial streamed pro-rata hard-asset dividend accumulator & 24-hour emergency TWAP fallback converter |
+| `HardAssetFiller.sol` | Treasury-funded, rate-bounded hard-asset liquidity filler for thin-pool dividend conversions |
 | `SocialFeeVault.sol` | EIP-712 X-handle fee escrow, permanent wallet binding, and 60-day expiry sweep |
-| `TeamVestingVault.sol` | Multi-recipient creator/CTO fee split pull vault (1–5 wallets) |
 | `ReferralVault.sol` | Same-block `25%` protocol fee kickback pull vault |
 | `DailyArena.sol` | Trustless 24h UTC leaderboard, 15-minute challenge window, and anti-wash payout caps |
 | `PourBuybackVault.sol` | Automated `$POUR` buyback-and-burn treasury vault |
-| `AssetRegistry.sol` | Governance registry for whitelisted quote assets, dividend rewards, and V3 TWAP routes |
+| `AssetRegistry.sol` | Governance registry for the 15 canonical Elysium assets (9 direct quotes, 15 dividend rewards) and V3 emergency TWAP routes |
 | `adapters/MontraRegistryAdapter.sol` | Trustless on-chain verification of Montra origin tokens for CTO migrations |
 | `periphery/PourLens.sol` | Stateless single-RPC view aggregator for markets, dividends, portfolios, X vaults, and Arena state |
 
