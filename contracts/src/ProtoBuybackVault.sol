@@ -7,6 +7,7 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 import {
     AssetConfig,
     IAssetRegistry,
+    ILaunchHook,
     IProtoBuybackRouter,
     IProtoBuybackVault,
     ISwapRouter02,
@@ -32,6 +33,9 @@ contract ProtoBuybackVault is IProtoBuybackVault, ReentrancyGuard {
     /// @notice Wrapped native `HYPE` contract unwrapped after ERC-20 fee conversions.
     IWHYPE public immutable whype;
 
+    /// @notice Immutable deployer authorized to bind `launchHook` strictly once.
+    address public immutable deployer;
+
     /// @notice Active governance address authorized to rotate `keeper`, tune clip bounds, and bind the pool once.
     address public governance;
 
@@ -41,7 +45,10 @@ contract ProtoBuybackVault is IProtoBuybackVault, ReentrancyGuard {
     /// @notice Authorized keeper allowed to invoke bounded fee conversions and clipped burns (never withdrawals).
     address public keeper;
 
-    /// @notice Dedicated V4 swap router executing `HYPE -> $POUR` burns (immutable once `configLocked` is true).
+    /// @notice Canonical `LaunchHook` executing fee-exempt native `HYPE -> $POUR` buyback-and-burns.
+    address public launchHook;
+
+    /// @notice Fallback V4 swap router executing `HYPE -> $POUR` burns (immutable once `configLocked` is true).
     address public buybackRouter;
 
     /// @notice Permanently true after `setProtoPoolOnce` locks `protoToken`, `protoPoolId`, and `buybackRouter`.
@@ -88,6 +95,9 @@ contract ProtoBuybackVault is IProtoBuybackVault, ReentrancyGuard {
 
     /// @notice Emitted when governance updates the buyback clip ceiling or burn cooldown.
     event BurnParamsUpdated(uint128 maxClipHype, uint32 cooldownSeconds);
+
+    /// @notice Emitted once when the canonical `LaunchHook` is permanently bound for fee-exempt buybacks.
+    event HookSet(address indexed hook);
 
     /// @notice Emitted when governance updates the pre-TGE buyback swap router prior to permanent lock.
     event BuybackRouterUpdated(address indexed previousRouter, address indexed newRouter);
@@ -141,6 +151,7 @@ contract ProtoBuybackVault is IProtoBuybackVault, ReentrancyGuard {
         }
         if (maxClipHype_ == 0 || cooldownSeconds_ == 0) revert PourErrors.InvalidClipConfig();
 
+        deployer = msg.sender;
         governance = governance_;
         keeper = keeper_;
         assetRegistry = IAssetRegistry(assetRegistry_);
@@ -198,6 +209,16 @@ contract ProtoBuybackVault is IProtoBuybackVault, ReentrancyGuard {
         emit BurnParamsUpdated(maxClipHype_, cooldownSeconds_);
     }
 
+    /// @inheritdoc IProtoBuybackVault
+    function setHookOnce(address hook) external override {
+        if (msg.sender != deployer) revert PourErrors.Unauthorized();
+        if (launchHook != address(0)) revert PourErrors.ConfigLocked();
+        if (hook == address(0) || hook.code.length == 0) revert PourErrors.ZeroAddress();
+
+        launchHook = hook;
+        emit HookSet(hook);
+    }
+
     /// @notice Configures the V4 buyback swap router prior to permanent lock via `setProtoPoolOnce`.
     /// @param router_ Non-zero deployed contract implementing `IProtoBuybackRouter`.
     function setBuybackRouter(address router_) external onlyGovernance {
@@ -214,7 +235,7 @@ contract ProtoBuybackVault is IProtoBuybackVault, ReentrancyGuard {
         if (configLocked) revert PourErrors.ConfigLocked();
         if (
             protoToken_ == address(0) || protoToken_.code.length == 0 || poolId_ == bytes32(0)
-                || buybackRouter == address(0)
+                || (buybackRouter == address(0) && launchHook == address(0))
         ) {
             revert PourErrors.ZeroAddress();
         }
@@ -360,7 +381,12 @@ contract ProtoBuybackVault is IProtoBuybackVault, ReentrancyGuard {
         bytes32 poolId = protoPoolId;
         uint256 deadBefore = IERC20(token).balanceOf(DEAD_ADDRESS);
 
-        IProtoBuybackRouter(buybackRouter).buyExactHypeToDead{value: clipAmount}(poolId, token, minProtoOut);
+        address hook = launchHook;
+        if (hook != address(0)) {
+            ILaunchHook(hook).executeProtoBuybackBurn{value: clipAmount}(poolId, token, minProtoOut);
+        } else {
+            IProtoBuybackRouter(buybackRouter).buyExactHypeToDead{value: clipAmount}(poolId, token, minProtoOut);
+        }
 
         uint256 burned = IERC20(token).balanceOf(DEAD_ADDRESS) - deadBefore;
         if (burned < minProtoOut) revert PourErrors.SlippageExceeded();
