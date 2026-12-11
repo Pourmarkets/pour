@@ -26,7 +26,7 @@ describe('loadApiConfig', () => {
         SALT_SIGNER_PRIVATE_KEY: TEST_KEY_B,
         X_CLIENT_ID: 'client-123',
         X_CLIENT_SECRET: 'secret-456',
-        X_REDIRECT_URI: 'https://api.pour.sh/v1/social/x/callback',
+        X_REDIRECT_URI: 'https://api.pourmarkets.xyz/v1/social/x/callback',
       }),
     );
 
@@ -40,7 +40,7 @@ describe('loadApiConfig', () => {
     expect(config.saltSignerPrivateKey).toBe(TEST_KEY_B);
     expect(config.xClientId).toBe('client-123');
     expect(config.xClientSecret).toBe('secret-456');
-    expect(config.xRedirectUri).toBe('https://api.pour.sh/v1/social/x/callback');
+    expect(config.xRedirectUri).toBe('https://api.pourmarkets.xyz/v1/social/x/callback');
   });
 
   it('supports .env.example alias variables when primary keys are absent', () => {
@@ -66,7 +66,7 @@ describe('loadApiConfig', () => {
   });
 
   it('fails closed on missing, empty, or wildcard CORS_ORIGINS in production', () => {
-    for (const corsValue of [undefined, '', '   ', '*', 'https://pour.sh, *', 'https://*.pour.sh']) {
+    for (const corsValue of [undefined, '', '   ', '*', 'https://pourmarkets.xyz, *', 'https://*.pourmarkets.xyz']) {
       expect(() =>
         loadApiConfig(
           createValidEnv({
@@ -80,10 +80,10 @@ describe('loadApiConfig', () => {
     const prodConfig = loadApiConfig(
       createValidEnv({
         NODE_ENV: 'production',
-        CORS_ORIGINS: 'https://pour.sh, https://pour.trade/ ',
+        CORS_ORIGINS: 'https://pourmarkets.xyz, https://app.pourmarkets.xyz/ ',
       }),
     );
-    expect(prodConfig.corsOrigins).toEqual(['https://pour.sh', 'https://pour.trade']);
+    expect(prodConfig.corsOrigins).toEqual(['https://pourmarkets.xyz', 'https://app.pourmarkets.xyz']);
   });
 
   it('rejects placeholder/public RPC URLs and zero contract addresses in production', () => {
@@ -91,7 +91,7 @@ describe('loadApiConfig', () => {
       loadApiConfig(
         createValidEnv({
           NODE_ENV: 'production',
-          CORS_ORIGINS: 'https://pour.sh',
+          CORS_ORIGINS: 'https://pourmarkets.xyz',
           RPC_URL: 'https://rpc.elysium.kinetiq.xyz',
         }),
       ),
@@ -101,7 +101,7 @@ describe('loadApiConfig', () => {
       loadApiConfig(
         createValidEnv({
           NODE_ENV: 'production',
-          CORS_ORIGINS: 'https://pour.sh',
+          CORS_ORIGINS: 'https://pourmarkets.xyz',
           RPC_URL: 'https://rpc.elysium.example/v1/REPLACE_WITH_KEYED_RPC_KEY',
         }),
       ),
@@ -111,7 +111,7 @@ describe('loadApiConfig', () => {
       loadApiConfig(
         createValidEnv({
           NODE_ENV: 'production',
-          CORS_ORIGINS: 'https://pour.sh',
+          CORS_ORIGINS: 'https://pourmarkets.xyz',
           LAUNCH_FACTORY_ADDRESS: zeroAddress,
         }),
       ),

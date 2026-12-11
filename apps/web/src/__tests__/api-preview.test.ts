@@ -222,7 +222,7 @@ describe('createApiClient REST & offline preview fallback', () => {
     });
 
     const api = createApiClient({
-      apiUrl: 'https://api.pour.sh',
+      apiUrl: 'https://api.pourmarkets.xyz',
       fetchImpl: fetchMock as unknown as typeof fetch,
     });
 
@@ -265,7 +265,7 @@ describe('createApiClient REST & offline preview fallback', () => {
 
     // Invalid JSON from live 200 endpoint throws structured ApiClientError
     const badJsonApi = createApiClient({
-      apiUrl: 'https://api.pour.sh',
+      apiUrl: 'https://api.pourmarkets.xyz',
       fetchImpl: vi.fn(async () => new Response('<html>bad</html>', { status: 200 })) as unknown as typeof fetch,
     });
     await expect(badJsonApi.fetchStats()).rejects.toMatchObject({

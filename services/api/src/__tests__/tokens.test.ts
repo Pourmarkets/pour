@@ -21,7 +21,7 @@ function createTestApp() {
   const config = loadApiConfig({
     NODE_ENV: 'test',
     DATABASE_URL: 'postgres://pour:pour@localhost:5432/pour',
-    CORS_ORIGINS: 'https://pour.sh',
+    CORS_ORIGINS: 'https://pourmarkets.xyz',
     GOLD_ASSET_ADDRESSES: GOLD_ADDR,
     SILVER_ASSET_ADDRESSES: SILVER_ADDR,
   });

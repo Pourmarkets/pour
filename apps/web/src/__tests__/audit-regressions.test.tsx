@@ -993,7 +993,7 @@ describe('Whole-branch audit regressions', () => {
             expect(onClearCallback).toHaveBeenCalledTimes(1);
             expect(screen.getByRole('button', { name: /Link Wallet & Claim On-Chain/i })).toBeEnabled();
           },
-          { NEXT_PUBLIC_API_URL: 'https://api.pour.sh' },
+          { NEXT_PUBLIC_API_URL: 'https://api.pourmarkets.xyz' },
         );
       } finally {
         fetchSpy.mockRestore();

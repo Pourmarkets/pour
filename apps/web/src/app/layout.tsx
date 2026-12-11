@@ -18,6 +18,9 @@ export const viewport: Viewport = {
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
+  alternates: {
+    canonical: '/',
+  },
   applicationName: 'POUR',
   title: {
     default: 'POUR — Hard-Asset Token Markets on Elysium',
