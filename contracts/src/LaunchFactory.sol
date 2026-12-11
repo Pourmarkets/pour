@@ -47,6 +47,12 @@ contract LaunchFactory is IUnlockCallback, EIP712, ReentrancyGuard {
     /// @notice Hard ceiling on atomic developer buy token output (`10%` of fixed supply).
     uint256 public constant MAX_DEV_BUY_TOKENS = 100_000_000 ether;
 
+    /// @notice Maximum allowed byte length for launched token names.
+    uint256 public constant MAX_NAME_LENGTH = 64;
+
+    /// @notice Maximum allowed byte length for launched token symbols.
+    uint256 public constant MAX_SYMBOL_LENGTH = 16;
+
     /// @notice Canonical burn address receiving negligible single-sided LP rounding dust.
     address public constant DEAD_ADDRESS = 0x000000000000000000000000000000000000dEaD;
 
@@ -356,6 +362,17 @@ contract LaunchFactory is IUnlockCallback, EIP712, ReentrancyGuard {
         (PoolKey memory key, bool zeroForOne, uint256 quoteIn, address quoteAsset, address token, address recipient) =
             abi.decode(data, (PoolKey, bool, uint256, address, address, address));
 
+        // Pre-settle exact input so `PoolManager` holds physical balance for immediate `LaunchHook` fee routing.
+        if (quoteAsset == address(0)) {
+            poolManager.sync(CurrencyLibrary.ADDRESS_ZERO);
+            poolManager.settle{value: quoteIn}();
+        } else {
+            Currency quoteCurrency = Currency.wrap(quoteAsset);
+            poolManager.sync(quoteCurrency);
+            IERC20(quoteAsset).safeTransfer(address(poolManager), quoteIn);
+            if (poolManager.settle() != quoteIn) revert PourErrors.InsufficientLiquidity();
+        }
+
         BalanceDelta swapDelta = poolManager.swap(
             key,
             IPoolManager.SwapParams({
@@ -373,16 +390,6 @@ contract LaunchFactory is IUnlockCallback, EIP712, ReentrancyGuard {
         uint256 quoteSpent = uint256(-int256(quoteDelta));
         if (quoteSpent != quoteIn) revert PourErrors.InsufficientLiquidity();
 
-        if (quoteAsset == address(0)) {
-            poolManager.sync(CurrencyLibrary.ADDRESS_ZERO);
-            poolManager.settle{value: quoteSpent}();
-        } else {
-            Currency quoteCurrency = Currency.wrap(quoteAsset);
-            poolManager.sync(quoteCurrency);
-            IERC20(quoteAsset).safeTransfer(address(poolManager), quoteSpent);
-            poolManager.settle();
-        }
-
         uint256 tokensOut = uint256(int256(tokenDelta));
         poolManager.take(Currency.wrap(token), recipient, tokensOut);
 
@@ -391,7 +398,11 @@ contract LaunchFactory is IUnlockCallback, EIP712, ReentrancyGuard {
 
     /// @dev Validates static launch arguments, quote/reward eligibility, vault-mode fields, and native `msg.value`.
     function _validateLaunchParams(LaunchParams calldata p) internal view {
-        if (bytes(p.name).length == 0 || bytes(p.symbol).length == 0) revert PourErrors.ZeroAmount();
+        uint256 nameLen = bytes(p.name).length;
+        uint256 symbolLen = bytes(p.symbol).length;
+        if (nameLen == 0 || symbolLen == 0 || nameLen > MAX_NAME_LENGTH || symbolLen > MAX_SYMBOL_LENGTH) {
+            revert PourErrors.ZeroAmount();
+        }
         if (p.totalFeeBps != 100 && p.totalFeeBps != 200 && p.totalFeeBps != 300 && p.totalFeeBps != 500) {
             revert PourErrors.InvalidFeeTier();
         }

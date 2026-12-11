@@ -596,6 +596,21 @@ contract PourLens {
         bool emergencyReady = registered && eligibleSupply > 0 && firstPendingSince != 0
             && block.timestamp >= uint256(firstPendingSince) + dividendVault.EMERGENCY_STALL_WINDOW();
 
+        if (emergencyReady) {
+            AssetConfig memory quoteCfg = assetRegistry.getAssetConfig(quoteAsset);
+            AssetConfig memory rewardCfg = assetRegistry.getAssetConfig(rewardAsset);
+            bool clipValid = quoteCfg.minConvertAmount > 0 && quoteCfg.maxClipQuote >= quoteCfg.minConvertAmount
+                && pendingQuote >= quoteCfg.minConvertAmount;
+            bool cooldownElapsed =
+                lastConvertAt == 0 || block.timestamp >= uint256(lastConvertAt) + uint256(rewardCfg.cooldownSeconds);
+            bool routeValid = true;
+            if (quoteAsset != rewardAsset) {
+                (address twapPool, uint24 v3FeeTier) = assetRegistry.getPairRoute(quoteAsset, rewardAsset);
+                routeValid = twapPool != address(0) && v3FeeTier != 0;
+            }
+            emergencyReady = clipValid && cooldownElapsed && routeValid;
+        }
+
         divView = TokenDividendView({
             registered: registered,
             quoteAsset: quoteAsset,
