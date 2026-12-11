@@ -7,6 +7,7 @@ import {
   ELYSIUM_TESTNET,
   LAUNCH_FACTORY_ABI,
   MAX_CLAIM_DEADLINE_WINDOW,
+  QueueFullError,
   buildSaltReservationTypedData,
   createConcurrencyLimiter,
   hasVanitySuffix,
@@ -37,6 +38,8 @@ export const SALT_RESERVATION_DEADLINE_SECONDS =
 const MAX_MINING_ITERATIONS = 2_000_000;
 const MINING_YIELD_CHUNK = 2_048;
 const MAX_POOL_CLAIM_ATTEMPTS = 8;
+const MAX_MINING_QUEUE = 6;
+const MAX_TRACKED_RESERVATION_IPS = 10_000;
 const ONCHAIN_CONSUMED_SENTINEL: Hex = `0x${'ff'.repeat(32)}`;
 
 export interface UsedSaltChecker {
@@ -147,8 +150,32 @@ function isSaltValidForFactory(params: {
 
 /** Registers creator-bound `0x...901d` vanity salt reservation and pool stats routes. */
 export function registerSaltRoutes(app: FastifyInstance, deps: SaltRouteDeps): void {
-  const miningLimiter = deps.miningLimiter ?? createConcurrencyLimiter(3);
-  const inFlightByCreator = new Map<Address, Promise<SaltReservationResponse>>();
+  const miningLimiter = deps.miningLimiter ?? createConcurrencyLimiter(3, MAX_MINING_QUEUE);
+  const inFlightByCreator = new Map<
+    Address,
+    { readonly ip: string; readonly promise: Promise<SaltReservationResponse> }
+  >();
+  const reservedByIp = new Map<
+    Address,
+    { readonly userSalt: Hex; readonly ip: string; readonly expiresAt: number }
+  >();
+
+  function trackReservationOwner(creator: Address, userSalt: Hex, ip: string, expiresAt: number, nowSeconds: number): void {
+    if (reservedByIp.size >= MAX_TRACKED_RESERVATION_IPS) {
+      for (const [key, entry] of reservedByIp.entries()) {
+        if (entry.expiresAt <= nowSeconds) {
+          reservedByIp.delete(key);
+        }
+      }
+      if (reservedByIp.size >= MAX_TRACKED_RESERVATION_IPS) {
+        const oldestKey = reservedByIp.keys().next().value;
+        if (oldestKey !== undefined) {
+          reservedByIp.delete(oldestKey);
+        }
+      }
+    }
+    reservedByIp.set(creator, { userSalt, ip, expiresAt });
+  }
 
   async function isUsedOnChain(userSalt: Hex): Promise<boolean> {
     if (!deps.usedSaltChecker) return false;
@@ -159,7 +186,7 @@ export function registerSaltRoutes(app: FastifyInstance, deps: SaltRouteDeps): v
     }
   }
 
-  async function reserveForCreator(creator: Address): Promise<SaltReservationResponse> {
+  async function reserveForCreator(creator: Address, requestIp: string): Promise<SaltReservationResponse> {
     const { launchFactory, memeTokenImplementation } = deps.config.contracts;
     const signerPrivateKey = deps.config.saltSignerPrivateKey;
     if (!signerPrivateKey || launchFactory === zeroAddress || memeTokenImplementation === zeroAddress) {
@@ -174,6 +201,20 @@ export function registerSaltRoutes(app: FastifyInstance, deps: SaltRouteDeps): v
     // 1. Idempotent reuse of an existing unexpired, unconsumed reservation for this creator
     const existing = await deps.repo.getReservedSaltForCreator(creator, nowSeconds);
     if (existing && existing.reservationExpiresAt !== null && existing.reservationExpiresAt > nowSeconds) {
+      const owner = reservedByIp.get(creator);
+      if (
+        owner &&
+        owner.userSalt === existing.userSalt &&
+        owner.expiresAt > nowSeconds &&
+        owner.ip !== requestIp
+      ) {
+        throw new ApiError(
+          409,
+          'SALT_RESERVATION_CONFLICT',
+          'Active vanity salt reservation belongs to another session',
+        );
+      }
+
       const valid = isSaltValidForFactory({
         userSalt: existing.userSalt,
         predictedAddress: existing.predictedAddress,
@@ -222,14 +263,25 @@ export function registerSaltRoutes(app: FastifyInstance, deps: SaltRouteDeps): v
     // LaunchFactory._resolveEffectiveSalt verifies SaltReservation(userSalt, msg.sender, deadline)
     // and deploys Clones.cloneDeterministic(memeTokenImpl, userSalt).
     if (!userSalt || !predictedAddress) {
-      const mined = await miningLimiter(async () =>
-        mineVanitySaltAsync({
-          implementation: memeTokenImplementation,
-          deployer: launchFactory,
-          startNonce: randomStartNonce(),
-          maxIterations: MAX_MINING_ITERATIONS,
-        }),
-      );
+      let mined: { readonly userSalt: Hex; readonly predictedAddress: Address; readonly iterations: number };
+      try {
+        mined = await miningLimiter(async () =>
+          mineVanitySaltAsync({
+            implementation: memeTokenImplementation,
+            deployer: launchFactory,
+            startNonce: randomStartNonce(),
+            maxIterations: MAX_MINING_ITERATIONS,
+          }),
+        );
+      } catch (error: unknown) {
+        if (
+          error instanceof QueueFullError ||
+          (typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'QUEUE_FULL')
+        ) {
+          throw new ApiError(503, 'SALT_POOL_BUSY', 'Vanity salt mining pool is busy; retry shortly');
+        }
+        throw error;
+      }
       if (await isUsedOnChain(mined.userSalt)) {
         throw new ApiError(503, 'SALT_COLLISION', 'Mined salt was already consumed on-chain; retry reservation');
       }
@@ -247,6 +299,8 @@ export function registerSaltRoutes(app: FastifyInstance, deps: SaltRouteDeps): v
         createdAt: nowSeconds,
       });
     }
+
+    trackReservationOwner(creator, userSalt, requestIp, deadline, nowSeconds);
 
     const typedData = buildSaltReservationTypedData({
       chainId: deps.config.chainId,
@@ -283,7 +337,7 @@ export function registerSaltRoutes(app: FastifyInstance, deps: SaltRouteDeps): v
     {
       config: {
         rateLimit: {
-          max: 20,
+          max: 10,
           timeWindow: 60_000,
         },
       },
@@ -295,18 +349,27 @@ export function registerSaltRoutes(app: FastifyInstance, deps: SaltRouteDeps): v
         throw new ApiError(400, 'INVALID_CREATOR', 'Creator cannot be the zero address');
       }
 
-      const existingPromise = inFlightByCreator.get(creator);
-      if (existingPromise) {
-        return reply.code(200).send(await existingPromise);
+      const requestIp = request.ip;
+      const existingInFlight = inFlightByCreator.get(creator);
+      if (existingInFlight) {
+        if (existingInFlight.ip !== requestIp) {
+          throw new ApiError(
+            409,
+            'SALT_RESERVATION_CONFLICT',
+            'Active vanity salt reservation belongs to another session',
+          );
+        }
+        return reply.code(200).send(await existingInFlight.promise);
       }
 
-      const pending = reserveForCreator(creator);
-      inFlightByCreator.set(creator, pending);
+      const pending = reserveForCreator(creator, requestIp);
+      const entry = { ip: requestIp, promise: pending };
+      inFlightByCreator.set(creator, entry);
       try {
         const result = await pending;
         return reply.code(200).send(result);
       } finally {
-        if (inFlightByCreator.get(creator) === pending) {
+        if (inFlightByCreator.get(creator) === entry) {
           inFlightByCreator.delete(creator);
         }
       }

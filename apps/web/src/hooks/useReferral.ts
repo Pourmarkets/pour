@@ -1,12 +1,13 @@
 'use client';
 
 import { usePathname } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { type Address, zeroAddress } from 'viem';
 import { useAccount } from 'wagmi';
 import {
   buildReferralUrl,
   captureReferrerFromSearch,
+  clearStoredReferrer,
   resolveEffectiveReferrer,
 } from '@/lib/referral';
 import { useMounted } from './useMounted';
@@ -20,6 +21,7 @@ export interface UseReferralResult {
   readonly referrer: Address | null;
   readonly effectiveReferrer: Address;
   readonly referralUrl: string | null;
+  readonly clearReferrer: () => void;
 }
 
 interface ReferralMountState {
@@ -49,12 +51,27 @@ export function useReferral(options: UseReferralOptions = {}): UseReferralResult
     });
   }, [mounted, currentRoutePath]);
 
+  const clearReferrer = useCallback(() => {
+    clearStoredReferrer();
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.has('ref')) {
+        params.delete('ref');
+        const nextSearch = params.toString();
+        const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+        window.history.replaceState({}, '', nextUrl);
+      }
+    }
+    setState((prev) => ({ ...prev, referrer: null }));
+  }, []);
+
   if (!mounted) {
     return {
       mounted: false,
       referrer: null,
       effectiveReferrer: zeroAddress,
       referralUrl: null,
+      clearReferrer,
     };
   }
 
@@ -64,5 +81,6 @@ export function useReferral(options: UseReferralOptions = {}): UseReferralResult
     referrer: state.referrer,
     effectiveReferrer: resolveEffectiveReferrer(state.referrer, address),
     referralUrl: state.origin ? buildReferralUrl(state.origin, targetPathname, address) : null,
+    clearReferrer,
   };
 }

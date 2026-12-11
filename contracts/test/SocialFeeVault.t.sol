@@ -25,6 +25,28 @@ contract MockSocialQuoteERC20 is ERC20 {
     }
 }
 
+contract MockFeeOnTransferSocialERC20 is ERC20 {
+    uint16 public immutable feeBps;
+
+    constructor(uint16 feeBps_) ERC20("Fee Quote", "FQT") {
+        feeBps = feeBps_;
+    }
+
+    function mint(address to, uint256 amount) external {
+        _mint(to, amount);
+    }
+
+    function _update(address from, address to, uint256 value) internal override {
+        if (from != address(0) && to != address(0)) {
+            uint256 fee = (value * feeBps) / 10_000;
+            super._update(from, address(0), fee);
+            super._update(from, to, value - fee);
+            return;
+        }
+        super._update(from, to, value);
+    }
+}
+
 contract MockSocialLaunchHook {
     using SafeERC20 for IERC20;
 
@@ -278,10 +300,6 @@ contract SocialFeeVaultTest is Test {
 
         vm.expectRevert(PourErrors.ZeroAmount.selector);
         vault.claimWithAttestation(TOKEN_A, HANDLE_A, 0, NATIVE_HYPE, ALICE, deadline, sig);
-
-        // NothingToClaim for an uncredited token on an unbound handle (valid signature).
-        vm.expectRevert(PourErrors.NothingToClaim.selector);
-        vault.claimWithAttestation(TOKEN_B, HANDLE_A, X_USER_ID_A, NATIVE_HYPE, ALICE, deadline, sig);
 
         // Valid EIP-712 claim binds wallet permanently, increments nonce, and transfers native HYPE.
         uint256 aliceBefore = ALICE.balance;
@@ -640,5 +658,54 @@ contract SocialFeeVaultTest is Test {
 
         assertEq(vault.boundWallet(HANDLE_B), address(0));
         assertEq(vault.unclaimed(TOKEN_A, HANDLE_B, NATIVE_HYPE), 5 ether);
+    }
+
+    function test_handle_swept_at_60_days_can_still_bind_wallet_and_claim_future_fees() public {
+        _wireHook();
+
+        // Accrue initial fees, wait 60 days, and sweep everything to buyback so unclaimed becomes 0.
+        mockHook.creditNative{value: 2 ether}(vault, TOKEN_A, HANDLE_A, 2 ether);
+        vm.warp(START_TS + vault.UNCLAIMED_EXPIRY() + 1 days);
+
+        vm.prank(STRANGER);
+        vault.sweepExpiredToBurn(TOKEN_A, HANDLE_A, NATIVE_HYPE);
+        assertEq(vault.unclaimed(TOKEN_A, HANDLE_A, NATIVE_HYPE), 0);
+        assertEq(vault.boundWallet(HANDLE_A), address(0));
+
+        // Handle owner can still bind their wallet via claimWithAttestation even when unclaimed == 0.
+        uint256 deadline = block.timestamp + 120;
+        bytes memory sig = _signClaim(ATTESTOR_PK, HANDLE_A, X_USER_ID_A, ALICE, 0, deadline);
+        uint256 aliceBefore = ALICE.balance;
+
+        vm.expectEmit(true, true, true, false);
+        emit SocialFeeVault.HandleBound(HANDLE_A, X_USER_ID_A, ALICE);
+        vault.claimWithAttestation(TOKEN_A, HANDLE_A, X_USER_ID_A, NATIVE_HYPE, ALICE, deadline, sig);
+
+        assertEq(vault.boundWallet(HANDLE_A), ALICE);
+        assertEq(vault.boundXUserId(HANDLE_A), X_USER_ID_A);
+        assertEq(vault.nonces(HANDLE_A), 1);
+        assertEq(ALICE.balance, aliceBefore);
+
+        // Future fees accrue cleanly, cannot be swept because handle is now bound, and ALICE claims trustlessly.
+        mockHook.creditNative{value: 1.5 ether}(vault, TOKEN_A, HANDLE_A, 1.5 ether);
+
+        vm.prank(STRANGER);
+        vm.expectRevert(PourErrors.HandleAlreadyBound.selector);
+        vault.sweepExpiredToBurn(TOKEN_A, HANDLE_A, NATIVE_HYPE);
+
+        vm.prank(ALICE);
+        vault.claimBound(TOKEN_A, HANDLE_A, NATIVE_HYPE);
+        assertEq(ALICE.balance - aliceBefore, 1.5 ether);
+    }
+
+    function test_fee_on_transfer_erc20_credits_actual_received_balance() public {
+        _wireHook();
+
+        MockFeeOnTransferSocialERC20 fot = new MockFeeOnTransferSocialERC20(500); // 5% transfer fee
+        fot.mint(address(mockHook), 1000e18);
+
+        mockHook.creditERC20(vault, TOKEN_A, HANDLE_A, address(fot), 1000e18);
+        assertEq(vault.unclaimed(TOKEN_A, HANDLE_A, address(fot)), 950e18);
+        assertEq(fot.balanceOf(address(vault)), 950e18);
     }
 }

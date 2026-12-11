@@ -159,4 +159,34 @@ describe('createRealtimeBroadcaster', () => {
     expect(broadcastArena).toHaveBeenCalledWith(arena);
     expect(broadcastTokenSwap).toHaveBeenCalledWith(TOKEN_A, newSwap);
   });
+
+  it('negative-caches nonexistent token channels so realtime polling does not repeatedly query Postgres', async () => {
+    let block = 100;
+    const getTokenDetail = vi.fn(async () => null);
+    const repo = {
+      getCanonicalStats: vi.fn(async () => makeStats({ indexedBlock: block })),
+      listTokens: vi.fn(async () => ({ items: [], nextCursor: null, hasMore: false, limit: 10 })),
+      getArenaLeaderboard: vi.fn(async () => makeArena(20432, '0')),
+      getTokenDetail,
+    } as unknown as PourApiRepository;
+
+    const wsHub = {
+      getClientCount: () => 1,
+      getChannelSubscriberCount: () => 0,
+      getSubscribedTokenAddresses: () => [TOKEN_A],
+      broadcastStats: vi.fn(),
+      broadcastArena: vi.fn(),
+      broadcastLaunch: vi.fn(),
+      broadcastTokenSwap: vi.fn(),
+    } as unknown as WsHub;
+
+    const broadcaster = createRealtimeBroadcaster({ repo, wsHub });
+    await broadcaster.pollOnce();
+    block = 101;
+    await broadcaster.pollOnce();
+    block = 102;
+    await broadcaster.pollOnce();
+
+    expect(getTokenDetail).toHaveBeenCalledTimes(1);
+  });
 });

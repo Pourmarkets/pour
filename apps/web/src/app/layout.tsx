@@ -55,7 +55,7 @@ export const metadata: Metadata = {
 };
 
 const THEME_INIT_SCRIPT =
-  "try{var t=localStorage.getItem('pour:theme');if(t==='dark'){document.documentElement.dataset.theme='dark';document.documentElement.classList.add('dark');}else{document.documentElement.dataset.theme='light';}}catch(e){}";
+  "try{var t=localStorage.getItem('pour:theme');var isDark=t==='dark';var root=document.documentElement;root.dataset.theme=isDark?'dark':'light';root.style.colorScheme=isDark?'dark':'light';if(isDark){root.classList.add('dark');}else{root.classList.remove('dark');}var c=isDark?'#0A0A0C':'#F1EDE5';var ms=document.querySelectorAll('meta[name=\"theme-color\"]');for(var i=0;i<ms.length;i++){ms[i].setAttribute('content',c);}}catch(e){}";
 
 export default function RootLayout({ children }: Readonly<{ children: ReactNode }>) {
   return (

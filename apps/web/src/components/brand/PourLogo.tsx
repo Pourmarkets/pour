@@ -56,14 +56,22 @@ export function PourLogo({
         </linearGradient>
       </defs>
 
-      <rect x="1" y="1" width="34" height="34" rx="9.5" fill="#141210" />
-      <rect x="1.5" y="1.5" width="33" height="33" rx="9" stroke="#2D2722" strokeWidth="1" />
+      <rect x="1" y="1" width="34" height="34" rx="9.5" fill="var(--pour-logo-bg, #141210)" />
+      <rect
+        x="1.5"
+        y="1.5"
+        width="33"
+        height="33"
+        rx="9"
+        stroke="var(--pour-logo-rim, #2D2722)"
+        strokeWidth="1"
+      />
       <path
         d="M9 2.75H27"
         stroke="#FACC15"
         strokeWidth="0.9"
         strokeLinecap="round"
-        opacity="0.32"
+        opacity="0.42"
       />
 
       {/* Molten pouring P crucible & pouring lip */}

@@ -109,7 +109,7 @@ export function HeroSection({ className = '' }: HeroSectionProps) {
                 <span className="font-mono text-xl font-bold tabular-nums text-ink">
                   {formatUsd(stats.dailyPotUsd)}
                 </span>
-                <span className="font-mono text-xs font-medium tabular-nums text-[var(--pour-accent)]">
+                <span className="font-mono text-xs font-medium tabular-nums text-[var(--pour-accent-text)]">
                   {formatHypeFromWei(stats.dailyPotHype, 1)} HYPE
                 </span>
               </div>

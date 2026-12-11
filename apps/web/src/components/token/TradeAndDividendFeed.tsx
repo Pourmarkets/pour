@@ -2,6 +2,7 @@
 
 import { Activity, Coins, ExternalLink } from 'lucide-react';
 import { useState } from 'react';
+import { SegmentedPill } from '@/components/motion/MotionPrimitives';
 import { AssetBadge, resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { CopyAddress } from '@/components/ui/CopyAddress';
 import { formatCandleTimeUtc } from '@/lib/candles';
@@ -34,41 +35,33 @@ export function TradeAndDividendFeed({
       className={`card-porcelain min-w-0 rounded-2xl p-4 sm:p-6 ${className}`.trim()}
     >
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hairline pb-4">
-        <div
+        <SegmentedPill<'swaps' | 'dividends'>
+          layoutId="pour-feed-tab-pill"
           role="tablist"
-          aria-label="Feed tabs"
-          className="inline-flex rounded-xl border border-hairline bg-[var(--pour-surface-secondary)] p-1"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'swaps'}
-            onClick={() => setTab('swaps')}
-            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-colors ${
-              tab === 'swaps'
-                ? 'bg-[var(--pour-surface)] text-ink shadow-2xs'
-                : 'text-ink-secondary hover:text-ink'
-            }`}
-          >
-            <Activity className="h-3.5 w-3.5 text-[var(--pour-accent)]" aria-hidden="true" />
-            <span>Recent Swaps ({recentSwaps.length})</span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'dividends'}
-            onClick={() => setTab('dividends')}
-            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-colors ${
-              tab === 'dividends'
-                ? 'bg-[var(--pour-surface)] text-ink shadow-2xs'
-                : 'text-ink-secondary hover:text-ink'
-            }`}
-          >
-            <Coins className="h-3.5 w-3.5 text-[var(--pour-positive)]" aria-hidden="true" />
-            <span>Hard-Asset Distributions ({recentConversions.length})</span>
-          </button>
-        </div>
+          ariaLabel="Feed tabs"
+          value={tab}
+          onChange={setTab}
+          options={[
+            {
+              value: 'swaps',
+              label: (
+                <>
+                  <Activity className="h-3.5 w-3.5 text-[var(--pour-accent)]" aria-hidden="true" />
+                  <span>Recent Swaps ({recentSwaps.length})</span>
+                </>
+              ),
+            },
+            {
+              value: 'dividends',
+              label: (
+                <>
+                  <Coins className="h-3.5 w-3.5 text-[var(--pour-positive)]" aria-hidden="true" />
+                  <span>Hard-Asset Distributions ({recentConversions.length})</span>
+                </>
+              ),
+            },
+          ]}
+        />
 
         <span className="font-mono text-[11px] font-semibold text-ink-secondary">
           Live · Elysium (UTC)
@@ -189,7 +182,7 @@ export function TradeAndDividendFeed({
 
                     <td className="px-3 py-3 whitespace-nowrap">
                       <span className="rounded-full border border-hairline bg-[var(--pour-surface-secondary)]/65 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-ink">
-                        {conv.isEmergency ? 'TWAP' : conv.viaFiller ? 'Filler' : 'Pool Swap'}
+                        {conv.isEmergency ? 'Auto Swap' : conv.viaFiller ? 'Instant Fill' : 'Pool Swap'}
                       </span>
                     </td>
 

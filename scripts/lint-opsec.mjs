@@ -1,7 +1,8 @@
 import { execSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
-const EXCLUDED_PREFIXES = ['contracts/lib/', 'docs/'];
+const EXCLUDED_PREFIXES = ['contracts/lib/'];
+const EXCLUDED_FILES = new Set(['pnpm-lock.yaml', '.gitignore']);
 
 const FORBIDDEN_PATTERNS = [
   new RegExp(`${['Co', 'Authored', 'By'].join('-')}:\\s*`, 'i'),
@@ -19,7 +20,15 @@ const FORBIDDEN_PATTERNS = [
     'i',
   ),
   new RegExp(
-    `\\b(?:${['anth', 'ropic'].join('')}|${['clau', 'de'].join('')}|${['chat', 'gpt'].join('')}|${['open', 'ai'].join('')}|${['copi', 'lot'].join('')}|${['anti', 'gravity'].join('')})\\b`,
+    `\\b(?:${['anth', 'ropic'].join('')}|${['clau', 'de'].join('')}|${['chat', 'gpt'].join('')}|${['open', 'ai'].join('')}|${['copi', 'lot'].join('')}|${['anti', 'gravity'].join('')}|${['gem', 'ini'].join('')}|${['gp', 't-'].join('')}[345]|${['co', 'dex'].join('')})\\b`,
+    'i',
+  ),
+  new RegExp(
+    `@(?:${['gm', 'ail'].join('')}\\.com|${['pro', 'ton'].join('')}\\.me|${['yah', 'oo'].join('')}\\.com|${['out', 'look'].join('')}\\.com|${['icl', 'oud'].join('')}\\.com)\\b`,
+    'i',
+  ),
+  new RegExp(
+    `${['post', 'gres'].join('')}(?:ql)?:\\/\\/[^:\\s'"\`]+:[^@\\s'"\`]+@(?!localhost\\b|127\\.0\\.0\\.1\\b|postgres\\b|\\[::1\\]|0\\.0\\.0\\.0\\b)[^\\s'"\`]+`,
     'i',
   ),
 ];
@@ -27,7 +36,12 @@ const FORBIDDEN_PATTERNS = [
 const files = execSync('git ls-files', { encoding: 'utf8' })
   .trim()
   .split(/\r?\n/)
-  .filter((file) => file.length > 0 && !EXCLUDED_PREFIXES.some((prefix) => file.startsWith(prefix)));
+  .filter(
+    (file) =>
+      file.length > 0 &&
+      !EXCLUDED_FILES.has(file) &&
+      !EXCLUDED_PREFIXES.some((prefix) => file.startsWith(prefix)),
+  );
 
 const violations = [];
 for (const file of files) {

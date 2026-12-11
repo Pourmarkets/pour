@@ -55,17 +55,22 @@ contract ReferralVault is IReferralVault, ReentrancyGuard {
         if (referrer == address(0)) revert PourErrors.ZeroAddress();
         if (amount == 0) revert PourErrors.ZeroAmount();
 
+        uint256 received;
         if (asset == address(0)) {
             if (msg.value != amount) revert PourErrors.ZeroAmount();
+            received = amount;
         } else {
             if (msg.value != 0) revert PourErrors.ZeroAmount();
+            uint256 balBefore = IERC20(asset).balanceOf(address(this));
             IERC20(asset).safeTransferFrom(msg.sender, address(this), amount);
+            received = IERC20(asset).balanceOf(address(this)) - balBefore;
+            if (received == 0) revert PourErrors.ZeroAmount();
         }
 
-        claimable[referrer][asset] += amount;
-        totalUnclaimed[asset] += amount;
+        claimable[referrer][asset] += received;
+        totalUnclaimed[asset] += received;
 
-        emit ReferralCredited(referrer, asset, amount);
+        emit ReferralCredited(referrer, asset, received);
     }
 
     /// @notice Claims the caller's full accrued referral balance in `asset` (`address(0)` for native `HYPE`).

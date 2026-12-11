@@ -307,6 +307,7 @@ contract ZapRouterTest is Test {
         socialFeeVault.setHookOnce(address(hook));
         dividendVault.setFactoryAndHookOnce(address(factory), address(hook));
         dailyArena.setHookOnce(address(hook));
+        protoBuybackVault.setHookOnce(address(hook));
         filler.setDividendVaultOnce(address(dividendVault));
 
         vm.startPrank(governance);
@@ -688,10 +689,17 @@ contract ZapRouterTest is Test {
         uint256 pendingBefore = protoBuybackVault.pendingHype();
         assertGt(pendingBefore, 15 ether);
 
-        // Execute real ProtoBuybackVault -> ZapRouter.buyExactHypeToDead -> PoolManager -> LaunchHook -> DEAD_ADDRESS!
+        // Execute real ProtoBuybackVault -> LaunchHook.executeProtoBuybackBurn -> PoolManager -> DEAD_ADDRESS
+        // at 0% swap fee and with ZERO DailyArena buyer/fee pollution.
+        uint256 epoch = dailyArena.currentEpoch();
+        uint256 arenaFeesBefore = dailyArena.epochTokenFees(epoch, pourToken);
+        uint256 arenaBuyersBefore = dailyArena.epochTokenUniqueBuyers(epoch, pourToken);
+        uint256 arenaPotBefore = dailyArena.epochPot(epoch);
+        uint256 treasuryBefore = hook.teamClaimable(treasury, address(0));
         uint256 deadBefore = IERC20(pourToken).balanceOf(DEAD_ADDRESS);
         uint256 clip = 10 ether;
-        vm.prank(keeper);
+
+        vm.prank(keeper, keeper);
         protoBuybackVault.executeBuybackBurn(clip, 1, block.timestamp + 60);
 
         uint256 burned = IERC20(pourToken).balanceOf(DEAD_ADDRESS) - deadBefore;
@@ -701,11 +709,25 @@ contract ZapRouterTest is Test {
         assertEq(address(zapRouter).balance, 0);
         assertEq(IERC20(pourToken).balanceOf(address(zapRouter)), 0);
 
-        // Protocol fee portion from the buyback swap itself recycled cleanly back into pendingHype.
-        // 14 bps base protoCut + 5 bps unreferred half = 19 bps of 10 HYPE = 0.019 HYPE.
-        uint256 recycledProtoFee = (clip * 19) / 10_000;
-        assertEq(protoBuybackVault.pendingHype(), pendingBefore - clip + recycledProtoFee);
+        // Strictly 0% swap fee: 100% of clip went into the pool with zero recycled fees and zero arena/treasury pollution.
+        assertEq(protoBuybackVault.pendingHype(), pendingBefore - clip);
         assertEq(address(protoBuybackVault).balance, protoBuybackVault.pendingHype());
+        assertEq(dailyArena.epochTokenFees(epoch, pourToken), arenaFeesBefore);
+        assertEq(dailyArena.epochTokenUniqueBuyers(epoch, pourToken), arenaBuyersBefore);
+        assertEq(dailyArena.epochPot(epoch), arenaPotBefore);
+        assertEq(hook.teamClaimable(treasury, address(0)), treasuryBefore);
+
+        // Unauthorized direct calls to LaunchHook.executeProtoBuybackBurn revert.
+        vm.prank(stranger);
+        vm.expectRevert(PourErrors.Unauthorized.selector);
+        hook.executeProtoBuybackBurn{value: 1 ether}(PoolId.unwrap(pourPoolId), pourToken, 1);
+
+        // Direct ZapRouter.buyExactHypeToDead fallback also burns directly to DEAD_ADDRESS cleanly.
+        uint256 deadBeforeZap = IERC20(pourToken).balanceOf(DEAD_ADDRESS);
+        vm.prank(stranger, stranger);
+        uint256 zapOut = zapRouter.buyExactHypeToDead{value: 1 ether}(PoolId.unwrap(pourPoolId), pourToken, 1);
+        assertEq(IERC20(pourToken).balanceOf(DEAD_ADDRESS) - deadBeforeZap, zapOut);
+        assertGt(zapOut, 0);
 
         // Guard checks on direct buyExactHypeToDead calls: non-HYPE pool and wrong protoToken revert PoolNotAuthorized.
         (bytes32 eqSalt,) = _mineClientSalt(creator, uint256(salt) + 1);

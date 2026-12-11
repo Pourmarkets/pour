@@ -14,6 +14,7 @@ import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { getWebConfig } from '@/lib/config';
 import { formatHypeFromWei, formatTokenAmount } from '@/lib/format';
+import { formatWalletError } from '@/lib/walletError';
 
 const MIN_BUYERS = Number(MIN_UNIQUE_BUYERS_TOKEN);
 const EXPLORER_BASE = 'https://explorer.elysium.kinetiq.xyz';
@@ -76,7 +77,7 @@ export function ArenaTokenTable({ arena, status, className = '' }: ArenaTokenTab
         args: [BigInt(arena.epoch), token],
       });
     } catch (error) {
-      setActionFeedback(error instanceof Error ? error.message : 'Proposal transaction failed.');
+      setActionFeedback(formatWalletError(error, 'Proposal transaction failed.'));
     }
   }
 
@@ -104,7 +105,7 @@ export function ArenaTokenTable({ arena, status, className = '' }: ArenaTokenTab
         args: [BigInt(arena.epoch)],
       });
     } catch (error) {
-      setActionFeedback(error instanceof Error ? error.message : 'Epoch finalization failed.');
+      setActionFeedback(formatWalletError(error, 'Epoch finalization failed.'));
     }
   }
 
@@ -122,7 +123,7 @@ export function ArenaTokenTable({ arena, status, className = '' }: ArenaTokenTab
             </h2>
           </div>
           <p className="mt-0.5 text-xs text-ink-secondary">
-            #1 qualifying token (&gt;= {MIN_BUYERS} buyers) wins 70% of the daily HYPE pot for buyback-and-burn.
+            #1 qualifying token (≥ {MIN_BUYERS} buyers) wins 70% of the daily HYPE pot for buyback-and-burn.
           </p>
         </div>
 
@@ -144,7 +145,7 @@ export function ArenaTokenTable({ arena, status, className = '' }: ArenaTokenTab
       {actionFeedback && (
         <div
           role="alert"
-          className="mt-4 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs font-medium text-[var(--pour-accent)]"
+          className="mt-4 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs font-medium text-[var(--pour-accent-text)]"
         >
           {actionFeedback}
         </div>
@@ -234,7 +235,7 @@ export function ArenaTokenTable({ arena, status, className = '' }: ArenaTokenTab
                       <div className="flex flex-wrap items-center gap-2">
                         <Link
                           href={`/token/${entry.token}`}
-                          className="font-display text-sm font-extrabold text-ink hover:text-[var(--pour-accent)]"
+                          className="font-display text-sm font-extrabold text-ink hover:text-[var(--pour-accent-text)]"
                         >
                           ${entry.symbol}
                         </Link>

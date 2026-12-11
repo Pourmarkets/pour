@@ -4,7 +4,7 @@ import {
   ELYSIUM_MAINNET,
   ELYSIUM_TESTNET,
 } from '@pour/shared';
-import { type Address, type Hex, getAddress, parseEther, zeroAddress } from 'viem';
+import { type Address, type Hex, getAddress, parseEther, parseGwei, zeroAddress } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { z } from 'zod';
 
@@ -23,6 +23,8 @@ const PRIVATE_KEY_PATTERN = /^0x[0-9a-fA-F]{64}$/;
 export const DEFAULT_LOW_GAS_THRESHOLD_HYPE = '0.25';
 export const DEFAULT_LOW_GAS_THRESHOLD_WEI = parseEther(DEFAULT_LOW_GAS_THRESHOLD_HYPE);
 export const DEFAULT_LOW_GAS_ALERT_COOLDOWN_MS = 30 * 60 * 1_000;
+export const DEFAULT_MAX_FEE_PER_GAS_GWEI = '50';
+export const DEFAULT_MAX_FEE_PER_GAS_WEI = parseGwei(DEFAULT_MAX_FEE_PER_GAS_GWEI);
 
 function optionalNonEmpty(value: string | undefined): string | undefined {
   if (value === undefined) return undefined;
@@ -85,6 +87,7 @@ const RawKeeperEnvSchema = z.object({
     .string()
     .regex(/^\d+$/)
     .default('100000000000000000'), // 0.1 HYPE
+  KEEPER_MAX_FEE_PER_GAS_GWEI: DecimalStringSchema.default(DEFAULT_MAX_FEE_PER_GAS_GWEI),
   LOW_GAS_THRESHOLD_HYPE: DecimalStringSchema.default(DEFAULT_LOW_GAS_THRESHOLD_HYPE),
   LOW_GAS_ALERT_COOLDOWN_MS: z.coerce
     .number()
@@ -96,7 +99,8 @@ const RawKeeperEnvSchema = z.object({
   TELEGRAM_OPS_CHAT_ID: z.string().optional(),
   LAUNCH_HOOK_ADDRESS: AddressSchema.default(zeroAddress),
   ASSET_REGISTRY_ADDRESS: AddressSchema.default(zeroAddress),
-  DIVIDEND_VAULT_ADDRESS: AddressSchema.default(zeroAddress),
+  HARD_ASSET_DIVIDEND_VAULT_ADDRESS: AddressSchema.optional(),
+  DIVIDEND_VAULT_ADDRESS: AddressSchema.optional(),
   HARD_ASSET_FILLER_ADDRESS: AddressSchema.default(zeroAddress),
   DAILY_ARENA_ADDRESS: AddressSchema.default(zeroAddress),
   PROTO_BUYBACK_VAULT_ADDRESS: AddressSchema.default(zeroAddress),
@@ -127,6 +131,7 @@ export interface KeeperConfig {
   readonly slippageBps: number;
   readonly minFlushWei: bigint;
   readonly minBurnHypeWei: bigint;
+  readonly maxFeePerGasWei: bigint;
   readonly lowGasThresholdWei: bigint;
   readonly lowGasAlertCooldownMs: number;
   readonly telegramBotToken: string | null;
@@ -183,7 +188,9 @@ export function loadKeeperConfig(env: NodeJS.ProcessEnv = process.env): KeeperCo
   const contracts: KeeperContractAddresses = {
     launchHook: getAddress(parsed.LAUNCH_HOOK_ADDRESS),
     assetRegistry: getAddress(parsed.ASSET_REGISTRY_ADDRESS),
-    dividendVault: getAddress(parsed.DIVIDEND_VAULT_ADDRESS),
+    dividendVault: getAddress(
+      parsed.HARD_ASSET_DIVIDEND_VAULT_ADDRESS ?? parsed.DIVIDEND_VAULT_ADDRESS ?? zeroAddress,
+    ),
     hardAssetFiller: getAddress(parsed.HARD_ASSET_FILLER_ADDRESS),
     dailyArena: getAddress(parsed.DAILY_ARENA_ADDRESS),
     protoBuybackVault: getAddress(parsed.PROTO_BUYBACK_VAULT_ADDRESS),
@@ -194,7 +201,7 @@ export function loadKeeperConfig(env: NodeJS.ProcessEnv = process.env): KeeperCo
     const required: Array<[string, Address]> = [
       ['LAUNCH_HOOK_ADDRESS', contracts.launchHook],
       ['ASSET_REGISTRY_ADDRESS', contracts.assetRegistry],
-      ['DIVIDEND_VAULT_ADDRESS', contracts.dividendVault],
+      ['HARD_ASSET_DIVIDEND_VAULT_ADDRESS', contracts.dividendVault],
       ['DAILY_ARENA_ADDRESS', contracts.dailyArena],
       ['PROTO_BUYBACK_VAULT_ADDRESS', contracts.protoBuybackVault],
     ];
@@ -203,6 +210,11 @@ export function loadKeeperConfig(env: NodeJS.ProcessEnv = process.env): KeeperCo
         throw new Error(`${name} cannot be the zero address in production`);
       }
     }
+  }
+
+  const maxFeePerGasWei = parseGwei(parsed.KEEPER_MAX_FEE_PER_GAS_GWEI);
+  if (maxFeePerGasWei <= 0n) {
+    throw new Error('KEEPER_MAX_FEE_PER_GAS_GWEI must be greater than 0');
   }
 
   const lowGasThresholdWei = parseEther(parsed.LOW_GAS_THRESHOLD_HYPE);
@@ -227,6 +239,7 @@ export function loadKeeperConfig(env: NodeJS.ProcessEnv = process.env): KeeperCo
     slippageBps: parsed.KEEPER_SLIPPAGE_BPS,
     minFlushWei: BigInt(parsed.KEEPER_MIN_FLUSH_WEI),
     minBurnHypeWei: BigInt(parsed.KEEPER_MIN_BURN_HYPE_WEI),
+    maxFeePerGasWei,
     lowGasThresholdWei,
     lowGasAlertCooldownMs: parsed.LOW_GAS_ALERT_COOLDOWN_MS,
     telegramBotToken,

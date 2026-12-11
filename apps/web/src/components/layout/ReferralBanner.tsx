@@ -12,7 +12,7 @@ export interface ReferralBannerProps {
 
 /** Hydration-safe dismissible referral attribution bar displayed when a valid non-self referrer is active. */
 export function ReferralBanner({ className = '' }: ReferralBannerProps) {
-  const { mounted, effectiveReferrer } = useReferral();
+  const { mounted, effectiveReferrer, clearReferrer } = useReferral();
   const [dismissed, setDismissed] = useState(false);
 
   if (!mounted || dismissed || effectiveReferrer === zeroAddress) {
@@ -39,8 +39,12 @@ export function ReferralBanner({ className = '' }: ReferralBannerProps) {
 
         <button
           type="button"
-          onClick={() => setDismissed(true)}
+          onClick={() => {
+            clearReferrer();
+            setDismissed(true);
+          }}
           aria-label="Dismiss referral banner"
+          title="Clear referral attribution"
           className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-ink-muted transition-colors hover:bg-[var(--pour-surface)] hover:text-ink"
         >
           <X className="h-3.5 w-3.5" aria-hidden="true" />

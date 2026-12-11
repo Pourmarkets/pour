@@ -18,15 +18,38 @@ const ThemeContext = createContext<ThemeContextValue>({
   setTheme: () => {},
 });
 
+const THEME_COLORS: Record<PourTheme, string> = {
+  light: '#F1EDE5',
+  dark: '#0A0A0C',
+};
+
+function syncThemeColorMeta(next: PourTheme): void {
+  if (typeof document === 'undefined') return;
+  const color = THEME_COLORS[next];
+  const metas = document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]');
+  if (metas.length === 0) {
+    const meta = document.createElement('meta');
+    meta.name = 'theme-color';
+    meta.content = color;
+    document.head?.appendChild(meta);
+    return;
+  }
+  metas.forEach((meta) => {
+    meta.content = color;
+  });
+}
+
 function applyDocumentTheme(next: PourTheme): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
   root.dataset.theme = next;
+  root.style.colorScheme = next;
   if (next === 'dark') {
     root.classList.add('dark');
   } else {
     root.classList.remove('dark');
   }
+  syncThemeColorMeta(next);
 }
 
 export function ThemeProvider({ children }: Readonly<{ children: ReactNode }>) {

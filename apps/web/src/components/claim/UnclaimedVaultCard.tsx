@@ -25,6 +25,7 @@ import {
 } from '@/lib/format';
 import { getAssetDecimals } from '@/lib/pool';
 import { PREVIEW_NOW_SECONDS } from '@/lib/previewData';
+import { formatWalletError } from '@/lib/walletError';
 
 const ESCROW_WINDOW_SECONDS = 60 * 86_400;
 const EXPLORER_BASE = 'https://explorer.elysium.kinetiq.xyz';
@@ -166,7 +167,7 @@ export function UnclaimedVaultCard({
         ],
       });
     } catch (error) {
-      setBoundError(error instanceof Error ? error.message : 'Claim transaction failed.');
+      setBoundError(formatWalletError(error, 'Claim transaction failed.'));
     }
   }
 
@@ -183,7 +184,7 @@ export function UnclaimedVaultCard({
             <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-ink-secondary">
               <Link
                 href={`/token/${vault.token}`}
-                className="inline-flex items-center rounded-lg border border-hairline bg-[var(--pour-surface-secondary)]/65 px-2 py-0.5 font-mono font-bold text-ink transition-colors hover:border-[var(--pour-border-strong)] hover:text-[var(--pour-accent)]"
+                className="inline-flex items-center rounded-lg border border-hairline bg-[var(--pour-surface-secondary)]/65 px-2 py-0.5 font-mono font-bold text-ink transition-colors hover:border-[var(--pour-border-strong)] hover:text-[var(--pour-accent-text)]"
               >
                 ${vault.tokenSymbol}
               </Link>
@@ -201,7 +202,7 @@ export function UnclaimedVaultCard({
             {isBound ? (
               <>
                 <ShieldCheck className="h-3 w-3 shrink-0" aria-hidden="true" />
-                <span>Bound to {shortenAddress(vault.boundWallet!)}</span>
+                <span>Linked to {shortenAddress(vault.boundWallet!)}</span>
               </>
             ) : (
               <>
@@ -220,7 +221,7 @@ export function UnclaimedVaultCard({
             <span className="font-display text-2xl font-extrabold tabular-nums text-ink">
               {formatUsd(vault.unclaimedUsd)}
             </span>
-            <span className="font-mono text-xs font-bold tabular-nums text-[var(--pour-accent)]">
+            <span className="font-mono text-xs font-bold tabular-nums text-[var(--pour-accent-text)]">
               {formattedQuote} {quoteMeta.symbol}
             </span>
           </div>
@@ -237,7 +238,7 @@ export function UnclaimedVaultCard({
                 expiry.expired
                   ? 'text-[var(--pour-negative)]'
                   : urgentWindow
-                    ? 'text-[var(--pour-accent)]'
+                    ? 'text-[var(--pour-accent-text)]'
                     : 'text-ink'
               }`}
             >
@@ -269,7 +270,7 @@ export function UnclaimedVaultCard({
         {boundError && (
           <div
             role="alert"
-            className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs font-medium text-[var(--pour-accent)]"
+            className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs font-medium text-[var(--pour-accent-text)]"
           >
             {boundError}
           </div>
@@ -306,7 +307,7 @@ export function UnclaimedVaultCard({
           }}
           className="btn-molten flex w-full cursor-pointer items-center justify-center rounded-xl px-4 py-2.5 text-sm disabled:cursor-not-allowed disabled:opacity-55"
         >
-          {txBusy ? 'Claiming Bound Fees...' : 'Claim Bound Fees'}
+          {txBusy ? 'Claiming Linked Fees...' : 'Claim Linked Fees'}
         </button>
       ) : isBound ? (
         <button
@@ -314,7 +315,7 @@ export function UnclaimedVaultCard({
           disabled
           className="btn-porcelain flex w-full cursor-not-allowed items-center justify-center rounded-xl px-4 py-2.5 text-xs text-ink-secondary opacity-70"
         >
-          Bound to {shortenAddress(vault.boundWallet!)}
+          Linked to {shortenAddress(vault.boundWallet!)}
         </button>
       ) : (
         <button

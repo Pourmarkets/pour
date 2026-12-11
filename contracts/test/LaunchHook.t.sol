@@ -649,7 +649,7 @@ contract LaunchHookTest is Test {
             + (referralVault.claimable(referrer, address(0)) - refBefore) + (dailyArena.epochPot(epoch) - arenaBefore)
             + (protoBuybackVault.pendingHype() - protoBefore) + (divPending - divBefore);
         uint256 grossSellInHype = netHypeOut + totalSellInFee;
-        assertEq(totalSellInFee, (grossSellInHype * 200) / 10_000);
+        assertEq(totalSellInFee, FullMath.mulDivRoundingUp(grossSellInHype, 200, 10_000));
         assertEq(divPending - divBefore, totalSellInFee - ((totalSellInFee * 40) / 200));
 
         // 3) Exact-Out BUY: receive exact `exactMemeOut` tokens, paying gross HYPE (unspecified = quote -> afterSwap fee).
@@ -1057,7 +1057,7 @@ contract LaunchHookTest is Test {
             + (dailyArena.epochPot(epoch) - arenaBefore) + (protoBuybackVault.pendingHype() - protoBefore)
             + (divPending - divBefore);
         uint256 sellGross = uint256(int256(sellDuringSniper.amount0())) + sellFee;
-        assertEq(sellFee, (sellGross * 200) / 10_000);
+        assertEq(sellFee, FullMath.mulDivRoundingUp(sellGross, 200, 10_000));
 
         // t = 900s: decay complete, buy pays strictly base 200 bps.
         vm.warp(launchTs + 900);
@@ -1778,5 +1778,157 @@ contract LaunchHookTest is Test {
         assertEq(hook.tokenBuybackPending(token0Meme, address(quote)), 0);
         // Zero fees charged on internal token0 buyback burn.
         assertEq(hook.teamClaimable(treasury, address(quote)), treasuryBefore);
+    }
+
+    function test_exact_in_dust_buys_cannot_bypass_fee_or_anti_sniper_99pct() public {
+        SplitRecipient[] memory noSplits = new SplitRecipient[](0);
+
+        // 1) Native HYPE pool with anti-sniper enabled (9900 bps at t = 0, 200 bps base).
+        (address hypeToken, PoolKey memory hypeKey) =
+            _launchNativePool(bytes32("dust-hype-h02"), 200, true, VaultMode.BUYBACK_BURN, bytes32(0), noSplits);
+        uint256 launchTs = block.timestamp;
+        uint256 epoch = dailyArena.currentEpoch();
+
+        bytes memory wrappedInsufficientLiq = abi.encodeWithSelector(
+            CustomRevert.WrappedError.selector,
+            address(hook),
+            IHooks.beforeSwap.selector,
+            abi.encodeWithSelector(PourErrors.InsufficientLiquidity.selector),
+            abi.encodeWithSelector(Hooks.HookCallFailed.selector)
+        );
+
+        // At t = 0 (99% anti-sniper): 1-wei and 99-wei HYPE buys have totalFee >= specifiedAbs -> MUST revert.
+        vm.prank(trader, trader);
+        vm.expectRevert(wrappedInsufficientLiq);
+        swapRouter.swap{value: 1}(
+            hypeKey,
+            IPoolManager.SwapParams({
+                zeroForOne: true, amountSpecified: -1, sqrtPriceLimitX96: TickMath.MIN_SQRT_PRICE + 1
+            }),
+            ""
+        );
+
+        vm.prank(trader, trader);
+        vm.expectRevert(wrappedInsufficientLiq);
+        swapRouter.swap{value: 99}(
+            hypeKey,
+            IPoolManager.SwapParams({
+                zeroForOne: true, amountSpecified: -99, sqrtPriceLimitX96: TickMath.MIN_SQRT_PRICE + 1
+            }),
+            ""
+        );
+
+        // At t = 0 (99% anti-sniper): 100-wei buy pays exact 99 wei fee (99%) and cannot bypass.
+        uint256 feesBefore100 = _totalNativeFeesRecorded(hypeKey.toId(), hypeToken, epoch);
+
+        vm.prank(trader, trader);
+        swapRouter.swap{value: 100}(
+            hypeKey,
+            IPoolManager.SwapParams({
+                zeroForOne: true, amountSpecified: -100, sqrtPriceLimitX96: TickMath.MIN_SQRT_PRICE + 1
+            }),
+            ""
+        );
+        assertEq(_totalNativeFeesRecorded(hypeKey.toId(), hypeToken, epoch) - feesBefore100, 99);
+
+        // After anti-sniper decay (normal 200 bps): 1-wei HYPE buy MUST revert (totalFee = 1 >= 1).
+        vm.warp(launchTs + 900);
+        vm.prank(trader, trader);
+        vm.expectRevert(wrappedInsufficientLiq);
+        swapRouter.swap{value: 1}(
+            hypeKey,
+            IPoolManager.SwapParams({
+                zeroForOne: true, amountSpecified: -1, sqrtPriceLimitX96: TickMath.MIN_SQRT_PRICE + 1
+            }),
+            ""
+        );
+
+        // 2-wei HYPE buy at 200 bps rounds UP to 1-wei fee (strictly > 0, never 0% fee).
+        uint256 feesBefore2 = _totalNativeFeesRecorded(hypeKey.toId(), hypeToken, epoch);
+
+        vm.prank(trader, trader);
+        swapRouter.swap{value: 2}(
+            hypeKey,
+            IPoolManager.SwapParams({
+                zeroForOne: true, amountSpecified: -2, sqrtPriceLimitX96: TickMath.MIN_SQRT_PRICE + 1
+            }),
+            ""
+        );
+        assertEq(_totalNativeFeesRecorded(hypeKey.toId(), hypeToken, epoch) - feesBefore2, 1);
+
+        // 2) 8-decimal UBTC-quoted pool: 1-satoshi buy during anti-sniper AND normal trading MUST revert.
+        MockQuoteERC20 ubtc = new MockQuoteERC20("Unit Bitcoin", "UBTC", 8);
+        ubtc.mint(trader, 10e8);
+        address ubtcMeme = factory.deployCloneWithOrder(bytes32("dust-ubtc-h02"), address(ubtc), false);
+        PoolKey memory ubtcKey = PoolKey({
+            currency0: Currency.wrap(address(ubtc)),
+            currency1: Currency.wrap(ubtcMeme),
+            fee: 0,
+            tickSpacing: 60,
+            hooks: IHooks(address(hook))
+        });
+        PoolConfig memory ubtcCfg = PoolConfig({
+            token: ubtcMeme,
+            quoteAsset: address(ubtc),
+            creator: creator,
+            launchedAt: uint40(block.timestamp),
+            totalFeeBps: 200,
+            feeLocked: false,
+            antiSniperEnabled: true,
+            isCto: false,
+            tokenIsCurrency0: false,
+            vaultMode: VaultMode.BUYBACK_BURN,
+            dividendRewardAsset: address(0),
+            xHandleHash: bytes32(0)
+        });
+        factory.launchPool(
+            ubtcMeme, ubtcKey, ubtcCfg, noSplits, TickMath.getSqrtPriceAtTick(60_000), 0, 60_000, 10_000_000e18, false
+        );
+
+        vm.startPrank(trader, trader);
+        ubtc.approve(address(swapRouter), type(uint256).max);
+        // 1-satoshi during anti-sniper reverts.
+        vm.expectRevert(wrappedInsufficientLiq);
+        swapRouter.swap(
+            ubtcKey,
+            IPoolManager.SwapParams({
+                zeroForOne: true, amountSpecified: -1, sqrtPriceLimitX96: TickMath.MIN_SQRT_PRICE + 1
+            }),
+            ""
+        );
+
+        // Warp past anti-sniper: 1-satoshi during normal trading also reverts; 2-satoshi pays 1-satoshi fee.
+        vm.warp(vm.getBlockTimestamp() + 900);
+        vm.expectRevert(wrappedInsufficientLiq);
+        swapRouter.swap(
+            ubtcKey,
+            IPoolManager.SwapParams({
+                zeroForOne: true, amountSpecified: -1, sqrtPriceLimitX96: TickMath.MIN_SQRT_PRICE + 1
+            }),
+            ""
+        );
+
+        uint256 ubtcCreatorBefore = hook.pendingPoolCreatorFees(ubtcKey.toId());
+        uint256 ubtcProtoBefore = hook.pendingProtoFees(address(ubtc));
+        uint256 ubtcTreasuryBefore = hook.pendingTreasuryFees(address(ubtc));
+        swapRouter.swap(
+            ubtcKey,
+            IPoolManager.SwapParams({
+                zeroForOne: true, amountSpecified: -2, sqrtPriceLimitX96: TickMath.MIN_SQRT_PRICE + 1
+            }),
+            ""
+        );
+        vm.stopPrank();
+
+        uint256 ubtcFeeCaptured = (hook.pendingPoolCreatorFees(ubtcKey.toId()) - ubtcCreatorBefore)
+            + (hook.pendingProtoFees(address(ubtc)) - ubtcProtoBefore)
+            + (hook.pendingTreasuryFees(address(ubtc)) - ubtcTreasuryBefore);
+        assertEq(ubtcFeeCaptured, 1);
+    }
+
+    function _totalNativeFeesRecorded(PoolId poolId, address token, uint256 epoch) internal view returns (uint256) {
+        return hook.pendingProtoFees(address(0)) + hook.pendingArenaPot(epoch) + hook.pendingPoolCreatorFees(poolId)
+            + hook.pendingTreasuryFees(address(0)) + protoBuybackVault.pendingHype() + dailyArena.epochPot(epoch)
+            + hook.tokenBuybackPending(token, address(0)) + hook.teamClaimable(treasury, address(0));
     }
 }

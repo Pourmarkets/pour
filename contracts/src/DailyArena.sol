@@ -16,6 +16,9 @@ contract DailyArena is IDailyArena, ReentrancyGuard {
     /// @notice Trustless post-epoch challenge window for permissionless winner and referrer proposals (15 minutes).
     uint256 public constant CHALLENGE_WINDOW = 15 minutes;
 
+    /// @notice Maximum future epoch lookahead permitted when pre-funding an arena pot (365 days).
+    uint256 public constant MAX_FUND_EPOCH_LOOKAHEAD = 365;
+
     /// @notice Cumulative per-epoch native `HYPE` buy volume required to count a wallet as a unique buyer.
     uint256 public constant MIN_BUYER_THRESHOLD = 0.25 ether;
 
@@ -176,11 +179,12 @@ contract DailyArena is IDailyArena, ReentrancyGuard {
     }
 
     /// @notice Permissionlessly tops up `epoch`'s native `HYPE` pot for bonus seeding or sequencer rebates.
-    /// @param epoch Current or future unfinalized UTC epoch identifier.
+    /// @param epoch Current or bounded future unfinalized UTC epoch identifier (`<= currentEpoch() + 365`).
     function fundPot(uint256 epoch) external payable {
         if (msg.value == 0) revert PourErrors.ZeroAmount();
         if (epochFinalized[epoch]) revert PourErrors.EpochAlreadyFinalized();
-        if (epoch < currentEpoch()) revert PourErrors.ChallengeWindowClosed();
+        uint256 current = currentEpoch();
+        if (epoch < current || epoch > current + MAX_FUND_EPOCH_LOOKAHEAD) revert PourErrors.ChallengeWindowClosed();
 
         epochPot[epoch] += msg.value;
         emit PotFunded(epoch, msg.sender, msg.value);

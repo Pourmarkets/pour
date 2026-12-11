@@ -1,3 +1,4 @@
+import { sanitizeErrorMessage } from '@pour/shared';
 import { type Address, type Hex, getAddress } from 'viem';
 import { type QuoteAssetClipConfig, applySlippageBps } from './dividendLoop.js';
 
@@ -88,7 +89,7 @@ export async function runHookLoop(options: HookLoopOptions): Promise<readonly Ho
         kind: 'flush_protocol',
         target: asset,
         status: 'failed',
-        reason: error instanceof Error ? error.message : String(error),
+        reason: sanitizeErrorMessage(error),
       });
     }
   }
@@ -113,7 +114,7 @@ export async function runHookLoop(options: HookLoopOptions): Promise<readonly Ho
         kind: 'flush_arena',
         target,
         status: 'failed',
-        reason: error instanceof Error ? error.message : String(error),
+        reason: sanitizeErrorMessage(error),
       });
     }
   }
@@ -138,7 +139,7 @@ export async function runHookLoop(options: HookLoopOptions): Promise<readonly Ho
         kind: 'flush_creator',
         target,
         status: 'failed',
-        reason: error instanceof Error ? error.message : String(error),
+        reason: sanitizeErrorMessage(error),
       });
     }
   }
@@ -165,7 +166,7 @@ export async function runHookLoop(options: HookLoopOptions): Promise<readonly Ho
         kind: 'flush_referral',
         target,
         status: 'failed',
-        reason: error instanceof Error ? error.message : String(error),
+        reason: sanitizeErrorMessage(error),
       });
     }
   }
@@ -230,7 +231,7 @@ export async function runHookLoop(options: HookLoopOptions): Promise<readonly Ho
         kind: 'token_buyback',
         target: token,
         status: 'failed',
-        reason: error instanceof Error ? error.message : String(error),
+        reason: sanitizeErrorMessage(error),
       });
     }
   }

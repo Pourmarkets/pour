@@ -528,7 +528,8 @@ contract LaunchFactoryTest is Test {
         p.devBuyQuote = 10 ether;
         p.minDevTokensOut = 1 ether;
 
-        // PoolManager starts with 0 native HYPE; devBuy must still succeed via LaunchHook ERC-6909 deferral.
+        // PoolManager starts with 0 native HYPE; LaunchFactory pre-settles devBuyQuote before swap so LaunchHook
+        // routes fees physically without ERC-6909 deferral.
         assertEq(address(poolManager).balance, 0);
 
         vm.prank(creator);
@@ -540,11 +541,12 @@ contract LaunchFactoryTest is Test {
         assertFalse(hook.devBuyBypass(PoolId.wrap(poolId)), "bypass must reset to false");
         assertEq(address(factory).balance, 0, "factory must not retain native HYPE");
 
-        // Verify devBuy paid base 200 bps (0.2 HYPE total fee = 0.04 proto/arena/treasury + 0.16 creator).
+        // Verify devBuy paid base 200 bps (0.2 HYPE total fee = 0.04 proto/arena/treasury + 0.16 creator) immediately.
         uint256 expectedTotalFee = (10 ether * 200) / 10_000;
         uint256 expectedProtocolFee = (expectedTotalFee * hook.PROTOCOL_FEE_BPS()) / 200;
         uint256 expectedCreatorFee = expectedTotalFee - expectedProtocolFee;
-        assertEq(hook.pendingPoolCreatorFees(PoolId.wrap(poolId)), expectedCreatorFee);
+        assertEq(hook.pendingPoolCreatorFees(PoolId.wrap(poolId)), 0);
+        assertEq(hook.tokenBuybackPending(token, address(0)), expectedCreatorFee);
 
         // Immediately at t=0, a sniper buying with the same 10 HYPE pays 9900 bps (99% fee) and gets ~1% output.
         PoolKey memory key = _buildPoolKey(token, address(0));
@@ -1031,6 +1033,19 @@ contract LaunchFactoryTest is Test {
         vm.expectRevert(PourErrors.ZeroAmount.selector);
         factory.launch(p);
 
+        // Overlong name (> 64 bytes) and symbol (> 16 bytes) revert.
+        p = _baseHypeParams(salt);
+        p.name = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"; // 65 bytes
+        vm.prank(creator);
+        vm.expectRevert(PourErrors.ZeroAmount.selector);
+        factory.launch(p);
+
+        p = _baseHypeParams(salt);
+        p.symbol = "AAAAAAAAAAAAAAAAA"; // 17 bytes
+        vm.prank(creator);
+        vm.expectRevert(PourErrors.ZeroAmount.selector);
+        factory.launch(p);
+
         // Invalid fee tier.
         p = _baseHypeParams(salt);
         p.totalFeeBps = 250;
@@ -1102,5 +1117,14 @@ contract LaunchFactoryTest is Test {
         vm.prank(creator);
         vm.expectRevert(PourErrors.SlippageExceeded.selector);
         factory.launch{value: 1 ether}(p);
+
+        // Exact boundary metadata lengths (64-byte name, 16-byte symbol) succeed.
+        p = _baseHypeParams(salt);
+        p.name = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"; // 64 bytes
+        p.symbol = "AAAAAAAAAAAAAAAA"; // 16 bytes
+        vm.prank(creator);
+        (address boundaryToken,) = factory.launch(p);
+        assertEq(bytes(MemeToken(boundaryToken).name()).length, 64);
+        assertEq(bytes(MemeToken(boundaryToken).symbol()).length, 16);
     }
 }

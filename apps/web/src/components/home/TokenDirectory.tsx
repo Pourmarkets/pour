@@ -8,7 +8,7 @@ import { useEffect, useState } from 'react';
 import { zeroAddress } from 'viem';
 import { GoldenGooseMark } from '@/components/brand/GoldenGooseMark';
 import { TokenCard } from '@/components/home/TokenCard';
-import { SparklineSvg } from '@/components/motion/MotionPrimitives';
+import { ActivityMeter } from '@/components/ui/ActivityMeter';
 import { AssetBadge } from '@/components/ui/AssetBadge';
 import { TokenAvatar } from '@/components/ui/TokenAvatar';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
@@ -176,48 +176,50 @@ export function TokenDirectory({ className = '' }: TokenDirectoryProps) {
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
-            {trendingTokens.map((item, idx) => {
-              const positive = Number(item.volume24hUsd) >= Number(item.marketCapUsd) * 0.08;
-              return (
-                <Link
-                  key={item.address}
-                  href={`/token/${item.address}`}
-                  className="card-porcelain-interactive group flex flex-col justify-between gap-2.5 rounded-xl p-3.5"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <TokenAvatar
-                        symbol={item.symbol}
-                        name={item.name}
-                        imageUrl={item.imageUrl}
-                        size={32}
-                      />
-                      <div className="min-w-0">
-                        <p className="truncate text-xs font-semibold text-ink transition-colors group-hover:text-[var(--pour-accent)]">
-                          {item.name}
-                        </p>
-                        <p className="font-mono text-[11px] text-ink-muted">${item.symbol}</p>
-                      </div>
+            {trendingTokens.map((item, idx) => (
+              <Link
+                key={item.address}
+                href={`/token/${item.address}`}
+                className="card-porcelain-interactive group flex flex-col justify-between gap-2.5 rounded-xl p-3.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <TokenAvatar
+                      symbol={item.symbol}
+                      name={item.name}
+                      imageUrl={item.imageUrl}
+                      size={32}
+                    />
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-semibold text-ink transition-colors group-hover:text-[var(--pour-accent-text)]">
+                        {item.name}
+                      </p>
+                      <p className="font-mono text-[11px] text-ink-muted">${item.symbol}</p>
                     </div>
-                    <span className="font-mono text-[10px] font-semibold text-ink-muted">
-                      #{idx + 1}
-                    </span>
                   </div>
+                  <span className="font-mono text-[10px] font-semibold text-ink-muted">
+                    #{idx + 1}
+                  </span>
+                </div>
 
-                  <div className="flex items-end justify-between gap-2">
-                    <div>
-                      <p className="font-mono text-sm font-bold tabular-nums text-ink">
-                        {formatCompactUsd(item.marketCapUsd)}
-                      </p>
-                      <p className="font-mono text-[10px] tabular-nums text-ink-secondary">
-                        Vol {formatCompactUsd(item.volume24hUsd)}
-                      </p>
-                    </div>
-                    <SparklineSvg seed={item.address} positive={positive} width={66} height={24} />
+                <div className="flex items-end justify-between gap-2">
+                  <div>
+                    <p className="font-mono text-sm font-bold tabular-nums text-ink">
+                      {formatCompactUsd(item.marketCapUsd)}
+                    </p>
+                    <p className="font-mono text-[10px] tabular-nums text-ink-secondary">
+                      Vol {formatCompactUsd(item.volume24hUsd)}
+                    </p>
                   </div>
-                </Link>
-              );
-            })}
+                  <ActivityMeter
+                    volume24hUsd={item.volume24hUsd}
+                    marketCapUsd={item.marketCapUsd}
+                    compact
+                    showLabel={false}
+                  />
+                </div>
+              </Link>
+            ))}
           </div>
         </div>
       )}
@@ -233,7 +235,7 @@ export function TokenDirectory({ className = '' }: TokenDirectoryProps) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="relative min-w-0 flex-1 sm:w-72 sm:flex-none">
+            <div className="relative w-full min-w-0 sm:w-72 sm:flex-none">
               <Search
                 className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted"
                 aria-hidden="true"
@@ -421,74 +423,71 @@ export function TokenDirectory({ className = '' }: TokenDirectoryProps) {
                     <th className="px-4 py-3 text-right">24h Vol</th>
                     <th className="px-4 py-3 text-right">Dividends Paid</th>
                     <th className="px-4 py-3">Vault</th>
-                    <th className="px-4 py-3 text-right">Trend</th>
+                    <th className="px-4 py-3 text-right">Activity</th>
                     <th className="px-4 py-3 text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--pour-border)]">
-                  {tokens.map((token) => {
-                    const positive = Number(token.volume24hUsd) >= Number(token.marketCapUsd) * 0.08;
-                    return (
-                      <tr
-                        key={token.address}
-                        className="transition-colors hover:bg-[var(--pour-surface-secondary)]/55"
-                      >
-                        <td className="px-4 py-3">
-                          <Link
-                            href={`/token/${token.address}`}
-                            className="group flex items-center gap-2.5"
-                          >
-                            <TokenAvatar
-                              symbol={token.symbol}
-                              name={token.name}
-                              imageUrl={token.imageUrl}
-                              size={32}
-                            />
-                            <div className="min-w-0">
-                              <p className="truncate font-semibold text-ink group-hover:text-[var(--pour-accent)]">
-                                {token.name}
-                              </p>
-                              <p className="font-mono text-[11px] text-ink-muted">
-                                ${token.symbol} · {formatBps(token.totalFeeBps)}
-                              </p>
-                            </div>
-                          </Link>
-                        </td>
-                        <td className="px-4 py-3 text-right font-mono font-medium tabular-nums text-ink">
-                          {formatUsd(token.priceUsd)}
-                        </td>
-                        <td className="px-4 py-3 text-right font-mono font-semibold tabular-nums text-ink">
-                          {formatCompactUsd(token.marketCapUsd)}
-                        </td>
-                        <td className="px-4 py-3 text-right font-mono tabular-nums text-ink-secondary">
-                          {formatCompactUsd(token.volume24hUsd)}
-                        </td>
-                        <td className="px-4 py-3 text-right font-mono font-medium tabular-nums text-[var(--pour-positive)]">
-                          {formatUsd(token.totalDividendsUsd)}
-                        </td>
-                        <td className="px-4 py-3">{renderVaultPill(token)}</td>
-                        <td className="px-4 py-3">
-                          <div className="flex justify-end">
-                            <SparklineSvg
-                              seed={token.address}
-                              positive={positive}
-                              width={76}
-                              height={24}
-                            />
+                  {tokens.map((token) => (
+                    <tr
+                      key={token.address}
+                      className="transition-colors hover:bg-[var(--pour-surface-secondary)]/55"
+                    >
+                      <td className="px-4 py-3">
+                        <Link
+                          href={`/token/${token.address}`}
+                          className="group flex items-center gap-2.5"
+                        >
+                          <TokenAvatar
+                            symbol={token.symbol}
+                            name={token.name}
+                            imageUrl={token.imageUrl}
+                            size={32}
+                          />
+                          <div className="min-w-0">
+                            <p className="truncate font-semibold text-ink group-hover:text-[var(--pour-accent-text)]">
+                              {token.name}
+                            </p>
+                            <p className="font-mono text-[11px] text-ink-muted">
+                              ${token.symbol} · {formatBps(token.totalFeeBps)}
+                            </p>
                           </div>
-                        </td>
-                        <td className="px-4 py-3 text-right">
-                          <Link
-                            href={`/token/${token.address}`}
-                            className="btn-porcelain inline-flex items-center gap-1 rounded-lg px-3 py-1 text-xs font-medium"
-                          >
-                            <span>Trade</span>
-                            <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
-                          </Link>
-                        </td>
-                      </tr>
-                    );
-                  })}
+                        </Link>
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono font-medium tabular-nums text-ink">
+                        {formatUsd(token.priceUsd)}
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono font-semibold tabular-nums text-ink">
+                        {formatCompactUsd(token.marketCapUsd)}
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono tabular-nums text-ink-secondary">
+                        {formatCompactUsd(token.volume24hUsd)}
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono font-medium tabular-nums text-[var(--pour-positive)]">
+                        {formatUsd(token.totalDividendsUsd)}
+                      </td>
+                      <td className="px-4 py-3">{renderVaultPill(token)}</td>
+                      <td className="px-4 py-3">
+                        <div className="flex justify-end">
+                          <ActivityMeter
+                            volume24hUsd={token.volume24hUsd}
+                            marketCapUsd={token.marketCapUsd}
+                            compact
+                            showLabel={false}
+                          />
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        <Link
+                          href={`/token/${token.address}`}
+                          className="btn-porcelain inline-flex items-center gap-1 rounded-lg px-3 py-1 text-xs font-medium"
+                        >
+                          <span>Trade</span>
+                          <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                        </Link>
+                      </td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </div>

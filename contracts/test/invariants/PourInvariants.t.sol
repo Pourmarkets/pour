@@ -773,6 +773,8 @@ contract PourInvariantsTest is StdInvariant, Test {
         handler.sellMeme(0, 2, 2500);
         handler.transferMeme(0, 3, 2000);
         handler.convertDividends();
+        // Advance 1 hour inside the same UTC epoch so linear dividends accrue without crossing midnight before settlement.
+        vm.warp(block.timestamp + 1 hours);
         handler.claimDividends(0);
         handler.claimReferrals(0);
         handler.warpAndSettleArena();

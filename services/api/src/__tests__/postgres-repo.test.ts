@@ -508,15 +508,28 @@ describe('PostgresApiRepository against real PostgreSQL (PGlite)', () => {
     // Image persistence + hasImage toggle + versioned ?v= URL + lightweight auth meta
     const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
     const pngSha = 'abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890';
-    await repo.putTokenImage(tokAddr(1), {
-      mimeType: 'image/png',
-      sha256: pngSha,
-      byteSize: pngBytes.length,
-      data: pngBytes,
-      updatedAt: now,
-    });
+    expect(
+      await repo.putTokenImage(tokAddr(1), {
+        mimeType: 'image/png',
+        sha256: pngSha,
+        byteSize: pngBytes.length,
+        data: pngBytes,
+        updatedAt: now,
+      }),
+    ).toBe(true);
+    // Atomic stale timestamp conflict (updated_at <= existing) returns false and preserves newer image
+    expect(
+      await repo.putTokenImage(tokAddr(1), {
+        mimeType: 'image/png',
+        sha256: '0000000000000000000000000000000000000000000000000000000000000000',
+        byteSize: pngBytes.length,
+        data: pngBytes,
+        updatedAt: now - 1,
+      }),
+    ).toBe(false);
     const storedImg = await repo.getTokenImage(tokAddr(1));
     expect(storedImg?.mimeType).toBe('image/png');
+    expect(storedImg?.sha256).toBe(pngSha);
     expect(storedImg?.data.equals(pngBytes)).toBe(true);
     const authMeta = await repo.getTokenImageAuthMeta(tokAddr(1));
     expect(authMeta).toEqual({ creator: CREATOR, lastImageUpdatedAt: now });

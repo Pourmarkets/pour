@@ -76,11 +76,11 @@ export function XBeneficiaryCard({ token, className = '' }: XBeneficiaryCardProp
             <h3 className="font-display text-sm font-extrabold text-ink">
               X-Handle Beneficiary
             </h3>
-            <p className="truncate font-mono text-xs font-bold text-[var(--pour-accent)]">{handleLabel}</p>
+            <p className="truncate font-mono text-xs font-bold text-[var(--pour-accent-text)]">{handleLabel}</p>
           </div>
         </div>
 
-        <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-bold text-[var(--pour-accent)]">
+        <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-bold text-[var(--pour-accent-text)]">
           <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
           <span>60-Day Burn Window</span>
         </span>
@@ -96,11 +96,11 @@ export function XBeneficiaryCard({ token, className = '' }: XBeneficiaryCardProp
         {boundWallet ? (
           <p className="flex items-center gap-1.5 font-semibold text-[var(--pour-positive)]">
             <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>Bound to {shortenAddress(boundWallet)}</span>
+            <span>Linked to {shortenAddress(boundWallet)}</span>
           </p>
         ) : (
-          <p className="font-mono text-[11px] text-ink-secondary">
-            Hash: {shortenAddress(token.xHandleHash)}
+          <p className="text-[11px] text-ink-secondary">
+            Awaiting X sign-in to link payout wallet.
           </p>
         )}
 

@@ -18,7 +18,7 @@ const FRESHNESS_STYLES: Record<FreshnessState, FreshnessStyle> = {
   },
   syncing: {
     label: 'Syncing',
-    pillClass: 'border-amber-500/25 bg-amber-500/10 text-[var(--pour-accent)]',
+    pillClass: 'border-amber-500/25 bg-amber-500/10 text-[var(--pour-accent-text)]',
     dotClass: 'bg-[var(--pour-accent)]',
     pulse: true,
   },
@@ -62,7 +62,7 @@ export function FreshnessPill({
       <span className="relative flex h-1.5 w-1.5 shrink-0 items-center justify-center" aria-hidden="true">
         {style.pulse && !isPreview && (
           <span
-            className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-55 ${style.dotClass}`}
+            className={`absolute inline-flex h-full w-full motion-safe:animate-ping rounded-full opacity-55 ${style.dotClass}`}
           />
         )}
         <span className={`relative inline-flex h-1.5 w-1.5 rounded-full ${style.dotClass}`} />

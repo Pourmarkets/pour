@@ -67,7 +67,7 @@ export function CopyAddress({ address, truncate = true, className = '' }: CopyAd
       <span className={truncate ? 'truncate' : 'break-all'}>
         {visiblePrefix}
         {parts.isVanity && (
-          <span className="ml-0.5 inline-block rounded bg-[var(--pour-accent-soft)] px-1 py-0.5 font-semibold text-[var(--pour-accent)]">
+          <span className="ml-0.5 inline-block rounded bg-[var(--pour-accent-soft)] px-1 py-0.5 font-semibold text-[var(--pour-accent-text)]">
             {parts.suffix}
           </span>
         )}

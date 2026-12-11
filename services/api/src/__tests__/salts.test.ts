@@ -1,5 +1,6 @@
 import {
   buildSaltReservationTypedData,
+  createConcurrencyLimiter,
   hasVanitySuffix,
   mineVanitySalt,
   predictCloneAddress,
@@ -9,7 +10,10 @@ import { type Address, type Hex, getAddress, verifyTypedData, zeroAddress } from
 import { privateKeyToAccount } from 'viem/accounts';
 import { buildApiApp } from '../app.js';
 import { loadApiConfig } from '../config.js';
+import { registerSaltRoutes } from '../routes/salts.js';
 import { InMemoryApiRepository } from '../store.js';
+import Fastify from 'fastify';
+import { ApiError } from '../errors.js';
 
 const SALT_SIGNER_PK = '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d' as const;
 const SALT_SIGNER_ACCOUNT = privateKeyToAccount(SALT_SIGNER_PK);
@@ -184,5 +188,102 @@ describe('0x...901d vanity salt reservation & stats routes', () => {
     const stats = await app.inject({ method: 'GET', url: '/v1/salts/stats' });
     expect(stats.json()).toEqual({ available: 0, reserved: 1, consumed: 1, suffix: '901d' });
     await app.close();
+  }, 20_000);
+
+  it('isolates active reservations across different IPs, enforces 10 req/min limit, and returns 503 SALT_POOL_BUSY when mining queue is full', async () => {
+    const nowSeconds = 1_700_000_000;
+    const now = () => nowSeconds;
+    const config = loadApiConfig({
+      NODE_ENV: 'test',
+      DATABASE_URL: 'postgres://pour:pour@localhost:5432/pour',
+      LAUNCH_FACTORY_ADDRESS: LAUNCH_FACTORY,
+      MEME_TOKEN_IMPLEMENTATION_ADDRESS: MEME_IMPL,
+      SALT_SIGNER_PRIVATE_KEY: SALT_SIGNER_PK,
+    });
+    const repo = new InMemoryApiRepository({ now });
+    const pre1 = mineVanitySalt({ implementation: MEME_IMPL, deployer: LAUNCH_FACTORY, startNonce: 1n });
+    await repo.upsertReservedSalt({
+      userSalt: pre1.userSalt,
+      predictedAddress: pre1.predictedAddress,
+      creatorAddress: null,
+      reservedAt: null,
+      reservationExpiresAt: null,
+      consumedTxHash: null,
+      createdAt: nowSeconds - 10,
+    });
+
+    const { app } = buildApiApp({ config, repo, now });
+
+    // IP 1 reserves CREATOR_A's salt
+    const ip1Res = await app.inject({
+      method: 'POST',
+      url: '/v1/salts/reserve',
+      remoteAddress: '203.0.113.1',
+      payload: { creator: CREATOR_A },
+    });
+    expect(ip1Res.statusCode).toBe(200);
+    expect(ip1Res.headers['cache-control']).toBe('no-store');
+
+    // Different IP cannot read CREATOR_A's active reservation
+    const ip2Res = await app.inject({
+      method: 'POST',
+      url: '/v1/salts/reserve',
+      remoteAddress: '203.0.113.2',
+      payload: { creator: CREATOR_A },
+    });
+    expect(ip2Res.statusCode).toBe(409);
+    expect(ip2Res.json<{ error: { code: string } }>().error.code).toBe('SALT_RESERVATION_CONFLICT');
+
+    // Tightened per-IP rate limit (10 req/min): 9 more from IP 1 succeed, 11th returns 429
+    for (let i = 0; i < 9; i += 1) {
+      const ok = await app.inject({
+        method: 'POST',
+        url: '/v1/salts/reserve',
+        remoteAddress: '203.0.113.1',
+        payload: { creator: CREATOR_A },
+      });
+      expect(ok.statusCode).toBe(200);
+    }
+    const limited = await app.inject({
+      method: 'POST',
+      url: '/v1/salts/reserve',
+      remoteAddress: '203.0.113.1',
+      payload: { creator: CREATOR_A },
+    });
+    expect(limited.statusCode).toBe(429);
+    await app.close();
+
+    // Bounded mining queue overload returns HTTP 503 SALT_POOL_BUSY
+    const busyApp = Fastify();
+    busyApp.setErrorHandler((err, _req, reply) => {
+      if (err instanceof ApiError) {
+        return reply.code(err.statusCode).send({ error: { code: err.code, message: err.message } });
+      }
+      throw err;
+    });
+    const busyLimiter = createConcurrencyLimiter(1, 0);
+    let releaseBlocker!: () => void;
+    const blockerPromise = busyLimiter(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseBlocker = resolve;
+        }),
+    );
+    registerSaltRoutes(busyApp, {
+      config,
+      repo: new InMemoryApiRepository({ now }),
+      now,
+      miningLimiter: busyLimiter,
+    });
+    const busyRes = await busyApp.inject({
+      method: 'POST',
+      url: '/v1/salts/reserve',
+      payload: { creator: CREATOR_B },
+    });
+    expect(busyRes.statusCode).toBe(503);
+    expect(busyRes.json<{ error: { code: string } }>().error.code).toBe('SALT_POOL_BUSY');
+    releaseBlocker();
+    await blockerPromise;
+    await busyApp.close();
   }, 20_000);
 });

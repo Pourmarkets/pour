@@ -119,15 +119,19 @@ contract AssetRegistry is IAssetRegistry {
         returns (address twapPool, uint24 v3FeeTier)
     {
         PairRoute memory route = _pairRoutes[quoteAsset][rewardAsset];
-        if (route.twapPool != address(0) || route.v3FeeTier != 0) {
-            return (route.twapPool, route.v3FeeTier);
-        }
-        // Only native `HYPE` (`address(0)`) falls back to `rewardAsset`'s default V3 configuration.
+        twapPool = route.twapPool;
+        v3FeeTier = route.v3FeeTier;
+
+        // Only native `HYPE` (`address(0)`) falls back to `rewardAsset`'s default V3 configuration per field.
         if (quoteAsset == address(0)) {
             AssetConfig storage rewardCfg = _configs[rewardAsset];
-            return (rewardCfg.twapPool, rewardCfg.v3FeeTier);
+            if (twapPool == address(0)) {
+                twapPool = rewardCfg.twapPool;
+            }
+            if (v3FeeTier == 0) {
+                v3FeeTier = rewardCfg.v3FeeTier;
+            }
         }
-        return (address(0), 0);
     }
 
     /// @inheritdoc IAssetRegistry

@@ -186,20 +186,25 @@ contract SocialFeeVault is ISocialFeeVault, EIP712, ReentrancyGuard {
         if (token == address(0)) revert PourErrors.ZeroAddress();
         if (handleHash == bytes32(0) || amount == 0) revert PourErrors.ZeroAmount();
 
+        uint256 received;
         if (quoteAsset == address(0)) {
             if (msg.value != amount) revert PourErrors.ZeroAmount();
+            received = amount;
         } else {
             if (msg.value != 0) revert PourErrors.ZeroAmount();
+            uint256 balBefore = IERC20(quoteAsset).balanceOf(address(this));
             IERC20(quoteAsset).safeTransferFrom(msg.sender, address(this), amount);
+            received = IERC20(quoteAsset).balanceOf(address(this)) - balBefore;
+            if (received == 0) revert PourErrors.ZeroAmount();
         }
 
         if (firstAccruedAt[token][handleHash] == 0) {
             firstAccruedAt[token][handleHash] = block.timestamp;
         }
 
-        unclaimed[token][handleHash][quoteAsset] += amount;
+        unclaimed[token][handleHash][quoteAsset] += received;
 
-        emit SocialFeeCredited(token, handleHash, quoteAsset, amount);
+        emit SocialFeeCredited(token, handleHash, quoteAsset, received);
     }
 
     /// @notice Claims initial accrued fees for an unbound X handle using a short-lived EIP-712 OAuth attestation.
@@ -233,17 +238,18 @@ contract SocialFeeVault is ISocialFeeVault, EIP712, ReentrancyGuard {
         if (err != ECDSA.RecoverError.NoError || signer != oauthAttestor) revert PourErrors.InvalidSignature();
 
         uint256 amount = unclaimed[token][handleHash][quoteAsset];
-        if (amount == 0) revert PourErrors.NothingToClaim();
 
         nonces[handleHash] = nonce + 1;
         boundWallet[handleHash] = recipient;
         boundXUserId[handleHash] = xUserId;
-        unclaimed[token][handleHash][quoteAsset] = 0;
 
         emit HandleBound(handleHash, xUserId, recipient);
-        emit SocialFeeClaimed(token, handleHash, quoteAsset, recipient, amount);
 
-        _transferOut(quoteAsset, recipient, amount);
+        if (amount > 0) {
+            unclaimed[token][handleHash][quoteAsset] = 0;
+            emit SocialFeeClaimed(token, handleHash, quoteAsset, recipient, amount);
+            _transferOut(quoteAsset, recipient, amount);
+        }
     }
 
     /// @notice Trustlessly claims accrued fees for an already-bound X handle from its bound wallet.

@@ -18,6 +18,7 @@ import { formatHypeFromWei, formatTokenAmount } from '@/lib/format';
 import { EXPLORER_BASE } from '@/lib/launch';
 import { getAssetDecimals } from '@/lib/pool';
 import { buildReferralUrl } from '@/lib/referral';
+import { formatWalletError } from '@/lib/walletError';
 
 export interface ReferralShareBoxProps {
   readonly tokenAddress: string;
@@ -179,7 +180,7 @@ export function ReferralShareBox({
         });
       }
     } catch (error) {
-      setFeedback(error instanceof Error ? error.message : 'Referral claim transaction failed.');
+      setFeedback(formatWalletError(error, 'Referral claim transaction failed.'));
     }
   }
 
@@ -283,7 +284,7 @@ export function ReferralShareBox({
       {feedback && (
         <div
           role="alert"
-          className="rounded-2xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-xs font-medium text-[var(--pour-accent)]"
+          className="rounded-2xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-xs font-medium text-[var(--pour-accent-text)]"
         >
           {feedback}
         </div>

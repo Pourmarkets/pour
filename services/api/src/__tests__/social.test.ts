@@ -8,7 +8,12 @@ import { type Address, type Hex, getAddress, verifyTypedData, zeroAddress } from
 import { privateKeyToAccount } from 'viem/accounts';
 import { buildApiApp } from '../app.js';
 import { loadApiConfig } from '../config.js';
-import { MAX_CLAIM_ATTESTATION_TTL_SECONDS, OAuthStateStore, createXOAuthClient } from '../routes/social.js';
+import {
+  MAX_CLAIM_ATTESTATION_TTL_SECONDS,
+  OAUTH_STATE_COOKIE_NAME,
+  OAuthStateStore,
+  createXOAuthClient,
+} from '../routes/social.js';
 import { InMemoryApiRepository } from '../store.js';
 
 const ATTESTOR_PK = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80' as const;
@@ -351,5 +356,77 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
       failingClient.exchangeCode({ code: 'bad', codeVerifier: 'v', redirectUri: 'https://pour.sh/cb' }),
     ).rejects.toThrow();
     expect(failFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('binds OAuth state to an HttpOnly SameSite=Lax cookie and rejects mismatched cookies on claim', async () => {
+    const now = 1_700_000_000;
+    const { app } = createSocialTestHarness(now);
+
+    const startRes = await app.inject({
+      method: 'POST',
+      url: '/v1/social/oauth/start',
+      payload: { recipient: RECIPIENT },
+    });
+    expect(startRes.statusCode).toBe(200);
+    expect(startRes.headers['cache-control']).toBe('no-store');
+    const setCookie = String(startRes.headers['set-cookie'] ?? '');
+    const { state } = startRes.json<{ state: string }>();
+    expect(setCookie).toContain(`${OAUTH_STATE_COOKIE_NAME}=${state}`);
+    expect(setCookie).toContain('HttpOnly');
+    expect(setCookie).toContain('SameSite=Lax');
+    expect(setCookie).toContain('Path=/');
+
+    // Mismatched cookie is rejected with 403
+    const mismatchRes = await app.inject({
+      method: 'POST',
+      url: '/v1/social/claim-attestation',
+      headers: { cookie: `${OAUTH_STATE_COOKIE_NAME}=wrong-state-value` },
+      payload: { state, code: 'oauth-auth-code', recipient: RECIPIENT },
+    });
+    expect(mismatchRes.statusCode).toBe(403);
+    expect(mismatchRes.json<{ error: { code: string } }>().error.code).toBe('OAUTH_STATE_COOKIE_MISMATCH');
+
+    // Matching cookie succeeds and clears cookie
+    const matchedRes = await app.inject({
+      method: 'POST',
+      url: '/v1/social/claim-attestation',
+      headers: { cookie: `${OAUTH_STATE_COOKIE_NAME}=${state}` },
+      payload: { state, code: 'oauth-auth-code', recipient: RECIPIENT },
+    });
+    expect(matchedRes.statusCode).toBe(200);
+    expect(String(matchedRes.headers['set-cookie'] ?? '')).toContain('Max-Age=0');
+    await app.close();
+  });
+
+  it('fires best-effort non-blocking OAuth token revocation after /2/users/me and ignores revoke errors', async () => {
+    const calledUrls: string[] = [];
+    const fetchMock = vi.fn(async (url: string | URL | Request) => {
+      const urlStr = String(url);
+      calledUrls.push(urlStr);
+      if (urlStr.includes('/oauth2/token')) {
+        return new Response(JSON.stringify({ access_token: 'secret-tok' }), { status: 200 });
+      }
+      if (urlStr.endsWith('/me')) {
+        return new Response(JSON.stringify({ data: { id: '99', username: 'RevokeTest' } }), { status: 200 });
+      }
+      if (urlStr.includes('/oauth2/revoke')) {
+        throw new Error('revoke endpoint timeout');
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const client = createXOAuthClient({
+      clientId: 'cid',
+      clientSecret: 'csec',
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    const identity = await client.exchangeCode({
+      code: 'c',
+      codeVerifier: 'v',
+      redirectUri: 'https://pourmarkets.xyz/claim',
+    });
+    expect(identity).toEqual({ handle: 'revoketest', xUserId: '99' });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(calledUrls.some((u) => u.includes('/2/oauth2/revoke'))).toBe(true);
   });
 });

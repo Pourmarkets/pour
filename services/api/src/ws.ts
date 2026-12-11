@@ -13,12 +13,16 @@ import { z } from 'zod';
 export const MAX_WS_MESSAGE_BYTES = 4096;
 export const MAX_WS_SUBSCRIPTIONS_PER_CLIENT = 25;
 export const DEFAULT_MAX_WS_CLIENTS = 2000;
+export const DEFAULT_MAX_WS_CLIENTS_PER_IP = 10;
+export const DEFAULT_MAX_WS_TOKEN_CHANNELS = 250;
 export const DEFAULT_MAX_WS_BUFFERED_BYTES = 256 * 1024;
 export const DEFAULT_WS_MESSAGES_PER_WINDOW = 30;
 export const DEFAULT_WS_MESSAGE_WINDOW_MS = 10_000;
 export const DEFAULT_WS_HEARTBEAT_INTERVAL_MS = 30_000;
 
 const TOKEN_CHANNEL_PREFIX = 'token:';
+const NEGATIVE_TOKEN_CACHE_MAX = 1_000;
+const NEGATIVE_TOKEN_CACHE_TTL_MS = 60_000;
 
 export const WsChannelSchema = z
   .string()
@@ -50,6 +54,11 @@ const WsClientMessageSchema = z.discriminatedUnion('type', [
 
 export interface WsHubOptions {
   readonly maxClients?: number;
+  readonly maxClientsPerIp?: number;
+  readonly maxTokenChannels?: number;
+  readonly allowedOrigins?: readonly string[];
+  readonly nodeEnv?: 'development' | 'test' | 'production';
+  readonly tokenExists?: (address: Address) => Promise<boolean>;
   readonly maxBufferedBytes?: number;
   readonly maxMessagesPerWindow?: number;
   readonly messageWindowMs?: number;
@@ -59,7 +68,7 @@ export interface WsHubOptions {
 
 export interface WsHub {
   registerRoute(app: FastifyInstance): void;
-  handleSocket(socket: WebSocket): void;
+  handleSocket(socket: WebSocket, clientIp?: string): void;
   broadcastStats(stats: CanonicalStats): void;
   broadcastArena(arena: ArenaLeaderboard): void;
   broadcastLaunch(token: TokenSummary): void;
@@ -93,9 +102,32 @@ function rawDataToUtf8(data: RawData): string {
   return Buffer.from(data).toString('utf8');
 }
 
+function isAllowedWsOrigin(
+  origin: string | undefined,
+  nodeEnv: 'development' | 'test' | 'production',
+  allowedOrigins: ReadonlySet<string>,
+): boolean {
+  if (nodeEnv === 'production') {
+    return typeof origin === 'string' && origin.length > 0 && allowedOrigins.has(origin);
+  }
+  if (!origin) return true;
+  if (allowedOrigins.has('*') || allowedOrigins.has(origin)) return true;
+  try {
+    const parsed = new URL(origin);
+    return parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+  } catch {
+    return false;
+  }
+}
+
 /** Creates a bounded-connection, backpressure-guarded, Zod-validated WebSocket broadcast hub for `/ws`. */
 export function createWsHub(options: WsHubOptions = {}): WsHub {
   const maxClients = options.maxClients ?? DEFAULT_MAX_WS_CLIENTS;
+  const maxClientsPerIp = options.maxClientsPerIp ?? DEFAULT_MAX_WS_CLIENTS_PER_IP;
+  const maxTokenChannels = options.maxTokenChannels ?? DEFAULT_MAX_WS_TOKEN_CHANNELS;
+  const nodeEnv = options.nodeEnv ?? 'development';
+  const allowedOrigins = new Set(options.allowedOrigins ?? []);
+  const tokenExists = options.tokenExists;
   const maxBufferedBytes = options.maxBufferedBytes ?? DEFAULT_MAX_WS_BUFFERED_BYTES;
   const maxMessagesPerWindow = options.maxMessagesPerWindow ?? DEFAULT_WS_MESSAGES_PER_WINDOW;
   const messageWindowMs = options.messageWindowMs ?? DEFAULT_WS_MESSAGE_WINDOW_MS;
@@ -103,9 +135,14 @@ export function createWsHub(options: WsHubOptions = {}): WsHub {
   const nowMs = options.nowMs ?? (() => Date.now());
 
   const clientChannels = new Map<WebSocket, Set<string>>();
+  const clientIpMap = new Map<WebSocket, string>();
+  const ipConnectionCounts = new Map<string, number>();
   const clientAlive = new Map<WebSocket, boolean>();
   const clientRate = new Map<WebSocket, ClientRateWindow>();
   const channelSubscribers = new Map<string, Set<WebSocket>>();
+  const negativeTokenCache = new Map<string, number>();
+  const inFlightTokenChecks = new Map<string, Promise<boolean>>();
+  let activeTokenChannelCount = 0;
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 
   const stopHeartbeatIfIdle = (): void => {
@@ -115,19 +152,35 @@ export function createWsHub(options: WsHubOptions = {}): WsHub {
     }
   };
 
+  const removeChannelSubscriber = (channel: string, socket: WebSocket): void => {
+    const subs = channelSubscribers.get(channel);
+    if (!subs) return;
+    subs.delete(socket);
+    if (subs.size === 0) {
+      channelSubscribers.delete(channel);
+      if (channel.startsWith(TOKEN_CHANNEL_PREFIX)) {
+        activeTokenChannelCount = Math.max(0, activeTokenChannelCount - 1);
+      }
+    }
+  };
+
   const removeClient = (socket: WebSocket): void => {
     const subscribed = clientChannels.get(socket);
     if (subscribed) {
       for (const channel of subscribed) {
-        const subs = channelSubscribers.get(channel);
-        if (subs) {
-          subs.delete(socket);
-          if (subs.size === 0) {
-            channelSubscribers.delete(channel);
-          }
-        }
+        removeChannelSubscriber(channel, socket);
       }
       clientChannels.delete(socket);
+    }
+    const ip = clientIpMap.get(socket);
+    if (ip !== undefined) {
+      clientIpMap.delete(socket);
+      const nextCount = (ipConnectionCounts.get(ip) ?? 1) - 1;
+      if (nextCount <= 0) {
+        ipConnectionCounts.delete(ip);
+      } else {
+        ipConnectionCounts.set(ip, nextCount);
+      }
     }
     clientAlive.delete(socket);
     clientRate.delete(socket);
@@ -204,7 +257,94 @@ export function createWsHub(options: WsHubOptions = {}): WsHub {
     }
   };
 
-  const handleSocket = (socket: WebSocket): void => {
+  const recordNegativeToken = (addrLower: string, currentMs: number): void => {
+    if (negativeTokenCache.size >= NEGATIVE_TOKEN_CACHE_MAX) {
+      for (const [key, expiresAt] of negativeTokenCache.entries()) {
+        if (expiresAt <= currentMs) {
+          negativeTokenCache.delete(key);
+        }
+      }
+      if (negativeTokenCache.size >= NEGATIVE_TOKEN_CACHE_MAX) {
+        const oldestKey = negativeTokenCache.keys().next().value;
+        if (oldestKey !== undefined) {
+          negativeTokenCache.delete(oldestKey);
+        }
+      }
+    }
+    negativeTokenCache.set(addrLower, currentMs + NEGATIVE_TOKEN_CACHE_TTL_MS);
+  };
+
+  const checkTokenExistsCached = (tokenAddr: Address, currentMs: number): boolean | Promise<boolean> => {
+    if (!tokenExists) return true;
+    const addrLower = tokenAddr.toLowerCase();
+    const negExpiry = negativeTokenCache.get(addrLower);
+    if (negExpiry !== undefined) {
+      if (negExpiry > currentMs) {
+        return false;
+      }
+      negativeTokenCache.delete(addrLower);
+    }
+    const existingCheck = inFlightTokenChecks.get(addrLower);
+    if (existingCheck) return existingCheck;
+
+    const checkPromise = Promise.resolve()
+      .then(() => tokenExists(tokenAddr))
+      .then((exists) => {
+        if (!exists) {
+          recordNegativeToken(addrLower, nowMs());
+        } else {
+          negativeTokenCache.delete(addrLower);
+        }
+        return exists;
+      })
+      .finally(() => {
+        if (inFlightTokenChecks.get(addrLower) === checkPromise) {
+          inFlightTokenChecks.delete(addrLower);
+        }
+      });
+    inFlightTokenChecks.set(addrLower, checkPromise);
+    return checkPromise;
+  };
+
+  const attachChannelSubscription = (
+    socket: WebSocket,
+    channels: Set<string>,
+    channel: string,
+  ): void => {
+    if (!clientChannels.has(socket)) return;
+    if (!channels.has(channel)) {
+      if (channels.size >= MAX_WS_SUBSCRIPTIONS_PER_CLIENT) {
+        sendJson(socket, {
+          type: 'error',
+          code: 'SUBSCRIPTION_LIMIT_EXCEEDED',
+          message: `Maximum ${MAX_WS_SUBSCRIPTIONS_PER_CLIENT} subscriptions per connection`,
+        });
+        return;
+      }
+      const isTokenChannel = channel.startsWith(TOKEN_CHANNEL_PREFIX);
+      let subs = channelSubscribers.get(channel);
+      if (!subs) {
+        if (isTokenChannel && activeTokenChannelCount >= maxTokenChannels) {
+          sendJson(socket, {
+            type: 'error',
+            code: 'GLOBAL_CHANNEL_LIMIT_EXCEEDED',
+            message: `Maximum ${maxTokenChannels} active token channels reached`,
+          });
+          return;
+        }
+        subs = new Set<WebSocket>();
+        channelSubscribers.set(channel, subs);
+        if (isTokenChannel) {
+          activeTokenChannelCount += 1;
+        }
+      }
+      channels.add(channel);
+      subs.add(socket);
+    }
+    sendJson(socket, { type: 'subscribed', channel });
+  };
+
+  const handleSocket = (socket: WebSocket, clientIp?: string): void => {
     if (clientChannels.size >= maxClients) {
       if (socket.readyState === socket.OPEN) {
         try {
@@ -223,8 +363,30 @@ export function createWsHub(options: WsHubOptions = {}): WsHub {
       return;
     }
 
+    if (clientIp !== undefined && (ipConnectionCounts.get(clientIp) ?? 0) >= maxClientsPerIp) {
+      if (socket.readyState === socket.OPEN) {
+        try {
+          socket.send(
+            JSON.stringify({
+              type: 'error',
+              code: 'IP_CONNECTION_LIMIT',
+              message: `Maximum ${maxClientsPerIp} concurrent WebSocket connections per IP`,
+            }),
+          );
+        } catch {
+          // Ignore send failure on per-IP reject
+        }
+      }
+      safeClose(socket, 1008, 'Per-IP connection limit exceeded');
+      return;
+    }
+
     const channels = new Set<string>();
     clientChannels.set(socket, channels);
+    if (clientIp !== undefined) {
+      clientIpMap.set(socket, clientIp);
+      ipConnectionCounts.set(clientIp, (ipConnectionCounts.get(clientIp) ?? 0) + 1);
+    }
     clientAlive.set(socket, true);
     clientRate.set(socket, { windowStartMs: nowMs(), count: 0 });
     ensureHeartbeat();
@@ -292,36 +454,73 @@ export function createWsHub(options: WsHubOptions = {}): WsHub {
       }
 
       if (msg.type === 'subscribe') {
-        if (!channels.has(msg.channel)) {
-          if (channels.size >= MAX_WS_SUBSCRIPTIONS_PER_CLIENT) {
+        if (channels.has(msg.channel)) {
+          sendJson(socket, { type: 'subscribed', channel: msg.channel });
+          return;
+        }
+        if (channels.size >= MAX_WS_SUBSCRIPTIONS_PER_CLIENT) {
+          sendJson(socket, {
+            type: 'error',
+            code: 'SUBSCRIPTION_LIMIT_EXCEEDED',
+            message: `Maximum ${MAX_WS_SUBSCRIPTIONS_PER_CLIENT} subscriptions per connection`,
+          });
+          return;
+        }
+        const isTokenChannel = msg.channel.startsWith(TOKEN_CHANNEL_PREFIX);
+        if (isTokenChannel && !channelSubscribers.has(msg.channel)) {
+          if (activeTokenChannelCount >= maxTokenChannels) {
             sendJson(socket, {
               type: 'error',
-              code: 'SUBSCRIPTION_LIMIT_EXCEEDED',
-              message: `Maximum ${MAX_WS_SUBSCRIPTIONS_PER_CLIENT} subscriptions per connection`,
+              code: 'GLOBAL_CHANNEL_LIMIT_EXCEEDED',
+              message: `Maximum ${maxTokenChannels} active token channels reached`,
             });
             return;
           }
-          channels.add(msg.channel);
-          let subs = channelSubscribers.get(msg.channel);
-          if (!subs) {
-            subs = new Set<WebSocket>();
-            channelSubscribers.set(msg.channel, subs);
+          if (tokenExists) {
+            const tokenAddr = getAddress(msg.channel.slice(TOKEN_CHANNEL_PREFIX.length));
+            const existsOrPromise = checkTokenExistsCached(tokenAddr, currentMs);
+            if (existsOrPromise === false) {
+              sendJson(socket, {
+                type: 'error',
+                code: 'TOKEN_NOT_FOUND',
+                message: 'Unknown token channel',
+              });
+              return;
+            }
+            if (existsOrPromise instanceof Promise) {
+              void existsOrPromise.then(
+                (exists) => {
+                  if (!clientChannels.has(socket)) return;
+                  if (!exists) {
+                    sendJson(socket, {
+                      type: 'error',
+                      code: 'TOKEN_NOT_FOUND',
+                      message: 'Unknown token channel',
+                    });
+                    return;
+                  }
+                  attachChannelSubscription(socket, channels, msg.channel);
+                },
+                () => {
+                  if (!clientChannels.has(socket)) return;
+                  sendJson(socket, {
+                    type: 'error',
+                    code: 'INTERNAL_ERROR',
+                    message: 'Failed to validate token channel',
+                  });
+                },
+              );
+              return;
+            }
           }
-          subs.add(socket);
         }
-        sendJson(socket, { type: 'subscribed', channel: msg.channel });
+        attachChannelSubscription(socket, channels, msg.channel);
         return;
       }
 
       if (msg.type === 'unsubscribe') {
         channels.delete(msg.channel);
-        const subs = channelSubscribers.get(msg.channel);
-        if (subs) {
-          subs.delete(socket);
-          if (subs.size === 0) {
-            channelSubscribers.delete(msg.channel);
-          }
-        }
+        removeChannelSubscriber(msg.channel, socket);
         sendJson(socket, { type: 'unsubscribed', channel: msg.channel });
       }
     });
@@ -332,9 +531,34 @@ export function createWsHub(options: WsHubOptions = {}): WsHub {
 
   return {
     registerRoute(app: FastifyInstance): void {
-      app.get('/ws', { websocket: true }, (socket) => {
-        handleSocket(socket);
-      });
+      app.get(
+        '/ws',
+        {
+          websocket: true,
+          preValidation: async (request, reply) => {
+            const origin = typeof request.headers.origin === 'string' ? request.headers.origin : undefined;
+            if (!isAllowedWsOrigin(origin, nodeEnv, allowedOrigins)) {
+              return reply.code(403).send({
+                error: {
+                  code: 'FORBIDDEN_ORIGIN',
+                  message: 'WebSocket origin not allowed',
+                },
+              });
+            }
+            if ((ipConnectionCounts.get(request.ip) ?? 0) >= maxClientsPerIp) {
+              return reply.code(429).send({
+                error: {
+                  code: 'IP_CONNECTION_LIMIT',
+                  message: `Maximum ${maxClientsPerIp} concurrent WebSocket connections per IP`,
+                },
+              });
+            }
+          },
+        },
+        (socket, request) => {
+          handleSocket(socket, request.ip);
+        },
+      );
     },
     handleSocket,
     broadcastStats(stats: CanonicalStats): void {

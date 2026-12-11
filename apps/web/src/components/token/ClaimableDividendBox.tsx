@@ -20,6 +20,7 @@ import { formatTokenAmount, formatUsd } from '@/lib/format';
 import { EXPLORER_BASE } from '@/lib/launch';
 import { getAssetDecimals } from '@/lib/pool';
 import type { TokenSummary } from '@/lib/schemas';
+import { formatWalletError } from '@/lib/walletError';
 
 export interface ClaimableDividendBoxProps {
   readonly token: TokenSummary;
@@ -103,7 +104,7 @@ export function ClaimableDividendBox({ token, className = '' }: ClaimableDividen
         args: [getAddress(token.address)],
       });
     } catch (error) {
-      setClaimError(error instanceof Error ? error.message : 'Dividend claim failed.');
+      setClaimError(formatWalletError(error, 'Dividend claim failed.'));
     }
   }
 
@@ -165,7 +166,7 @@ export function ClaimableDividendBox({ token, className = '' }: ClaimableDividen
           {claimError && (
             <div
               role="alert"
-              className="rounded-2xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs font-medium text-[var(--pour-accent)]"
+              className="rounded-2xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs font-medium text-[var(--pour-accent-text)]"
             >
               {claimError}
             </div>

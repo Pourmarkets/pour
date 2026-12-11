@@ -170,10 +170,21 @@ contract DeployPour is Script {
         socialFeeVault.setHookOnce(address(hook));
         dividendVault.setFactoryAndHookOnce(address(factory), address(hook));
         dailyArena.setHookOnce(address(hook));
+        protoBuybackVault.setHookOnce(address(hook));
         filler.setDividendVaultOnce(address(dividendVault));
 
         // 5. Post-deploy wiring assertions guaranteeing zero unwired dependencies.
-        _verifyWiring(factory, hook, referralVault, socialFeeVault, dividendVault, dailyArena, filler, zapRouter);
+        _verifyWiring(
+            factory,
+            hook,
+            referralVault,
+            socialFeeVault,
+            dividendVault,
+            dailyArena,
+            protoBuybackVault,
+            filler,
+            zapRouter
+        );
 
         // 6. Deploy stateless read-only PourLens view aggregator bound to all canonical core contracts.
         PourLens pourLens = new PourLens(
@@ -366,6 +377,7 @@ contract DeployPour is Script {
         SocialFeeVault socialFeeVault,
         HardAssetDividendVault dividendVault,
         DailyArena dailyArena,
+        ProtoBuybackVault protoBuybackVault,
         HardAssetFiller filler,
         ZapRouter zapRouter
     ) internal view {
@@ -378,6 +390,7 @@ contract DeployPour is Script {
             "DIVIDEND_VAULT_UNWIRED"
         );
         require(dailyArena.launchHook() == address(hook), "ARENA_HOOK_UNWIRED");
+        require(protoBuybackVault.launchHook() == address(hook), "PROTO_BUYBACK_HOOK_UNWIRED");
         require(filler.dividendVault() == address(dividendVault), "FILLER_VAULT_UNWIRED");
     }
 

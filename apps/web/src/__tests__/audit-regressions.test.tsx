@@ -9,11 +9,13 @@ import NotFound from '@/app/not-found';
 import { Providers } from '@/components/Providers';
 import { ArenaReferrerTable } from '@/components/arena/ArenaReferrerTable';
 import { ArenaView } from '@/components/arena/ArenaView';
+import { ClaimDirectory } from '@/components/claim/ClaimDirectory';
 import { XClaimModal } from '@/components/claim/XClaimModal';
 import { CtoVerifyFlow } from '@/components/cto/CtoVerifyFlow';
 import { LaunchForm } from '@/components/launch/LaunchForm';
 import { VaultModeSelector } from '@/components/launch/VaultModeSelector';
 import { WalletModal } from '@/components/layout/WalletModal';
+import { EditorialModal } from '@/components/motion/MotionPrimitives';
 import { ReferralShareBox } from '@/components/token/ReferralShareBox';
 import { XBeneficiaryCard } from '@/components/token/XBeneficiaryCard';
 import { ZapTradePanel } from '@/components/token/ZapTradePanel';
@@ -29,6 +31,7 @@ import {
   listPreviewUnclaimedXVaults,
 } from '@/lib/previewData';
 import { OAuthStartResponseSchema } from '@/lib/schemas';
+import { formatWalletError } from '@/lib/walletError';
 
 const navigationMock = vi.hoisted(() => ({
   pathname: '/launch',
@@ -988,7 +991,7 @@ describe('Whole-branch audit regressions', () => {
               expect(screen.getByText(/Verified as @pourmarkets/i)).toBeInTheDocument();
             });
             expect(onClearCallback).toHaveBeenCalledTimes(1);
-            expect(screen.getByRole('button', { name: /Bind Wallet & Claim On-Chain/i })).toBeEnabled();
+            expect(screen.getByRole('button', { name: /Link Wallet & Claim On-Chain/i })).toBeEnabled();
           },
           { NEXT_PUBLIC_API_URL: 'https://api.pour.sh' },
         );
@@ -1364,6 +1367,109 @@ describe('Whole-branch audit regressions', () => {
       fireEvent.change(input, { target: { value: '33.33' } });
       expect(input.value).toBe('33.33');
       expect(screen.getByText(/100% \/ 100%/i)).toBeInTheDocument();
+    });
+  });
+
+  describe('[Security & Polish] Login CSRF guard, EditorialModal focus trap, inline XClaimModal connect, and formatWalletError', () => {
+    it('rejects unsolicited OAuth callbacks in ClaimDirectory without auto-opening XClaimModal', async () => {
+      window.sessionStorage.clear();
+      window.history.replaceState({}, '', '/claim?code=injected_code&state=forged_state');
+
+      renderWithProviders(<ClaimDirectory />);
+
+      await waitFor(() => {
+        expect(screen.getByRole('alert')).toHaveTextContent(/session was missing or expired/i);
+      });
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(window.location.search).toBe('');
+    });
+
+    it('renders inline Connect Wallet CTA inside XClaimModal when disconnected and opens WalletModal', () => {
+      const vault = listPreviewUnclaimedXVaults({ limit: 1 }).items[0]!;
+      wagmiMock.isConnected = false;
+      wagmiMock.address = undefined;
+
+      renderWithProviders(
+        <XClaimModal open={true} vault={vault} onClose={() => {}} />,
+      );
+
+      const connectBtn = screen.getByRole('button', { name: /^Connect Wallet$/i });
+      fireEvent.click(connectBtn);
+
+      const dialogs = screen.getAllByRole('dialog');
+      expect(dialogs).toHaveLength(2);
+      expect(screen.getByRole('heading', { name: /^Connect Wallet$/i })).toBeInTheDocument();
+    });
+
+    it('traps Tab/Shift+Tab focus inside EditorialModal and restores focus to trigger on close', async () => {
+      function FocusTrapHarness() {
+        const [open, setOpen] = useState(false);
+        return (
+          <div>
+            <button type="button" onClick={() => setOpen(true)}>
+              Open Modal
+            </button>
+            <EditorialModal open={open} onClose={() => setOpen(false)} ariaLabelledBy="trap-title">
+              <h2 id="trap-title">Trap Dialog</h2>
+              <button type="button">First Action</button>
+              <button type="button" onClick={() => setOpen(false)}>
+                Last Action
+              </button>
+            </EditorialModal>
+          </div>
+        );
+      }
+
+      render(<FocusTrapHarness />);
+      const trigger = screen.getByRole('button', { name: 'Open Modal' });
+      trigger.focus();
+      fireEvent.click(trigger);
+
+      const firstBtn = screen.getByRole('button', { name: 'First Action' });
+      const lastBtn = screen.getByRole('button', { name: 'Last Action' });
+
+      lastBtn.focus();
+      fireEvent.keyDown(window, { key: 'Tab' });
+      expect(document.activeElement).toBe(firstBtn);
+
+      fireEvent.keyDown(window, { key: 'Tab', shiftKey: true });
+      expect(document.activeElement).toBe(lastBtn);
+
+      fireEvent.keyDown(window, { key: 'Escape' });
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      });
+      expect(document.activeElement).toBe(trigger);
+    });
+
+    it('formats 4001 rejections, -32002 pending prompts, shortMessage, and truncates multi-line stack errors cleanly', () => {
+      expect(
+        formatWalletError(Object.assign(new Error('Rejected'), { code: 4001 }), 'Fallback'),
+      ).toMatch(/cancelled in your wallet/i);
+
+      expect(
+        formatWalletError({ cause: { code: -32002 } }, 'Fallback'),
+      ).toMatch(/already open/i);
+
+      expect(
+        formatWalletError(
+          { shortMessage: 'Execution reverted: SlippageExceeded\nDetails: raw trace' },
+          'Fallback',
+        ),
+      ).toBe('Execution reverted: SlippageExceeded');
+
+      expect(
+        formatWalletError(new Error('Insufficient funds\nRequest Arguments:\n  from: 0x...'), 'Fallback'),
+      ).toBe('Insufficient funds');
+
+      expect(formatWalletError(null, 'Fallback error')).toBe('Fallback error');
+    });
+
+    it('hides Quick samples buttons in CtoVerifyFlow when contracts are configured', async () => {
+      await withConfiguredEnv(() => {
+        renderWithProviders(<CtoVerifyFlow />);
+        expect(screen.queryByText(/Quick samples:/i)).not.toBeInTheDocument();
+      });
     });
   });
 });

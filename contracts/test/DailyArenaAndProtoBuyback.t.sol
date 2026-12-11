@@ -175,6 +175,10 @@ contract MockLaunchHook is ILaunchHook {
 
     function setLaunchFactoryOnce(address) external pure override {}
 
+    function executeProtoBuybackBurn(bytes32, address, uint256) external payable override returns (uint256) {
+        return 0;
+    }
+
     function accrueTokenBuyback(address token, address quoteAsset, uint256 amount) external payable override {
         require(quoteAsset == address(0) && msg.value == amount, "BAD_BUYBACK");
         accruedNativeBuyback[token] += amount;
@@ -976,5 +980,18 @@ contract DailyArenaAndProtoBuybackTest is Test {
         assertEq(vault.pendingErc20(address(usdc)), 0);
         assertEq(usdc.balanceOf(address(vault)), 0);
         assertEq(vault.pendingHype(), 10 ether);
+    }
+
+    function test_fundPot_enforces_365_epoch_lookahead_bound() public {
+        uint256 current = arena.currentEpoch();
+        uint256 maxAllowed = current + arena.MAX_FUND_EPOCH_LOOKAHEAD();
+
+        // Exact boundary (current + 365) succeeds.
+        arena.fundPot{value: 1 ether}(maxAllowed);
+        assertEq(arena.epochPot(maxAllowed), 1 ether);
+
+        // One epoch past the 365-day lookahead reverts ChallengeWindowClosed.
+        vm.expectRevert(PourErrors.ChallengeWindowClosed.selector);
+        arena.fundPot{value: 1 ether}(maxAllowed + 1);
     }
 }

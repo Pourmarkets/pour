@@ -24,6 +24,7 @@ import type { RawRpcLog } from '../decoder.js';
 import {
   ElysiumIndexer,
   type IndexerRpcClient,
+  MAX_ERROR_BACKOFF_MS,
   type RpcBlockHeader,
   classifyFreshness,
   isLogLimitError,
@@ -576,5 +577,55 @@ describe('ElysiumIndexer (108ms adaptive ingester & reorg rollback)', () => {
       retryOptions: { maxAttempts: 2, baseDelayMs: 1, maxDelayMs: 2 },
     });
     await expect(indexerSingleFail.syncOnce()).rejects.toThrow(/single block 100/i);
+  });
+
+  it('applies capped exponential backoff on consecutive tick errors and resets after recovery', async () => {
+    const config = makeConfig({ START_BLOCK: '100', INDEXER_POLL_INTERVAL_MS: '5000' });
+    let shouldFail = true;
+    const errors: unknown[] = [];
+
+    const rpc: IndexerRpcClient = {
+      async getBlockNumber() {
+        if (shouldFail) {
+          throw new Error('upstream unavailable');
+        }
+        return 99n;
+      },
+      async getLogs() {
+        return [];
+      },
+      async getBlock({ blockNumber }) {
+        return {
+          number: blockNumber,
+          hash: hashFor(`h-${blockNumber}`),
+          parentHash: hashFor(`h-${blockNumber - 1n}`),
+          timestamp: 1_700_000_000,
+        };
+      },
+    };
+
+    const indexer = new ElysiumIndexer({
+      config,
+      rpc,
+      store: new InMemoryIndexerStore(),
+      retryOptions: { maxAttempts: 1, baseDelayMs: 0, maxDelayMs: 0 },
+      onError: (err) => errors.push(err),
+    });
+
+    expect(indexer.currentPollDelayMs).toBe(5_000);
+    await indexer.start(); // tick 1 fails -> consecutiveErrors = 1 -> 10_000ms
+    expect(errors).toHaveLength(1);
+    expect(indexer.currentPollDelayMs).toBe(10_000);
+    await indexer.stop();
+
+    await indexer.start(); // tick 2 fails -> consecutiveErrors = 2 -> capped at 15_000ms
+    expect(errors).toHaveLength(2);
+    expect(indexer.currentPollDelayMs).toBe(MAX_ERROR_BACKOFF_MS);
+    await indexer.stop();
+
+    shouldFail = false;
+    await indexer.start(); // recovers -> resets backoff back to pollIntervalMs
+    expect(indexer.currentPollDelayMs).toBe(5_000);
+    await indexer.stop();
   });
 });

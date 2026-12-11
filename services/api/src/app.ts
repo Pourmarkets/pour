@@ -1,7 +1,8 @@
 import cors from '@fastify/cors';
 import rateLimit from '@fastify/rate-limit';
 import websocket from '@fastify/websocket';
-import Fastify, { type FastifyError, type FastifyInstance } from 'fastify';
+import { sanitizeErrorMessage } from '@pour/shared';
+import Fastify, { type FastifyError, type FastifyInstance, type FastifyServerOptions } from 'fastify';
 import { ZodError } from 'zod';
 import type { ApiConfig } from './config.js';
 import { ApiError } from './errors.js';
@@ -28,7 +29,7 @@ export interface BuildApiAppDeps {
   readonly socialNonceReader?: SocialNonceReader | null;
   readonly usedSaltChecker?: UsedSaltChecker | null;
   readonly now?: () => number;
-  readonly logger?: boolean;
+  readonly logger?: FastifyServerOptions['logger'];
 }
 
 export interface BuiltApiApp {
@@ -43,7 +44,13 @@ function isFastifyError(error: unknown): error is FastifyError {
 /** Builds and configures the Fastify 5 REST + WebSocket application instance. */
 export function buildApiApp(deps: BuildApiAppDeps): BuiltApiApp {
   const now = deps.now ?? (() => Math.floor(Date.now() / 1000));
-  const wsHub = deps.wsHub ?? createWsHub();
+  const wsHub =
+    deps.wsHub ??
+    createWsHub({
+      allowedOrigins: deps.config.corsOrigins,
+      nodeEnv: deps.config.nodeEnv,
+      tokenExists: async (address) => (await deps.repo.getTokenImageAuthMeta(address)) !== null,
+    });
   const oauthStateStore = deps.oauthStateStore ?? new OAuthStateStore({ now });
 
   const trustProxyOption: boolean | string | string[] | ((address: string, hop: number) => boolean) =
@@ -153,16 +160,14 @@ export function buildApiApp(deps: BuildApiAppDeps): BuiltApiApp {
       }
     }
 
-    request.log.error(error);
+    request.log.error({ err: sanitizeErrorMessage(error) }, 'unhandled request error');
     return reply.code(500).send({
       error: {
         code: 'INTERNAL_SERVER_ERROR',
         message:
           deps.config.nodeEnv === 'production'
             ? 'Internal server error'
-            : error instanceof Error
-              ? error.message
-              : 'Internal server error',
+            : sanitizeErrorMessage(error),
       },
     });
   });
@@ -174,6 +179,27 @@ export function buildApiApp(deps: BuildApiAppDeps): BuiltApiApp {
         message: 'Route not found',
       },
     });
+  });
+
+  app.addHook('onSend', async (request, reply, payload) => {
+    reply.header('X-Content-Type-Options', 'nosniff');
+    reply.header('X-Frame-Options', 'DENY');
+    reply.header('Referrer-Policy', 'no-referrer');
+    reply.header('Strict-Transport-Security', 'max-age=63072000; includeSubDomains; preload');
+    if (!reply.getHeader('content-security-policy')) {
+      reply.header('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'");
+    }
+    const urlPath = request.url.split('?')[0] ?? request.url;
+    if (
+      request.method !== 'GET' ||
+      urlPath.startsWith('/v1/social/') ||
+      urlPath.startsWith('/v1/salts/')
+    ) {
+      if (!reply.getHeader('cache-control')) {
+        reply.header('Cache-Control', 'no-store');
+      }
+    }
+    return payload;
   });
 
   app.addHook('onClose', async () => {

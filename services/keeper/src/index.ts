@@ -1,7 +1,7 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { IndexerDbHandle } from '@pour/indexer/db';
-import { ELYSIUM_ADDRESSES, EPOCH_DURATION } from '@pour/shared';
+import { ELYSIUM_ADDRESSES, EPOCH_DURATION, sanitizeErrorMessage } from '@pour/shared';
 import { zeroAddress } from 'viem';
 import { LowGasAlerter } from './alerts.js';
 import { loadKeeperConfig } from './config.js';
@@ -127,14 +127,14 @@ if (isMainModule()) {
         await service.shutdown();
         process.exit(0);
       } catch (err: unknown) {
-        console.error('[keeper] error during shutdown:', err);
+        console.error('[keeper] error during shutdown:', sanitizeErrorMessage(err));
         process.exit(1);
       }
     };
     process.once('SIGINT', () => void handleSignal('SIGINT'));
     process.once('SIGTERM', () => void handleSignal('SIGTERM'));
   } catch (error: unknown) {
-    console.error('[keeper] fatal startup error:', error);
+    console.error('[keeper] fatal startup error:', sanitizeErrorMessage(error));
     process.exit(1);
   }
 }

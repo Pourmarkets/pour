@@ -11,6 +11,7 @@ import {
   PENDING_X_CLAIM_STORAGE_KEY,
   XClaimModal,
 } from '@/components/claim/XClaimModal';
+import { EditorialReveal, SegmentedPill } from '@/components/motion/MotionPrimitives';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { fetchStats, fetchUnclaimedXVaults } from '@/lib/api';
@@ -70,6 +71,7 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
   const [selectedVault, setSelectedVault] = useState<UnclaimedXVault | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [oauthCallback, setOauthCallback] = useState<OAuthCallbackParams | null>(null);
+  const [oauthAlert, setOauthAlert] = useState<string | null>(null);
 
   useEffect(() => {
     const trimmed = searchInput.trim();
@@ -89,22 +91,29 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
     const state = params.get('state')?.trim() ?? '';
     if (code.length === 0 || state.length === 0) return;
 
-    const restored = readPendingVaultFromStorage(state);
-    setOauthCallback({
-      code,
-      state,
-      expectedRecipient: restored?.recipient ?? undefined,
-    });
-    if (restored) {
-      setSelectedVault(restored.vault);
-      setModalOpen(true);
-    }
-
     params.delete('code');
     params.delete('state');
     const cleanSearch = params.toString();
     const nextUrl = `${window.location.pathname}${cleanSearch ? `?${cleanSearch}` : ''}${window.location.hash}`;
     window.history.replaceState({}, '', nextUrl);
+
+    const restored = readPendingVaultFromStorage(state);
+    if (!restored) {
+      // Reject unsolicited or mismatched OAuth callbacks (Login CSRF protection).
+      setOauthAlert(
+        'X sign-in session was missing or expired. Select your vault below and start sign-in again from this browser tab.',
+      );
+      return;
+    }
+
+    setOauthAlert(null);
+    setOauthCallback({
+      code,
+      state,
+      expectedRecipient: restored.recipient ?? undefined,
+    });
+    setSelectedVault(restored.vault);
+    setModalOpen(true);
   }, [mounted]);
 
   const { data: statsResult } = useQuery({
@@ -149,16 +158,8 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
   );
   const isPreview = data?.pages[0]?.isPreview ?? statsResult?.isPreview ?? true;
 
-  useEffect(() => {
-    if (!oauthCallback || selectedVault !== null || vaults.length === 0) return;
-    const firstActive = vaults.find((item) => !item.expired && item.boundWallet === null);
-    if (firstActive) {
-      setSelectedVault(firstActive);
-      setModalOpen(true);
-    }
-  }, [oauthCallback, selectedVault, vaults]);
-
   const handleOpenClaimModal = useCallback((vault: UnclaimedXVault): void => {
+    setOauthAlert(null);
     setSelectedVault(vault);
     setModalOpen(true);
   }, []);
@@ -180,42 +181,61 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
 
   return (
     <div className={`min-w-0 space-y-8 ${className}`.trim()}>
-      <section
-        aria-label="Unclaimed X-Handle Fee Vaults overview"
-        className="card-porcelain rounded-2xl p-5 sm:p-8"
-      >
-        <div className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
-          <div className="max-w-2xl space-y-3">
-            <div className="inline-flex items-center gap-2 rounded-full border border-hairline bg-[var(--pour-surface-secondary)] px-3 py-1 text-xs font-semibold text-ink-secondary">
-              <Sparkles className="h-3.5 w-3.5 text-[var(--pour-accent)]" aria-hidden="true" />
-              <span>60-Day X Creator Fee Vault</span>
+      <EditorialReveal>
+        <section
+          aria-label="Unclaimed X-Handle Fee Vaults overview"
+          className="card-porcelain rounded-2xl p-5 sm:p-8"
+        >
+          <div className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
+            <div className="max-w-2xl space-y-3">
+              <div className="inline-flex items-center gap-2 rounded-full border border-hairline bg-[var(--pour-surface-secondary)] px-3 py-1 text-xs font-semibold text-ink-secondary">
+                <Sparkles className="h-3.5 w-3.5 text-[var(--pour-accent)]" aria-hidden="true" />
+                <span>60-Day X Creator Fee Vault</span>
+              </div>
+
+              <h1 className="font-serif-editorial text-3xl font-normal tracking-tight text-ink sm:text-4xl">
+                Unclaimed X-Handle Fee Vaults
+              </h1>
+
+              <p className="text-sm leading-relaxed text-ink-secondary sm:text-base">
+                Creators earn swap fees on tokens launched for their X handle even before connecting
+                a wallet. Sign in with X once to permanently link your payout wallet, or claim linked
+                fees directly on-chain.
+              </p>
             </div>
 
-            <h1 className="font-serif-editorial text-3xl font-normal tracking-tight text-ink sm:text-4xl">
-              Unclaimed X-Handle Fee Vaults
-            </h1>
-
-            <p className="text-sm leading-relaxed text-ink-secondary sm:text-base">
-              Creators earn swap fees on tokens launched for their X handle even before connecting
-              a wallet. Sign in with X once to permanently link your payout wallet, or claim linked
-              fees directly on-chain.
-            </p>
+            <div className="shrink-0 rounded-2xl border border-[var(--pour-accent)]/25 bg-[var(--pour-accent-soft)] p-5 lg:min-w-[290px]">
+              <p className="text-[11px] font-semibold tracking-wider text-ink-secondary uppercase">
+                Total Unclaimed X Fees
+              </p>
+              <p className="mt-1 font-display text-3xl font-extrabold tabular-nums text-ink">
+                {formatUsd(stats.totalUnclaimedXUsd)}
+              </p>
+              <p className="mt-2 flex items-center gap-1.5 text-xs font-medium text-ink-secondary">
+                <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--pour-positive)]" aria-hidden="true" />
+                <span>Unclaimed balances sweep to token buyback after 60 days</span>
+              </p>
+            </div>
           </div>
+        </section>
+      </EditorialReveal>
 
-          <div className="shrink-0 rounded-2xl border border-[var(--pour-accent)]/25 bg-[var(--pour-accent-soft)] p-5 lg:min-w-[290px]">
-            <p className="text-[11px] font-semibold tracking-wider text-ink-secondary uppercase">
-              Total Unclaimed X Fees
-            </p>
-            <p className="mt-1 font-display text-3xl font-extrabold tabular-nums text-ink">
-              {formatUsd(stats.totalUnclaimedXUsd)}
-            </p>
-            <p className="mt-2 flex items-center gap-1.5 text-xs font-medium text-ink-secondary">
-              <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--pour-positive)]" aria-hidden="true" />
-              <span>Unclaimed balances sweep to token buyback after 60 days</span>
-            </p>
-          </div>
+      {oauthAlert && (
+        <div
+          role="alert"
+          className="flex items-start justify-between gap-3 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs font-medium text-[var(--pour-accent-text)]"
+        >
+          <span>{oauthAlert}</span>
+          <button
+            type="button"
+            onClick={() => setOauthAlert(null)}
+            aria-label="Dismiss X sign-in alert"
+            className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded hover:bg-[var(--pour-surface)]/70"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
         </div>
-      </section>
+      )}
 
       <section aria-label="Search and filter X vaults" className="space-y-5">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
@@ -248,37 +268,24 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            <div
-              role="group"
-              aria-label="Sort X vaults"
-              className="inline-flex rounded-xl border border-hairline bg-[var(--pour-surface-secondary)] p-1"
-            >
-              <button
-                type="button"
-                aria-pressed={sort === 'amount'}
-                onClick={() => setSort('amount')}
-                className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-bold transition-colors ${
-                  sort === 'amount'
-                    ? 'bg-[var(--pour-surface)] text-ink shadow-2xs'
-                    : 'text-ink-secondary hover:text-ink'
-                }`}
-              >
-                Largest First
-              </button>
-              <button
-                type="button"
-                aria-pressed={sort === 'expiring'}
-                onClick={() => setSort('expiring')}
-                className={`inline-flex cursor-pointer items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-bold transition-colors ${
-                  sort === 'expiring'
-                    ? 'bg-[var(--pour-surface)] text-ink shadow-2xs'
-                    : 'text-ink-secondary hover:text-ink'
-                }`}
-              >
-                <Clock className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Expiring Soon</span>
-              </button>
-            </div>
+            <SegmentedPill<ClaimSort>
+              layoutId="pour-claim-sort-pill"
+              ariaLabel="Sort X vaults"
+              value={sort}
+              onChange={setSort}
+              options={[
+                { value: 'amount', label: 'Largest First' },
+                {
+                  value: 'expiring',
+                  label: (
+                    <>
+                      <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Expiring Soon</span>
+                    </>
+                  ),
+                },
+              ]}
+            />
 
             <button
               type="button"

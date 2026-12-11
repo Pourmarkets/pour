@@ -37,8 +37,8 @@ export function GoldenGooseMark({
           y2="56"
           gradientUnits="userSpaceOnUse"
         >
-          <stop offset="0%" stopColor="#FEF3C7" />
-          <stop offset="100%" stopColor="#FAF7F2" />
+          <stop offset="0%" stopColor="var(--pour-goose-halo-start, #FEF3C7)" />
+          <stop offset="100%" stopColor="var(--pour-goose-halo-end, #FAF7F2)" />
         </linearGradient>
         <linearGradient
           id={bodyGradId}
@@ -83,7 +83,7 @@ export function GoldenGooseMark({
         cy="32"
         r="29"
         fill={`url(#${haloGradId})`}
-        stroke="#EAE2D6"
+        stroke="var(--pour-goose-rim, #EAE2D6)"
         strokeWidth="1.25"
       />
       <circle
@@ -93,14 +93,14 @@ export function GoldenGooseMark({
         stroke="#F59E0B"
         strokeWidth="0.75"
         strokeDasharray="2 3"
-        opacity="0.45"
+        opacity="0.5"
       />
 
       {/* Geometric beak */}
       <path
         d="M46.5 16.5L54.2 18.6L46.5 21.1Z"
         fill="#FF7A18"
-        stroke="#141210"
+        stroke="var(--pour-goose-stroke, #141210)"
         strokeWidth="1.5"
         strokeLinejoin="round"
       />
@@ -109,7 +109,7 @@ export function GoldenGooseMark({
       <path
         d="M12.5 31.8L20.5 34.2C24.5 34.2 29.8 33.2 32.8 29.4C35.2 26.4 35.8 21.4 36.8 17.8C37.8 14.3 40.8 12.6 44 13.4C46.4 14 47.6 16.4 47 19C46.5 21.1 44.6 22.3 42.6 22.7C41 26.8 40.4 32.8 39.2 38C38 43.2 33.8 47.4 27.6 47.4C20.6 47.4 15.6 42.6 12.5 31.8Z"
         fill={`url(#${bodyGradId})`}
-        stroke="#141210"
+        stroke="var(--pour-goose-stroke, #141210)"
         strokeWidth="1.6"
         strokeLinejoin="round"
       />
@@ -118,19 +118,19 @@ export function GoldenGooseMark({
       <path
         d="M18.4 35.2L34.4 34.4L30.2 42.4L21.2 42.4L18.4 35.2Z"
         fill={`url(#${wingGradId})`}
-        stroke="#141210"
+        stroke="var(--pour-goose-stroke, #141210)"
         strokeWidth="1.4"
         strokeLinejoin="round"
       />
 
       {/* Crisp geometric eye */}
-      <circle cx="42.4" cy="17.2" r="1.15" fill="#141210" />
+      <circle cx="42.4" cy="17.2" r="1.15" fill="var(--pour-goose-stroke, #141210)" />
 
       {/* Gleaming laid golden egg */}
       <path
         d="M45 38.2C47.6 38.2 49.4 41.6 49.4 44.6C49.4 47.3 47.4 49.4 45 49.4C42.6 49.4 40.6 47.3 40.6 44.6C40.6 41.6 42.4 38.2 45 38.2Z"
         fill={`url(#${eggGradId})`}
-        stroke="#141210"
+        stroke="var(--pour-goose-stroke, #141210)"
         strokeWidth="1.5"
       />
       <path
@@ -140,10 +140,10 @@ export function GoldenGooseMark({
         strokeLinecap="round"
       />
 
-      {/* Architectural espresso plinth baseline */}
+      {/* Architectural plinth baseline */}
       <path
         d="M15.5 50.2H49.5"
-        stroke="#141210"
+        stroke="var(--pour-goose-plinth, #141210)"
         strokeWidth="1.6"
         strokeLinecap="round"
       />

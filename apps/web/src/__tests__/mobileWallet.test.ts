@@ -62,6 +62,20 @@ describe('mobileWallet helpers', () => {
     expect(links[3]?.href).toBe(`https://go.cb-w.com/dapp?cb_url=${encoded}`);
   });
 
+  it('strips sensitive OAuth code and state query params before building mobile deep-links while preserving ref and hash', () => {
+    const oauthUrl =
+      'https://pourmarkets.xyz/claim?code=secret_oauth_code&state=csrf_state_123&ref=0x2222222222222222222222222222222222222222#vaults';
+    const links = getMobileWalletDeepLinks(oauthUrl);
+
+    expect(links).toHaveLength(4);
+    for (const link of links) {
+      expect(link.href).not.toContain('secret_oauth_code');
+      expect(link.href).not.toContain('csrf_state_123');
+      expect(link.href).not.toMatch(/[?&](code|state)=/i);
+      expect(link.href).toContain('0x2222222222222222222222222222222222222222');
+    }
+  });
+
   it('rejects javascript:, data:, file:, credentials, and malformed URLs', () => {
     expect(getMobileWalletDeepLinks('javascript:alert(1)')).toEqual([]);
     expect(getMobileWalletDeepLinks('data:text/html,<script>alert(1)</script>')).toEqual([]);

@@ -59,7 +59,7 @@ import {
 import { VaultModeSelector } from '@/components/launch/VaultModeSelector';
 import { WalletModal } from '@/components/layout/WalletModal';
 import { LiquidGoldCanvas } from '@/components/motion/LiquidGoldCanvas';
-import { EDITORIAL_EASE } from '@/components/motion/MotionPrimitives';
+import { EDITORIAL_EASE, EditorialCollapse } from '@/components/motion/MotionPrimitives';
 import { AssetBadge, resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { TokenAvatar } from '@/components/ui/TokenAvatar';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
@@ -79,11 +79,13 @@ import {
   buildLaunchContractArgs,
   computeImageSha256Hex,
   computeLaunchFeeBreakdown,
+  createSaltPreview,
   isPreviewBullionAsset,
   validateTeamSplits,
   validateTokenImageBuffer,
 } from '@/lib/launch';
 import { PREVIEW_GOLD_ADDRESS } from '@/lib/previewData';
+import { formatWalletError } from '@/lib/walletError';
 
 interface PreparedTokenIcon {
   readonly file: File;
@@ -151,6 +153,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
 
   const autoUploadedTokenRef = useRef<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const lastSaltScopeRef = useRef<string | null>(null);
 
   useEffect(() => {
     setCtoOriginAddress(initialCtoAddress);
@@ -178,6 +181,28 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     typeof memeTokenImplData === 'string' && isAddress(memeTokenImplData)
       ? getAddress(memeTokenImplData)
       : undefined;
+
+  // Initialize local 0x...901d vanity salt once per scope without mounting a duplicate VanitySaltCard.
+  useEffect(() => {
+    if (!mounted) return;
+    const scopeKey = `${address ?? 'none'}:${launchFactoryAddress}:${memeTokenImpl ?? 'none'}`;
+    if (lastSaltScopeRef.current === scopeKey) return;
+    lastSaltScopeRef.current = scopeKey;
+    const preview = createSaltPreview({
+      creator: address,
+      launchFactory: launchFactoryAddress,
+      memeTokenImpl,
+      startNonce: 0n,
+    });
+    setVanitySalt({
+      userSalt: preview.userSalt,
+      predictedAddress: preview.predictedAddress,
+      saltSig: '0x',
+      saltDeadline: 0n,
+      source: 'local',
+      isPreview: preview.isPreview,
+    });
+  }, [address, launchFactoryAddress, memeTokenImpl, mounted]);
 
   const selectedQuoteMeta = useMemo(
     () =>
@@ -292,7 +317,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
           setUploadStatus('Preview mode — artwork uploads open once the live server is active.');
         } else {
           setUploadStatus(
-            error instanceof Error ? error.message : 'Artwork upload failed — click retry below.',
+            formatWalletError(error, 'Artwork upload failed — click retry below.'),
           );
         }
       }
@@ -392,7 +417,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
         args: [launchFactoryAddress, devBuyWei],
       });
     } catch (error) {
-      setFormError(error instanceof Error ? error.message : 'Token approval failed.');
+      setFormError(formatWalletError(error, 'Token approval failed.'));
     }
   }
 
@@ -515,7 +540,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
         value: built.value,
       });
     } catch (error) {
-      setFormError(error instanceof Error ? error.message : 'Launch transaction failed.');
+      setFormError(formatWalletError(error, 'Launch transaction failed.'));
     }
   }
 
@@ -562,16 +587,6 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
             )}
           </div>
         </header>
-
-        {/* Keep VanitySaltCard mounted silently even while collapsed so 0x...901d salt initializes immediately */}
-        <VanitySaltCard
-          creator={address}
-          launchFactory={launchFactoryAddress}
-          memeTokenImpl={memeTokenImpl}
-          value={vanitySalt}
-          onChange={setVanitySalt}
-          compact
-        />
 
         <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
           {/* Left Column: 2-Step Creator Wizard */}
@@ -887,9 +902,9 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                       type="button"
                       onClick={() => setShowAdvanced((prev) => !prev)}
                       aria-expanded={showAdvanced}
-                      className="flex w-full cursor-pointer items-center justify-between rounded-xl border border-hairline bg-[var(--pour-surface-secondary)]/55 px-4 py-3 text-left text-xs transition-colors hover:border-[var(--pour-border-strong)]"
+                      className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-hairline bg-[var(--pour-surface-secondary)]/55 px-4 py-3 text-left text-xs transition-colors hover:border-[var(--pour-border-strong)]"
                     >
-                      <div>
+                      <div className="min-w-0 truncate">
                         <span className="font-semibold text-ink">
                           Anti-snipe &amp; first buy
                         </span>
@@ -901,14 +916,14 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                         </span>
                       </div>
                       <ChevronDown
-                        className={`h-4 w-4 text-ink-muted transition-transform ${
+                        className={`h-4 w-4 shrink-0 text-ink-muted transition-transform ${
                           showAdvanced ? 'rotate-180' : ''
                         }`}
                         aria-hidden="true"
                       />
                     </button>
 
-                    {showAdvanced && (
+                    <EditorialCollapse open={showAdvanced}>
                       <div className="space-y-4 rounded-xl border border-hairline bg-[var(--pour-surface)] p-4">
                         <div className="flex items-center justify-between gap-4">
                           <div className="min-w-0">
@@ -967,33 +982,33 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                           </div>
                         </div>
                       </div>
-                    )}
+                    </EditorialCollapse>
 
                     {/* Collapsible Vanity Address Controls */}
                     <button
                       type="button"
                       onClick={() => setShowVanityPanel((prev) => !prev)}
                       aria-expanded={showVanityPanel}
-                      className="flex w-full cursor-pointer items-center justify-between rounded-xl border border-hairline bg-[var(--pour-surface-secondary)]/55 px-4 py-3 text-left text-xs transition-colors hover:border-[var(--pour-border-strong)]"
+                      className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-hairline bg-[var(--pour-surface-secondary)]/55 px-4 py-3 text-left text-xs transition-colors hover:border-[var(--pour-border-strong)]"
                     >
-                      <div className="flex items-center gap-2">
-                        <Sparkles className="h-3.5 w-3.5 text-[var(--pour-accent)]" aria-hidden="true" />
-                        <span className="font-semibold text-ink">Vanity address (0x...901d)</span>
+                      <div className="flex min-w-0 items-center gap-2">
+                        <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--pour-accent)]" aria-hidden="true" />
+                        <span className="truncate font-semibold text-ink">Vanity address (0x...901d)</span>
                         {predictedParts && (
-                          <span className="font-mono text-[11px] text-ink-secondary">
+                          <span className="shrink-0 font-mono text-[11px] text-ink-secondary">
                             {shortenAddress(vanitySalt!.predictedAddress)}
                           </span>
                         )}
                       </div>
                       <ChevronDown
-                        className={`h-4 w-4 text-ink-muted transition-transform ${
+                        className={`h-4 w-4 shrink-0 text-ink-muted transition-transform ${
                           showVanityPanel ? 'rotate-180' : ''
                         }`}
                         aria-hidden="true"
                       />
                     </button>
 
-                    {showVanityPanel && (
+                    <EditorialCollapse open={showVanityPanel}>
                       <VanitySaltCard
                         creator={address}
                         launchFactory={launchFactoryAddress}
@@ -1002,7 +1017,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                         onChange={setVanitySalt}
                         autoInit={false}
                       />
-                    )}
+                    </EditorialCollapse>
                   </div>
 
                   {formError && (
@@ -1132,7 +1147,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
               {predictedParts && (
                 <span className="font-mono text-[11px] text-ink-secondary">
                   {predictedParts.prefix.slice(0, 8)}...
-                  <span className="font-semibold text-[var(--pour-accent)]">
+                  <span className="font-semibold text-[var(--pour-accent-text)]">
                     {predictedParts.suffix}
                   </span>
                 </span>

@@ -3,7 +3,7 @@
 import { Lock } from 'lucide-react';
 import Link from 'next/link';
 import { zeroAddress } from 'viem';
-import { SparklineSvg } from '@/components/motion/MotionPrimitives';
+import { ActivityMeter } from '@/components/ui/ActivityMeter';
 import { AssetBadge } from '@/components/ui/AssetBadge';
 import { CopyAddress } from '@/components/ui/CopyAddress';
 import { TokenAvatar } from '@/components/ui/TokenAvatar';
@@ -15,13 +15,12 @@ export interface TokenCardProps {
   readonly className?: string;
 }
 
-/** Editorial market card with inline SVG sparkline, hard-asset badge, and clean tabular figures. */
+/** Editorial market card with honest 24h Activity meter, hard-asset badge, and clean tabular figures. */
 export function TokenCard({ token, className = '' }: TokenCardProps) {
   const isXClaimable = token.vaultMode === 1 || token.vaultMode === 2;
   const isBuyback = token.vaultMode === 3;
   const isTeamVault = token.vaultMode === 4;
   const hasRewardAsset = token.dividendRewardAsset.toLowerCase() !== zeroAddress;
-  const positiveTrend = Number(token.volume24hUsd) >= Number(token.marketCapUsd) * 0.08;
 
   return (
     <article
@@ -31,7 +30,7 @@ export function TokenCard({ token, className = '' }: TokenCardProps) {
         <div className="flex items-start justify-between gap-2.5">
           <Link
             href={`/token/${token.address}`}
-            className="group flex min-w-0 flex-1 items-center gap-2.5 rounded-lg"
+            className="group flex min-w-0 flex-1 items-center gap-2.5 rounded-lg focus-visible:outline-none"
           >
             <span className="absolute inset-0 rounded-2xl" aria-hidden="true" />
             <TokenAvatar
@@ -41,7 +40,7 @@ export function TokenCard({ token, className = '' }: TokenCardProps) {
               size={40}
             />
             <div className="min-w-0">
-              <h3 className="truncate text-sm font-semibold text-ink transition-colors group-hover:text-[var(--pour-accent)]">
+              <h3 className="truncate text-sm font-semibold text-ink transition-colors group-hover:text-[var(--pour-accent-text)]">
                 {token.name}
               </h3>
               <p className="font-mono text-xs text-ink-secondary">${token.symbol}</p>
@@ -53,14 +52,17 @@ export function TokenCard({ token, className = '' }: TokenCardProps) {
           </div>
         </div>
 
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex items-end justify-between gap-2">
           <div>
             <p className="text-[11px] text-ink-muted">Market Cap</p>
             <p className="font-mono text-base font-bold tabular-nums text-ink">
               {formatCompactUsd(token.marketCapUsd)}
             </p>
           </div>
-          <SparklineSvg seed={token.address} positive={positiveTrend} width={92} height={32} />
+          <ActivityMeter
+            volume24hUsd={token.volume24hUsd}
+            marketCapUsd={token.marketCapUsd}
+          />
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
