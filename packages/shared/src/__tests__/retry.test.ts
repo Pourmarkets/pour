@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { createConcurrencyLimiter, defaultShouldRetry, withRetry } from '../retry.js';
+import {
+  QueueFullError,
+  createConcurrencyLimiter,
+  defaultShouldRetry,
+  sanitizeErrorMessage,
+  withRetry,
+} from '../retry.js';
 
 class HttpStatusError extends Error {
   readonly status: number;
@@ -143,5 +149,47 @@ describe('bounded concurrency limiter & 429/5xx exponential retry', () => {
     await expect(
       withRetry(async () => 'x', { maxDelayMs: Number.POSITIVE_INFINITY }),
     ).rejects.toThrow(RangeError);
+  });
+
+  it('rejects excess queued tasks with QueueFullError when maxQueue is configured', async () => {
+    expect(() => createConcurrencyLimiter(2, -1)).toThrow(RangeError);
+    expect(() => createConcurrencyLimiter(2, 1.5)).toThrow(RangeError);
+
+    const limit = createConcurrencyLimiter(1, 2);
+    const gates = Array.from({ length: 3 }, () => {
+      let release!: () => void;
+      const promise = new Promise<string>((resolve) => {
+        release = () => resolve('done');
+      });
+      return { promise, release };
+    });
+
+    const p1 = limit(() => gates[0]!.promise); // active (1/1)
+    const p2 = limit(() => gates[1]!.promise); // queued (1/2)
+    const p3 = limit(() => gates[2]!.promise); // queued (2/2)
+    await expect(limit(() => Promise.resolve('overflow'))).rejects.toBeInstanceOf(QueueFullError);
+
+    for (const gate of gates) {
+      gate.release();
+    }
+    expect(await Promise.all([p1, p2, p3])).toEqual(['done', 'done', 'done']);
+  });
+
+  it('redacts keyed HTTP/WS URLs, postgres credentials, and 64-hex keys in sanitizeErrorMessage', () => {
+    const pk = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
+    const rawPk = '59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d';
+    const fakeDbUrl = ['postgresql://', 'admin', ':', 's3cr3t', '@db.internal:5432/pour'].join('');
+    const msg = sanitizeErrorMessage(
+      new Error(
+        `RPC https://rpc.provider.example/v1/secret_key failed; db ${fakeDbUrl}; pk=${pk} raw=${rawPk}`,
+      ),
+    );
+    expect(msg).not.toContain('secret_key');
+    expect(msg).not.toContain('s3cr3t');
+    expect(msg).not.toContain(pk);
+    expect(msg).not.toContain(rawPk);
+    expect(msg).toContain('[redacted-url]');
+    expect(msg).toContain('[redacted-db-url]');
+    expect(msg).toContain('[redacted-key]');
   });
 });

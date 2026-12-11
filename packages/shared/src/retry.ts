@@ -9,6 +9,28 @@ export interface RetryOptions {
 
 export type ConcurrencyLimiter = <T>(task: () => Promise<T>) => Promise<T>;
 
+export class QueueFullError extends Error {
+  readonly code = 'QUEUE_FULL';
+
+  constructor(message: string = 'Concurrency limiter queue is full') {
+    super(message);
+    this.name = 'QueueFullError';
+  }
+}
+
+const POSTGRES_URL_PATTERN = /postgres(?:ql)?:\/\/[^\s"'<>]+/gi;
+const HTTP_OR_WS_URL_PATTERN = /(?:https?|wss?):\/\/[^\s"'<>]+/gi;
+const HEX_64_KEY_PATTERN = /(?<![0-9a-fA-F])(?:0x)?[0-9a-fA-F]{64}(?![0-9a-fA-F])/g;
+
+/** Redacts keyed RPC/WS URLs, PostgreSQL credentials, and 64-hex private keys before logging errors. */
+export function sanitizeErrorMessage(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  return raw
+    .replace(POSTGRES_URL_PATTERN, '[redacted-db-url]')
+    .replace(HTTP_OR_WS_URL_PATTERN, '[redacted-url]')
+    .replace(HEX_64_KEY_PATTERN, '[redacted-key]');
+}
+
 const TRANSIENT_ERROR_CODES = new Set([
   'ECONNRESET',
   'ECONNREFUSED',
@@ -143,10 +165,16 @@ export async function withRetry<T>(fn: () => Promise<T>, options: RetryOptions =
   throw lastError;
 }
 
-/** Creates a FIFO worker queue strictly bounded to `<= 3` concurrent executions. */
-export function createConcurrencyLimiter(maxConcurrent: number = MAX_CONCURRENCY_LIMIT): ConcurrencyLimiter {
+/** Creates a FIFO worker queue strictly bounded to `<= 3` concurrent executions and an optional max pending queue. */
+export function createConcurrencyLimiter(
+  maxConcurrent: number = MAX_CONCURRENCY_LIMIT,
+  maxQueue?: number,
+): ConcurrencyLimiter {
   if (!Number.isInteger(maxConcurrent) || maxConcurrent < 1 || maxConcurrent > MAX_CONCURRENCY_LIMIT) {
     throw new RangeError(`maxConcurrent must be an integer in [1, ${MAX_CONCURRENCY_LIMIT}]`);
+  }
+  if (maxQueue !== undefined && (!Number.isInteger(maxQueue) || maxQueue < 0)) {
+    throw new RangeError('maxQueue must be a non-negative integer');
   }
 
   let active = 0;
@@ -161,6 +189,10 @@ export function createConcurrencyLimiter(maxConcurrent: number = MAX_CONCURRENCY
   };
 
   return <T>(task: () => Promise<T>): Promise<T> => {
+    if (active >= maxConcurrent && maxQueue !== undefined && queue.length >= maxQueue) {
+      return Promise.reject(new QueueFullError(`Concurrency queue limit (${maxQueue}) exceeded`));
+    }
+
     return new Promise<T>((resolve, reject) => {
       const run = (): void => {
         active += 1;

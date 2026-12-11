@@ -19,9 +19,11 @@ import {
   LAUNCH_FACTORY_ABI,
   LAUNCH_HOOK_ABI,
   MEME_TOKEN_ABI,
+  MONTRA_REGISTRY_ADAPTER_ABI,
   MULTICALL3_ABI,
   POOL_MANAGER_ABI,
   POUR_ERRORS_ABI,
+  POUR_LENS_ABI,
   PROTO_BUYBACK_VAULT_ABI,
   REFERRAL_VAULT_ABI,
   SOCIAL_FEE_VAULT_ABI,
@@ -42,6 +44,8 @@ describe('POUR typed contract ABIs', () => {
       REFERRAL_VAULT_ABI,
       DAILY_ARENA_ABI,
       PROTO_BUYBACK_VAULT_ABI,
+      POUR_LENS_ABI,
+      MONTRA_REGISTRY_ADAPTER_ABI,
       MULTICALL3_ABI,
       ERC20_ABI,
       POOL_MANAGER_ABI,
@@ -167,6 +171,20 @@ describe('POUR typed contract ABIs', () => {
       PROTO_BUYBACK_VAULT_ABI.some(
         (item) => item.type === 'function' && item.name === 'executeBuybackBurn',
       ),
+    ).toBe(true);
+    expect(
+      LAUNCH_HOOK_ABI.some((item) => item.type === 'function' && item.name === 'executeProtoBuybackBurn'),
+    ).toBe(true);
+    expect(
+      HARD_ASSET_DIVIDEND_VAULT_ABI.some(
+        (item) => item.type === 'function' && item.name === 'REWARD_STREAM_DURATION',
+      ),
+    ).toBe(true);
+    expect(
+      POUR_LENS_ABI.some((item) => item.type === 'function' && item.name === 'getTokenOverview'),
+    ).toBe(true);
+    expect(
+      MONTRA_REGISTRY_ADAPTER_ABI.some((item) => item.type === 'function' && item.name === 'isRegistered'),
     ).toBe(true);
     expect(
       ZAP_ROUTER_ABI.some((item) => item.type === 'function' && item.name === 'buyExactHype'),
