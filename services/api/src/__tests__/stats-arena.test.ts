@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { getAddress, zeroAddress } from 'viem';
 import { buildApiApp } from '../app.js';
 import { loadApiConfig } from '../config.js';
+import { API_LOGGER_REDACT_PATHS, createApiLoggerOptions } from '../index.js';
 import { InMemoryApiRepository } from '../store.js';
 
 const TOKEN_A = getAddress('0x100000000000000000000000000000000000901d');
@@ -259,6 +260,46 @@ describe('Stats, Daily Arena, Health, Version, and CORS routes', () => {
     const res = await app.inject({ method: 'GET', url: `/v1/arena/${epoch}` });
     expect(res.statusCode).toBe(200);
     expect(res.json<{ referrers: Array<{ projectedPrizeHype: string }> }>().referrers[0]?.projectedPrizeHype).toBe('0');
+    await app.close();
+  });
+
+  it('sets global security headers, Cache-Control: no-store on sensitive routes, and strips IPs/query strings in logger', async () => {
+    const config = loadApiConfig({
+      NODE_ENV: 'test',
+      DATABASE_URL: 'postgres://pour:pour@localhost:5432/pour',
+    });
+    const repo = new InMemoryApiRepository();
+    const { app } = buildApiApp({ config, repo });
+
+    const statsRes = await app.inject({ method: 'GET', url: '/v1/stats' });
+    expect(statsRes.statusCode).toBe(200);
+    expect(statsRes.headers['x-content-type-options']).toBe('nosniff');
+    expect(statsRes.headers['x-frame-options']).toBe('DENY');
+    expect(statsRes.headers['referrer-policy']).toBe('no-referrer');
+    expect(statsRes.headers['strict-transport-security']).toBe('max-age=63072000; includeSubDomains; preload');
+    expect(statsRes.headers['content-security-policy']).toBe("default-src 'none'; frame-ancestors 'none'");
+
+    const socialRes = await app.inject({ method: 'GET', url: '/v1/social/unclaimed' });
+    expect(socialRes.headers['cache-control']).toBe('no-store');
+
+    const saltsRes = await app.inject({ method: 'GET', url: '/v1/salts/stats' });
+    expect(saltsRes.headers['cache-control']).toBe('no-store');
+
+    const loggerOpts = createApiLoggerOptions();
+    expect(loggerOpts.redact).toEqual(expect.arrayContaining([...API_LOGGER_REDACT_PATHS]));
+    const serializedReq = loggerOpts.serializers.req({
+      method: 'GET',
+      url: '/v1/social/unclaimed?q=sensitive_handle&cursor=abc',
+      hostname: 'api.pourmarkets.xyz',
+    });
+    expect(serializedReq).toEqual({
+      method: 'GET',
+      url: '/v1/social/unclaimed',
+      hostname: 'api.pourmarkets.xyz',
+    });
+    expect('remoteAddress' in serializedReq).toBe(false);
+    expect('remotePort' in serializedReq).toBe(false);
+
     await app.close();
   });
 });

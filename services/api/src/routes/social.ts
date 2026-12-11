@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type {} from '@fastify/rate-limit';
 import {
   AddressSchema,
@@ -28,12 +28,50 @@ export const CLAIM_ATTESTATION_CLOCK_SKEW_BUFFER_SECONDS = 15;
 export const CLAIM_ATTESTATION_DEADLINE_SECONDS =
   MAX_CLAIM_ATTESTATION_TTL_SECONDS - CLAIM_ATTESTATION_CLOCK_SKEW_BUFFER_SECONDS;
 export const MAX_OAUTH_STATES_PER_RECIPIENT = 5;
+export const OAUTH_STATE_COOKIE_NAME = 'pour_oauth_state';
 const DEFAULT_MAX_OAUTH_STATES = 10_000;
 const MAX_UINT256 = (1n << 256n) - 1n;
 const X_AUTHORIZE_URL = 'https://x.com/i/oauth2/authorize';
 const X_TOKEN_URL = 'https://api.x.com/2/oauth2/token';
 const X_ME_URL = 'https://api.x.com/2/users/me';
+const X_REVOKE_URL = 'https://api.x.com/2/oauth2/revoke';
 const X_OAUTH_SCOPE = 'users.read tweet.read';
+
+function parseCookieHeader(raw: string | undefined): Map<string, string> {
+  const cookies = new Map<string, string>();
+  if (!raw) return cookies;
+  for (const part of raw.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = part.slice(0, eqIdx).trim();
+    const val = part.slice(eqIdx + 1).trim();
+    if (key.length > 0) {
+      cookies.set(key, val);
+    }
+  }
+  return cookies;
+}
+
+function timingSafeEqualStrings(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
+function buildOAuthStateCookie(value: string, maxAgeSeconds: number, isProduction: boolean): string {
+  const parts = [
+    `${OAUTH_STATE_COOKIE_NAME}=${value}`,
+    `Max-Age=${maxAgeSeconds}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+  ];
+  if (isProduction) {
+    parts.push('Secure');
+  }
+  return parts.join('; ');
+}
 
 export interface OAuthStateRecord {
   readonly recipient: Address;
@@ -236,6 +274,28 @@ export function createXOAuthClient(options: CreateXOAuthClientOptions): XOAuthCl
         throw new ApiError(502, 'INVALID_X_IDENTITY', 'X returned an invalid handle format');
       }
       const xUserId = parseBoundedXUserId(userData.data.id);
+
+      // Best-effort non-blocking OAuth access token revocation so short-lived X tokens are minimized
+      const revokeBody = new URLSearchParams({
+        token: tokenData.access_token,
+        token_type_hint: 'access_token',
+      });
+      void Promise.resolve()
+        .then(() =>
+          fetchImpl(X_REVOKE_URL, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/x-www-form-urlencoded',
+              Authorization: `Basic ${basicAuth}`,
+            },
+            body: revokeBody.toString(),
+            signal: AbortSignal.timeout(3_000),
+          }),
+        )
+        .catch(() => {
+          // Ignore revocation failures so claim attestation never breaks
+        });
+
       return {
         handle,
         xUserId: xUserId.toString(),
@@ -348,6 +408,11 @@ export function registerSocialRoutes(app: FastifyInstance, deps: SocialRouteDeps
         code_challenge_method: 'S256',
       });
 
+      reply.header(
+        'Set-Cookie',
+        buildOAuthStateCookie(state, MAX_CLAIM_ATTESTATION_TTL_SECONDS, deps.config.nodeEnv === 'production'),
+      );
+
       return reply.code(200).send({
         authorizeUrl: `${X_AUTHORIZE_URL}?${authorizeParams.toString()}`,
         state,
@@ -383,7 +448,18 @@ export function registerSocialRoutes(app: FastifyInstance, deps: SocialRouteDeps
         throw new ApiError(503, 'ATTESTOR_UNAVAILABLE', 'Social fee claim attestor is not configured');
       }
 
+      const rawCookieHeader = typeof request.headers.cookie === 'string' ? request.headers.cookie.trim() : '';
+      if (rawCookieHeader.length > 0) {
+        const cookies = parseCookieHeader(rawCookieHeader);
+        const cookieState = cookies.get(OAUTH_STATE_COOKIE_NAME);
+        if (!cookieState || !timingSafeEqualStrings(cookieState, body.state)) {
+          reply.header('Set-Cookie', buildOAuthStateCookie('', 0, deps.config.nodeEnv === 'production'));
+          throw new ApiError(403, 'OAUTH_STATE_COOKIE_MISMATCH', 'OAuth state cookie does not match session state');
+        }
+      }
+
       const session = deps.oauthStateStore.consume(body.state, recipient);
+      reply.header('Set-Cookie', buildOAuthStateCookie('', 0, deps.config.nodeEnv === 'production'));
 
       let identity: XOAuthIdentity;
       try {

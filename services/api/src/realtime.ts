@@ -3,7 +3,10 @@ import type { PourApiRepository } from './store.js';
 import type { WsHub } from './ws.js';
 
 export const DEFAULT_REALTIME_POLL_MS = 2_000;
+export const MAX_SEEN_LAUNCHES = 1_000;
 const MAX_LAUNCH_BATCH = 10;
+const MISSING_TOKEN_CACHE_MAX = 500;
+const MISSING_TOKEN_CACHE_TTL_MS = 60_000;
 
 export interface RealtimeBroadcasterOptions {
   readonly repo: PourApiRepository;
@@ -33,6 +36,32 @@ export function createRealtimeBroadcaster(
   let lastArenaKey: string | null = null;
   const seenLaunches = new Set<string>();
   const seenSwapsByToken = new Map<string, Set<string>>();
+  const missingTokenCache = new Map<string, number>();
+
+  function recordSeenLaunch(addrLower: string): void {
+    if (seenLaunches.has(addrLower)) {
+      seenLaunches.delete(addrLower);
+    }
+    seenLaunches.add(addrLower);
+    while (seenLaunches.size > MAX_SEEN_LAUNCHES) {
+      const oldest = seenLaunches.values().next().value;
+      if (oldest === undefined) break;
+      seenLaunches.delete(oldest);
+    }
+  }
+
+  function recordMissingToken(addrLower: string, nowMs: number): void {
+    if (missingTokenCache.size >= MISSING_TOKEN_CACHE_MAX) {
+      for (const [key, exp] of missingTokenCache.entries()) {
+        if (exp <= nowMs) missingTokenCache.delete(key);
+      }
+      if (missingTokenCache.size >= MISSING_TOKEN_CACHE_MAX) {
+        const oldest = missingTokenCache.keys().next().value;
+        if (oldest !== undefined) missingTokenCache.delete(oldest);
+      }
+    }
+    missingTokenCache.set(addrLower, nowMs + MISSING_TOKEN_CACHE_TTL_MS);
+  }
 
   async function pollOnce(): Promise<void> {
     if (running || wsHub.getClientCount() === 0) {
@@ -66,14 +95,14 @@ export function createRealtimeBroadcaster(
         });
         if (!initialized) {
           for (const token of latestPage.items) {
-            seenLaunches.add(token.address.toLowerCase());
+            recordSeenLaunch(token.address.toLowerCase());
           }
         } else {
           const fresh = latestPage.items
             .filter((token) => !seenLaunches.has(token.address.toLowerCase()))
             .reverse();
           for (const token of fresh) {
-            seenLaunches.add(token.address.toLowerCase());
+            recordSeenLaunch(token.address.toLowerCase());
             wsHub.broadcastLaunch(token);
           }
         }
@@ -105,12 +134,21 @@ export function createRealtimeBroadcaster(
         }
       }
 
+      const nowMs = Date.now();
       for (const tokenAddress of subscribedTokens) {
         const key = tokenAddress.toLowerCase();
+        const missingUntil = missingTokenCache.get(key);
+        if (missingUntil !== undefined) {
+          if (missingUntil > nowMs) continue;
+          missingTokenCache.delete(key);
+        }
         const seen = seenSwapsByToken.get(key);
         if (!seen || statsChanged) {
           const detail = await repo.getTokenDetail(tokenAddress as Address);
-          if (!detail) continue;
+          if (!detail) {
+            recordMissingToken(key, nowMs);
+            continue;
+          }
           if (!seen) {
             const initialSet = new Set<string>();
             for (const swap of detail.recentSwaps) {

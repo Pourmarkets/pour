@@ -1,11 +1,16 @@
 import { EventEmitter } from 'node:events';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { getAddress } from 'viem';
 import WebSocketClient, { type WebSocket } from 'ws';
 import { buildApiApp } from '../app.js';
 import { loadApiConfig } from '../config.js';
 import { InMemoryApiRepository } from '../store.js';
-import { MAX_WS_MESSAGE_BYTES, MAX_WS_SUBSCRIPTIONS_PER_CLIENT, createWsHub } from '../ws.js';
+import {
+  DEFAULT_MAX_WS_CLIENTS_PER_IP,
+  MAX_WS_MESSAGE_BYTES,
+  MAX_WS_SUBSCRIPTIONS_PER_CLIENT,
+  createWsHub,
+} from '../ws.js';
 
 class MockWebSocket extends EventEmitter {
   readyState = 1; // OPEN
@@ -126,11 +131,55 @@ describe('WsHub unit protocol, caps & cleanup', () => {
     expect(sock1.closeCode).toBe(1008);
     expect(hub.getClientCount()).toBe(0);
   });
+
+  it('enforces per-IP connection cap, global token:* channel cap, and negative-cached tokenExists check', async () => {
+    const tokenExists = vi.fn(async (addr: string) => addr.toLowerCase().endsWith('0001901d'));
+    const hub = createWsHub({
+      maxClientsPerIp: 2,
+      maxTokenChannels: 1,
+      tokenExists,
+      heartbeatIntervalMs: 0,
+    });
+
+    // Per-IP cap
+    const ip1a = new MockWebSocket();
+    const ip1b = new MockWebSocket();
+    const ip1c = new MockWebSocket();
+    const ip2a = new MockWebSocket();
+    hub.handleSocket(ip1a as unknown as WebSocket, '198.51.100.1');
+    hub.handleSocket(ip1b as unknown as WebSocket, '198.51.100.1');
+    hub.handleSocket(ip1c as unknown as WebSocket, '198.51.100.1');
+    hub.handleSocket(ip2a as unknown as WebSocket, '198.51.100.2');
+    expect(ip1c.closeCode).toBe(1008);
+    expect(ip1c.sent[0]).toMatchObject({ type: 'error', code: 'IP_CONNECTION_LIMIT' });
+    expect(hub.getClientCount()).toBe(3);
+    expect(DEFAULT_MAX_WS_CLIENTS_PER_IP).toBe(10);
+
+    // Nonexistent token rejected and negative-cached (repo only queried ONCE!)
+    const missingToken = getAddress('0x999900000000000000000000000000000000901d');
+    ip1a.emit('message', Buffer.from(JSON.stringify({ type: 'subscribe', channel: `token:${missingToken}` })));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(ip1a.sent[0]).toMatchObject({ type: 'error', code: 'TOKEN_NOT_FOUND' });
+
+    ip1b.emit('message', Buffer.from(JSON.stringify({ type: 'subscribe', channel: `token:${missingToken}` })));
+    expect(ip1b.sent[0]).toMatchObject({ type: 'error', code: 'TOKEN_NOT_FOUND' });
+    expect(tokenExists).toHaveBeenCalledTimes(1);
+
+    // Existing token subscribes and counts against global token:* channel cap (maxTokenChannels = 1)
+    const validToken = getAddress('0x000000000000000000000000000000000001901d');
+    const secondToken = getAddress('0x000000000000000000000000000000000002901d');
+    ip1a.emit('message', Buffer.from(JSON.stringify({ type: 'subscribe', channel: `token:${validToken}` })));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(ip1a.sent[1]).toEqual({ type: 'subscribed', channel: `token:${validToken}` });
+
+    ip2a.emit('message', Buffer.from(JSON.stringify({ type: 'subscribe', channel: `token:${secondToken}` })));
+    expect(ip2a.sent[0]).toMatchObject({ type: 'error', code: 'GLOBAL_CHANNEL_LIMIT_EXCEEDED' });
+  });
 });
 
-function connectWs(url: string): Promise<WebSocketClient> {
+function connectWs(url: string, headers?: Record<string, string>): Promise<WebSocketClient> {
   return new Promise((resolve, reject) => {
-    const client = new WebSocketClient(url);
+    const client = new WebSocketClient(url, { headers });
     client.once('open', () => resolve(client));
     client.once('error', reject);
   });
@@ -156,6 +205,10 @@ describe('Live Fastify /ws WebSocket server integration', () => {
       DATABASE_URL: 'postgres://pour:pour@localhost:5432/pour',
     });
     const repo = new InMemoryApiRepository();
+    const tokenA = getAddress('0x100000000000000000000000000000000000901d');
+    const tokenB = getAddress('0x200000000000000000000000000000000000901d');
+    repo.seedToken({ address: tokenA, poolId: `0x${'01'.repeat(32)}`, name: 'Alpha', symbol: 'ALPH' });
+    repo.seedToken({ address: tokenB, poolId: `0x${'02'.repeat(32)}`, name: 'Beta', symbol: 'BETA' });
     const { app, wsHub } = buildApiApp({ config, repo });
 
     const address = await app.listen({ port: 0, host: '127.0.0.1' });
@@ -163,8 +216,6 @@ describe('Live Fastify /ws WebSocket server integration', () => {
 
     const clientA = await connectWs(wsUrl);
     const clientB = await connectWs(wsUrl);
-    const tokenA = getAddress('0x100000000000000000000000000000000000901d');
-    const tokenB = getAddress('0x200000000000000000000000000000000000901d');
 
     const subAckA = nextWsJson(clientA);
     clientA.send(JSON.stringify({ type: 'subscribe', channel: `token:${tokenA}` }));
@@ -198,6 +249,31 @@ describe('Live Fastify /ws WebSocket server integration', () => {
     await new Promise((r) => setTimeout(r, 30));
     expect(wsHub.getClientCount()).toBe(0);
 
+    await app.close();
+  });
+
+  it('rejects missing or disallowed Origin headers on /ws upgrade in production', async () => {
+    const config = loadApiConfig({
+      NODE_ENV: 'production',
+      HOST: '127.0.0.1',
+      DATABASE_URL: 'postgres://pour:pour@localhost:5432/pour',
+      RPC_URL: 'https://rpc.keyed.provider.invalid/v1/abc123',
+      CORS_ORIGINS: 'https://pourmarkets.xyz',
+      LAUNCH_FACTORY_ADDRESS: '0x1111111111111111111111111111111111111111',
+      SOCIAL_FEE_VAULT_ADDRESS: '0x2222222222222222222222222222222222222222',
+      MEME_TOKEN_IMPL_ADDRESS: '0x3333333333333333333333333333333333333333',
+    });
+    const repo = new InMemoryApiRepository();
+    const { app } = buildApiApp({ config, repo });
+    const address = await app.listen({ port: 0, host: '127.0.0.1' });
+    const wsUrl = address.replace(/^http/, 'ws') + '/ws';
+
+    await expect(connectWs(wsUrl)).rejects.toThrow(/403/);
+    await expect(connectWs(wsUrl, { origin: 'https://evil.invalid' })).rejects.toThrow(/403/);
+
+    const okClient = await connectWs(wsUrl, { origin: 'https://pourmarkets.xyz' });
+    okClient.close();
+    await new Promise((r) => setTimeout(r, 30));
     await app.close();
   });
 });

@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { FastifyInstance } from 'fastify';
+import { sanitizeErrorMessage } from '@pour/shared';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { zeroAddress } from 'viem';
 import { buildApiApp } from './app.js';
 import { loadApiConfig } from './config.js';
@@ -29,6 +30,36 @@ export interface ApiServiceHandle {
   readonly realtime: RealtimeBroadcaster;
   readonly dbHandle: ApiDbHandle;
   shutdown(): Promise<void>;
+}
+
+export const API_LOGGER_REDACT_PATHS: readonly string[] = [
+  'req.remoteAddress',
+  'req.remotePort',
+  'req.headers.authorization',
+  'req.headers.cookie',
+  'req.headers["x-pour-signature"]',
+  '*.rpcUrl',
+  '*.databaseUrl',
+  '*.privateKey',
+  '*.clientSecret',
+];
+
+/** Privacy-preserving Fastify Pino logger config that omits user IPs, query strings, and secrets. */
+export function createApiLoggerOptions() {
+  return {
+    redact: [...API_LOGGER_REDACT_PATHS],
+    serializers: {
+      req(request: Pick<FastifyRequest, 'method' | 'url' | 'hostname'>) {
+        const rawUrl = typeof request.url === 'string' ? request.url : '';
+        const qIdx = rawUrl.indexOf('?');
+        return {
+          method: request.method,
+          url: qIdx >= 0 ? rawUrl.slice(0, qIdx) : rawUrl,
+          hostname: request.hostname,
+        };
+      },
+    },
+  };
 }
 
 /** Boots the Fastify 5 POUR API server with Postgres repository, OAuth client, and graceful shutdown. */
@@ -73,7 +104,7 @@ export async function startApiService(env: NodeJS.ProcessEnv = process.env): Pro
     xOAuthClient,
     socialNonceReader,
     usedSaltChecker,
-    logger: config.nodeEnv !== 'test',
+    logger: config.nodeEnv !== 'test' ? createApiLoggerOptions() : false,
   });
 
   await app.listen({
@@ -85,7 +116,7 @@ export async function startApiService(env: NodeJS.ProcessEnv = process.env): Pro
     repo,
     wsHub,
     onError: (error) => {
-      app.log.warn({ err: error }, 'realtime broadcast poll failed');
+      app.log.warn({ err: sanitizeErrorMessage(error) }, 'realtime broadcast poll failed');
     },
   });
   realtime.start();
@@ -131,7 +162,7 @@ if (isMainModule()) {
       process.once('SIGTERM', () => void handleSignal('SIGTERM'));
     })
     .catch((error: unknown) => {
-      console.error('[api] fatal startup error:', error);
+      console.error('[api] fatal startup error:', sanitizeErrorMessage(error));
       process.exit(1);
     });
 }
