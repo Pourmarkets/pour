@@ -477,6 +477,8 @@ function resolveFilterAddresses(filter: TokenFilter, ctx: NormalizedRepoContext)
       return [ELYSIUM_ADDRESSES.EQTSLA];
     case 'khype':
       return [ELYSIUM_ADDRESSES.KHYPE];
+    case 'kntq':
+      return [ELYSIUM_ADDRESSES.KNTQ];
     default:
       return null;
   }

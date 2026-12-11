@@ -1,3 +1,4 @@
+import { ELYSIUM_ADDRESSES } from '@pour/shared';
 import { describe, expect, it } from 'vitest';
 import { zeroAddress } from 'viem';
 import { loadApiConfig } from '../config.js';
@@ -166,5 +167,15 @@ describe('loadApiConfig', () => {
     expect(() =>
       loadApiConfig(createValidEnv({ QUOTE_USD_PRICES_JSON: JSON.stringify({ '0xbad': '10' }) })),
     ).toThrow();
+  });
+
+  it('defaults gold asset filters from catalog metal entries when GOLD_ASSET_ADDRESSES is unset', () => {
+    const def = loadApiConfig(createValidEnv());
+    expect(def.assetFilters.gold).toEqual([ELYSIUM_ADDRESSES.XAUT0]);
+    expect(def.assetFilters.silver).toEqual([]);
+
+    const customGold = '0x4444444444444444444444444444444444444444';
+    const override = loadApiConfig(createValidEnv({ GOLD_ASSET_ADDRESSES: customGold }));
+    expect(override.assetFilters.gold).toEqual([customGold]);
   });
 });

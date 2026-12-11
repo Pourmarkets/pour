@@ -37,7 +37,7 @@ describe('POUR canonical Zod API & KPI schemas', () => {
   });
 
   it('validates TokenFilterSchema, TokenSortSchema, and rejects unknown values', () => {
-    const validFilters = ['all', 'gold', 'silver', 'spacex', 'nvda', 'tsla', 'khype', 'x-claimable', 'cto'] as const;
+    const validFilters = ['all', 'gold', 'silver', 'spacex', 'nvda', 'tsla', 'khype', 'kntq', 'x-claimable', 'cto'] as const;
     for (const filter of validFilters) {
       expect(TokenFilterSchema.parse(filter)).toBe(filter);
     }

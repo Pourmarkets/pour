@@ -50,6 +50,7 @@ export const TokenFilterSchema = z.enum([
   'nvda',
   'tsla',
   'khype',
+  'kntq',
   'x-claimable',
   'cto',
 ]);

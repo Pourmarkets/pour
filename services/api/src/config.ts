@@ -6,6 +6,7 @@ import {
   ELYSIUM_ADDRESSES,
   ELYSIUM_MAINNET,
   ELYSIUM_TESTNET,
+  HARD_ASSET_CATALOG,
 } from '@pour/shared';
 import { type Address, type Hex, getAddress, zeroAddress } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
@@ -189,6 +190,10 @@ function parseOptionalAddressList(raw: string | undefined): readonly Address[] {
     .map((part) => getAddress(AddressSchema.parse(part)));
 }
 
+const DEFAULT_GOLD_ASSET_ADDRESSES: readonly Address[] = HARD_ASSET_CATALOG.filter(
+  (asset) => asset.category === 'metal',
+).map((asset) => getAddress(asset.address));
+
 const RawEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   HOST: z.string().min(1).optional(),
@@ -346,6 +351,9 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
   const hypeUsdPrice = normalizeDecimalString(parsed.HYPE_USD_PRICE);
   const quoteUsdPrices = parseQuoteUsdPrices(parsed.QUOTE_USD_PRICES_JSON, hypeUsdPrice);
 
+  const parsedGold = parseOptionalAddressList(parsed.GOLD_ASSET_ADDRESSES ?? parsed.GOLD_ASSET_ADDRESS);
+  const parsedSilver = parseOptionalAddressList(parsed.SILVER_ASSET_ADDRESSES ?? parsed.SILVER_ASSET_ADDRESS);
+
   return {
     nodeEnv: parsed.NODE_ENV,
     host,
@@ -362,8 +370,8 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
       memeTokenImplementation,
     },
     assetFilters: {
-      gold: parseOptionalAddressList(parsed.GOLD_ASSET_ADDRESSES ?? parsed.GOLD_ASSET_ADDRESS),
-      silver: parseOptionalAddressList(parsed.SILVER_ASSET_ADDRESSES ?? parsed.SILVER_ASSET_ADDRESS),
+      gold: parsedGold.length > 0 ? parsedGold : DEFAULT_GOLD_ASSET_ADDRESSES,
+      silver: parsedSilver,
     },
     attestorPrivateKey,
     saltSignerPrivateKey,

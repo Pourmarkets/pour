@@ -98,6 +98,8 @@ describe('Zod-validated previewData fixtures and query parity', () => {
     }
     // Silver has no deployed bytecode on Elysium 99901 yet; filter remains valid and returns empty cleanly.
     expect(listPreviewTokens({ filter: 'silver' }).items).toEqual([]);
+    // KNTQ filter is valid and returns an array cleanly.
+    expect(Array.isArray(listPreviewTokens({ filter: 'kntq' }).items)).toBe(true);
 
     // Cursor pagination walks all tokens without duplicates or skips across all 5 sorts
     const sorts = ['trending', 'volume24h', 'newest', 'marketCap', 'dividends'] as const;
