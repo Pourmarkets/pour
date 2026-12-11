@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { ArrowLeft, Lock, ShieldAlert, Sparkles } from 'lucide-react';
 import Link from 'next/link';
 import { getAddress, isAddress, zeroAddress } from 'viem';
-import { GoldenGooseMark } from '@/components/brand/GoldenGooseMark';
+import { PourMark } from '@/components/brand/PourMark';
 import { EditorialReveal } from '@/components/motion/MotionPrimitives';
 import { CandleChart } from '@/components/token/CandleChart';
 import { ClaimableDividendBox } from '@/components/token/ClaimableDividendBox';
@@ -116,7 +116,7 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
   if (!detail) {
     return (
       <div className={`card-porcelain mx-auto max-w-xl rounded-2xl p-8 text-center ${className}`.trim()}>
-        <GoldenGooseMark size={64} title="Token not found" className="mx-auto" />
+        <PourMark size={64} expression="sleep" title="Token not found" className="mx-auto" />
         <h1 className="mt-4 font-serif-editorial text-3xl text-ink sm:text-4xl">
           Token Not Found
         </h1>

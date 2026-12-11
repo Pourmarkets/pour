@@ -2,7 +2,7 @@
 
 import type { ArenaLeaderboard } from '@pour/shared';
 import { Award, Clock, Flame, RefreshCw, ShieldCheck, Users } from 'lucide-react';
-import { GoldenGooseMark } from '@/components/brand/GoldenGooseMark';
+import { PourMark } from '@/components/brand/PourMark';
 import { EditorialReveal, SegmentedPill } from '@/components/motion/MotionPrimitives';
 import { useUtcCountdown } from '@/hooks/useUtcCountdown';
 import { formatHypeFromWei, formatUsd } from '@/lib/format';
@@ -148,7 +148,7 @@ export function ArenaOverview({
         <div className="card-porcelain rounded-2xl p-5 sm:p-8">
           <div className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
             <div className="flex min-w-0 items-start gap-4">
-              <GoldenGooseMark size={56} title="Daily HYPE Buyback Arena Golden Goose" />
+              <PourMark size={56} title="Daily HYPE Buyback Arena" />
               <div className="min-w-0 space-y-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <span
