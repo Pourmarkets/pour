@@ -22,6 +22,7 @@ import {ReferralVault} from "../../src/ReferralVault.sol";
 import {SocialFeeVault} from "../../src/SocialFeeVault.sol";
 import {ZapRouter} from "../../src/ZapRouter.sol";
 import {MontraRegistryAdapter} from "../../src/adapters/MontraRegistryAdapter.sol";
+import {PourLens} from "../../src/periphery/PourLens.sol";
 import {
     AssetConfig,
     IMontraRegistry,
@@ -376,6 +377,35 @@ contract ElysiumForkTest is Test {
 
         assertEq(address(zapRouter).balance, 0, "ZapRouter must hold 0 stranded HYPE");
         assertEq(IERC20(token).balanceOf(address(zapRouter)), 0, "ZapRouter must hold 0 stranded MemeToken");
+
+        // Verify PourLens reads live Elysium PoolManager.extsload state, dividends, and protocol telemetry.
+        PourLens lens = new PourLens(
+            POOL_MANAGER,
+            address(s.registry),
+            address(factory),
+            address(hook),
+            address(dividendVault),
+            address(s.socialFeeVault),
+            address(referralVault),
+            address(dailyArena),
+            address(s.protoBuybackVault)
+        );
+
+        PourLens.TokenOverview memory ov = lens.getTokenOverview(token);
+        assertTrue(ov.exists, "PourLens must see launched pool");
+        assertEq(ov.poolId, rawPoolId, "PourLens poolId mismatch");
+        assertGt(ov.sqrtPriceX96, 0, "PourLens live sqrtPriceX96 must be positive");
+        assertGt(ov.liquidity, 0, "PourLens live liquidity must be positive");
+        assertEq(ov.effectiveBuyFeeBps, 200, "PourLens effective fee mismatch");
+        assertTrue(ov.dividend.registered, "PourLens dividend registered mismatch");
+        assertEq(ov.dividend.pendingQuote, pendingQuote, "PourLens pendingQuote mismatch");
+
+        address[] memory quoteAssets = new address[](1);
+        quoteAssets[0] = address(0);
+        PourLens.ProtocolSnapshot memory protoSnap = lens.getProtocolSnapshot(quoteAssets);
+        assertEq(protoSnap.totalLaunches, 1, "PourLens totalLaunches mismatch");
+        assertGt(protoSnap.currentEpochPot, 0, "PourLens currentEpochPot must be positive");
+        assertGt(protoSnap.quoteBalances[0].referralTotalUnclaimed, 0, "PourLens referralTotalUnclaimed mismatch");
     }
 
     function _deployForkStack() internal returns (ForkStack memory s) {
