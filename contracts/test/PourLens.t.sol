@@ -51,6 +51,10 @@ contract LensRevertingToken {
     }
 }
 
+contract LensEmptyFallbackToken {
+    fallback() external {}
+}
+
 contract LensDummyWHYPE is ERC20 {
     constructor() ERC20("Wrapped HYPE", "WHYPE") {}
 
@@ -681,11 +685,13 @@ contract PourLensTest is Test {
         dividendVault.convertAndDistribute(divToken, pendingQuote, pendingQuote, vm.getBlockTimestamp() + 60, false);
 
         LensRevertingToken badToken = new LensRevertingToken();
-        address[] memory tokens = new address[](4);
+        LensEmptyFallbackToken emptyFallbackToken = new LensEmptyFallbackToken();
+        address[] memory tokens = new address[](5);
         tokens[0] = divToken;
         tokens[1] = teamToken;
         tokens[2] = address(badToken);
-        tokens[3] = address(0);
+        tokens[3] = address(emptyFallbackToken);
+        tokens[4] = address(0);
 
         address[] memory assets = new address[](1);
         assets[0] = address(0);
@@ -693,16 +699,17 @@ contract PourLensTest is Test {
         PourLens.AccountPortfolio memory traderPort = lens.getAccountPortfolio(trader, tokens, assets);
         assertEq(traderPort.account, trader);
         assertEq(traderPort.nativeBalance, trader.balance);
-        assertEq(traderPort.tokenPositions.length, 4);
+        assertEq(traderPort.tokenPositions.length, 5);
         assertGt(traderPort.tokenPositions[0].balance, 0);
         assertGt(traderPort.tokenPositions[0].pendingDividend, 0);
         assertEq(traderPort.tokenPositions[0].dividendRewardAsset, address(0));
         assertFalse(traderPort.tokenPositions[0].dividendExcluded);
         assertGt(traderPort.tokenPositions[1].balance, 0);
         assertEq(traderPort.tokenPositions[1].pendingDividend, 0);
-        // Bad ERC20 and address(0) degrade cleanly to 0 without reverting the batch.
+        // Reverting ERC-20, empty-fallback contract, and address(0) degrade cleanly to 0 without reverting the batch.
         assertEq(traderPort.tokenPositions[2].balance, 0);
         assertEq(traderPort.tokenPositions[3].balance, 0);
+        assertEq(traderPort.tokenPositions[4].balance, 0);
 
         PourLens.AccountPortfolio memory refPort = lens.getAccountPortfolio(referrer, tokens, assets);
         assertGt(refPort.assetClaims[0].referralClaimable, 0);

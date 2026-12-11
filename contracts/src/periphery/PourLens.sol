@@ -611,24 +611,20 @@ contract PourLens {
         });
     }
 
-    /// @dev Safely reads `IERC20.totalSupply()`, returning `0` if `token` has no bytecode or reverts.
+    /// @dev Safely reads `IERC20.totalSupply()`, returning `0` if `token` has no bytecode, reverts, or returns `< 32` bytes.
     function _safeTotalSupply(address token) internal view returns (uint256) {
         if (token == address(0) || token.code.length == 0) return 0;
-        try IERC20(token).totalSupply() returns (uint256 supply) {
-            return supply;
-        } catch {
-            return 0;
-        }
+        (bool ok, bytes memory ret) = token.staticcall(abi.encodeCall(IERC20.totalSupply, ()));
+        if (!ok || ret.length < 32) return 0;
+        return abi.decode(ret, (uint256));
     }
 
-    /// @dev Safely reads `IERC20.balanceOf(account)`, returning `0` if `token` has no bytecode or reverts.
+    /// @dev Safely reads `IERC20.balanceOf(account)`, returning `0` if `token` has no bytecode, reverts, or returns `< 32` bytes.
     function _safeBalanceOf(address token, address account) internal view returns (uint256) {
         if (token == address(0) || token.code.length == 0) return 0;
-        try IERC20(token).balanceOf(account) returns (uint256 bal) {
-            return bal;
-        } catch {
-            return 0;
-        }
+        (bool ok, bytes memory ret) = token.staticcall(abi.encodeCall(IERC20.balanceOf, (account)));
+        if (!ok || ret.length < 32) return 0;
+        return abi.decode(ret, (uint256));
     }
 
     /// @dev Ensures a required protocol dependency address is non-zero and holds deployed bytecode.
