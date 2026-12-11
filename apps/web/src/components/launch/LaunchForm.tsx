@@ -9,6 +9,7 @@ import {
   SNIPER_START_FEE_BPS,
   normalizeXHandle,
 } from '@pour/shared';
+import { useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowLeft,
@@ -61,6 +62,7 @@ import { LiquidGoldCanvas } from '@/components/motion/LiquidGoldCanvas';
 import { EDITORIAL_EASE } from '@/components/motion/MotionPrimitives';
 import { AssetBadge, resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { TokenAvatar } from '@/components/ui/TokenAvatar';
+import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { ApiClientError, uploadTokenImage } from '@/lib/api';
 import { getWebConfig } from '@/lib/config';
@@ -104,6 +106,7 @@ export interface LaunchFormProps {
 /** 2-Step Pons x Montra editorial Launch Wizard with sticky live preview and collapsible advanced options. */
 export function LaunchForm({ className = '' }: LaunchFormProps) {
   const mounted = useMounted();
+  const queryClient = useQueryClient();
   const searchParams = useSearchParams();
   const { address, isConnected } = useAccount();
   const chainId = useChainId();
@@ -164,8 +167,9 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     address: launchFactoryAddress,
     abi: LAUNCH_FACTORY_ABI,
     functionName: 'memeTokenImpl',
+    chainId: webConfig.chainId,
     query: {
-      enabled: mounted && contractsReady && onConfiguredChain,
+      enabled: mounted && contractsReady,
     },
   });
 
@@ -201,6 +205,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     abi: ERC20_ABI,
     functionName: 'allowance',
     args: address && launchFactoryAddress !== zeroAddress ? [address, launchFactoryAddress] : undefined,
+    chainId: webConfig.chainId,
     query: {
       enabled: mounted && isConnected && Boolean(address) && needsQuoteApproval,
     },
@@ -258,7 +263,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
       if (!preparedIcon) return;
       setUploadStatus(null);
       if (!webConfig.apiUrl) {
-        setUploadStatus('Preview Mode: Icon upload requires NEXT_PUBLIC_API_URL.');
+        setUploadStatus('Preview mode — artwork uploads open once the live server is active.');
         return;
       }
 
@@ -279,9 +284,11 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
         });
         setUploadedImageUrl(uploaded.imageUrl);
         setUploadStatus(`Uploaded ${preparedIcon.name} (${uploaded.mimeType}).`);
+        void queryClient.invalidateQueries({ queryKey: pourQueryKeys.tokensAll() });
+        void queryClient.invalidateQueries({ queryKey: pourQueryKeys.tokenDetail(targetToken) });
       } catch (error) {
         if (error instanceof ApiClientError && error.code === 'PREVIEW_MODE_READONLY') {
-          setUploadStatus('Preview Mode: Configure NEXT_PUBLIC_API_URL to save token artwork.');
+          setUploadStatus('Preview mode — artwork uploads open once the live server is active.');
         } else {
           setUploadStatus(
             error instanceof Error ? error.message : 'Artwork upload failed — click retry below.',
@@ -289,8 +296,21 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
         }
       }
     },
-    [preparedIcon, signMessageAsync, webConfig.apiUrl, webConfig.chainId],
+    [preparedIcon, queryClient, signMessageAsync, webConfig.apiUrl, webConfig.chainId],
   );
+
+  useEffect(() => {
+    if (!isConfirmed) return;
+    void queryClient.invalidateQueries({ queryKey: pourQueryKeys.tokensAll() });
+    void queryClient.invalidateQueries({ queryKey: pourQueryKeys.stats() });
+    void queryClient.invalidateQueries({ queryKey: pourQueryKeys.unclaimedXAll() });
+    void queryClient.invalidateQueries({ queryKey: pourQueryKeys.saltStats() });
+    if (launchedTokenAddress) {
+      void queryClient.invalidateQueries({
+        queryKey: pourQueryKeys.tokenDetail(launchedTokenAddress),
+      });
+    }
+  }, [isConfirmed, launchedTokenAddress, queryClient]);
 
   useEffect(() => {
     if (
@@ -362,7 +382,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
 
   async function handleApproveQuote(): Promise<void> {
     setFormError(null);
-    if (!contractsReady || !isConnected || !address || devBuyWei <= 0n) return;
+    if (!contractsReady || !isConnected || !address || !onConfiguredChain || devBuyWei <= 0n) return;
     try {
       await writeApproveAsync({
         address: quoteAsset,
@@ -430,7 +450,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
 
     if (!contractsReady) {
       setFormError(
-        'Preview Mode: Configure NEXT_PUBLIC_LAUNCH_FACTORY_ADDRESS to broadcast LaunchFactory.launch on-chain.',
+        'Preview mode — live launches open once POUR contracts deploy on Elysium.',
       );
       return;
     }
@@ -743,15 +763,19 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                   {/* Quote Pair */}
                   <div className="space-y-2">
                     <div className="flex items-center justify-between">
-                      <label htmlFor="launch-quote-asset" className="text-xs font-semibold text-ink">
+                      <span id="launch-quote-asset-label" className="text-xs font-semibold text-ink">
                         Trades against
-                      </label>
+                      </span>
                       <span className="text-[11px] text-ink-muted">
                         Locked for good once launched
                       </span>
                     </div>
 
-                    <div className="flex flex-wrap gap-1.5">
+                    <div
+                      role="group"
+                      aria-labelledby="launch-quote-asset-label"
+                      className="flex flex-wrap gap-1.5"
+                    >
                       {DIRECT_QUOTE_OPTIONS.map((asset) => {
                         const selected = getAddress(quoteAsset) === getAddress(asset.address);
                         return (
@@ -975,6 +999,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                         memeTokenImpl={memeTokenImpl}
                         value={vanitySalt}
                         onChange={setVanitySalt}
+                        autoInit={false}
                       />
                     )}
                   </div>
@@ -1031,7 +1056,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
 
                     <button
                       type="submit"
-                      disabled={txBusy}
+                      disabled={txBusy || allowanceInsufficient}
                       className="btn-molten inline-flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-sm disabled:cursor-not-allowed disabled:opacity-60 sm:flex-none"
                     >
                       <Rocket className="h-4 w-4" aria-hidden="true" />
@@ -1055,7 +1080,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                       <p className="break-all font-mono text-ink">{launchedTokenAddress}</p>
                       {uploadStatus && <p className="text-ink-secondary">{uploadStatus}</p>}
                       {uploadedImageUrl && (
-                        <p className="text-[var(--pour-positive)]">Artwork saved on-chain metadata.</p>
+                        <p className="text-[var(--pour-positive)]">Token artwork uploaded.</p>
                       )}
                       <div className="flex flex-wrap gap-2 pt-1">
                         <Link

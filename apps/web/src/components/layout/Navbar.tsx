@@ -4,12 +4,13 @@ import { motion } from 'framer-motion';
 import { Menu, Moon, Plus, Sun, Wallet, X } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { useAccount, useChainId } from 'wagmi';
 import { useTheme } from '@/components/ThemeProvider';
 import { PourLogo } from '@/components/brand/PourLogo';
 import { WalletModal } from '@/components/layout/WalletModal';
 import { useMounted } from '@/hooks/useMounted';
+import { getWebConfig } from '@/lib/config';
 import { shortenAddress } from '@/lib/format';
 
 interface NavItem {
@@ -49,7 +50,20 @@ export function Navbar({ className = '' }: NavbarProps) {
   const [walletOpen, setWalletOpen] = useState(false);
 
   const showConnected = mounted && isConnected && Boolean(address);
-  const onSupportedChain = chainId === 99901 || chainId === 99801;
+  const onSupportedChain = chainId === getWebConfig().chainId;
+
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        setMobileOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [mobileOpen]);
 
   return (
     <>

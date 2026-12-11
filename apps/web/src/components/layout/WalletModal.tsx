@@ -88,7 +88,9 @@ export function WalletModal({ open, onClose }: WalletModalProps) {
     connectors[0];
 
   const showConnected = mounted && isConnected && Boolean(address);
-  const isElysiumMainnet = chainId === 99901;
+  const targetChainId = webConfig.chainId;
+  const targetChainName = webConfig.chain.name;
+  const isTargetChain = chainId === targetChainId;
   const isElysiumTestnet = chainId === 99801;
 
   function handleClose(): void {
@@ -117,7 +119,7 @@ export function WalletModal({ open, onClose }: WalletModalProps) {
   async function handleSwitchToElysium(): Promise<void> {
     setFeedback(null);
     try {
-      await switchChainAsync({ chainId: 99901 });
+      await switchChainAsync({ chainId: targetChainId });
     } catch (error) {
       if (isUserRejectedError(error)) {
         setFeedback('Network switch was cancelled in your wallet.');
@@ -127,24 +129,25 @@ export function WalletModal({ open, onClose }: WalletModalProps) {
       const provider = getInjectedProvider();
       if (provider) {
         try {
-          const rpcOverride = webConfig.chainId === 99901 ? webConfig.rpcUrl : undefined;
           await provider.request({
             method: 'wallet_addEthereumChain',
-            params: [buildAddElysiumChainParams(99901, rpcOverride)],
+            params: [buildAddElysiumChainParams(targetChainId, webConfig.rpcUrl)],
           });
           return;
         } catch (addError) {
           setFeedback(
             addError instanceof Error
               ? addError.message
-              : 'Could not add Kinetiq Elysium (99901) to your wallet.',
+              : `Could not add ${targetChainName} (${targetChainId}) to your wallet.`,
           );
           return;
         }
       }
 
       setFeedback(
-        error instanceof Error ? error.message : 'Unable to switch to Kinetiq Elysium (99901).',
+        error instanceof Error
+          ? error.message
+          : `Unable to switch to ${targetChainName} (${targetChainId}).`,
       );
     }
   }
@@ -168,7 +171,7 @@ export function WalletModal({ open, onClose }: WalletModalProps) {
           <div className="space-y-1">
             <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-ink-secondary">
               <span className="h-1.5 w-1.5 rounded-full bg-[var(--pour-accent)]" aria-hidden="true" />
-              <span>Kinetiq Elysium · 99901</span>
+              <span>{targetChainName} · {targetChainId}</span>
             </div>
             <h2
               id={titleId}
@@ -205,7 +208,7 @@ export function WalletModal({ open, onClose }: WalletModalProps) {
                 <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-medium text-ink">
                   <span
                     className={`h-1.5 w-1.5 rounded-full ${
-                      isElysiumMainnet
+                      isTargetChain
                         ? 'bg-[var(--pour-positive)]'
                         : isElysiumTestnet
                           ? 'bg-[var(--pour-accent)]'
@@ -213,18 +216,20 @@ export function WalletModal({ open, onClose }: WalletModalProps) {
                     }`}
                     aria-hidden="true"
                   />
-                  {isElysiumMainnet
-                    ? 'Elysium (99901)'
-                    : isElysiumTestnet
-                      ? 'Testnet (99801)'
-                      : `Chain ${chainId}`}
+                  {isTargetChain
+                    ? `${targetChainName} (${targetChainId})`
+                    : chainId === 99901
+                      ? 'Elysium (99901)'
+                      : isElysiumTestnet
+                        ? 'Testnet (99801)'
+                        : `Chain ${chainId}`}
                 </span>
               </div>
 
               <CopyAddress address={address} truncate={false} className="w-full justify-between" />
             </div>
 
-            {!isElysiumMainnet && (
+            {!isTargetChain && (
               <button
                 type="button"
                 disabled={isSwitching}
@@ -234,14 +239,16 @@ export function WalletModal({ open, onClose }: WalletModalProps) {
                 className="btn-molten flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <ArrowRightLeft className="h-4 w-4" aria-hidden="true" />
-                <span>{isSwitching ? 'Switching Network...' : 'Switch to Elysium (99901)'}</span>
+                <span>
+                  {isSwitching ? 'Switching Network...' : `Switch to Elysium (${targetChainId})`}
+                </span>
               </button>
             )}
 
-            {isElysiumMainnet && (
+            {isTargetChain && (
               <div className="flex items-center gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2 text-xs font-medium text-[var(--pour-positive)]">
                 <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Connected to Kinetiq Elysium.</span>
+                <span>Connected to {targetChainName}.</span>
               </div>
             )}
 

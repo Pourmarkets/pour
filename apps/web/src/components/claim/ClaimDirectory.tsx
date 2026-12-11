@@ -22,7 +22,12 @@ type ClaimSort = 'amount' | 'expiring';
 const PAGE_LIMIT = 12;
 const SEARCH_DEBOUNCE_MS = 200;
 
-function readPendingVaultFromStorage(expectedState: string): UnclaimedXVault | null {
+interface RestoredPendingClaim {
+  readonly vault: UnclaimedXVault;
+  readonly recipient: string | null;
+}
+
+function readPendingVaultFromStorage(expectedState: string): RestoredPendingClaim | null {
   if (typeof window === 'undefined') return null;
   try {
     const raw = window.sessionStorage.getItem(PENDING_X_CLAIM_STORAGE_KEY);
@@ -39,7 +44,12 @@ function readPendingVaultFromStorage(expectedState: string): UnclaimedXVault | n
       return null;
     }
     const validated = UnclaimedXVaultSchema.safeParse((parsed as { vault?: unknown }).vault);
-    return validated.success ? validated.data : null;
+    if (!validated.success) return null;
+    const rawRecipient = (parsed as { recipient?: unknown }).recipient;
+    return {
+      vault: validated.data,
+      recipient: typeof rawRecipient === 'string' && rawRecipient.length > 0 ? rawRecipient : null,
+    };
   } catch {
     return null;
   }
@@ -79,10 +89,14 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
     const state = params.get('state')?.trim() ?? '';
     if (code.length === 0 || state.length === 0) return;
 
-    const restoredVault = readPendingVaultFromStorage(state);
-    setOauthCallback({ code, state });
-    if (restoredVault) {
-      setSelectedVault(restoredVault);
+    const restored = readPendingVaultFromStorage(state);
+    setOauthCallback({
+      code,
+      state,
+      expectedRecipient: restored?.recipient ?? undefined,
+    });
+    if (restored) {
+      setSelectedVault(restored.vault);
       setModalOpen(true);
     }
 
@@ -173,8 +187,8 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
         <div className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
           <div className="max-w-2xl space-y-3">
             <div className="inline-flex items-center gap-2 rounded-full border border-hairline bg-[var(--pour-surface-secondary)] px-3 py-1 text-xs font-semibold text-ink-secondary">
-              <Sparkles className="h-3.5 w-3.5 text-[#B45309]" aria-hidden="true" />
-              <span>60-Day Non-Custodial X Fee Escrow</span>
+              <Sparkles className="h-3.5 w-3.5 text-[var(--pour-accent)]" aria-hidden="true" />
+              <span>60-Day X Creator Fee Vault</span>
             </div>
 
             <h1 className="font-serif-editorial text-3xl font-normal tracking-tight text-ink sm:text-4xl">
@@ -183,8 +197,8 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
 
             <p className="text-sm leading-relaxed text-ink-secondary sm:text-base">
               Creators earn swap fees on tokens launched for their X handle even before connecting
-              a wallet. Verify ownership once via X OAuth2 PKCE to permanently bind your
-              payout wallet, or claim bound fees directly on-chain.
+              a wallet. Sign in with X once to permanently link your payout wallet, or claim linked
+              fees directly on-chain.
             </p>
           </div>
 
@@ -279,7 +293,7 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
             >
               <span
                 className={`h-2 w-2 rounded-full ${
-                  includeExpired ? 'bg-[#FACC15]' : 'bg-[#D9CEBC]'
+                  includeExpired ? 'bg-[var(--pour-accent)]' : 'bg-[var(--pour-border-strong)]'
                 }`}
                 aria-hidden="true"
               />
@@ -322,7 +336,7 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
         ) : vaults.length === 0 ? (
           <div className="card-porcelain flex flex-col items-center rounded-2xl px-6 py-12 text-center">
             <GoldenGooseMark size={64} title="No matching X vaults" />
-            <h2 className="mt-4 font-display text-lg font-extrabold text-ink">
+            <h2 className="mt-4 font-serif-editorial text-2xl text-ink">
               No unclaimed X vaults match your search
             </h2>
             <p className="mt-1 max-w-md text-sm text-ink-secondary">
@@ -374,6 +388,17 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
         open={modalOpen}
         vault={selectedVault}
         oauthCallback={oauthCallback}
+        onSelectVaultByHandleHash={(handleHash) => {
+          const match = vaults.find(
+            (item) =>
+              !item.expired &&
+              item.boundWallet === null &&
+              item.handleHash.toLowerCase() === handleHash.toLowerCase(),
+          );
+          if (match) {
+            setSelectedVault(match);
+          }
+        }}
         onClearCallback={handleClearCallback}
         onClose={handleCloseModal}
       />

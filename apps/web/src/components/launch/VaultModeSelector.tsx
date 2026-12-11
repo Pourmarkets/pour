@@ -116,6 +116,7 @@ export function VaultModeSelector({
   className = '',
 }: VaultModeSelectorProps) {
   const [assetCategory, setAssetCategory] = useState<AssetFilterCategory>('all');
+  const [percentDrafts, setPercentDrafts] = useState<Record<number, string>>({});
 
   const usesDividends = vaultMode === 0 || vaultMode === 2;
   const usesXEscrow = vaultMode === 1 || vaultMode === 2;
@@ -181,11 +182,13 @@ export function VaultModeSelector({
 
   function handleAddRecipient(): void {
     if (teamSplits.length >= MAX_TEAM_SPLITS) return;
+    setPercentDrafts({});
     onTeamSplitsChange([...teamSplits, { account: '', bps: '0' }]);
   }
 
   function handleRemoveRecipient(index: number): void {
     if (teamSplits.length <= 1) return;
+    setPercentDrafts({});
     const remaining = teamSplits.filter((_, idx) => idx !== index);
     if (remaining.length === 1 && remaining[0]) {
       onTeamSplitsChange([{ ...remaining[0], bps: '10000' }]);
@@ -200,9 +203,32 @@ export function VaultModeSelector({
     );
   }
 
+  function handlePercentChange(index: number, raw: string): void {
+    const cleaned = raw.replace(/,/g, '.');
+    if (cleaned !== '' && !/^\d{0,3}(\.\d{0,2})?$/.test(cleaned)) {
+      return;
+    }
+    const numeric = Number(cleaned);
+    if (cleaned !== '' && Number.isFinite(numeric) && numeric > 100) {
+      return;
+    }
+    setPercentDrafts((prev) => ({ ...prev, [index]: cleaned }));
+    handleUpdateRecipient(index, { bps: percentInputToBpsString(cleaned) });
+  }
+
+  function handlePercentBlur(index: number): void {
+    setPercentDrafts((prev) => {
+      if (!(index in prev)) return prev;
+      const next = { ...prev };
+      delete next[index];
+      return next;
+    });
+  }
+
   function handleDistributeEvenly(): void {
     const count = teamSplits.length;
     if (count === 0) return;
+    setPercentDrafts({});
     const base = Math.floor(10_000 / count);
     const remainder = 10_000 - base * count;
     onTeamSplitsChange(
@@ -430,7 +456,7 @@ export function VaultModeSelector({
                   />
                 </div>
 
-                <div className="flex items-end gap-2 sm:w-36">
+                <div className="flex items-end gap-2 sm:w-44">
                   <div className="flex-1">
                     <label
                       htmlFor={`split-bps-${idx}`}
@@ -442,17 +468,17 @@ export function VaultModeSelector({
                       <input
                         id={`split-bps-${idx}`}
                         aria-label={`Recipient #${idx + 1} share percent`}
-                        type="number"
-                        min={0.01}
-                        max={100}
-                        step="any"
-                        value={bpsInputToPercentDisplay(row.bps)}
-                        onChange={(event) =>
-                          handleUpdateRecipient(idx, {
-                            bps: percentInputToBpsString(event.target.value),
-                          })
+                        type="text"
+                        inputMode="decimal"
+                        value={
+                          percentDrafts[idx] !== undefined
+                            ? percentDrafts[idx]
+                            : bpsInputToPercentDisplay(row.bps)
                         }
-                        className="w-full py-1.5 font-mono text-xs tabular-nums text-ink"
+                        onChange={(event) => handlePercentChange(idx, event.target.value)}
+                        onBlur={() => handlePercentBlur(idx)}
+                        placeholder="50"
+                        className="w-full py-1.5 font-mono text-xs tabular-nums text-ink placeholder:text-ink-muted"
                       />
                       <span className="select-none pl-1 font-mono text-xs text-ink-muted">%</span>
                     </div>

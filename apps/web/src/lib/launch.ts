@@ -168,6 +168,7 @@ export function validateTeamSplits(
 
   let totalBps = 0;
   const normalizedSplits: NormalizedTeamSplit[] = [];
+  const seenAccounts = new Set<string>();
 
   for (let i = 0; i < rows.length; i += 1) {
     const row = rows[i]!;
@@ -176,7 +177,7 @@ export function validateTeamSplits(
       return {
         valid: false,
         totalBps,
-        error: `Recipient #${i + 1} requires a valid 0x EVM address.`,
+        error: `Recipient #${i + 1} needs a valid 0x wallet address.`,
         normalizedSplits: [],
       };
     }
@@ -189,6 +190,16 @@ export function validateTeamSplits(
         normalizedSplits: [],
       };
     }
+    const lower = account.toLowerCase();
+    if (seenAccounts.has(lower)) {
+      return {
+        valid: false,
+        totalBps,
+        error: `Recipient #${i + 1} duplicates an earlier wallet address.`,
+        normalizedSplits: [],
+      };
+    }
+    seenAccounts.add(lower);
 
     const parsedBps = Number(row.bps.trim());
     if (!Number.isInteger(parsedBps) || parsedBps <= 0 || parsedBps > Number(BPS_DENOMINATOR)) {
@@ -385,10 +396,10 @@ export function validateTokenImageBuffer(
     };
   }
 
-  let latin1 = '';
-  for (let i = 0; i < Math.min(bytes.length, 65_536); i += 1) {
-    latin1 += String.fromCharCode(bytes[i] ?? 0);
-  }
+  const latin1 =
+    typeof TextDecoder !== 'undefined'
+      ? new TextDecoder('latin1').decode(bytes)
+      : Array.from(bytes, (b) => String.fromCharCode(b)).join('');
   if (XSS_POLYGLOT_PATTERN.test(latin1)) {
     return {
       valid: false,

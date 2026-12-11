@@ -11,6 +11,7 @@ import {
   Check,
   Coins,
   Copy,
+  ExternalLink,
   Gift,
   Rocket,
   Trophy,
@@ -18,13 +19,14 @@ import {
   Wallet,
 } from 'lucide-react';
 import Link from 'next/link';
-import { useState } from 'react';
-import { zeroAddress } from 'viem';
+import { useEffect, useState } from 'react';
+import { type Address, zeroAddress } from 'viem';
 import {
   useAccount,
   useBalance,
   useChainId,
   useReadContract,
+  useReadContracts,
   useWaitForTransactionReceipt,
   useWriteContract,
 } from 'wagmi';
@@ -37,7 +39,8 @@ import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { fetchTokens } from '@/lib/api';
 import { getWebConfig } from '@/lib/config';
-import { formatCompactUsd, formatHypeFromWei, formatUsd } from '@/lib/format';
+import { formatCompactUsd, formatHypeFromWei, formatTokenAmount, formatUsd } from '@/lib/format';
+import { DIRECT_QUOTE_OPTIONS, EXPLORER_BASE } from '@/lib/launch';
 import { listPreviewTokens } from '@/lib/previewData';
 import { buildReferralUrl } from '@/lib/referral';
 
@@ -55,8 +58,9 @@ export function PortfolioView() {
   const onConfiguredChain = chainId === webConfig.chainId;
   const contractsReady = webConfig.contractsConfigured;
 
-  const { data: nativeBalance } = useBalance({
+  const { data: nativeBalance, refetch: refetchNative } = useBalance({
     address,
+    chainId: webConfig.chainId,
     query: { enabled: showConnected },
   });
 
@@ -65,11 +69,11 @@ export function PortfolioView() {
     abi: REFERRAL_VAULT_ABI,
     functionName: 'claimable',
     args: address ? [address, zeroAddress] : undefined,
+    chainId: webConfig.chainId,
     query: {
       enabled:
         showConnected &&
         contractsReady &&
-        onConfiguredChain &&
         webConfig.contracts.referralVault !== zeroAddress,
     },
   });
@@ -79,11 +83,11 @@ export function PortfolioView() {
     abi: DAILY_ARENA_ABI,
     functionName: 'claimablePrizes',
     args: address ? [address] : undefined,
+    chainId: webConfig.chainId,
     query: {
       enabled:
         showConnected &&
         contractsReady &&
-        onConfiguredChain &&
         webConfig.contracts.dailyArena !== zeroAddress,
     },
   });
@@ -93,20 +97,60 @@ export function PortfolioView() {
     abi: LAUNCH_HOOK_ABI,
     functionName: 'teamClaimable',
     args: address ? [address, zeroAddress] : undefined,
+    chainId: webConfig.chainId,
     query: {
       enabled:
         showConnected &&
         contractsReady &&
-        onConfiguredChain &&
+        webConfig.contracts.launchHook !== zeroAddress,
+    },
+  });
+
+  const erc20QuoteAssets = DIRECT_QUOTE_OPTIONS.filter((opt) => opt.address !== zeroAddress);
+
+  const { data: erc20RefReads, refetch: refetchErc20Ref } = useReadContracts({
+    contracts: address
+      ? erc20QuoteAssets.map((asset) => ({
+          address: webConfig.contracts.referralVault,
+          abi: REFERRAL_VAULT_ABI,
+          functionName: 'claimable' as const,
+          args: [address, asset.address] as const,
+          chainId: webConfig.chainId,
+        }))
+      : [],
+    query: {
+      enabled:
+        showConnected &&
+        contractsReady &&
+        Boolean(address) &&
+        webConfig.contracts.referralVault !== zeroAddress,
+    },
+  });
+
+  const { data: erc20TeamReads, refetch: refetchErc20Team } = useReadContracts({
+    contracts: address
+      ? erc20QuoteAssets.map((asset) => ({
+          address: webConfig.contracts.launchHook,
+          abi: LAUNCH_HOOK_ABI,
+          functionName: 'teamClaimable' as const,
+          args: [address, asset.address] as const,
+          chainId: webConfig.chainId,
+        }))
+      : [],
+    query: {
+      enabled:
+        showConnected &&
+        contractsReady &&
+        Boolean(address) &&
         webConfig.contracts.launchHook !== zeroAddress,
     },
   });
 
   const { data: tokensResult } = useQuery({
-    queryKey: pourQueryKeys.tokens({ filter: 'all', sort: 'trending', limit: 8 }),
-    queryFn: () => fetchTokens({ filter: 'all', sort: 'trending', limit: 8 }),
+    queryKey: pourQueryKeys.tokens({ filter: 'all', sort: 'trending', limit: 24 }),
+    queryFn: () => fetchTokens({ filter: 'all', sort: 'trending', limit: 24 }),
     placeholderData: () => ({
-      data: listPreviewTokens({ filter: 'all', sort: 'trending', limit: 8 }),
+      data: listPreviewTokens({ filter: 'all', sort: 'trending', limit: 24 }),
       isPreview: true,
     }),
   });
@@ -115,10 +159,40 @@ export function PortfolioView() {
   const { isLoading: isClaimConfirming, isSuccess: isClaimConfirmed } =
     useWaitForTransactionReceipt({ hash: claimTxHash });
 
+  useEffect(() => {
+    if (!isClaimConfirmed) return;
+    void refetchNative();
+    void refetchRef();
+    void refetchArena();
+    void refetchTeam();
+    void refetchErc20Ref();
+    void refetchErc20Team();
+  }, [
+    isClaimConfirmed,
+    refetchArena,
+    refetchErc20Ref,
+    refetchErc20Team,
+    refetchNative,
+    refetchRef,
+    refetchTeam,
+  ]);
+
   const refClaimable = typeof refClaimableRaw === 'bigint' ? refClaimableRaw : 0n;
   const arenaPrize = typeof arenaPrizeRaw === 'bigint' ? arenaPrizeRaw : 0n;
   const teamClaimable = typeof teamClaimableRaw === 'bigint' ? teamClaimableRaw : 0n;
   const totalClaimableHype = refClaimable + arenaPrize + teamClaimable;
+
+  const erc20Claimables = erc20QuoteAssets
+    .map((asset, idx) => {
+      const refRes = erc20RefReads?.[idx]?.result;
+      const teamRes = erc20TeamReads?.[idx]?.result;
+      return {
+        asset,
+        refWei: typeof refRes === 'bigint' ? refRes : 0n,
+        teamWei: typeof teamRes === 'bigint' ? teamRes : 0n,
+      };
+    })
+    .filter((entry) => entry.refWei > 0n || entry.teamWei > 0n);
 
   const referralLink =
     showConnected && address ? buildReferralUrl(webConfig.siteUrl, '/', address) : null;
@@ -139,33 +213,37 @@ export function PortfolioView() {
     }
   }
 
-  async function handleClaim(kind: 'referral' | 'arena' | 'team'): Promise<void> {
+  async function handleClaim(
+    kind: 'referral' | 'arena' | 'team',
+    assetAddress: Address = zeroAddress,
+  ): Promise<void> {
     setClaimError(null);
-    if (!showConnected || !contractsReady || !onConfiguredChain) return;
+    if (!showConnected || !contractsReady) return;
+    if (!onConfiguredChain) {
+      setClaimError(`Switch your wallet to ${webConfig.chain.name} (${webConfig.chainId}) to claim.`);
+      return;
+    }
     try {
       if (kind === 'referral') {
         await writeContractAsync({
           address: webConfig.contracts.referralVault,
           abi: REFERRAL_VAULT_ABI,
           functionName: 'claim',
-          args: [zeroAddress],
+          args: [assetAddress],
         });
-        void refetchRef();
       } else if (kind === 'arena') {
         await writeContractAsync({
           address: webConfig.contracts.dailyArena,
           abi: DAILY_ARENA_ABI,
           functionName: 'claimPrize',
         });
-        void refetchArena();
       } else {
         await writeContractAsync({
           address: webConfig.contracts.launchHook,
           abi: LAUNCH_HOOK_ABI,
           functionName: 'claimTeamFees',
-          args: [zeroAddress],
+          args: [assetAddress],
         });
-        void refetchTeam();
       }
     } catch (error) {
       setClaimError(error instanceof Error ? error.message : 'Claim transaction failed.');
@@ -252,8 +330,8 @@ export function PortfolioView() {
                 <Trophy className="h-4 w-4 text-[var(--pour-accent)]" aria-hidden="true" />
                 <h3 className="mt-3 text-sm font-semibold text-ink">Daily Arena &amp; Team Splits</h3>
                 <p className="mt-1 text-xs leading-relaxed text-ink-secondary">
-                  Pull-claim your top-5 referrer prizes from the 24h HYPE Arena and any Team/CTO
-                  creator fee allocations.
+                  Claim your top-5 referrer prizes from the Daily Arena and any Team/CTO fee shares
+                  anytime on-chain.
                 </p>
               </div>
             </div>
@@ -322,8 +400,19 @@ export function PortfolioView() {
             )}
 
             {isClaimConfirmed && (
-              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs font-medium text-[var(--pour-positive)]">
-                Claim confirmed on Kinetiq Elysium.
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs font-medium text-[var(--pour-positive)]">
+                <span>Claim confirmed on {webConfig.chain.name}.</span>
+                {claimTxHash && (
+                  <a
+                    href={`${EXPLORER_BASE}/tx/${claimTxHash}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-mono underline"
+                  >
+                    <span>Explorer</span>
+                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                  </a>
+                )}
               </div>
             )}
 
@@ -344,7 +433,11 @@ export function PortfolioView() {
                   <button
                     type="button"
                     disabled={
-                      refClaimable === 0n || isClaimWriting || isClaimConfirming || !contractsReady
+                      refClaimable === 0n ||
+                      isClaimWriting ||
+                      isClaimConfirming ||
+                      !contractsReady ||
+                      !onConfiguredChain
                     }
                     onClick={() => {
                       void handleClaim('referral');
@@ -368,7 +461,11 @@ export function PortfolioView() {
                   <button
                     type="button"
                     disabled={
-                      arenaPrize === 0n || isClaimWriting || isClaimConfirming || !contractsReady
+                      arenaPrize === 0n ||
+                      isClaimWriting ||
+                      isClaimConfirming ||
+                      !contractsReady ||
+                      !onConfiguredChain
                     }
                     onClick={() => {
                       void handleClaim('arena');
@@ -392,7 +489,11 @@ export function PortfolioView() {
                   <button
                     type="button"
                     disabled={
-                      teamClaimable === 0n || isClaimWriting || isClaimConfirming || !contractsReady
+                      teamClaimable === 0n ||
+                      isClaimWriting ||
+                      isClaimConfirming ||
+                      !contractsReady ||
+                      !onConfiguredChain
                     }
                     onClick={() => {
                       void handleClaim('team');
@@ -403,6 +504,56 @@ export function PortfolioView() {
                   </button>
                 </div>
               </div>
+
+              {erc20Claimables.length > 0 && (
+                <div className="card-porcelain divide-y divide-[var(--pour-border)] overflow-hidden rounded-2xl">
+                  {erc20Claimables.map(({ asset, refWei, teamWei }) => (
+                    <div
+                      key={asset.address}
+                      className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <AssetBadge address={asset.address} size="sm" />
+                        <span className="font-mono text-xs text-ink-secondary">
+                          {refWei > 0n
+                            ? `Ref: ${formatTokenAmount(refWei, asset.decimals, 4)} ${asset.symbol}`
+                            : ''}
+                          {refWei > 0n && teamWei > 0n ? ' · ' : ''}
+                          {teamWei > 0n
+                            ? `Team: ${formatTokenAmount(teamWei, asset.decimals, 4)} ${asset.symbol}`
+                            : ''}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {refWei > 0n && (
+                          <button
+                            type="button"
+                            disabled={isClaimWriting || isClaimConfirming || !onConfiguredChain}
+                            onClick={() => {
+                              void handleClaim('referral', asset.address);
+                            }}
+                            className="btn-porcelain cursor-pointer rounded-lg px-3 py-1.5 text-xs disabled:opacity-45"
+                          >
+                            Claim {asset.symbol} Ref
+                          </button>
+                        )}
+                        {teamWei > 0n && (
+                          <button
+                            type="button"
+                            disabled={isClaimWriting || isClaimConfirming || !onConfiguredChain}
+                            onClick={() => {
+                              void handleClaim('team', asset.address);
+                            }}
+                            className="btn-porcelain cursor-pointer rounded-lg px-3 py-1.5 text-xs disabled:opacity-45"
+                          >
+                            Claim {asset.symbol} Team
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </section>
 
             {/* Quick Access to Active Dividend Markets */}

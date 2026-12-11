@@ -25,7 +25,17 @@ export interface VanitySaltCardProps {
   readonly value: SelectedVanitySalt | null;
   readonly onChange: (next: SelectedVanitySalt) => void;
   readonly compact?: boolean;
+  readonly autoInit?: boolean;
   readonly className?: string;
+}
+
+function randomStartNonce(): bigint {
+  if (typeof globalThis !== 'undefined' && globalThis.crypto?.getRandomValues) {
+    const buf = new Uint32Array(2);
+    globalThis.crypto.getRandomValues(buf);
+    return (BigInt(buf[0] ?? 0) << 32n) | BigInt(buf[1] ?? 0);
+  }
+  return BigInt(Date.now());
 }
 
 /** Reserves an API-signed `0x...901d` vanity salt or mines a local creator-bound fallback via `@pour/shared`. */
@@ -36,18 +46,26 @@ export function VanitySaltCard({
   value,
   onChange,
   compact = false,
+  autoInit = true,
   className = '',
 }: VanitySaltCardProps) {
   const mounted = useMounted();
   const [nowSeconds, setNowSeconds] = useState<number | null>(null);
   const [reserving, setReserving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
-  const nonceRef = useRef<bigint>(0n);
+  const nonceRef = useRef<bigint | null>(null);
   const lastScopeKeyRef = useRef<string | null>(null);
 
   const webConfig = getWebConfig();
   const hasApi = Boolean(webConfig.apiUrl);
   const hasCreator = Boolean(creator) && creator !== zeroAddress;
+
+  const nextStartNonce = useCallback((): bigint => {
+    if (nonceRef.current === null) {
+      nonceRef.current = randomStartNonce();
+    }
+    return nonceRef.current;
+  }, []);
 
   const runLocalMine = useCallback(
     (startNonce: bigint): SelectedVanitySalt => {
@@ -71,15 +89,15 @@ export function VanitySaltCard({
   );
 
   useEffect(() => {
-    if (!mounted) return;
+    if (!mounted || !autoInit) return;
     const scopeKey = `${creator ?? 'none'}:${launchFactory}:${memeTokenImpl ?? 'none'}`;
     if (lastScopeKeyRef.current === scopeKey && value !== null) {
       return;
     }
     lastScopeKeyRef.current = scopeKey;
-    const next = runLocalMine(0n);
+    const next = runLocalMine(nextStartNonce());
     onChange(next);
-  }, [creator, launchFactory, memeTokenImpl, mounted, onChange, runLocalMine, value]);
+  }, [autoInit, creator, launchFactory, memeTokenImpl, mounted, nextStartNonce, onChange, runLocalMine, value]);
 
   useEffect(() => {
     if (!mounted || value?.source !== 'api' || value.saltDeadline <= 0n) {
@@ -103,7 +121,7 @@ export function VanitySaltCard({
       return;
     }
     if (!hasApi) {
-      const localSalt = runLocalMine(nonceRef.current);
+      const localSalt = runLocalMine(nextStartNonce());
       onChange(localSalt);
       setFeedback('Generated a fresh local 0x...901d address.');
       return;
@@ -121,7 +139,7 @@ export function VanitySaltCard({
         isPreview: false,
       });
     } catch (error) {
-      const localSalt = runLocalMine(nonceRef.current);
+      const localSalt = runLocalMine(nextStartNonce());
       onChange(localSalt);
       if (error instanceof ApiClientError && error.code === 'PREVIEW_MODE_READONLY') {
         setFeedback('Generated a fresh local 0x...901d address.');
@@ -139,7 +157,7 @@ export function VanitySaltCard({
 
   function handleMineLocal(): void {
     setFeedback(null);
-    const next = runLocalMine(nonceRef.current);
+    const next = runLocalMine(nextStartNonce());
     onChange(next);
   }
 

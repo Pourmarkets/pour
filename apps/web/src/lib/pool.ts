@@ -189,25 +189,47 @@ export function quoteFromSqrtPriceX96(params: {
   return (netIn * Q192) / priceX192;
 }
 
-/** Estimates token output from native HYPE input using spot USD pricing (18-dec meme output). */
+const DECIMAL_SCALE_18 = 10n ** 18n;
+
+/** Parses a non-negative decimal string or number into 18-decimal fixed-point BigInt without float overflow. */
+function parseDecimalTo18(raw: string | number): bigint {
+  const str = typeof raw === 'number' ? (Number.isFinite(raw) ? raw.toFixed(18) : '') : raw.trim();
+  if (!str || str.startsWith('-')) return 0n;
+  const normalized = /^[+-]?\d+(\.\d+)?[eE][+-]?\d+$/.test(str)
+    ? (() => {
+        const n = Number(str);
+        return Number.isFinite(n) && n > 0 ? n.toFixed(18) : '';
+      })()
+    : str;
+  if (!/^\d+(\.\d+)?$/.test(normalized)) return 0n;
+  const [intPart = '0', fracRaw = ''] = normalized.split('.');
+  const fracPadded = fracRaw.slice(0, 18).padEnd(18, '0');
+  try {
+    return BigInt(intPart) * DECIMAL_SCALE_18 + BigInt(fracPadded);
+  } catch {
+    return 0n;
+  }
+}
+
+/** Estimates token output from native HYPE input using exact 18-decimal fixed-point pricing (18-dec meme output). */
 export function estimateBuyMemeOut(params: {
   readonly hypeInWei: bigint;
   readonly priceUsd: string;
   readonly hypeUsd: number;
   readonly feeBps: number;
 }): bigint {
-  if (params.hypeInWei <= 0n || params.hypeUsd <= 0) return 0n;
-  const price = Number(params.priceUsd);
-  if (!Number.isFinite(price) || price <= 0) return 0n;
+  if (params.hypeInWei <= 0n || !Number.isFinite(params.hypeUsd) || params.hypeUsd <= 0) return 0n;
+  const priceUsd18 = parseDecimalTo18(params.priceUsd);
+  const hypeUsd18 = parseDecimalTo18(params.hypeUsd);
+  if (priceUsd18 <= 0n || hypeUsd18 <= 0n) return 0n;
 
   const netBps = BigInt(Math.max(0, 10_000 - params.feeBps));
   const netHypeWei = (params.hypeInWei * netBps) / 10_000n;
-  const scale = 1_000_000n;
-  const rateScaled = BigInt(Math.max(1, Math.round((params.hypeUsd / price) * Number(scale))));
-  return (netHypeWei * rateScaled) / scale;
+  if (netHypeWei <= 0n) return 0n;
+  return (netHypeWei * hypeUsd18) / priceUsd18;
 }
 
-/** Estimates quote/HYPE output from meme token input using spot USD pricing. */
+/** Estimates quote/HYPE output from meme token input using exact 18-decimal fixed-point pricing. */
 export function estimateSellQuoteOut(params: {
   readonly memeInWei: bigint;
   readonly priceUsd: string;
@@ -215,15 +237,15 @@ export function estimateSellQuoteOut(params: {
   readonly quoteDecimals: number;
   readonly feeBps: number;
 }): bigint {
-  if (params.memeInWei <= 0n || params.quoteUsd <= 0) return 0n;
-  const price = Number(params.priceUsd);
-  if (!Number.isFinite(price) || price <= 0) return 0n;
+  if (params.memeInWei <= 0n || !Number.isFinite(params.quoteUsd) || params.quoteUsd <= 0) return 0n;
+  const priceUsd18 = parseDecimalTo18(params.priceUsd);
+  const quoteUsd18 = parseDecimalTo18(params.quoteUsd);
+  if (priceUsd18 <= 0n || quoteUsd18 <= 0n) return 0n;
 
   const netBps = BigInt(Math.max(0, 10_000 - params.feeBps));
   const netMemeWei = (params.memeInWei * netBps) / 10_000n;
-  const scale = 1_000_000_000_000n;
-  const rateScaled = BigInt(Math.max(1, Math.round((price / params.quoteUsd) * Number(scale))));
-  const out18 = (netMemeWei * rateScaled) / scale;
+  if (netMemeWei <= 0n) return 0n;
+  const out18 = (netMemeWei * priceUsd18) / quoteUsd18;
 
   if (params.quoteDecimals === 18) {
     return out18;
@@ -234,9 +256,12 @@ export function estimateSellQuoteOut(params: {
   return out18 * 10n ** BigInt(params.quoteDecimals - 18);
 }
 
-/** Applies slippage tolerance and enforces `ZapRouter` strictly non-zero `minOut >= 1n` requirement. */
+/** Applies slippage tolerance to a positive estimate; returns `0n` for unquoted (`<= 0n`) trades so callers block execution. */
 export function applySlippageMinOut(estimatedOut: bigint, slippageBps: number): bigint {
-  if (estimatedOut <= 1n) {
+  if (estimatedOut <= 0n) {
+    return 0n;
+  }
+  if (estimatedOut === 1n) {
     return 1n;
   }
   const clampedSlippage = Math.min(5_000, Math.max(0, Math.round(slippageBps)));
