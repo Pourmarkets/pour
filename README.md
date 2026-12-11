@@ -39,7 +39,7 @@ flowchart LR
     Hook --> Team["TeamVestingVault"]
     Hook --> Ref["ReferralVault (25% Instant)"]
     Hook --> Arena["DailyArena (24h UTC Pot)"]
-    Hook --> Burn["ProtoBuybackVault ($POUR Burn)"]
+    Hook --> Burn["PourBuybackVault ($POUR Burn)"]
     PM -.->|108ms Logs| Indexer["Elysium Indexer + Postgres"]
     Indexer --> API["Fastify REST + WebSocket"]
     API --> Web["pourmarkets.xyz (Next.js 15)"]
@@ -92,7 +92,7 @@ Every token locks its creator fee route immutably at launch across one of five n
 | `TeamVestingVault.sol` | Multi-recipient creator/CTO fee split pull vault (1–5 wallets) |
 | `ReferralVault.sol` | Same-block `25%` protocol fee kickback pull vault |
 | `DailyArena.sol` | Trustless 24h UTC leaderboard, 15-minute challenge window, and anti-wash payout caps |
-| `ProtoBuybackVault.sol` | Automated `$POUR` buyback-and-burn treasury vault |
+| `PourBuybackVault.sol` | Automated `$POUR` buyback-and-burn treasury vault |
 | `AssetRegistry.sol` | Governance registry for whitelisted quote assets, dividend rewards, and V3 TWAP routes |
 | `adapters/MontraRegistryAdapter.sol` | Trustless on-chain verification of Montra origin tokens for CTO migrations |
 | `periphery/PourLens.sol` | Stateless single-RPC view aggregator for markets, dividends, portfolios, X vaults, and Arena state |

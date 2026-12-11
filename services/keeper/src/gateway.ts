@@ -12,7 +12,7 @@ import {
   HARD_ASSET_DIVIDEND_VAULT_ABI,
   HARD_ASSET_FILLER_ABI,
   LAUNCH_HOOK_ABI,
-  PROTO_BUYBACK_VAULT_ABI,
+  POUR_BUYBACK_VAULT_ABI,
   createConcurrencyLimiter,
   withRetry,
 } from '@pour/shared';
@@ -32,7 +32,7 @@ import {
 } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import type { ArenaEpochOnChainState, ArenaLoopGateway } from './arenaLoop.js';
-import type { BuybackLoopGateway, ProtoBuybackOnChainState } from './buybackLoop.js';
+import type { BuybackLoopGateway, PourBuybackOnChainState } from './buybackLoop.js';
 import type { KeeperConfig } from './config.js';
 import type {
   DividendLoopGateway,
@@ -56,7 +56,7 @@ export interface KeeperQuoteProvider {
     readonly clipAmount: bigint;
   }): Promise<bigint>;
   quoteErc20ToHypeOut(asset: Address, clipAmount: bigint): Promise<bigint>;
-  quoteHypeToProtoOut(protoToken: Address, clipAmount: bigint): Promise<bigint>;
+  quoteHypeToPourOut(pourToken: Address, clipAmount: bigint): Promise<bigint>;
 }
 
 /** Conservative fail-closed quote provider returning 0n until an external or on-chain quoter is plugged in. */
@@ -71,7 +71,7 @@ export function createZeroQuoteProvider(): KeeperQuoteProvider {
     async quoteErc20ToHypeOut(): Promise<bigint> {
       return 0n;
     },
-    async quoteHypeToProtoOut(): Promise<bigint> {
+    async quoteHypeToPourOut(): Promise<bigint> {
       return 0n;
     },
   };
@@ -277,12 +277,12 @@ export function createViemKeeperGateway(
   const hookGateway: HookLoopGateway = {
     async getPendingProtocolFees(quoteAsset: Address) {
       const addr = getAddress(quoteAsset);
-      const [proto, treasury] = await Promise.all([
+      const [pour, treasury] = await Promise.all([
         boundedRead(() =>
           publicClient.readContract({
             address: config.contracts.launchHook,
             abi: LAUNCH_HOOK_ABI,
-            functionName: 'pendingProtoFees',
+            functionName: 'pendingPourFees',
             args: [addr],
           }),
         ),
@@ -295,7 +295,7 @@ export function createViemKeeperGateway(
           }),
         ),
       ]);
-      return { proto, treasury };
+      return { pour, treasury };
     },
     getPendingArenaPot: (epoch) =>
       boundedRead(() =>
@@ -514,70 +514,70 @@ export function createViemKeeperGateway(
   };
 
   const buybackGateway: BuybackLoopGateway = {
-    async getVaultState(): Promise<ProtoBuybackOnChainState> {
-      const [configLocked, protoToken, protoPoolId, pendingHype, maxClipHype, cooldownSeconds, lastBurnAt, whype] =
+    async getVaultState(): Promise<PourBuybackOnChainState> {
+      const [configLocked, pourToken, pourPoolId, pendingHype, maxClipHype, cooldownSeconds, lastBurnAt, whype] =
         await Promise.all([
           boundedRead(() =>
             publicClient.readContract({
-              address: config.contracts.protoBuybackVault,
-              abi: PROTO_BUYBACK_VAULT_ABI,
+              address: config.contracts.pourBuybackVault,
+              abi: POUR_BUYBACK_VAULT_ABI,
               functionName: 'configLocked',
             }),
           ),
           boundedRead(() =>
             publicClient.readContract({
-              address: config.contracts.protoBuybackVault,
-              abi: PROTO_BUYBACK_VAULT_ABI,
-              functionName: 'protoToken',
+              address: config.contracts.pourBuybackVault,
+              abi: POUR_BUYBACK_VAULT_ABI,
+              functionName: 'pourToken',
             }),
           ),
           boundedRead(() =>
             publicClient.readContract({
-              address: config.contracts.protoBuybackVault,
-              abi: PROTO_BUYBACK_VAULT_ABI,
-              functionName: 'protoPoolId',
+              address: config.contracts.pourBuybackVault,
+              abi: POUR_BUYBACK_VAULT_ABI,
+              functionName: 'pourPoolId',
             }),
           ),
           boundedRead(() =>
             publicClient.readContract({
-              address: config.contracts.protoBuybackVault,
-              abi: PROTO_BUYBACK_VAULT_ABI,
+              address: config.contracts.pourBuybackVault,
+              abi: POUR_BUYBACK_VAULT_ABI,
               functionName: 'pendingHype',
             }),
           ),
           boundedRead(() =>
             publicClient.readContract({
-              address: config.contracts.protoBuybackVault,
-              abi: PROTO_BUYBACK_VAULT_ABI,
+              address: config.contracts.pourBuybackVault,
+              abi: POUR_BUYBACK_VAULT_ABI,
               functionName: 'maxClipHype',
             }),
           ),
           boundedRead(() =>
             publicClient.readContract({
-              address: config.contracts.protoBuybackVault,
-              abi: PROTO_BUYBACK_VAULT_ABI,
+              address: config.contracts.pourBuybackVault,
+              abi: POUR_BUYBACK_VAULT_ABI,
               functionName: 'cooldownSeconds',
             }),
           ),
           boundedRead(() =>
             publicClient.readContract({
-              address: config.contracts.protoBuybackVault,
-              abi: PROTO_BUYBACK_VAULT_ABI,
+              address: config.contracts.pourBuybackVault,
+              abi: POUR_BUYBACK_VAULT_ABI,
               functionName: 'lastBurnAt',
             }),
           ),
           boundedRead(() =>
             publicClient.readContract({
-              address: config.contracts.protoBuybackVault,
-              abi: PROTO_BUYBACK_VAULT_ABI,
+              address: config.contracts.pourBuybackVault,
+              abi: POUR_BUYBACK_VAULT_ABI,
               functionName: 'whype',
             }),
           ),
         ]);
       return {
         configLocked,
-        protoToken: getAddress(protoToken),
-        protoPoolId,
+        pourToken: getAddress(pourToken),
+        pourPoolId,
         pendingHype,
         maxClipHype,
         cooldownSeconds: Number(cooldownSeconds),
@@ -590,16 +590,16 @@ export function createViemKeeperGateway(
       const [pending, lastConvertAt] = await Promise.all([
         boundedRead(() =>
           publicClient.readContract({
-            address: config.contracts.protoBuybackVault,
-            abi: PROTO_BUYBACK_VAULT_ABI,
+            address: config.contracts.pourBuybackVault,
+            abi: POUR_BUYBACK_VAULT_ABI,
             functionName: 'pendingErc20',
             args: [addr],
           }),
         ),
         boundedRead(() =>
           publicClient.readContract({
-            address: config.contracts.protoBuybackVault,
-            abi: PROTO_BUYBACK_VAULT_ABI,
+            address: config.contracts.pourBuybackVault,
+            abi: POUR_BUYBACK_VAULT_ABI,
             functionName: 'lastConvertAt',
             args: [addr],
           }),
@@ -609,14 +609,14 @@ export function createViemKeeperGateway(
     },
     getQuoteAssetConfig,
     quoteErc20ToHypeOut: (asset, clipAmount) => resolvedQuoteProvider.quoteErc20ToHypeOut(asset, clipAmount),
-    quoteHypeToProtoOut: (protoToken, clipAmount) =>
-      resolvedQuoteProvider.quoteHypeToProtoOut(protoToken, clipAmount),
+    quoteHypeToPourOut: (pourToken, clipAmount) =>
+      resolvedQuoteProvider.quoteHypeToPourOut(pourToken, clipAmount),
     sendConvertErc20ToHype: (params) =>
       sendTx(async (client) => {
         const { request } = await publicClient.simulateContract({
           account: account!,
-          address: config.contracts.protoBuybackVault,
-          abi: PROTO_BUYBACK_VAULT_ABI,
+          address: config.contracts.pourBuybackVault,
+          abi: POUR_BUYBACK_VAULT_ABI,
           functionName: 'convertErc20ToHype',
           args: [getAddress(params.asset), params.clipAmount, params.minHypeOut, params.deadline],
         });
@@ -626,10 +626,10 @@ export function createViemKeeperGateway(
       sendTx(async (client) => {
         const { request } = await publicClient.simulateContract({
           account: account!,
-          address: config.contracts.protoBuybackVault,
-          abi: PROTO_BUYBACK_VAULT_ABI,
+          address: config.contracts.pourBuybackVault,
+          abi: POUR_BUYBACK_VAULT_ABI,
           functionName: 'executeBuybackBurn',
-          args: [params.clipAmount, params.minProtoOut, params.deadline],
+          args: [params.clipAmount, params.minPourOut, params.deadline],
         });
         return client.writeContract(request);
       }),

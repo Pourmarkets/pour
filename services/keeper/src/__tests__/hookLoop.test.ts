@@ -9,7 +9,7 @@ const TX_HASH = `0x${'cc'.repeat(32)}` as Hex;
 
 function makeHookGateway(overrides: Partial<HookLoopGateway> = {}): HookLoopGateway {
   return {
-    getPendingProtocolFees: vi.fn(async () => ({ proto: parseEther('0.2'), treasury: parseEther('0.1') })),
+    getPendingProtocolFees: vi.fn(async () => ({ pour: parseEther('0.2'), treasury: parseEther('0.1') })),
     getPendingArenaPot: vi.fn(async () => parseEther('0.5')),
     getPendingPoolCreatorFees: vi.fn(async () => parseEther('0.3')),
     getPendingReferralFees: vi.fn(async () => parseEther('0.0001')), // below 0.001 threshold -> skipped

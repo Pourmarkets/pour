@@ -18,7 +18,7 @@ const POOL_MGR = ELYSIUM_ADDRESSES.PoolManager;
 const DIV_VAULT = getAddress('0x3000000000000000000000000000000000000003');
 const SOCIAL_VAULT = getAddress('0x4000000000000000000000000000000000000004');
 const ARENA = getAddress('0x6000000000000000000000000000000000000006');
-const PROTO_VAULT = getAddress('0x7000000000000000000000000000000000000007');
+const POUR_VAULT = getAddress('0x7000000000000000000000000000000000000007');
 
 const TOKEN = getAddress('0x999999999999999999999999999999999999901d');
 const CREATOR = getAddress('0x8888888888888888888888888888888888888888');
@@ -213,13 +213,13 @@ describe('PostgresIndexerStore against real PostgreSQL (PGlite)', () => {
         },
         {
           id: `${h(2)}:2`,
-          kind: 'ProtoBuybackBurned',
+          kind: 'PourBuybackBurned',
           blockNumber: 1n,
           blockTimestamp: tFuture + 10,
           txHash: h(2),
           logIndex: 2,
-          address: PROTO_VAULT,
-          args: { protoToken: TOKEN, poolId: POOL_ID, hypeSpent: 10n, protoBurned: 999n },
+          address: POUR_VAULT,
+          args: { pourToken: TOKEN, poolId: POOL_ID, hypeSpent: 10n, pourBurned: 999n },
         },
         {
           id: `${h(2)}:3`,

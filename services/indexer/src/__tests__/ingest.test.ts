@@ -37,7 +37,7 @@ const DIV_VAULT = getAddress('0x3000000000000000000000000000000000000003');
 const SOCIAL_VAULT = getAddress('0x4000000000000000000000000000000000000004');
 const REFERRAL_VAULT = getAddress('0x5000000000000000000000000000000000000005');
 const ARENA = getAddress('0x6000000000000000000000000000000000000006');
-const PROTO_VAULT = getAddress('0x7000000000000000000000000000000000000007');
+const POUR_VAULT = getAddress('0x7000000000000000000000000000000000000007');
 const POOL_MGR = ELYSIUM_ADDRESSES.PoolManager;
 
 const TOKEN = getAddress('0x999999999999999999999999999999999999901d');
@@ -58,7 +58,7 @@ function makeConfig(overrides: Record<string, string> = {}): IndexerConfig {
     SOCIAL_FEE_VAULT_ADDRESS: SOCIAL_VAULT,
     REFERRAL_VAULT_ADDRESS: REFERRAL_VAULT,
     DAILY_ARENA_ADDRESS: ARENA,
-    PROTO_BUYBACK_VAULT_ADDRESS: PROTO_VAULT,
+    POUR_BUYBACK_VAULT_ADDRESS: POUR_VAULT,
     POOL_MANAGER_ADDRESS: POOL_MGR,
     START_BLOCK: '100',
     ...overrides,
@@ -132,7 +132,7 @@ function encodeHypeSwapRecordedLog(
   logIndex: number,
   epoch: bigint,
   buyVol: bigint,
-  protoFee: bigint,
+  protocolFee: bigint,
   potContribution: bigint,
 ): RawRpcLog {
   const topics = encodeEventTopics({
@@ -144,7 +144,7 @@ function encodeHypeSwapRecordedLog(
     parseAbiParameters(
       'address referrer, uint256 buyHypeVolume, uint256 protocolFeeHype, uint256 potContributionHype, bool isCtoDayOne',
     ),
-    [zeroAddress, buyVol, protoFee, potContribution, false],
+    [zeroAddress, buyVol, protocolFee, potContribution, false],
   );
   return { address: ARENA, topics, data, blockNumber, transactionHash: txHash, logIndex };
 }

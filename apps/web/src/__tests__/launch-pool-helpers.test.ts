@@ -139,7 +139,7 @@ describe('Launch wizard validation, fee splits, image auth & salt preview helper
       totalFeeBps: 200,
       protocolBps: 40,
       creatorBps: 160,
-      protoBuybackBps: 14,
+      pourBuybackBps: 14,
       referralBps: 10,
       treasuryBps: 10,
       arenaBps: 6,
@@ -148,7 +148,7 @@ describe('Launch wizard validation, fee splits, image auth & salt preview helper
     const split500 = computeLaunchFeeBreakdown(500, false);
     expect(split500.protocolBps).toBe(40);
     expect(split500.creatorBps).toBe(460);
-    expect(split500.protoBuybackBps + split500.referralBps + split500.treasuryBps + split500.arenaBps).toBe(40);
+    expect(split500.pourBuybackBps + split500.referralBps + split500.treasuryBps + split500.arenaBps).toBe(40);
   });
 
   it('validates Team / CTO split sum === 10,000 bps and rejects zero/invalid addresses', () => {

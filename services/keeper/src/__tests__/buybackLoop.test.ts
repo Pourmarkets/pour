@@ -13,8 +13,8 @@ function makeBuybackGateway(overrides: Partial<BuybackLoopGateway> = {}): Buybac
   return {
     getVaultState: vi.fn(async () => ({
       configLocked: true,
-      protoToken: POUR_TOKEN,
-      protoPoolId: POOL_ID,
+      pourToken: POUR_TOKEN,
+      pourPoolId: POOL_ID,
       pendingHype: parseEther('12'),
       maxClipHype: parseEther('5'),
       cooldownSeconds: 300,
@@ -29,7 +29,7 @@ function makeBuybackGateway(overrides: Partial<BuybackLoopGateway> = {}): Buybac
       maxImpactBps: 300,
     })),
     quoteErc20ToHypeOut: vi.fn(async () => parseEther('10')),
-    quoteHypeToProtoOut: vi.fn(async () => parseEther('50000')),
+    quoteHypeToPourOut: vi.fn(async () => parseEther('50000')),
     sendConvertErc20ToHype: vi.fn(async () => TX_HASH),
     sendExecuteBuybackBurn: vi.fn(async () => TX_HASH),
     ...overrides,
@@ -66,7 +66,7 @@ describe('runBuybackLoop & KeeperRunner', () => {
     // Post-TGE burn clipped to maxClipHype=5 HYPE with 1% slippage floor
     expect(gw.sendExecuteBuybackBurn).toHaveBeenCalledWith({
       clipAmount: parseEther('5'),
-      minProtoOut: parseEther('49500'),
+      minPourOut: parseEther('49500'),
       deadline: BigInt(now + 120),
     });
 
@@ -74,8 +74,8 @@ describe('runBuybackLoop & KeeperRunner', () => {
     const preTgeGw = makeBuybackGateway({
       getVaultState: vi.fn(async () => ({
         configLocked: false,
-        protoToken: zeroAddress,
-        protoPoolId: `0x${'00'.repeat(32)}` as Hex,
+        pourToken: zeroAddress,
+        pourPoolId: `0x${'00'.repeat(32)}` as Hex,
         pendingHype: parseEther('10'),
         maxClipHype: parseEther('5'),
         cooldownSeconds: 300,
