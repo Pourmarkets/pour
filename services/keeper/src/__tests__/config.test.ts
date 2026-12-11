@@ -1,6 +1,9 @@
-import { describe, expect, it } from 'vitest';
-import { getAddress, parseEther } from 'viem';
+import { describe, expect, it, vi } from 'vitest';
+import { getAddress, parseEther, parseGwei, zeroAddress } from 'viem';
+import { LowGasAlerter } from '../alerts.js';
 import { loadKeeperConfig } from '../config.js';
+import { assertGasPriceWithinCeiling } from '../gateway.js';
+import { KeeperRunner } from '../runner.js';
 
 const TEST_PK = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
 const ADDR_A = getAddress('0x1111111111111111111111111111111111111111');
@@ -28,6 +31,7 @@ describe('loadKeeperConfig', () => {
     const cfg = loadKeeperConfig({ NODE_ENV: 'development' });
     expect(cfg.dryRun).toBe(true);
     expect(cfg.lowGasThresholdWei).toBe(parseEther('0.25'));
+    expect(cfg.maxFeePerGasWei).toBe(parseGwei('50'));
     expect(cfg.slippageBps).toBe(100);
     expect(cfg.txDeadlineSeconds).toBe(120);
   });
@@ -58,8 +62,129 @@ describe('loadKeeperConfig', () => {
       loadKeeperConfig(prodEnv({ LAUNCH_HOOK_ADDRESS: '0x0000000000000000000000000000000000000000' })),
     ).toThrow(/LAUNCH_HOOK_ADDRESS/);
 
-    const ok = loadKeeperConfig(prodEnv());
+    const ok = loadKeeperConfig(
+      prodEnv({
+        DIVIDEND_VAULT_ADDRESS: undefined,
+        HARD_ASSET_DIVIDEND_VAULT_ADDRESS: ADDR_C,
+        KEEPER_MAX_FEE_PER_GAS_GWEI: '25',
+      }),
+    );
     expect(ok.keeperAddress).toBe(getAddress('0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266'));
+    expect(ok.contracts.dividendVault).toBe(ADDR_C);
+    expect(ok.maxFeePerGasWei).toBe(parseGwei('25'));
     expect(ok.dryRun).toBe(false);
+  });
+
+  it('enforces KEEPER_MAX_FEE_PER_GAS_GWEI ceiling before tx submission and runs arenaLoop first in KeeperRunner', async () => {
+    await expect(assertGasPriceWithinCeiling(async () => parseGwei('50'), parseGwei('50'))).resolves.toBe(
+      parseGwei('50'),
+    );
+    await expect(assertGasPriceWithinCeiling(async () => parseGwei('51'), parseGwei('50'))).rejects.toThrow(
+      /KEEPER_MAX_FEE_PER_GAS_GWEI/,
+    );
+
+    const callOrder: string[] = [];
+    const runner = new KeeperRunner({
+      keeperAddress: null,
+      getKeeperBalance: vi.fn(async () => parseEther('1')),
+      lowGasAlerter: new LowGasAlerter({ chainId: 99901, dryRun: true }),
+      targetsProvider: {
+        async getTargets() {
+          return {
+            quoteAssets: [zeroAddress],
+            erc20QuoteAssets: [],
+            arenaEpochs: [1n],
+            poolIds: [],
+            referralTargets: [],
+            dividendTokens: [ADDR_A],
+            buybackCandidates: [],
+            arenaCandidateTokens: [],
+            arenaCandidateReferrers: [],
+          };
+        },
+      },
+      arenaGateway: {
+        getEpochState: vi.fn(async () => {
+          callOrder.push('arena');
+          return {
+            epoch: 1n,
+            finalized: true,
+            potHype: 0n,
+            leadingToken: zeroAddress,
+            leadingTokenScore: 0n,
+            topReferrers: [],
+            pendingHookArenaPot: 0n,
+          };
+        }),
+        getTokenScore: vi.fn(async () => 0n),
+        getReferrerScore: vi.fn(async () => 0n),
+        sendFlushArenaPot: vi.fn(),
+        sendProposeTokenWinner: vi.fn(),
+        sendProposeTopReferrer: vi.fn(),
+        sendFinalizeEpoch: vi.fn(),
+      },
+      hookGateway: {
+        getPendingProtocolFees: vi.fn(async () => {
+          callOrder.push('hook');
+          throw new Error('RPC https://rpc.keyed.invalid/v1/secret_token failed');
+        }),
+        getPendingArenaPot: vi.fn(async () => 0n),
+        getPendingPoolCreatorFees: vi.fn(async () => 0n),
+        getPendingReferralFees: vi.fn(async () => 0n),
+        getTokenBuybackState: vi.fn(async () => ({ pending: 0n, lastBuybackAt: 0 })),
+        getQuoteAssetConfig: vi.fn(async () => null),
+        quoteTokenBuybackOut: vi.fn(async () => 0n),
+        sendFlushProtocolFees: vi.fn(),
+        sendFlushArenaPot: vi.fn(),
+        sendFlushPoolCreatorFees: vi.fn(),
+        sendFlushReferralFees: vi.fn(),
+        sendExecuteTokenBuybackBurn: vi.fn(),
+      },
+      dividendGateway: {
+        getTokenState: vi.fn(async () => {
+          callOrder.push('dividend');
+          return null;
+        }),
+        getQuoteAssetConfig: vi.fn(async () => null),
+        getFillerQuoteState: vi.fn(async () => null),
+        quoteDexSwap: vi.fn(async () => 0n),
+        sendConvertAndDistribute: vi.fn(),
+        sendEmergencyConvertWithTwap: vi.fn(),
+      },
+      buybackGateway: {
+        getVaultState: vi.fn(async () => {
+          callOrder.push('buyback');
+          return {
+            configLocked: false,
+            protoToken: zeroAddress,
+            protoPoolId: `0x${'00'.repeat(32)}` as const,
+            pendingHype: 0n,
+            maxClipHype: 0n,
+            cooldownSeconds: 0,
+            lastBurnAt: 0,
+            whype: zeroAddress,
+          };
+        }),
+        getPendingErc20State: vi.fn(async () => ({ pending: 0n, lastConvertAt: 0 })),
+        getQuoteAssetConfig: vi.fn(async () => null),
+        quoteErc20ToHypeOut: vi.fn(async () => 0n),
+        quoteHypeToProtoOut: vi.fn(async () => 0n),
+        sendConvertErc20ToHype: vi.fn(),
+        sendExecuteBuybackBurn: vi.fn(),
+      },
+      loopIntervalMs: 15_000,
+      minFlushWei: 1n,
+      minBurnHypeWei: 1n,
+      slippageBps: 100,
+      txDeadlineSeconds: 120,
+      dryRun: true,
+      now: () => 200_000,
+    });
+
+    const report = await runner.runOnce();
+    expect(callOrder).toEqual(['arena', 'hook', 'dividend', 'buyback']);
+    expect(report.hookActions[0]?.status).toBe('failed');
+    expect(report.hookActions[0]?.reason).not.toContain('secret_token');
+    expect(report.hookActions[0]?.reason).toContain('[redacted-url]');
   });
 });

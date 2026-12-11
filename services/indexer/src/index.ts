@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { ELYSIUM_MAINNET, ELYSIUM_TESTNET } from '@pour/shared';
+import { ELYSIUM_MAINNET, ELYSIUM_TESTNET, sanitizeErrorMessage } from '@pour/shared';
 import { createPublicClient, http } from 'viem';
 import { loadIndexerConfig } from './config.js';
 import { createIndexerDb, type IndexerDbHandle } from './db/client.js';
@@ -39,7 +39,7 @@ export async function startIndexerService(env: NodeJS.ProcessEnv = process.env):
     rpc,
     store,
     onError: (error) => {
-      console.error('[indexer] sync cycle failed:', error);
+      console.error('[indexer] sync cycle failed:', sanitizeErrorMessage(error));
     },
   });
 
@@ -82,7 +82,7 @@ if (isMainModule()) {
       process.once('SIGTERM', () => void handleSignal('SIGTERM'));
     })
     .catch((error: unknown) => {
-      console.error('[indexer] fatal startup error:', error);
+      console.error('[indexer] fatal startup error:', sanitizeErrorMessage(error));
       process.exit(1);
     });
 }

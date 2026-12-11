@@ -16,6 +16,7 @@ import type { BlockRecord, IndexerStore, TokenMetadataInput } from './store.js';
 
 const MAX_REORG_RETRIES_PER_CYCLE = 4;
 const BATCH_RECOVERY_SUCCESS_THRESHOLD = 2;
+export const MAX_ERROR_BACKOFF_MS = 15_000;
 
 export interface RpcBlockHeader {
   readonly number: bigint;
@@ -170,6 +171,7 @@ export class ElysiumIndexer {
 
   private batchSize: bigint;
   private consecutiveSuccesses = 0;
+  private consecutiveErrors = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private running = false;
   private activeCyclePromise: Promise<void> | null = null;
@@ -197,6 +199,15 @@ export class ElysiumIndexer {
 
   get currentBatchSize(): bigint {
     return this.batchSize;
+  }
+
+  get currentPollDelayMs(): number {
+    if (this.consecutiveErrors === 0) {
+      return this.config.pollIntervalMs;
+    }
+    const ceiling = Math.max(MAX_ERROR_BACKOFF_MS, this.config.pollIntervalMs);
+    const multiplier = 2 ** Math.min(this.consecutiveErrors, 10);
+    return Math.min(ceiling, this.config.pollIntervalMs * multiplier);
   }
 
   /** Walks backwards up to `reorgDepth` blocks to find the common ancestor and rolls back orphaned state atomically. */
@@ -425,7 +436,9 @@ export class ElysiumIndexer {
     const cycle = (async () => {
       try {
         await this.syncToHead();
+        this.consecutiveErrors = 0;
       } catch (error) {
+        this.consecutiveErrors += 1;
         this.onError?.(error);
       }
     })();
@@ -436,7 +449,7 @@ export class ElysiumIndexer {
     if (this.running) {
       this.timer = setTimeout(() => {
         void this.runTick();
-      }, this.config.pollIntervalMs);
+      }, this.currentPollDelayMs);
     }
   }
 

@@ -1,3 +1,4 @@
+import { sanitizeErrorMessage } from '@pour/shared';
 import { type Address } from 'viem';
 import { type GasCheckResult, LowGasAlerter } from './alerts.js';
 import { type ArenaActionReport, type ArenaLoopGateway, runArenaLoop } from './arenaLoop.js';
@@ -11,11 +12,6 @@ import {
   runHookLoop,
 } from './hookLoop.js';
 import type { Hex } from 'viem';
-
-function sanitizeErrorMessage(error: unknown): string {
-  const raw = error instanceof Error ? error.message : String(error);
-  return raw.replace(/https?:\/\/[^\s"'<>]+/gi, '[redacted-url]');
-}
 
 export interface KeeperTargetsSnapshot {
   readonly quoteAssets: readonly Address[];
@@ -76,7 +72,7 @@ export class KeeperRunner {
     return (this.options.now ?? (() => Math.floor(Date.now() / 1000)))();
   }
 
-  /** Executes one isolated tick across gas check -> hook flush -> dividends -> arena -> $POUR buyback. */
+  /** Executes one isolated tick across gas check -> arena -> hook flush -> dividends -> $POUR buyback. */
   async runOnce(): Promise<KeeperTickReport> {
     if (this.activeTickPromise) {
       return this.activeTickPromise;
@@ -128,7 +124,20 @@ export class KeeperRunner {
       return report;
     }
 
-    // Sequential loop execution guarantees zero nonce contention for a single keeper signer
+    // Sequential loop execution guarantees zero nonce contention; Arena runs first so time-sensitive challenge/finalization windows are never starved
+    try {
+      arenaActions = await runArenaLoop({
+        gateway: this.options.arenaGateway,
+        targetEpochs: targets.arenaEpochs,
+        candidateTokens: targets.arenaCandidateTokens,
+        candidateReferrers: targets.arenaCandidateReferrers,
+        dryRun: this.options.dryRun,
+        now: () => this.nowSeconds(),
+      });
+    } catch (error: unknown) {
+      errors.push(`arena_loop: ${sanitizeErrorMessage(error)}`);
+    }
+
     try {
       hookActions = await runHookLoop({
         gateway: this.options.hookGateway,
@@ -159,19 +168,6 @@ export class KeeperRunner {
       });
     } catch (error: unknown) {
       errors.push(`dividend_loop: ${sanitizeErrorMessage(error)}`);
-    }
-
-    try {
-      arenaActions = await runArenaLoop({
-        gateway: this.options.arenaGateway,
-        targetEpochs: targets.arenaEpochs,
-        candidateTokens: targets.arenaCandidateTokens,
-        candidateReferrers: targets.arenaCandidateReferrers,
-        dryRun: this.options.dryRun,
-        now: () => this.nowSeconds(),
-      });
-    } catch (error: unknown) {
-      errors.push(`arena_loop: ${sanitizeErrorMessage(error)}`);
     }
 
     try {

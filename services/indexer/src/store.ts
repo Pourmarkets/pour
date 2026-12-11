@@ -12,7 +12,7 @@ import {
   computeTokenScore,
   type FreshnessState,
 } from '@pour/shared';
-import { and, asc, desc, eq, gte, inArray, lt, lte, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, inArray, lt, lte, or, sql } from 'drizzle-orm';
 import type { PgDatabase, PgQueryResultHKT } from 'drizzle-orm/pg-core';
 import type { PostgresJsQueryResultHKT } from 'drizzle-orm/postgres-js';
 import { type Address, type Hex, getAddress, zeroAddress, zeroHash } from 'viem';
@@ -26,6 +26,7 @@ import {
   formatDecimalFromBigInt,
   mergeCandle,
   multiplyDecimals,
+  normalizeDecimalString,
   rebuildCandlesForBuckets,
 } from './candles.js';
 import * as schema from './db/schema.js';
@@ -47,6 +48,7 @@ import type { DecodedPourEvent } from './decoder.js';
 const SOCIAL_UNCLAIMED_EXPIRY_SECONDS = 60 * 86_400;
 const FIXED_SUPPLY_WHOLE_TOKENS = (FIXED_SUPPLY / 10n ** 18n).toString();
 const POSTGRES_INSERT_CHUNK_SIZE = 500;
+export const VOLUME_DECAY_INTERVAL_SECONDS = 300;
 
 function chunkArray<T>(items: readonly T[], chunkSize: number = POSTGRES_INSERT_CHUNK_SIZE): T[][] {
   if (items.length === 0) return [];
@@ -1453,6 +1455,30 @@ export class InMemoryIndexerStore implements IndexerStore {
   readonly dailyArenaEpochs = new Map<string, DailyArenaEpochRecord>();
   readonly dailyArenaEntries = new Map<string, DailyArenaEntryRecord>();
   state: IndexerStateSnapshot | null = null;
+  private lastVolumeDecayAt = 0;
+
+  private decayQuietVolumesIfDue(headTimestamp: number, excludeTokens: ReadonlySet<Address> = new Set()): void {
+    if (headTimestamp <= 0) return;
+    if (this.lastVolumeDecayAt === 0 || headTimestamp < this.lastVolumeDecayAt) {
+      this.lastVolumeDecayAt = headTimestamp;
+      return;
+    }
+    if (headTimestamp - this.lastVolumeDecayAt < VOLUME_DECAY_INTERVAL_SECONDS) {
+      return;
+    }
+    this.lastVolumeDecayAt = headTimestamp;
+    const cutoff24h = headTimestamp - 86_400;
+    for (const [tokenAddr, token] of this.tokens.entries()) {
+      if (excludeTokens.has(tokenAddr) || token.volume24hUsd === '0') continue;
+      let vol24h = '0';
+      for (const swap of this.swaps.values()) {
+        if (swap.tokenAddress === tokenAddr && swap.blockTimestamp >= cutoff24h) {
+          vol24h = addDecimals(vol24h, swap.volumeUsd);
+        }
+      }
+      token.volume24hUsd = vol24h;
+    }
+  }
 
   async getState(): Promise<IndexerStateSnapshot | null> {
     return this.state ? { ...this.state } : null;
@@ -1534,6 +1560,7 @@ export class InMemoryIndexerStore implements IndexerStore {
       }
       token.volume24hUsd = vol24h;
     }
+    this.decayQuietVolumesIfDue(headTimestamp, touchedTokens);
 
     const { handles, epochs } = collectAffectedScopes(newEvents);
 
@@ -1602,6 +1629,7 @@ export class InMemoryIndexerStore implements IndexerStore {
   }
 
   async rollbackFromBlock(fromBlock: bigint): Promise<void> {
+    this.lastVolumeDecayAt = 0;
     const deletedEvents: DecodedPourEvent[] = [];
     for (const [id, entry] of this.events.entries()) {
       if (entry.event.blockNumber >= fromBlock) {
@@ -1828,6 +1856,7 @@ export class InMemoryIndexerStore implements IndexerStore {
     if (!this.state) {
       return;
     }
+    this.decayQuietVolumesIfDue(status.updatedAt);
     this.state = {
       ...this.state,
       chainId: status.chainId,
@@ -1843,7 +1872,55 @@ export class InMemoryIndexerStore implements IndexerStore {
 export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = PostgresJsQueryResultHKT>
   implements IndexerStore
 {
+  private lastVolumeDecayAt = 0;
+
   constructor(private readonly db: PgDatabase<TQueryResult, typeof schema>) {}
+
+  private async decayQuietVolumesIfDue(
+    tx: Pick<PgDatabase<TQueryResult, typeof schema>, 'select' | 'update'>,
+    headTimestamp: number,
+    excludeTokens: ReadonlySet<Address> = new Set(),
+  ): Promise<void> {
+    if (headTimestamp <= 0) return;
+    if (this.lastVolumeDecayAt === 0 || headTimestamp < this.lastVolumeDecayAt) {
+      this.lastVolumeDecayAt = headTimestamp;
+      return;
+    }
+    if (headTimestamp - this.lastVolumeDecayAt < VOLUME_DECAY_INTERVAL_SECONDS) {
+      return;
+    }
+    this.lastVolumeDecayAt = headTimestamp;
+
+    const activeRows = await tx
+      .select({ address: tokens.address, volume24hUsd: tokens.volume24hUsd })
+      .from(tokens)
+      .where(gt(tokens.volume24hUsd, '0'));
+
+    const candidateRows = activeRows.filter((row) => !excludeTokens.has(getAddress(row.address)));
+    if (candidateRows.length === 0) return;
+
+    const cutoff24h = headTimestamp - 86_400;
+    const candidateAddrs = candidateRows.map((row) => getAddress(row.address));
+    const sums = new Map<Address, string>();
+    for (const addrChunk of chunkArray(candidateAddrs)) {
+      const recentSwaps = await tx
+        .select({ tokenAddress: swaps.tokenAddress, volumeUsd: swaps.volumeUsd })
+        .from(swaps)
+        .where(and(inArray(swaps.tokenAddress, addrChunk), gte(swaps.blockTimestamp, cutoff24h)));
+      for (const row of recentSwaps) {
+        const addr = getAddress(row.tokenAddress);
+        sums.set(addr, addDecimals(sums.get(addr) ?? '0', row.volumeUsd));
+      }
+    }
+
+    for (const row of candidateRows) {
+      const addr = getAddress(row.address);
+      const nextVol = normalizeDecimalString(sums.get(addr) ?? '0');
+      if (nextVol !== normalizeDecimalString(row.volume24hUsd)) {
+        await tx.update(tokens).set({ volume24hUsd: nextVol }).where(eq(tokens.address, addr));
+      }
+    }
+  }
 
   async getState(): Promise<IndexerStateSnapshot | null> {
     const [row] = await this.db.select().from(indexerState).where(eq(indexerState.id, 1)).limit(1);
@@ -1920,250 +1997,261 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
           .where(and(eq(indexedBlocks.finalized, false), lte(indexedBlocks.blockNumber, batch.finalizedBlock)));
       }
 
-      const sortedIncoming = [...batch.events].sort(compareEvents);
-      const existingIds = new Set<string>();
-      for (const idChunk of chunkArray(sortedIncoming.map((e) => e.id))) {
-        const rows = await tx
-          .select({ id: indexedEvents.id })
-          .from(indexedEvents)
-          .where(inArray(indexedEvents.id, idChunk));
-        for (const r of rows) {
-          existingIds.add(r.id);
-        }
-      }
-
-      const knownTokens = await tx.select().from(tokens);
-      const tokensByAddress = new Map<Address, TokenRecord>();
-      const poolToToken = new Map<Hex, Address>();
-      for (const row of knownTokens) {
-        const addr = getAddress(row.address);
-        const poolId = row.poolId.toLowerCase() as Hex;
-        poolToToken.set(poolId, addr);
-        tokensByAddress.set(addr, {
-          address: addr,
-          poolId,
-          name: row.name,
-          symbol: row.symbol,
-          creator: getAddress(row.creator),
-          quoteAsset: getAddress(row.quoteAsset),
-          vaultMode: row.vaultMode,
-          dividendRewardAsset: getAddress(row.dividendRewardAsset),
-          xHandleHash: row.xHandleHash as Hex,
-          xHandle: row.xHandle,
-          isCto: row.isCto,
-          ctoOriginAddress: row.ctoOriginAddress ? getAddress(row.ctoOriginAddress) : null,
-          totalFeeBps: row.totalFeeBps,
-          feeLocked: row.feeLocked,
-          antiSniperEnabled: row.antiSniperEnabled,
-          tokenIsCurrency0: row.tokenIsCurrency0,
-          launchedAt: row.launchedAt,
-          launchBlock: row.launchBlock,
-          launchTxHash: row.launchTxHash as Hex,
-          devTokensOut: row.devTokensOut,
-          sqrtPriceX96: row.sqrtPriceX96,
-          currentTick: row.currentTick,
-          priceQuote: row.priceQuote,
-          priceUsd: row.priceUsd,
-          marketCapUsd: row.marketCapUsd,
-          volume24hUsd: row.volume24hUsd,
-          totalDividendsUsd: row.totalDividendsUsd,
-          totalBurnedTokens: row.totalBurnedTokens,
-          hasImage: row.hasImage,
-        });
-      }
-
-      const { acceptedEvents: newEvents, newSwaps, newDividends, dirtyTokens } = processIncomingBatchEvents(
-        sortedIncoming,
-        existingIds,
-        tokensByAddress,
-        poolToToken,
-        batch.tokenMetadata,
-        batch.quoteUsdPrices,
-        batch.defaultQuoteUsdPrice ?? '0',
-      );
-
-      const journalRows = newEvents.map((event) => {
-        const meta = extractEventIndexMeta(event, poolToToken);
-        return {
-          id: event.id,
-          blockNumber: event.blockNumber,
-          blockTimestamp: event.blockTimestamp,
-          txHash: event.txHash,
-          logIndex: event.logIndex,
-          kind: event.kind,
-          tokenAddress: meta.tokenAddress,
-          handleHash: meta.handleHash,
-          epoch: meta.epoch,
-          rolloverEpoch: meta.rolloverEpoch,
-          payloadJson: serializeEvent(event),
-        };
-      });
-
-      for (const journalChunk of chunkArray(journalRows)) {
-        await tx.insert(indexedEvents).values(journalChunk).onConflictDoNothing();
-      }
-
-      for (const swapChunk of chunkArray(newSwaps)) {
-        await tx.insert(swaps).values(swapChunk).onConflictDoNothing();
-      }
-
-      if (newSwaps.length > 0) {
-        const batchCandles = buildCandlesFromSwaps(toCandleInputs(newSwaps));
-        for (const incomingCandle of batchCandles) {
-          const [existingRow] = await tx
-            .select()
-            .from(candles1m)
-            .where(
-              and(eq(candles1m.tokenAddress, incomingCandle.tokenAddress), eq(candles1m.bucket, incomingCandle.bucket)),
-            )
-            .limit(1);
-          const merged = existingRow
-            ? mergeCandle(
-                {
-                  tokenAddress: getAddress(existingRow.tokenAddress),
-                  bucket: existingRow.bucket,
-                  open: existingRow.open,
-                  high: existingRow.high,
-                  low: existingRow.low,
-                  close: existingRow.close,
-                  volumeQuote: existingRow.volumeQuote,
-                  volumeUsd: existingRow.volumeUsd,
-                  trades: existingRow.trades,
-                  lastBlockNumber: existingRow.lastBlockNumber,
-                },
-                incomingCandle,
-              )
-            : incomingCandle;
-          await tx
-            .insert(candles1m)
-            .values({ ...merged })
-            .onConflictDoUpdate({
-              target: [candles1m.tokenAddress, candles1m.bucket],
-              set: {
-                open: merged.open,
-                high: merged.high,
-                low: merged.low,
-                close: merged.close,
-                volumeQuote: merged.volumeQuote,
-                volumeUsd: merged.volumeUsd,
-                trades: merged.trades,
-                lastBlockNumber: merged.lastBlockNumber,
-              },
-            });
-        }
-      }
-
-      for (const divChunk of chunkArray(newDividends)) {
-        await tx.insert(dividendConversions).values(divChunk).onConflictDoNothing();
-      }
-
       const latestBlock = batch.blocks[batch.blocks.length - 1];
       const [prevStateRow] = await tx.select().from(indexerState).where(eq(indexerState.id, 1)).limit(1);
       const headTimestamp = latestBlock?.timestamp ?? prevStateRow?.updatedAt ?? 0;
 
-      // Recompute 24h volume for swap-touched tokens
-      const swapTouchedTokens = new Set<Address>(newSwaps.map((s) => s.tokenAddress));
-      if (swapTouchedTokens.size > 0) {
-        const cutoff24h = headTimestamp - 86_400;
-        const recentSwaps = await tx
-          .select({ tokenAddress: swaps.tokenAddress, volumeUsd: swaps.volumeUsd })
-          .from(swaps)
-          .where(and(inArray(swaps.tokenAddress, [...swapTouchedTokens]), gte(swaps.blockTimestamp, cutoff24h)));
-        const sums = new Map<Address, string>();
-        for (const r of recentSwaps) {
-          const addr = getAddress(r.tokenAddress);
-          sums.set(addr, addDecimals(sums.get(addr) ?? '0', r.volumeUsd));
-        }
-        for (const addr of swapTouchedTokens) {
-          const t = tokensByAddress.get(addr);
-          if (t) t.volume24hUsd = sums.get(addr) ?? '0';
-        }
-      }
-
-      for (const addr of dirtyTokens) {
-        const token = tokensByAddress.get(addr);
-        if (!token) continue;
-        await tx
-          .insert(tokens)
-          .values({ ...token })
-          .onConflictDoUpdate({
-            target: tokens.address,
-            set: {
-              name: token.name,
-              symbol: token.symbol,
-              dividendRewardAsset: token.dividendRewardAsset,
-              xHandleHash: token.xHandleHash,
-              isCto: token.isCto,
-              ctoOriginAddress: token.ctoOriginAddress,
-              totalFeeBps: token.totalFeeBps,
-              feeLocked: token.feeLocked,
-              antiSniperEnabled: token.antiSniperEnabled,
-              devTokensOut: token.devTokensOut,
-              sqrtPriceX96: token.sqrtPriceX96,
-              currentTick: token.currentTick,
-              priceQuote: token.priceQuote,
-              priceUsd: token.priceUsd,
-              marketCapUsd: token.marketCapUsd,
-              volume24hUsd: token.volume24hUsd,
-              totalDividendsUsd: token.totalDividendsUsd,
-              totalBurnedTokens: token.totalBurnedTokens,
-            },
-          });
-      }
-
-      for (const ev of newEvents) {
-        if (ev.kind === 'TokenLaunched') {
-          const launchedTokenAddr = getAddress(ev.args.token);
-          await tx
-            .update(preminedSalts)
-            .set({ consumedTxHash: ev.txHash.toLowerCase() })
-            .where(sql`lower(${preminedSalts.predictedAddress}) = lower(${launchedTokenAddr})`);
-        }
-      }
-
-      const { handles, epochs } = collectAffectedScopes(newEvents);
-
-      if (handles.size > 0) {
-        const handleList = [...handles];
-        await tx.delete(xVaultBalances).where(inArray(xVaultBalances.handleHash, handleList));
-        const rows = await tx
-          .select()
-          .from(indexedEvents)
-          .where(inArray(indexedEvents.handleHash, handleList))
-          .orderBy(asc(indexedEvents.blockNumber), asc(indexedEvents.logIndex));
-        const reduced = reduceSocialEvents(rows.map((r) => deserializeEvent(r.payloadJson)));
-        for (const socialChunk of chunkArray(reduced)) {
-          await tx.insert(xVaultBalances).values(socialChunk);
-        }
-      }
-
-      if (epochs.size > 0) {
-        const epochList = [...epochs];
-        await tx.delete(dailyArenaEntries).where(inArray(dailyArenaEntries.epoch, epochList));
-        await tx.delete(dailyArenaEpochs).where(inArray(dailyArenaEpochs.epoch, epochList));
-        const rows = await tx
-          .select()
-          .from(indexedEvents)
-          .where(or(inArray(indexedEvents.epoch, epochList), inArray(indexedEvents.rolloverEpoch, epochList)))
-          .orderBy(asc(indexedEvents.blockNumber), asc(indexedEvents.logIndex));
-        const reduced = reduceArenaEvents(
-          rows.map((r) => deserializeEvent(r.payloadJson)),
-          epochs,
-        );
-        for (const epochChunk of chunkArray(reduced.epochs)) {
-          await tx.insert(dailyArenaEpochs).values(epochChunk);
-        }
-        for (const entryChunk of chunkArray(reduced.entries)) {
-          await tx.insert(dailyArenaEntries).values(entryChunk);
-        }
-      }
-
+      const sortedIncoming = [...batch.events].sort(compareEvents);
       let burnDelta = 0n;
-      for (const ev of newEvents) {
-        if (ev.kind === 'ProtoBuybackBurned') {
-          burnDelta += ev.args.protoBurned;
+      let totalLaunches = prevStateRow?.totalLaunches ?? 0;
+      const swapTouchedTokens = new Set<Address>();
+
+      if (sortedIncoming.length > 0) {
+        const existingIds = new Set<string>();
+        for (const idChunk of chunkArray(sortedIncoming.map((e) => e.id))) {
+          const rows = await tx
+            .select({ id: indexedEvents.id })
+            .from(indexedEvents)
+            .where(inArray(indexedEvents.id, idChunk));
+          for (const r of rows) {
+            existingIds.add(r.id);
+          }
         }
+
+        const knownTokens = await tx.select().from(tokens);
+        const tokensByAddress = new Map<Address, TokenRecord>();
+        const poolToToken = new Map<Hex, Address>();
+        for (const row of knownTokens) {
+          const addr = getAddress(row.address);
+          const poolId = row.poolId.toLowerCase() as Hex;
+          poolToToken.set(poolId, addr);
+          tokensByAddress.set(addr, {
+            address: addr,
+            poolId,
+            name: row.name,
+            symbol: row.symbol,
+            creator: getAddress(row.creator),
+            quoteAsset: getAddress(row.quoteAsset),
+            vaultMode: row.vaultMode,
+            dividendRewardAsset: getAddress(row.dividendRewardAsset),
+            xHandleHash: row.xHandleHash as Hex,
+            xHandle: row.xHandle,
+            isCto: row.isCto,
+            ctoOriginAddress: row.ctoOriginAddress ? getAddress(row.ctoOriginAddress) : null,
+            totalFeeBps: row.totalFeeBps,
+            feeLocked: row.feeLocked,
+            antiSniperEnabled: row.antiSniperEnabled,
+            tokenIsCurrency0: row.tokenIsCurrency0,
+            launchedAt: row.launchedAt,
+            launchBlock: row.launchBlock,
+            launchTxHash: row.launchTxHash as Hex,
+            devTokensOut: row.devTokensOut,
+            sqrtPriceX96: row.sqrtPriceX96,
+            currentTick: row.currentTick,
+            priceQuote: row.priceQuote,
+            priceUsd: row.priceUsd,
+            marketCapUsd: row.marketCapUsd,
+            volume24hUsd: row.volume24hUsd,
+            totalDividendsUsd: row.totalDividendsUsd,
+            totalBurnedTokens: row.totalBurnedTokens,
+            hasImage: row.hasImage,
+          });
+        }
+
+        const { acceptedEvents: newEvents, newSwaps, newDividends, dirtyTokens } = processIncomingBatchEvents(
+          sortedIncoming,
+          existingIds,
+          tokensByAddress,
+          poolToToken,
+          batch.tokenMetadata,
+          batch.quoteUsdPrices,
+          batch.defaultQuoteUsdPrice ?? '0',
+        );
+
+        const journalRows = newEvents.map((event) => {
+          const meta = extractEventIndexMeta(event, poolToToken);
+          return {
+            id: event.id,
+            blockNumber: event.blockNumber,
+            blockTimestamp: event.blockTimestamp,
+            txHash: event.txHash,
+            logIndex: event.logIndex,
+            kind: event.kind,
+            tokenAddress: meta.tokenAddress,
+            handleHash: meta.handleHash,
+            epoch: meta.epoch,
+            rolloverEpoch: meta.rolloverEpoch,
+            payloadJson: serializeEvent(event),
+          };
+        });
+
+        for (const journalChunk of chunkArray(journalRows)) {
+          await tx.insert(indexedEvents).values(journalChunk).onConflictDoNothing();
+        }
+
+        for (const swapChunk of chunkArray(newSwaps)) {
+          await tx.insert(swaps).values(swapChunk).onConflictDoNothing();
+        }
+
+        if (newSwaps.length > 0) {
+          const batchCandles = buildCandlesFromSwaps(toCandleInputs(newSwaps));
+          for (const incomingCandle of batchCandles) {
+            const [existingRow] = await tx
+              .select()
+              .from(candles1m)
+              .where(
+                and(eq(candles1m.tokenAddress, incomingCandle.tokenAddress), eq(candles1m.bucket, incomingCandle.bucket)),
+              )
+              .limit(1);
+            const merged = existingRow
+              ? mergeCandle(
+                  {
+                    tokenAddress: getAddress(existingRow.tokenAddress),
+                    bucket: existingRow.bucket,
+                    open: existingRow.open,
+                    high: existingRow.high,
+                    low: existingRow.low,
+                    close: existingRow.close,
+                    volumeQuote: existingRow.volumeQuote,
+                    volumeUsd: existingRow.volumeUsd,
+                    trades: existingRow.trades,
+                    lastBlockNumber: existingRow.lastBlockNumber,
+                  },
+                  incomingCandle,
+                )
+              : incomingCandle;
+            await tx
+              .insert(candles1m)
+              .values({ ...merged })
+              .onConflictDoUpdate({
+                target: [candles1m.tokenAddress, candles1m.bucket],
+                set: {
+                  open: merged.open,
+                  high: merged.high,
+                  low: merged.low,
+                  close: merged.close,
+                  volumeQuote: merged.volumeQuote,
+                  volumeUsd: merged.volumeUsd,
+                  trades: merged.trades,
+                  lastBlockNumber: merged.lastBlockNumber,
+                },
+              });
+          }
+        }
+
+        for (const divChunk of chunkArray(newDividends)) {
+          await tx.insert(dividendConversions).values(divChunk).onConflictDoNothing();
+        }
+
+        // Recompute 24h volume for swap-touched tokens
+        for (const s of newSwaps) {
+          swapTouchedTokens.add(s.tokenAddress);
+        }
+        if (swapTouchedTokens.size > 0) {
+          const cutoff24h = headTimestamp - 86_400;
+          const recentSwaps = await tx
+            .select({ tokenAddress: swaps.tokenAddress, volumeUsd: swaps.volumeUsd })
+            .from(swaps)
+            .where(and(inArray(swaps.tokenAddress, [...swapTouchedTokens]), gte(swaps.blockTimestamp, cutoff24h)));
+          const sums = new Map<Address, string>();
+          for (const r of recentSwaps) {
+            const addr = getAddress(r.tokenAddress);
+            sums.set(addr, addDecimals(sums.get(addr) ?? '0', r.volumeUsd));
+          }
+          for (const addr of swapTouchedTokens) {
+            const t = tokensByAddress.get(addr);
+            if (t) t.volume24hUsd = sums.get(addr) ?? '0';
+          }
+        }
+
+        for (const addr of dirtyTokens) {
+          const token = tokensByAddress.get(addr);
+          if (!token) continue;
+          await tx
+            .insert(tokens)
+            .values({ ...token })
+            .onConflictDoUpdate({
+              target: tokens.address,
+              set: {
+                name: token.name,
+                symbol: token.symbol,
+                dividendRewardAsset: token.dividendRewardAsset,
+                xHandleHash: token.xHandleHash,
+                isCto: token.isCto,
+                ctoOriginAddress: token.ctoOriginAddress,
+                totalFeeBps: token.totalFeeBps,
+                feeLocked: token.feeLocked,
+                antiSniperEnabled: token.antiSniperEnabled,
+                devTokensOut: token.devTokensOut,
+                sqrtPriceX96: token.sqrtPriceX96,
+                currentTick: token.currentTick,
+                priceQuote: token.priceQuote,
+                priceUsd: token.priceUsd,
+                marketCapUsd: token.marketCapUsd,
+                volume24hUsd: token.volume24hUsd,
+                totalDividendsUsd: token.totalDividendsUsd,
+                totalBurnedTokens: token.totalBurnedTokens,
+              },
+            });
+        }
+
+        for (const ev of newEvents) {
+          if (ev.kind === 'TokenLaunched') {
+            const launchedTokenAddr = getAddress(ev.args.token);
+            await tx
+              .update(preminedSalts)
+              .set({ consumedTxHash: ev.txHash.toLowerCase() })
+              .where(sql`lower(${preminedSalts.predictedAddress}) = lower(${launchedTokenAddr})`);
+          }
+        }
+
+        const { handles, epochs } = collectAffectedScopes(newEvents);
+
+        if (handles.size > 0) {
+          const handleList = [...handles];
+          await tx.delete(xVaultBalances).where(inArray(xVaultBalances.handleHash, handleList));
+          const rows = await tx
+            .select()
+            .from(indexedEvents)
+            .where(inArray(indexedEvents.handleHash, handleList))
+            .orderBy(asc(indexedEvents.blockNumber), asc(indexedEvents.logIndex));
+          const reduced = reduceSocialEvents(rows.map((r) => deserializeEvent(r.payloadJson)));
+          for (const socialChunk of chunkArray(reduced)) {
+            await tx.insert(xVaultBalances).values(socialChunk);
+          }
+        }
+
+        if (epochs.size > 0) {
+          const epochList = [...epochs];
+          await tx.delete(dailyArenaEntries).where(inArray(dailyArenaEntries.epoch, epochList));
+          await tx.delete(dailyArenaEpochs).where(inArray(dailyArenaEpochs.epoch, epochList));
+          const rows = await tx
+            .select()
+            .from(indexedEvents)
+            .where(or(inArray(indexedEvents.epoch, epochList), inArray(indexedEvents.rolloverEpoch, epochList)))
+            .orderBy(asc(indexedEvents.blockNumber), asc(indexedEvents.logIndex));
+          const reduced = reduceArenaEvents(
+            rows.map((r) => deserializeEvent(r.payloadJson)),
+            epochs,
+          );
+          for (const epochChunk of chunkArray(reduced.epochs)) {
+            await tx.insert(dailyArenaEpochs).values(epochChunk);
+          }
+          for (const entryChunk of chunkArray(reduced.entries)) {
+            await tx.insert(dailyArenaEntries).values(entryChunk);
+          }
+        }
+
+        for (const ev of newEvents) {
+          if (ev.kind === 'ProtoBuybackBurned') {
+            burnDelta += ev.args.protoBurned;
+          }
+        }
+        totalLaunches = tokensByAddress.size;
       }
+
+      await this.decayQuietVolumesIfDue(tx, headTimestamp, swapTouchedTokens);
+
       const nextBurned = (prevStateRow ? BigInt(prevStateRow.totalPourBurned) : 0n) + burnDelta;
       const nextLastBlock = latestBlock ? latestBlock.blockNumber : (prevStateRow?.lastIndexedBlock ?? batch.headBlock);
       const nextLastHash = latestBlock ? latestBlock.blockHash : (prevStateRow?.lastIndexedHash ?? zeroHash);
@@ -2179,7 +2267,7 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
           headBlock: batch.headBlock,
           freshnessState: batch.freshnessState,
           totalPourBurned: nextBurned.toString(),
-          totalLaunches: tokensByAddress.size,
+          totalLaunches,
           updatedAt: headTimestamp,
         })
         .onConflictDoUpdate({
@@ -2192,7 +2280,7 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
             headBlock: batch.headBlock,
             freshnessState: batch.freshnessState,
             totalPourBurned: nextBurned.toString(),
-            totalLaunches: tokensByAddress.size,
+            totalLaunches,
             updatedAt: headTimestamp,
           },
         });
@@ -2200,6 +2288,7 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
   }
 
   async rollbackFromBlock(fromBlock: bigint): Promise<void> {
+    this.lastVolumeDecayAt = 0;
     await this.db.transaction(async (tx) => {
       const deletedEventRows = await tx
         .select()
@@ -2453,6 +2542,7 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
           .set({ finalized: true })
           .where(and(eq(indexedBlocks.finalized, false), lte(indexedBlocks.blockNumber, status.finalizedBlock)));
       }
+      await this.decayQuietVolumesIfDue(tx, status.updatedAt);
       await tx
         .update(indexerState)
         .set({

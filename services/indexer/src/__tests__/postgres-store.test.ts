@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { type Address, type Hex, getAddress, keccak256, toBytes, zeroAddress } from 'viem';
 import * as schema from '../db/schema.js';
+import { normalizeDecimalString } from '../candles.js';
 import type { DecodedPourEvent } from '../decoder.js';
 import { PostgresIndexerStore } from '../store.js';
 
@@ -357,5 +358,89 @@ describe('PostgresIndexerStore against real PostgreSQL (PGlite)', () => {
     await store.rollbackFromBlock(5n);
     const [restored] = await db.select().from(schema.preminedSalts);
     expect(restored?.consumedTxHash).toBeNull();
+  });
+
+  it('skips token table reads on empty batches and decays stale 24h volume for quiet tokens', async () => {
+    const t0 = 1_700_000_000;
+    await store.applyBatch({
+      chainId: 99901,
+      headBlock: 1n,
+      finalizedBlock: 0n,
+      freshnessState: 'live',
+      blocks: [{ blockNumber: 1n, blockHash: h(101), parentHash: h(100), timestamp: t0 }],
+      events: [
+        {
+          id: `${h(1)}:0`,
+          kind: 'PoolRegistered',
+          blockNumber: 1n,
+          blockTimestamp: t0,
+          txHash: h(1),
+          logIndex: 0,
+          address: HOOK,
+          args: {
+            poolId: POOL_ID,
+            token: TOKEN,
+            quoteAsset: zeroAddress,
+            creator: CREATOR,
+            totalFeeBps: 200,
+            vaultMode: 0,
+          },
+        },
+        {
+          id: `${h(1)}:1`,
+          kind: 'PoolSwap',
+          blockNumber: 1n,
+          blockTimestamp: t0,
+          txHash: h(1),
+          logIndex: 1,
+          address: POOL_MGR,
+          args: {
+            id: POOL_ID,
+            sender: BUYER,
+            amount0: -(10n ** 18n),
+            amount1: 1000n * 10n ** 18n,
+            sqrtPriceX96: 1n << 96n,
+            liquidity: 10n ** 21n,
+            tick: 0,
+            fee: 0,
+          },
+        },
+      ],
+      tokenMetadata: new Map([[POOL_ID, { poolId: POOL_ID, name: 'Quiet Token', symbol: 'QUIET' }]]),
+      quoteUsdPrices: QUOTE_PRICES,
+    });
+
+    const [before] = await db.select().from(schema.tokens);
+    expect(normalizeDecimalString(before?.volume24hUsd ?? '0')).toBe('25');
+
+    // Empty batch 10s later preserves totalLaunches without running token queries or decaying yet
+    await store.applyBatch({
+      chainId: 99901,
+      headBlock: 2n,
+      finalizedBlock: 1n,
+      freshnessState: 'live',
+      blocks: [{ blockNumber: 2n, blockHash: h(102), parentHash: h(101), timestamp: t0 + 10 }],
+      events: [],
+      tokenMetadata: new Map(),
+      quoteUsdPrices: QUOTE_PRICES,
+    });
+    expect((await store.getState())?.totalLaunches).toBe(1);
+    const [mid] = await db.select().from(schema.tokens);
+    expect(normalizeDecimalString(mid?.volume24hUsd ?? '0')).toBe('25');
+
+    // Empty batch >24h later triggers periodic quiet-token 24h volume decay to 0
+    await store.applyBatch({
+      chainId: 99901,
+      headBlock: 3n,
+      finalizedBlock: 2n,
+      freshnessState: 'live',
+      blocks: [{ blockNumber: 3n, blockHash: h(103), parentHash: h(102), timestamp: t0 + 86_500 }],
+      events: [],
+      tokenMetadata: new Map(),
+      quoteUsdPrices: QUOTE_PRICES,
+    });
+    expect((await store.getState())?.totalLaunches).toBe(1);
+    const [after] = await db.select().from(schema.tokens);
+    expect(normalizeDecimalString(after?.volume24hUsd ?? '0')).toBe('0');
   });
 });

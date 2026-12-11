@@ -85,6 +85,20 @@ export interface ViemKeeperGatewayBundle {
   readonly buybackGateway: BuybackLoopGateway;
 }
 
+/** Aborts keeper tx submission if current chain gas price exceeds the configured gwei ceiling. */
+export async function assertGasPriceWithinCeiling(
+  getGasPrice: () => Promise<bigint>,
+  maxFeePerGasWei: bigint,
+): Promise<bigint> {
+  const currentGasPrice = await getGasPrice();
+  if (currentGasPrice > maxFeePerGasWei) {
+    throw new Error(
+      `Gas price ${currentGasPrice.toString()} wei exceeds KEEPER_MAX_FEE_PER_GAS_GWEI ceiling (${maxFeePerGasWei.toString()} wei)`,
+    );
+  }
+  return currentGasPrice;
+}
+
 /** Creates bounded-concurrency (`<= 3` reads, serialized `1` tx queue) viem gateways for all 4 keeper loops. */
 export function createViemKeeperGateway(
   config: KeeperConfig,
@@ -125,6 +139,10 @@ export function createViemKeeperGateway(
       throw new Error('Keeper wallet client is not initialized (missing KEEPER_PRIVATE_KEY)');
     }
     return txLimiter(async () => {
+      await assertGasPriceWithinCeiling(
+        () => boundedRead(() => publicClient.getGasPrice()),
+        config.maxFeePerGasWei,
+      );
       const hash = await writeFn(walletClient);
       const receipt = await publicClient.waitForTransactionReceipt({ hash, timeout: 60_000 });
       if (receipt.status !== 'success') {
