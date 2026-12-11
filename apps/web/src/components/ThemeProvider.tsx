@@ -1,6 +1,16 @@
 'use client';
 
-import { createContext, type ReactNode, useCallback, useContext, useEffect, useState } from 'react';
+import {
+  createContext,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useState,
+} from 'react';
+
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 export type PourTheme = 'light' | 'dark';
 
@@ -55,18 +65,30 @@ function applyDocumentTheme(next: PourTheme): void {
 export function ThemeProvider({ children }: Readonly<{ children: ReactNode }>) {
   const [theme, setThemeState] = useState<PourTheme>('light');
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
+    let resolved: PourTheme = 'light';
     try {
       const stored = window.localStorage.getItem(STORAGE_KEY);
       if (stored === 'dark' || stored === 'light') {
-        setThemeState(stored);
-        applyDocumentTheme(stored);
-        return;
+        resolved = stored;
       }
     } catch {
       // Ignore storage access errors in restricted browsing contexts.
     }
-    applyDocumentTheme('light');
+    setThemeState(resolved);
+    applyDocumentTheme(resolved);
+
+    const frame =
+      typeof window.requestAnimationFrame === 'function'
+        ? window.requestAnimationFrame(() => {
+            document.documentElement.classList.add('pour-theme-ready');
+          })
+        : 0;
+    return () => {
+      if (frame !== 0 && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(frame);
+      }
+    };
   }, []);
 
   const setTheme = useCallback((next: PourTheme) => {

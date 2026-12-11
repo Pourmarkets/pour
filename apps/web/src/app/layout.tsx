@@ -10,10 +10,7 @@ const SITE_URL = 'https://pourmarkets.xyz';
 export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
-  themeColor: [
-    { media: '(prefers-color-scheme: light)', color: '#F1EDE5' },
-    { media: '(prefers-color-scheme: dark)', color: '#0A0A0C' },
-  ],
+  themeColor: '#F1EDE5',
 };
 
 export const metadata: Metadata = {

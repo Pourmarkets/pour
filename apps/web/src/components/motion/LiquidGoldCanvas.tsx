@@ -125,7 +125,10 @@ export function LiquidGoldCanvas({ className = '', variant = 'hero' }: LiquidGol
         const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 20);
         camera.position.set(0, 0, variant === 'hero' ? 3.2 : 3.6);
 
-        const initialDark = darkUniformRef.current;
+        const domIsDark =
+          typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark';
+        const initialDark = domIsDark ? 1 : darkUniformRef.current;
+        darkUniformRef.current = initialDark;
         const uniforms = {
           uTime: { value: reducedMotion ? 1.2 : 0 },
           uPointer: { value: new THREE.Vector2(0.55, 0.5) },

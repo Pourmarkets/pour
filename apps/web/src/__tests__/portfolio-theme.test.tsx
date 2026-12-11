@@ -120,6 +120,41 @@ describe('ThemeProvider & Navbar Light/Dark Toggle', () => {
     expect(document.documentElement.getAttribute('data-theme')).toBe('light');
     expect(window.localStorage.getItem('pour:theme')).toBe('light');
   });
+
+  it('ignores OS dark-mode preference when no stored choice exists and restores stored dark theme on reload', () => {
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query === '(prefers-color-scheme: dark)',
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+
+    try {
+      // Fresh visitor with OS dark mode still starts in light theme
+      const { unmount } = renderWithProviders(<Navbar />);
+      expect(document.documentElement.getAttribute('data-theme')).toBe('light');
+      expect(document.documentElement.classList.contains('dark')).toBe(false);
+      unmount();
+
+      // Returning visitor with stored dark preference restores dark theme immediately on reload
+      window.localStorage.setItem('pour:theme', 'dark');
+      renderWithProviders(<Navbar />);
+      expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
+      expect(document.documentElement.classList.contains('dark')).toBe(true);
+      expect(document.documentElement.style.colorScheme).toBe('dark');
+      expect(document.querySelector('meta[name="theme-color"]')?.getAttribute('content')).toBe(
+        '#0A0A0C',
+      );
+      expect(screen.getByRole('button', { name: /Switch to light mode/i })).toBeInTheDocument();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
 });
 
 describe('Portfolio Page (/portfolio)', () => {
