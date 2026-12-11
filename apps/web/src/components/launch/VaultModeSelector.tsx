@@ -312,8 +312,8 @@ export function VaultModeSelector({
             )}
           </div>
 
-          <div className="mt-3 flex items-center rounded-xl border border-hairline bg-[var(--pour-surface)] px-3 focus-within:border-[var(--pour-accent)]">
-            <span className="font-mono text-sm font-semibold text-ink-muted">@</span>
+          <div className="input-group-porcelain mt-3 flex items-center rounded-xl px-3.5">
+            <span className="select-none font-mono text-sm font-semibold text-ink-muted">@</span>
             <input
               id="launch-x-handle"
               type="text"
@@ -321,7 +321,7 @@ export function VaultModeSelector({
               onChange={(event) => onXHandleChange(event.target.value)}
               placeholder="pourmarkets"
               maxLength={16}
-              className="w-full bg-transparent px-2 py-2.5 font-mono text-sm text-ink placeholder:text-ink-muted focus:outline-none"
+              className="w-full px-2 py-2.5 font-mono text-sm text-ink placeholder:text-ink-muted"
             />
           </div>
 
@@ -401,7 +401,7 @@ export function VaultModeSelector({
                       handleUpdateRecipient(idx, { account: event.target.value })
                     }
                     placeholder="0x..."
-                    className="mt-1 w-full rounded-lg border border-hairline bg-[var(--pour-surface-secondary)]/60 px-2.5 py-1.5 font-mono text-xs text-ink focus:border-[var(--pour-accent)] focus:outline-none"
+                    className="input-porcelain mt-1 w-full rounded-lg px-2.5 py-1.5 font-mono text-xs placeholder:text-ink-muted"
                   />
                 </div>
 
@@ -424,7 +424,7 @@ export function VaultModeSelector({
                       onChange={(event) =>
                         handleUpdateRecipient(idx, { bps: event.target.value })
                       }
-                      className="mt-1 w-full rounded-lg border border-hairline bg-[var(--pour-surface-secondary)]/60 px-2.5 py-1.5 font-mono text-xs tabular-nums text-ink focus:border-[var(--pour-accent)] focus:outline-none"
+                      className="input-porcelain mt-1 w-full rounded-lg px-2.5 py-1.5 font-mono text-xs tabular-nums"
                     />
                   </div>
 

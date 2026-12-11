@@ -582,7 +582,7 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
 
         {side === 'buy' ? (
           <div className="space-y-3">
-            <div className="rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-3.5">
+            <div className="rounded-2xl border border-[var(--pour-border-strong)] bg-[var(--pour-input-bg)] p-3.5 transition-colors focus-within:border-[var(--pour-accent)] focus-within:bg-[var(--pour-surface)] focus-within:ring-2 focus-within:ring-[var(--pour-accent)]/20">
               <div className="flex items-center justify-between gap-2 text-xs">
                 <label htmlFor="zap-buy-input" className="font-semibold text-ink-secondary">
                   Pay HYPE amount
@@ -656,7 +656,7 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
           </div>
         ) : (
           <div className="space-y-3">
-            <div className="rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-3.5">
+            <div className="rounded-2xl border border-[var(--pour-border-strong)] bg-[var(--pour-input-bg)] p-3.5 transition-colors focus-within:border-[var(--pour-accent)] focus-within:bg-[var(--pour-surface)] focus-within:ring-2 focus-within:ring-[var(--pour-accent)]/20">
               <div className="flex items-center justify-between gap-2 text-xs">
                 <label htmlFor="zap-sell-input" className="font-semibold text-ink-secondary">
                   Sell ${token.symbol} amount

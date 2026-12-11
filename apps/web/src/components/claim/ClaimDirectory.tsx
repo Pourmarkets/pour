@@ -216,7 +216,7 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
               onChange={(event) => setSearchInput(event.target.value)}
               placeholder="Search @handle, $SYMBOL, or token 0x..."
               aria-label="Search X fee vaults by handle, token symbol, or address"
-              className="w-full rounded-xl border border-hairline bg-[var(--pour-surface)] py-2.5 pr-9 pl-10 text-sm text-ink placeholder:text-ink-secondary/70 shadow-2xs transition-colors focus:border-[#F59E0B] focus:outline-none"
+              className="input-porcelain w-full rounded-xl py-2.5 pr-9 pl-10 text-sm placeholder:text-ink-muted"
             />
             {searchInput.length > 0 && (
               <button

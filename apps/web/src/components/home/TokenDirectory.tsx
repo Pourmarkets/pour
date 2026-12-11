@@ -233,7 +233,7 @@ export function TokenDirectory({ className = '' }: TokenDirectoryProps) {
                 onChange={(event) => setSearchInput(event.target.value)}
                 placeholder="Search name, ticker, or 0x..."
                 aria-label="Search tokens by name, symbol, X handle, or address"
-                className="h-9 w-full rounded-lg border border-hairline bg-[var(--pour-surface)] py-1.5 pr-8 pl-8 text-xs text-ink placeholder:text-ink-muted transition-colors focus:border-[var(--pour-accent)] focus:outline-none"
+                className="input-porcelain h-9 w-full rounded-lg py-1.5 pr-8 pl-8 text-xs placeholder:text-ink-muted"
               />
               {searchInput.length > 0 && (
                 <button

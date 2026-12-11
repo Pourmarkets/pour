@@ -232,7 +232,7 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
                 value={rawOrigin}
                 onChange={(event) => setRawOrigin(event.target.value)}
                 placeholder="0x7777000000000000000000000000000000000099"
-                className="w-full rounded-2xl border border-hairline bg-[var(--pour-surface)] py-3 pr-4 pl-10 font-mono text-sm text-ink placeholder:text-ink-secondary/60 focus:border-[#F59E0B] focus:outline-none"
+                className="input-porcelain w-full rounded-2xl py-3 pr-4 pl-10 font-mono text-sm placeholder:text-ink-muted"
               />
             </div>
 

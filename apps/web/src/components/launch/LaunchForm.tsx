@@ -701,9 +701,12 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                         maxLength={64}
                         required
                         value={name}
-                        onChange={(event) => setName(event.target.value)}
+                        onChange={(event) => {
+                          setName(event.target.value);
+                          if (formError) setFormError(null);
+                        }}
                         placeholder="Aurelia Bullion"
-                        className="mt-1.5 w-full rounded-xl border border-hairline bg-[var(--pour-surface-secondary)]/55 px-3.5 py-2.5 text-sm text-ink placeholder:text-ink-muted transition-colors focus:border-[var(--pour-accent)] focus:bg-[var(--pour-surface)] focus:outline-none"
+                        className="input-porcelain mt-1.5 w-full rounded-xl px-3.5 py-2.5 text-sm placeholder:text-ink-muted"
                       />
                     </div>
 
@@ -716,17 +719,22 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                           {symbol.length}/16
                         </span>
                       </div>
-                      <div className="mt-1.5 flex items-center rounded-xl border border-hairline bg-[var(--pour-surface-secondary)]/55 px-3 focus-within:border-[var(--pour-accent)] focus-within:bg-[var(--pour-surface)]">
-                        <span className="font-mono text-sm text-ink-muted">$</span>
+                      <div className="input-group-porcelain mt-1.5 flex items-center rounded-xl px-3.5">
+                        <span className="select-none font-mono text-sm font-semibold text-ink-muted">
+                          $
+                        </span>
                         <input
                           id="launch-token-symbol"
                           type="text"
                           maxLength={16}
                           required
                           value={symbol}
-                          onChange={(event) => setSymbol(event.target.value.toUpperCase())}
+                          onChange={(event) => {
+                            setSymbol(event.target.value.toUpperCase());
+                            if (formError) setFormError(null);
+                          }}
                           placeholder="AURE"
-                          className="w-full bg-transparent px-1.5 py-2.5 font-mono text-sm font-semibold text-ink placeholder:text-ink-muted focus:outline-none"
+                          className="w-full px-1.5 py-2.5 font-mono text-sm font-semibold text-ink placeholder:text-ink-muted"
                         />
                       </div>
                     </div>
@@ -918,7 +926,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                           <p className="mt-0.5 text-[11px] text-ink-secondary">
                             Lands inside your launch transaction itself so no bot gets in before you.
                           </p>
-                          <div className="mt-2 flex items-center rounded-xl border border-hairline bg-[var(--pour-surface-secondary)]/55 px-3 focus-within:border-[var(--pour-accent)]">
+                          <div className="input-group-porcelain mt-2 flex items-center rounded-xl px-3.5">
                             <input
                               id="launch-dev-buy"
                               type="text"
@@ -926,9 +934,9 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                               value={devBuyInput}
                               onChange={(event) => setDevBuyInput(event.target.value)}
                               placeholder="0.0"
-                              className="w-full bg-transparent py-2 font-mono text-sm text-ink placeholder:text-ink-muted focus:outline-none"
+                              className="w-full py-2.5 font-mono text-sm text-ink placeholder:text-ink-muted"
                             />
-                            <span className="font-mono text-xs font-semibold text-ink-secondary">
+                            <span className="select-none font-mono text-xs font-semibold text-ink-secondary">
                               {selectedQuoteMeta.symbol}
                             </span>
                           </div>

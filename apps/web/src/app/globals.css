@@ -19,22 +19,24 @@
 
 :root {
   color-scheme: light;
-  --pour-canvas: #F7F5F0;
+  --pour-canvas: #F1EDE5;
   --pour-surface: #FFFFFF;
   --pour-surface-elevated: #FCFBF8;
-  --pour-surface-secondary: #EFECE5;
-  --pour-border: #E5DFD3;
-  --pour-border-strong: #CFC6B6;
+  --pour-surface-secondary: #E9E3D7;
+  --pour-input-bg: #FBF9F5;
+  --pour-border: #D9D1C2;
+  --pour-border-strong: #BFB5A3;
   --pour-ink: #12100E;
-  --pour-ink-secondary: #625B52;
-  --pour-ink-muted: #8B8378;
+  --pour-ink-secondary: #4B453D;
+  --pour-ink-muted: #6E665C;
   --pour-accent: #C98212;
-  --pour-accent-soft: rgba(201, 130, 18, 0.11);
+  --pour-accent-soft: rgba(201, 130, 18, 0.13);
+  --pour-accent-ring: rgba(201, 130, 18, 0.18);
   --pour-positive: #057A55;
   --pour-negative: #C81E1E;
   --pour-gradient-molten: linear-gradient(135deg, #EA7317 0%, #D99116 55%, #EAB308 100%);
-  --pour-shadow-card: 0 1px 2px rgba(18, 16, 14, 0.03), 0 8px 24px -16px rgba(18, 16, 14, 0.09);
-  --pour-shadow-card-hover: 0 2px 6px rgba(18, 16, 14, 0.05), 0 16px 36px -18px rgba(18, 16, 14, 0.14);
+  --pour-shadow-card: 0 1px 3px rgba(18, 16, 14, 0.06), 0 10px 26px -14px rgba(18, 16, 14, 0.11);
+  --pour-shadow-card-hover: 0 3px 8px rgba(18, 16, 14, 0.08), 0 18px 36px -16px rgba(18, 16, 14, 0.16);
   --pour-shadow-molten: 0 4px 16px -4px rgba(201, 130, 18, 0.36);
 }
 
@@ -42,21 +44,23 @@
 .dark {
   color-scheme: dark;
   --pour-canvas: #0A0A0C;
-  --pour-surface: #121216;
-  --pour-surface-elevated: #17171C;
-  --pour-surface-secondary: #1B1B21;
-  --pour-border: #25252C;
-  --pour-border-strong: #373742;
+  --pour-surface: #131318;
+  --pour-surface-elevated: #191920;
+  --pour-surface-secondary: #1E1E26;
+  --pour-input-bg: #0E0E13;
+  --pour-border: #2B2B35;
+  --pour-border-strong: #424252;
   --pour-ink: #F5F2EB;
-  --pour-ink-secondary: #A49E94;
-  --pour-ink-muted: #726D65;
+  --pour-ink-secondary: #B4AEA4;
+  --pour-ink-muted: #847E75;
   --pour-accent: #F0B429;
-  --pour-accent-soft: rgba(240, 180, 41, 0.14);
+  --pour-accent-soft: rgba(240, 180, 41, 0.15);
+  --pour-accent-ring: rgba(240, 180, 41, 0.22);
   --pour-positive: #34D399;
   --pour-negative: #F87171;
   --pour-gradient-molten: linear-gradient(135deg, #F59E0B 0%, #F0B429 55%, #FDE047 100%);
-  --pour-shadow-card: 0 1px 0 rgba(255, 255, 255, 0.03), 0 12px 32px -18px rgba(0, 0, 0, 0.65);
-  --pour-shadow-card-hover: 0 1px 0 rgba(255, 255, 255, 0.06), 0 20px 44px -18px rgba(0, 0, 0, 0.85);
+  --pour-shadow-card: 0 1px 0 rgba(255, 255, 255, 0.04), 0 12px 32px -18px rgba(0, 0, 0, 0.72);
+  --pour-shadow-card-hover: 0 1px 0 rgba(255, 255, 255, 0.08), 0 20px 44px -18px rgba(0, 0, 0, 0.9);
   --pour-shadow-molten: 0 6px 22px -6px rgba(240, 180, 41, 0.42);
 }
 
@@ -72,9 +76,24 @@ body {
     color 220ms ease;
 }
 
-*:focus-visible {
-  outline: 2px solid var(--pour-accent);
-  outline-offset: 2px;
+@layer base {
+  a:focus-visible,
+  button:focus-visible,
+  [role='button']:focus-visible,
+  [role='tab']:focus-visible,
+  [role='switch']:focus-visible {
+    outline: 2px solid var(--pour-accent);
+    outline-offset: 2px;
+  }
+
+  input:focus,
+  input:focus-visible,
+  textarea:focus,
+  textarea:focus-visible,
+  select:focus,
+  select:focus-visible {
+    outline: none;
+  }
 }
 
 /* Custom hairline scrollbar */
@@ -248,6 +267,56 @@ body {
 
   .text-ink-muted {
     color: var(--pour-ink-muted);
+  }
+
+  .input-porcelain {
+    background-color: var(--pour-input-bg);
+    border: 1px solid var(--pour-border-strong);
+    color: var(--pour-ink);
+    box-shadow: inset 0 1px 2px rgba(18, 16, 14, 0.04);
+    transition:
+      border-color 150ms ease,
+      background-color 150ms ease,
+      box-shadow 150ms ease;
+  }
+
+  .input-porcelain:hover {
+    border-color: var(--pour-ink-muted);
+  }
+
+  .input-porcelain:focus {
+    background-color: var(--pour-surface);
+    border-color: var(--pour-accent);
+    box-shadow: 0 0 0 3px var(--pour-accent-ring);
+    outline: none;
+  }
+
+  .input-group-porcelain {
+    background-color: var(--pour-input-bg);
+    border: 1px solid var(--pour-border-strong);
+    color: var(--pour-ink);
+    box-shadow: inset 0 1px 2px rgba(18, 16, 14, 0.04);
+    transition:
+      border-color 150ms ease,
+      background-color 150ms ease,
+      box-shadow 150ms ease;
+  }
+
+  .input-group-porcelain:hover {
+    border-color: var(--pour-ink-muted);
+  }
+
+  .input-group-porcelain:focus-within {
+    background-color: var(--pour-surface);
+    border-color: var(--pour-accent);
+    box-shadow: 0 0 0 3px var(--pour-accent-ring);
+  }
+
+  .input-group-porcelain input {
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+    outline: none;
   }
 
   .border-hairline {
