@@ -88,6 +88,10 @@ body {
   font-family: var(--font-sans), ui-sans-serif, system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+html.pour-theme-ready,
+html.pour-theme-ready body {
   transition:
     background-color 220ms ease,
     color 220ms ease;
