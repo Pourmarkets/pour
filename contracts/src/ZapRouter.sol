@@ -295,17 +295,66 @@ contract ZapRouter is IUnlockCallback, IPourBuybackRouter, ReentrancyGuard {
         amountOut = abi.decode(res, (uint256));
     }
 
-    /// @dev Wraps native `HYPE` to `WHYPE` and optionally swaps into `quoteAsset` via `SwapRouter02` with zero residual approval.
+    /// @dev Maps standard Uniswap V4 fee tiers to canonical hookless pool tick spacing.
+    function _v4TickSpacing(uint24 fee) internal pure returns (int24) {
+        if (fee == 100) return 1;
+        if (fee == 500) return 10;
+        if (fee == 3000) return 60;
+        if (fee == 10_000) return 200;
+        return 0;
+    }
+
+    /// @dev Resolves a canonical hookless native-`HYPE / quoteAsset` Uniswap V4 pool when it holds active liquidity.
+    function _resolveLiveV4QuotePool(address quoteAsset, uint24 fee)
+        internal
+        view
+        returns (bool available, PoolKey memory quoteKey)
+    {
+        int24 ts = _v4TickSpacing(fee);
+        if (ts == 0 || quoteAsset == address(0) || quoteAsset == address(whype)) {
+            return (false, quoteKey);
+        }
+
+        quoteKey = PoolKey({
+            currency0: CurrencyLibrary.ADDRESS_ZERO,
+            currency1: Currency.wrap(quoteAsset),
+            fee: fee,
+            tickSpacing: ts,
+            hooks: IHooks(address(0))
+        });
+
+        bytes32 stateSlot = keccak256(abi.encode(PoolId.unwrap(quoteKey.toId()), uint256(6)));
+        uint160 sqrtPriceX96 = uint160(uint256(poolManager.extsload(stateSlot)));
+        if (sqrtPriceX96 == 0) {
+            return (false, quoteKey);
+        }
+
+        uint128 liq = uint128(uint256(poolManager.extsload(bytes32(uint256(stateSlot) + 3))));
+        return (liq > 0, quoteKey);
+    }
+
+    /// @dev Swaps native `HYPE` into `quoteAsset` via a live hookless V4 pool when available, else `WHYPE` + `SwapRouter02`.
     function _swapNativeToQuote(address quoteAsset, uint256 hypeIn, uint24 v3FeeTier)
         internal
         returns (uint256 quoteIn)
     {
-        uint256 whypeBefore = IERC20(address(whype)).balanceOf(address(this));
-        whype.deposit{value: hypeIn}();
         if (quoteAsset == address(whype)) {
+            whype.deposit{value: hypeIn}();
             return hypeIn;
         }
         if (v3FeeTier == 0) revert PourErrors.InsufficientLiquidity();
+
+        (bool hasV4Pool, PoolKey memory v4QuoteKey) = _resolveLiveV4QuotePool(quoteAsset, v3FeeTier);
+        if (hasV4Pool) {
+            uint256 v4QuoteBefore = IERC20(quoteAsset).balanceOf(address(this));
+            _executeV4Swap(v4QuoteKey, true, hypeIn, address(0), quoteAsset, address(this), "");
+            quoteIn = IERC20(quoteAsset).balanceOf(address(this)) - v4QuoteBefore;
+            if (quoteIn == 0) revert PourErrors.InsufficientLiquidity();
+            return quoteIn;
+        }
+
+        uint256 whypeBefore = IERC20(address(whype)).balanceOf(address(this));
+        whype.deposit{value: hypeIn}();
 
         uint256 quoteBefore = IERC20(quoteAsset).balanceOf(address(this));
         IERC20(address(whype)).forceApprove(address(swapRouter), hypeIn);
@@ -329,16 +378,28 @@ contract ZapRouter is IUnlockCallback, IPourBuybackRouter, ReentrancyGuard {
         if (quoteIn == 0) revert PourErrors.InsufficientLiquidity();
     }
 
-    /// @dev Converts `quoteOut` of `quoteAsset` into native `HYPE` via optional `SwapRouter02` swap and `WHYPE.withdraw`.
+    /// @dev Converts `quoteOut` of `quoteAsset` into native `HYPE` via live hookless V4 pool when available, else `SwapRouter02` + `WHYPE.withdraw`.
     function _swapQuoteToNative(address quoteAsset, uint256 quoteOut, uint24 v3FeeTier)
         internal
         returns (uint256 nativeOut)
     {
+        if (quoteAsset != address(whype)) {
+            if (v3FeeTier == 0) revert PourErrors.InsufficientLiquidity();
+
+            (bool hasV4Pool, PoolKey memory v4QuoteKey) = _resolveLiveV4QuotePool(quoteAsset, v3FeeTier);
+            if (hasV4Pool) {
+                uint256 v4NativeBefore = address(this).balance;
+                _executeV4Swap(v4QuoteKey, false, quoteOut, quoteAsset, address(0), address(this), "");
+                nativeOut = address(this).balance - v4NativeBefore;
+                if (nativeOut == 0) revert PourErrors.InsufficientLiquidity();
+                return nativeOut;
+            }
+        }
+
         uint256 whypeOut;
         if (quoteAsset == address(whype)) {
             whypeOut = quoteOut;
         } else {
-            if (v3FeeTier == 0) revert PourErrors.InsufficientLiquidity();
             uint256 quoteBefore = IERC20(quoteAsset).balanceOf(address(this));
             uint256 whypeBefore = IERC20(address(whype)).balanceOf(address(this));
             IERC20(quoteAsset).forceApprove(address(swapRouter), quoteOut);

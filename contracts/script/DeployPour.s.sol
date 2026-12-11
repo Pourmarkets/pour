@@ -47,6 +47,7 @@ contract DeployPour is Script {
     address public constant ELYSIUM_MONTRA_DIRECTORY = 0xF1E2FA75422F889e565F3142bdbf60B28dce2aa7;
 
     // Canonical Elysium Mainnet (99901) Tier 1 / Tier 2 / Tier 3 hard assets.
+    address public constant ELYSIUM_KNTQ = 0xe45a355d9e9cAd2aD85F2d03E3eE3102A036acF0;
     address public constant ELYSIUM_USDC = 0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65;
     address public constant ELYSIUM_KHYPE = 0x248888D396A546A69A188f3Deb476964e581E9d0;
     address public constant ELYSIUM_UBTC = 0xE9C29585EAe4B9a55b02a9605AEa892B40d972E8;
@@ -447,57 +448,60 @@ contract DeployPour is Script {
         pure
         returns (address[] memory assets, AssetConfig[] memory configs)
     {
-        assets = new address[](15);
-        configs = new AssetConfig[](15);
+        assets = new address[](16);
+        configs = new AssetConfig[](16);
 
         // Tier 1: Core liquid quote & dividend assets (WHYPE is internal wrap only; native HYPE address(0) is canonical).
         // Opening FDV formula for 1e27 (1B 18-dec) supply: FDV_quote = 10^(27 - decimals) * 1.0001^(-startTick).
         assets[0] = address(0); // Native HYPE (18 dec): startTick 169_800 ~= 42.3 HYPE (~$2.6K FDV)
         configs[0] = _quoteAndRewardCfg(169_800, 49_600, 0.1 ether, 10 ether, 3000);
 
-        assets[1] = ELYSIUM_USDC; // USDC (6 dec): startTick 403_400 ~= $3,030 FDV
-        configs[1] = _quoteAndRewardCfg(403_400, 49_600, 5e6, 2500e6, 500);
+        assets[1] = ELYSIUM_KNTQ; // KNTQ (18 dec): startTick 111_200 ~= 14,821 KNTQ (~$2.5K FDV); V4 HYPE/KNTQ fee=3000
+        configs[1] = _quoteAndRewardCfg(111_200, 49_600, 30 ether, 3500 ether, 3000);
 
-        assets[2] = ELYSIUM_KHYPE; // kHYPE (18 dec): startTick 169_800 ~= 42.3 kHYPE (~$2.6K FDV)
-        configs[2] = _quoteAndRewardCfg(169_800, 49_600, 0.1 ether, 10 ether, 500);
+        assets[2] = ELYSIUM_USDC; // USDC (6 dec): startTick 403_400 ~= $3,030 FDV
+        configs[2] = _quoteAndRewardCfg(403_400, 49_600, 5e6, 2500e6, 500);
 
-        assets[3] = ELYSIUM_UBTC; // UBTC (8 dec): startTick 460_000 ~= 0.105 BTC (~$9.5K FDV)
-        configs[3] = _quoteAndRewardCfg(460_000, 49_600, 1e4, 0.05e8, 3000);
+        assets[3] = ELYSIUM_KHYPE; // kHYPE (18 dec): startTick 169_800 ~= 42.3 kHYPE (~$2.6K FDV)
+        configs[3] = _quoteAndRewardCfg(169_800, 49_600, 0.1 ether, 10 ether, 500);
+
+        assets[4] = ELYSIUM_UBTC; // UBTC (8 dec): startTick 460_000 ~= 0.105 BTC (~$9.5K FDV)
+        configs[4] = _quoteAndRewardCfg(460_000, 49_600, 1e4, 0.05e8, 3000);
 
         // Tier 2: Liquid tokenized equities & pre-IPO assets (quote + dividend enabled, ~$3.5K opening FDV).
-        assets[4] = ELYSIUM_WNVDAX; // wNVDAx (18 dec): startTick 175_000 ~= 25.1 shares
-        configs[4] = _quoteAndRewardCfg(175_000, 49_600, 0.05 ether, 25 ether, 3000);
+        assets[5] = ELYSIUM_WNVDAX; // wNVDAx (18 dec): startTick 175_000 ~= 25.1 shares
+        configs[5] = _quoteAndRewardCfg(175_000, 49_600, 0.05 ether, 25 ether, 3000);
 
-        assets[5] = ELYSIUM_EQSPCX; // EQSPCX (8 dec): startTick 408_800 ~= 17.7 shares
-        configs[5] = _quoteAndRewardCfg(408_800, 49_600, 1e6, 100e8, 3000);
+        assets[6] = ELYSIUM_EQSPCX; // EQSPCX (8 dec): startTick 408_800 ~= 17.7 shares
+        configs[6] = _quoteAndRewardCfg(408_800, 49_600, 1e6, 100e8, 3000);
 
-        assets[6] = ELYSIUM_WSPYX; // wSPYx (18 dec): startTick 189_200 ~= 6.08 shares
-        configs[6] = _quoteAndRewardCfg(189_200, 49_600, 0.05 ether, 10 ether, 3000);
+        assets[7] = ELYSIUM_WSPYX; // wSPYx (18 dec): startTick 189_200 ~= 6.08 shares
+        configs[7] = _quoteAndRewardCfg(189_200, 49_600, 0.05 ether, 10 ether, 3000);
 
-        assets[7] = ELYSIUM_EQTSLA; // EQTSLA (8 dec): startTick 413_000 ~= 11.6 shares
-        configs[7] = _quoteAndRewardCfg(413_000, 49_600, 1e6, 100e8, 3000);
+        assets[8] = ELYSIUM_EQTSLA; // EQTSLA (8 dec): startTick 413_000 ~= 11.6 shares
+        configs[8] = _quoteAndRewardCfg(413_000, 49_600, 1e6, 100e8, 3000);
 
-        assets[8] = ELYSIUM_WQQQX; // wQQQx (18 dec): startTick 187_800 ~= 6.99 shares
-        configs[8] = _quoteAndRewardCfg(187_800, 49_600, 0.05 ether, 10 ether, 3000);
+        assets[9] = ELYSIUM_WQQQX; // wQQQx (18 dec): startTick 187_800 ~= 6.99 shares
+        configs[9] = _quoteAndRewardCfg(187_800, 49_600, 0.05 ether, 10 ether, 3000);
 
         // Tier 3: Extended tokenized equities (dividend-reward enabled; direct quote gated on pool depth).
-        assets[9] = ELYSIUM_EQAAPL;
-        configs[9] = _rewardOnlyCfg(1e6, 100e8, 3000);
-
-        assets[10] = ELYSIUM_EQAMZN;
+        assets[10] = ELYSIUM_EQAAPL;
         configs[10] = _rewardOnlyCfg(1e6, 100e8, 3000);
 
-        assets[11] = ELYSIUM_EQGOOG;
+        assets[11] = ELYSIUM_EQAMZN;
         configs[11] = _rewardOnlyCfg(1e6, 100e8, 3000);
 
-        assets[12] = ELYSIUM_EQMETA;
+        assets[12] = ELYSIUM_EQGOOG;
         configs[12] = _rewardOnlyCfg(1e6, 100e8, 3000);
 
-        assets[13] = ELYSIUM_EQMSFT;
+        assets[13] = ELYSIUM_EQMETA;
         configs[13] = _rewardOnlyCfg(1e6, 100e8, 3000);
 
-        assets[14] = ELYSIUM_EQMU;
+        assets[14] = ELYSIUM_EQMSFT;
         configs[14] = _rewardOnlyCfg(1e6, 100e8, 3000);
+
+        assets[15] = ELYSIUM_EQMU;
+        configs[15] = _rewardOnlyCfg(1e6, 100e8, 3000);
     }
 
     function _quoteAndRewardCfg(
