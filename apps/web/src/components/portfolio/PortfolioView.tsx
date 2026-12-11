@@ -47,8 +47,9 @@ import { buildReferralUrl } from '@/lib/referral';
 /** Dedicated Portfolio dashboard for wallet balances, token holdings, dividends, referrals, arena prizes, and team fees. */
 export function PortfolioView() {
   const mounted = useMounted();
-  const { address, isConnected } = useAccount();
-  const chainId = useChainId();
+  const { address, isConnected, chainId: accountChainId } = useAccount();
+  const fallbackChainId = useChainId();
+  const chainId = accountChainId ?? fallbackChainId;
   const webConfig = getWebConfig();
   const [walletOpen, setWalletOpen] = useState(false);
   const [copiedRef, setCopiedRef] = useState(false);

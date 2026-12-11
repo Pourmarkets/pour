@@ -108,8 +108,9 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
   const mounted = useMounted();
   const queryClient = useQueryClient();
   const searchParams = useSearchParams();
-  const { address, isConnected } = useAccount();
-  const chainId = useChainId();
+  const { address, isConnected, chainId: accountChainId } = useAccount();
+  const fallbackChainId = useChainId();
+  const chainId = accountChainId ?? fallbackChainId;
   const webConfig = getWebConfig();
   const launchFactoryAddress = webConfig.contracts.launchFactory;
   const contractsReady = webConfig.contractsConfigured && launchFactoryAddress !== zeroAddress;

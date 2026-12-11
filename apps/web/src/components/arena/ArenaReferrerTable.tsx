@@ -46,8 +46,9 @@ export function ArenaReferrerTable({
 }: ArenaReferrerTableProps) {
   const mounted = useMounted();
   const queryClient = useQueryClient();
-  const { address, isConnected } = useAccount();
-  const chainId = useChainId();
+  const { address, isConnected, chainId: accountChainId } = useAccount();
+  const fallbackChainId = useChainId();
+  const chainId = accountChainId ?? fallbackChainId;
   const webConfig = getWebConfig();
   const dailyArenaAddress = webConfig.contracts.dailyArena;
   const contractsReady = webConfig.contractsConfigured && dailyArenaAddress !== zeroAddress;

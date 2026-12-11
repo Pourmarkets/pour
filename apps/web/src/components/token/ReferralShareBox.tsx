@@ -32,8 +32,9 @@ export function ReferralShareBox({
   className = '',
 }: ReferralShareBoxProps) {
   const mounted = useMounted();
-  const { address, isConnected } = useAccount();
-  const chainId = useChainId();
+  const { address, isConnected, chainId: accountChainId } = useAccount();
+  const fallbackChainId = useChainId();
+  const chainId = accountChainId ?? fallbackChainId;
   const [copied, setCopied] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);

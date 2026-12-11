@@ -30,8 +30,9 @@ export interface ClaimableDividendBoxProps {
 export function ClaimableDividendBox({ token, className = '' }: ClaimableDividendBoxProps) {
   const mounted = useMounted();
   const queryClient = useQueryClient();
-  const { address, isConnected } = useAccount();
-  const chainId = useChainId();
+  const { address, isConnected, chainId: accountChainId } = useAccount();
+  const fallbackChainId = useChainId();
+  const chainId = accountChainId ?? fallbackChainId;
   const webConfig = getWebConfig();
   const dividendVaultAddress = webConfig.contracts.dividendVault;
   const contractsReady = webConfig.contractsConfigured && dividendVaultAddress !== zeroAddress;

@@ -95,8 +95,9 @@ export function UnclaimedVaultCard({
   const mounted = useMounted();
   const queryClient = useQueryClient();
   const [nowSeconds, setNowSeconds] = useState<number | null>(null);
-  const { address, isConnected } = useAccount();
-  const chainId = useChainId();
+  const { address, isConnected, chainId: accountChainId } = useAccount();
+  const fallbackChainId = useChainId();
+  const chainId = accountChainId ?? fallbackChainId;
   const { writeContractAsync, data: txHash, isPending: isWriting } = useWriteContract();
   const { isLoading: isConfirming, isSuccess: isConfirmed } = useWaitForTransactionReceipt({
     hash: txHash,

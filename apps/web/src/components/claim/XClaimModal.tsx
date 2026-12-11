@@ -57,8 +57,9 @@ export function XClaimModal({
   const titleId = useId();
   const mounted = useMounted();
   const queryClient = useQueryClient();
-  const { address, isConnected } = useAccount();
-  const chainId = useChainId();
+  const { address, isConnected, chainId: accountChainId } = useAccount();
+  const fallbackChainId = useChainId();
+  const chainId = accountChainId ?? fallbackChainId;
   const { writeContractAsync, data: txHash, isPending: isWriting, reset: resetWrite } = useWriteContract();
   const { isLoading: isConfirming, isSuccess: isConfirmed } = useWaitForTransactionReceipt({
     hash: txHash,

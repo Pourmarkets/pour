@@ -2,7 +2,7 @@ import { ELYSIUM_MAINNET, ELYSIUM_TESTNET } from '@pour/shared';
 import { cookieStorage, createConfig, createStorage, http, injected } from 'wagmi';
 import { type WebConfig, getWebConfig } from './config';
 
-/** Creates the minimal injected-only Wagmi config with cookie SSR persistence and Elysium transports. */
+/** Creates the Wagmi config with EIP-6963 multi-wallet discovery, MetaMask & injected fallbacks, and Elysium transports. */
 export function createWagmiConfig(webConfig: WebConfig = getWebConfig()) {
   const mainnetTransport =
     webConfig.chainId === ELYSIUM_MAINNET.id ? http(webConfig.rpcUrl) : http();
@@ -11,7 +11,18 @@ export function createWagmiConfig(webConfig: WebConfig = getWebConfig()) {
 
   return createConfig({
     chains: [ELYSIUM_MAINNET, ELYSIUM_TESTNET],
-    connectors: [injected()],
+    connectors: [
+      injected({
+        target: 'metaMask',
+        shimDisconnect: false,
+        unstable_shimAsyncInject: 2_000,
+      }),
+      injected({
+        shimDisconnect: false,
+        unstable_shimAsyncInject: 2_000,
+      }),
+    ],
+    multiInjectedProviderDiscovery: true,
     ssr: true,
     storage: createStorage({ storage: cookieStorage }),
     transports: {

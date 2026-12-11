@@ -44,8 +44,9 @@ export function Navbar({ className = '' }: NavbarProps) {
   const drawerId = useId();
   const mounted = useMounted();
   const { theme, toggleTheme } = useTheme();
-  const { address, isConnected } = useAccount();
-  const chainId = useChainId();
+  const { address, isConnected, chainId: accountChainId } = useAccount();
+  const fallbackChainId = useChainId();
+  const chainId = accountChainId ?? fallbackChainId;
   const [mobileOpen, setMobileOpen] = useState(false);
   const [walletOpen, setWalletOpen] = useState(false);
 

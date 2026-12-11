@@ -36,6 +36,7 @@ import {
   useWaitForTransactionReceipt,
   useWriteContract,
 } from 'wagmi';
+import { WalletModal } from '@/components/layout/WalletModal';
 import { resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
@@ -78,9 +79,12 @@ export interface ZapTradePanelProps {
 export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
   const mounted = useMounted();
   const queryClient = useQueryClient();
-  const { address, isConnected } = useAccount();
-  const chainId = useChainId();
+  const { address, isConnected, chainId: accountChainId } = useAccount();
+  const fallbackChainId = useChainId();
+  const chainId = accountChainId ?? fallbackChainId;
   const { referrer, effectiveReferrer } = useReferral();
+
+  const [walletOpen, setWalletOpen] = useState(false);
 
   const [side, setSide] = useState<'buy' | 'sell'>('buy');
   const [buyAmountInput, setBuyAmountInput] = useState('0.5');
@@ -456,7 +460,8 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
       return;
     }
     if (!mounted || !isConnected || !address) {
-      setFeedback('Connect your wallet in the top bar before trading.');
+      setWalletOpen(true);
+      setFeedback('Connect your wallet before trading.');
       return;
     }
     if (!onConfiguredChain) {
@@ -946,6 +951,7 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
           </div>
         </div>
       </div>
+      <WalletModal open={walletOpen} onClose={() => setWalletOpen(false)} />
     </>
   );
 }
