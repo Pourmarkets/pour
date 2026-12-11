@@ -63,7 +63,7 @@ describe('PourWsClient', () => {
   });
 
   it('ref-counts subscriptions, dispatches validated messages, and unsubscribes on last listener removal', () => {
-    const client = new PourWsClient('wss://api.pour.sh/ws', {
+    const client = new PourWsClient('wss://api.pourmarkets.xyz/ws', {
       WebSocketImpl: MockBrowserSocket as unknown as typeof WebSocket,
     });
     const receivedA: WsServerMessage[] = [];
@@ -73,7 +73,7 @@ describe('PourWsClient', () => {
     const unsubB = client.subscribe('stats', (msg) => receivedB.push(msg));
 
     const sock = MockBrowserSocket.instances[0]!;
-    expect(sock.url).toBe('wss://api.pour.sh/ws');
+    expect(sock.url).toBe('wss://api.pourmarkets.xyz/ws');
     sock.emitOpen();
 
     // Only a single subscribe frame sent despite two listeners
@@ -104,7 +104,7 @@ describe('PourWsClient', () => {
   });
 
   it('reconnects with bounded exponential backoff (1s -> 15s) and resubscribes active channels', () => {
-    const client = new PourWsClient('wss://api.pour.sh/ws', {
+    const client = new PourWsClient('wss://api.pourmarkets.xyz/ws', {
       WebSocketImpl: MockBrowserSocket as unknown as typeof WebSocket,
     });
     client.subscribe('arena', () => {});

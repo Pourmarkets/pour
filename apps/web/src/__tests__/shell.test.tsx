@@ -210,10 +210,10 @@ describe('TokenAvatar', () => {
       <TokenAvatar
         symbol="ORBIT"
         name="Orbital Foundry"
-        imageUrl="https://cdn.pour.sh/orbit.png"
+        imageUrl="https://cdn.pourmarkets.xyz/orbit.png"
       />,
     );
-    expect(document.querySelector('img')).toHaveAttribute('src', 'https://cdn.pour.sh/orbit.png');
+    expect(document.querySelector('img')).toHaveAttribute('src', 'https://cdn.pourmarkets.xyz/orbit.png');
   });
 
   it('prefixes apiUrl on relative /v1/ image URLs and falls back on image error', () => {
@@ -222,13 +222,13 @@ describe('TokenAvatar', () => {
         symbol="JENSN"
         name="Jensen Compute"
         imageUrl="/v1/tokens/0x1234/image"
-        apiUrl="https://api.pour.sh/"
+        apiUrl="https://api.pourmarkets.xyz/"
       />,
     );
 
     const img = document.querySelector('img');
     expect(img).not.toBeNull();
-    expect(img).toHaveAttribute('src', 'https://api.pour.sh/v1/tokens/0x1234/image');
+    expect(img).toHaveAttribute('src', 'https://api.pourmarkets.xyz/v1/tokens/0x1234/image');
 
     fireEvent.error(img!);
     expect(document.querySelector('img')).toBeNull();

@@ -138,7 +138,7 @@ describe('Providers and useLiveStream', () => {
     const { result, unmount } = renderHook(
       () =>
         useLiveStream({
-          wsUrl: 'wss://api.pour.sh/ws',
+          wsUrl: 'wss://api.pourmarkets.xyz/ws',
           WebSocketImpl: MockWs as unknown as WsConstructor,
         }),
       { wrapper },
@@ -204,7 +204,7 @@ describe('Providers and useLiveStream', () => {
     const { unmount } = renderHook(
       () =>
         useLiveStream({
-          wsUrl: 'wss://api.pour.sh/ws',
+          wsUrl: 'wss://api.pourmarkets.xyz/ws',
           subscribeArena: false,
           WebSocketImpl: MockWs as unknown as WsConstructor,
         }),

@@ -40,7 +40,7 @@ describe('mobileWallet helpers', () => {
   });
 
   it('generates 1-tap deep-links for MetaMask, Rabby, OKX Wallet, and Coinbase Wallet', () => {
-    const targetUrl = 'https://pour.sh/token/0x100000000000000000000000000000000000901d?ref=0x2222222222222222222222222222222222222222';
+    const targetUrl = 'https://pourmarkets.xyz/token/0x100000000000000000000000000000000000901d?ref=0x2222222222222222222222222222222222222222';
     const links = getMobileWalletDeepLinks(targetUrl);
 
     expect(links.map((l) => l.id)).toEqual(['metamask', 'rabby', 'okx', 'coinbase']);
@@ -53,7 +53,7 @@ describe('mobileWallet helpers', () => {
 
     const encoded = encodeURIComponent(targetUrl);
     expect(links[0]?.href).toBe(
-      'https://metamask.app.link/dapp/pour.sh/token/0x100000000000000000000000000000000000901d?ref=0x2222222222222222222222222222222222222222',
+      'https://metamask.app.link/dapp/pourmarkets.xyz/token/0x100000000000000000000000000000000000901d?ref=0x2222222222222222222222222222222222222222',
     );
     expect(links[1]?.href).toBe(`https://mobile.rabby.io/dapp?url=${encoded}`);
     expect(links[2]?.href).toBe(
@@ -80,7 +80,7 @@ describe('mobileWallet helpers', () => {
     expect(getMobileWalletDeepLinks('javascript:alert(1)')).toEqual([]);
     expect(getMobileWalletDeepLinks('data:text/html,<script>alert(1)</script>')).toEqual([]);
     expect(getMobileWalletDeepLinks('file:///etc/passwd')).toEqual([]);
-    expect(getMobileWalletDeepLinks('https://user:pass@pour.sh')).toEqual([]);
+    expect(getMobileWalletDeepLinks('https://user:pass@pourmarkets.xyz')).toEqual([]);
     expect(getMobileWalletDeepLinks('not a url')).toEqual([]);
     expect(getMobileWalletDeepLinks('')).toEqual([]);
   });

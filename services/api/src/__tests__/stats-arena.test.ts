@@ -23,7 +23,7 @@ describe('Stats, Daily Arena, Health, Version, and CORS routes', () => {
     const config = loadApiConfig({
       NODE_ENV: 'test',
       DATABASE_URL: 'postgres://pour:pour@localhost:5432/pour',
-      CORS_ORIGINS: 'https://pour.sh',
+      CORS_ORIGINS: 'https://pourmarkets.xyz',
       APP_VERSION: '1.2.3',
       GIT_SHA: 'abc1234',
     });
@@ -101,10 +101,10 @@ describe('Stats, Daily Arena, Health, Version, and CORS routes', () => {
     const statsRes = await app.inject({
       method: 'GET',
       url: '/v1/stats',
-      headers: { origin: 'https://pour.sh' },
+      headers: { origin: 'https://pourmarkets.xyz' },
     });
     expect(statsRes.statusCode).toBe(200);
-    expect(statsRes.headers['access-control-allow-origin']).toBe('https://pour.sh');
+    expect(statsRes.headers['access-control-allow-origin']).toBe('https://pourmarkets.xyz');
     const stats = CanonicalStatsSchema.parse(statsRes.json());
     expect(stats).toEqual({
       dailyPotUsd: '2500',

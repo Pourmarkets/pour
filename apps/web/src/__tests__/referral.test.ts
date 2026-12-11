@@ -74,18 +74,18 @@ describe('referral attribution helpers', () => {
   });
 
   it('builds shareable referral URLs only for valid non-zero EVM accounts and http(s) origins', () => {
-    expect(buildReferralUrl('https://pour.sh', '/', REF_LOWER as `0x${string}`)).toBe(
-      `https://pour.sh/?ref=${REF_ADDR}`,
+    expect(buildReferralUrl('https://pourmarkets.xyz', '/', REF_LOWER as `0x${string}`)).toBe(
+      `https://pourmarkets.xyz/?ref=${REF_ADDR}`,
     );
     expect(
       buildReferralUrl(
-        'https://pour.sh/',
+        'https://pourmarkets.xyz/',
         '/token/0x100000000000000000000000000000000000901d',
         REF_ADDR,
       ),
-    ).toBe(`https://pour.sh/token/0x100000000000000000000000000000000000901d?ref=${REF_ADDR}`);
-    expect(buildReferralUrl('https://pour.sh', '/', zeroAddress)).toBeNull();
-    expect(buildReferralUrl('https://pour.sh', '/', null)).toBeNull();
+    ).toBe(`https://pourmarkets.xyz/token/0x100000000000000000000000000000000000901d?ref=${REF_ADDR}`);
+    expect(buildReferralUrl('https://pourmarkets.xyz', '/', zeroAddress)).toBeNull();
+    expect(buildReferralUrl('https://pourmarkets.xyz', '/', null)).toBeNull();
     expect(buildReferralUrl('javascript:alert(1)', '/', REF_ADDR)).toBeNull();
   });
 });

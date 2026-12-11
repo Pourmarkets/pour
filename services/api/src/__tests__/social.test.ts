@@ -38,7 +38,7 @@ function createSocialTestHarness(initialNow: number = 1_700_000_000) {
     ATTESTOR_PRIVATE_KEY: ATTESTOR_PK,
     X_CLIENT_ID: 'pour-x-client',
     X_CLIENT_SECRET: 'pour-x-secret',
-    X_REDIRECT_URI: 'https://pour.sh/social/callback',
+    X_REDIRECT_URI: 'https://pourmarkets.xyz/social/callback',
   });
 
   const repo = new InMemoryApiRepository({ now });
@@ -341,7 +341,7 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
     const identity = await client.exchangeCode({
       code: 'c',
       codeVerifier: 'v',
-      redirectUri: 'https://pour.sh/cb',
+      redirectUri: 'https://pourmarkets.xyz/cb',
     });
     expect(identity).toEqual({ handle: 'pouruser', xUserId: '42' });
     expect(attempts).toBe(2);
@@ -353,7 +353,7 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
       fetchImpl: failFetch as unknown as typeof fetch,
     });
     await expect(
-      failingClient.exchangeCode({ code: 'bad', codeVerifier: 'v', redirectUri: 'https://pour.sh/cb' }),
+      failingClient.exchangeCode({ code: 'bad', codeVerifier: 'v', redirectUri: 'https://pourmarkets.xyz/cb' }),
     ).rejects.toThrow();
     expect(failFetch).toHaveBeenCalledTimes(1);
   });
