@@ -1,8 +1,10 @@
 'use client';
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MotionConfig } from 'framer-motion';
 import { type ReactNode, useState } from 'react';
 import { type Config, type State, WagmiProvider } from 'wagmi';
+import { ThemeProvider } from '@/components/ThemeProvider';
 import { wagmiConfig } from '@/lib/wagmi';
 
 export interface ProvidersProps {
@@ -24,14 +26,18 @@ function createDefaultQueryClient(): QueryClient {
   });
 }
 
-/** Root Web3 + TanStack Query client providers for `@pour/web`. */
+/** Root Web3, TanStack Query, Motion, and Theme providers for `@pour/web`. */
 export function Providers({ children, config, queryClient, initialState }: ProvidersProps) {
   const [defaultClient] = useState<QueryClient>(() => createDefaultQueryClient());
   const resolvedClient = queryClient ?? defaultClient;
 
   return (
-    <WagmiProvider config={config ?? wagmiConfig} initialState={initialState}>
-      <QueryClientProvider client={resolvedClient}>{children}</QueryClientProvider>
-    </WagmiProvider>
+    <ThemeProvider>
+      <MotionConfig reducedMotion="user">
+        <WagmiProvider config={config ?? wagmiConfig} initialState={initialState}>
+          <QueryClientProvider client={resolvedClient}>{children}</QueryClientProvider>
+        </WagmiProvider>
+      </MotionConfig>
+    </ThemeProvider>
   );
 }

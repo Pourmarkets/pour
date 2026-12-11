@@ -105,12 +105,12 @@ export function PourLogo({
   return (
     <span className={`inline-flex items-center gap-2.5 select-none ${className}`.trim()}>
       {iconSvg}
-      <span className="font-display text-[1.25rem] leading-none font-extrabold tracking-[-0.03em] text-[#141210]">
+      <span className="font-display text-[1.15rem] leading-none font-extrabold tracking-[-0.03em] text-ink">
         POUR
       </span>
       {showDomainPill && (
-        <span className="font-mono text-[11px] leading-none font-semibold tracking-tight text-[#6B655D] bg-[#F4EFE6] border border-[#EAE2D6] rounded-full px-2 py-1">
-          pour.sh
+        <span className="hidden rounded-full border border-hairline bg-[var(--pour-surface-secondary)] px-2 py-0.5 font-mono text-[10px] leading-none font-medium tracking-tight text-ink-secondary sm:inline-flex">
+          pourmarkets.xyz
         </span>
       )}
     </span>

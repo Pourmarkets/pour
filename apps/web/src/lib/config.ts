@@ -41,7 +41,7 @@ export interface WebEnvInput {
   readonly NEXT_PUBLIC_MONTRA_REGISTRY_ADDRESS?: string;
 }
 
-const DEFAULT_SITE_URL = 'https://pour.sh';
+const DEFAULT_SITE_URL = 'https://pourmarkets.xyz';
 
 function readProcessWebEnv(): WebEnvInput {
   // Literal member accesses allow Next.js to inline NEXT_PUBLIC_* variables into client bundles.
