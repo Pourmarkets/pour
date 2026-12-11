@@ -1,0 +1,3 @@
+# Generated ABI bundles and static preview fixture data
+packages/shared/src/abis.ts linguist-generated=true
+apps/web/src/lib/previewData.ts linguist-generated=true
