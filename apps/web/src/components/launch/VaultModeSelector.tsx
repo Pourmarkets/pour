@@ -29,6 +29,26 @@ import {
 
 type AssetFilterCategory = 'all' | 'metal' | 'equity' | 'crypto';
 
+function formatBpsAsPercent(bpsValue: number): string {
+  return (bpsValue / 100).toFixed(2).replace(/\.?0+$/, '');
+}
+
+function bpsInputToPercentDisplay(rawBps: string): string {
+  const trimmed = rawBps.trim();
+  if (trimmed.length === 0) return '';
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed <= 0) return '0';
+  return formatBpsAsPercent(parsed);
+}
+
+function percentInputToBpsString(rawPercent: string): string {
+  const trimmed = rawPercent.trim();
+  if (trimmed.length === 0) return '0';
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed < 0) return '0';
+  return String(Math.round(parsed * 100));
+}
+
 const VAULT_MODES: readonly {
   readonly id: VaultModeId;
   readonly title: string;
@@ -166,7 +186,12 @@ export function VaultModeSelector({
 
   function handleRemoveRecipient(index: number): void {
     if (teamSplits.length <= 1) return;
-    onTeamSplitsChange(teamSplits.filter((_, idx) => idx !== index));
+    const remaining = teamSplits.filter((_, idx) => idx !== index);
+    if (remaining.length === 1 && remaining[0]) {
+      onTeamSplitsChange([{ ...remaining[0], bps: '10000' }]);
+      return;
+    }
+    onTeamSplitsChange(remaining);
   }
 
   function handleUpdateRecipient(index: number, patch: Partial<TeamSplitRowInput>): void {
@@ -364,7 +389,7 @@ export function VaultModeSelector({
                 Fee recipients (1–{MAX_TEAM_SPLITS} wallets)
               </h4>
               <p className="text-[11px] text-ink-secondary">
-                Shares must total 10,000 bps (100%). Recipients claim anytime.
+                Shares must total 100%. Recipients claim anytime on-chain.
               </p>
             </div>
 
@@ -375,7 +400,7 @@ export function VaultModeSelector({
                   : 'border-amber-500/30 bg-amber-500/10 text-[var(--pour-accent)]'
               }`}
             >
-              {splitValidation.totalBps.toLocaleString('en-US')} / 10,000 bps
+              {formatBpsAsPercent(splitValidation.totalBps)}% / 100%
             </span>
           </div>
 
@@ -405,27 +430,32 @@ export function VaultModeSelector({
                   />
                 </div>
 
-                <div className="flex items-end gap-2 sm:w-40">
+                <div className="flex items-end gap-2 sm:w-36">
                   <div className="flex-1">
                     <label
                       htmlFor={`split-bps-${idx}`}
                       className="block text-[11px] text-ink-secondary"
                     >
-                      Share (bps)
+                      Share (%)
                     </label>
-                    <input
-                      id={`split-bps-${idx}`}
-                      aria-label={`Recipient #${idx + 1} allocation bps`}
-                      type="number"
-                      min={1}
-                      max={10_000}
-                      step={1}
-                      value={row.bps}
-                      onChange={(event) =>
-                        handleUpdateRecipient(idx, { bps: event.target.value })
-                      }
-                      className="input-porcelain mt-1 w-full rounded-lg px-2.5 py-1.5 font-mono text-xs tabular-nums"
-                    />
+                    <div className="input-group-porcelain mt-1 flex items-center rounded-lg px-2.5">
+                      <input
+                        id={`split-bps-${idx}`}
+                        aria-label={`Recipient #${idx + 1} share percent`}
+                        type="number"
+                        min={0.01}
+                        max={100}
+                        step="any"
+                        value={bpsInputToPercentDisplay(row.bps)}
+                        onChange={(event) =>
+                          handleUpdateRecipient(idx, {
+                            bps: percentInputToBpsString(event.target.value),
+                          })
+                        }
+                        className="w-full py-1.5 font-mono text-xs tabular-nums text-ink"
+                      />
+                      <span className="select-none pl-1 font-mono text-xs text-ink-muted">%</span>
+                    </div>
                   </div>
 
                   {teamSplits.length > 1 && (

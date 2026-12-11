@@ -218,12 +218,12 @@ describe('VaultModeSelector', () => {
     fireEvent.click(screen.getByRole('button', { name: /Buyback & Burn/i }));
     expect(screen.getByText(/0x000000000000000000000000000000000000dEaD/i)).toBeInTheDocument();
 
-    // Mode 4: Team / CTO Split checks 10,000 bps sum rule
+    // Mode 4: Team / CTO Split shows human-friendly % UI backed by 10,000 bps contract sum rule
     fireEvent.click(screen.getByRole('button', { name: /Team \/ CTO Split/i }));
-    expect(screen.getByText(/9,000 \/ 10,000 bps/i)).toBeInTheDocument();
-    const secondBpsInput = screen.getByLabelText(/Recipient #2 allocation bps/i);
-    fireEvent.change(secondBpsInput, { target: { value: '4000' } });
-    expect(screen.getByText(/10,000 \/ 10,000 bps/i)).toBeInTheDocument();
+    expect(screen.getByText(/90% \/ 100%/i)).toBeInTheDocument();
+    const secondPctInput = screen.getByLabelText(/Recipient #2 share percent/i);
+    fireEvent.change(secondPctInput, { target: { value: '40' } });
+    expect(screen.getByText(/100% \/ 100%/i)).toBeInTheDocument();
   });
 });
 
