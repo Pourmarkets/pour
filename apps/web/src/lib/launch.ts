@@ -254,6 +254,14 @@ export function validatePourSplitWallets(
       normalizedSplits: [],
     };
   }
+  if (marketing === treasury) {
+    return {
+      valid: false,
+      totalBps: fixedTotalBps,
+      error: 'Marketing and Treasury wallets must be different addresses.',
+      normalizedSplits: [],
+    };
+  }
 
   return {
     valid: fixedTotalBps === Number(BPS_DENOMINATOR),
@@ -488,7 +496,6 @@ export interface BuildLaunchArgsInput {
   readonly saltDeadline: bigint;
   readonly devBuyQuoteWei: bigint;
   readonly minDevTokensOut: bigint;
-  readonly contractsConfigured?: boolean;
 }
 
 export interface BuiltLaunchContractCall {
@@ -550,10 +557,11 @@ export function buildLaunchContractArgs(input: BuildLaunchArgsInput): BuiltLaunc
       !treasury ||
       marketing.account === zeroAddress ||
       treasury.account === zeroAddress ||
+      getAddress(marketing.account) === getAddress(treasury.account) ||
       marketing.bps !== Number(POUR_SPLIT_MARKETING_BPS) ||
       treasury.bps !== Number(POUR_SPLIT_TREASURY_BPS)
     ) {
-      throw new RangeError('POUR Split requires valid Marketing (15%) and Treasury (15%) wallets');
+      throw new RangeError('POUR Split requires distinct valid Marketing (15%) and Treasury (15%) wallets');
     }
   }
 

@@ -528,7 +528,6 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
         saltDeadline: vanitySalt.saltDeadline,
         devBuyQuoteWei: devBuyWei,
         minDevTokensOut: devBuyWei > 0n ? 1n : 0n,
-        contractsConfigured: contractsReady,
       });
 
       await writeLaunchAsync({
@@ -865,7 +864,6 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                     onPourMarketingWalletChange={setPourMarketingWallet}
                     pourTreasuryWallet={pourTreasuryWallet}
                     onPourTreasuryWalletChange={setPourTreasuryWallet}
-                    contractsConfigured={contractsReady}
                   />
 
                   {/* Swap Fee Tier */}

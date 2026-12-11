@@ -327,7 +327,7 @@ describe('Whole-branch audit regressions', () => {
 
   describe('[C4] Live Gold (XAUt0) dividend option without preview sentinels', () => {
     it('exposes live Tether Gold (XAUt0) as a normal option in VaultModeSelector with zero Preview badge', () => {
-      function Harness({ configured }: { readonly configured: boolean }) {
+      function Harness() {
         const [mode, setMode] = useState<VaultModeId>(0);
         const [reward, setReward] = useState<Address>(ELYSIUM_ADDRESSES.XAUT0);
         const [xHandle, setXHandle] = useState('');
@@ -345,19 +345,15 @@ describe('Whole-branch audit regressions', () => {
             onXHandleChange={setXHandle}
             teamSplits={splits}
             onTeamSplitsChange={setSplits}
-            contractsConfigured={configured}
           />
         );
       }
 
-      const { rerender } = render(<Harness configured={false} />);
+      render(<Harness />);
       expect(screen.getByRole('button', { name: /Tether Gold \(XAUt0\)/i })).toBeInTheDocument();
       expect(screen.queryByRole('button', { name: /Tokenized Gold Bullion/i })).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: /Tokenized Silver Bullion/i })).not.toBeInTheDocument();
       expect(screen.queryByText('Preview')).not.toBeInTheDocument();
-
-      rerender(<Harness configured={true} />);
-      expect(screen.getByRole('button', { name: /Tether Gold \(XAUt0\)/i })).toBeInTheDocument();
       expect(screen.getByRole('button', { name: /SpaceX Pre-IPO/i })).toBeInTheDocument();
     });
 
@@ -379,7 +375,6 @@ describe('Whole-branch audit regressions', () => {
         saltDeadline: 0n,
         devBuyQuoteWei: parseEther('0.1'),
         minDevTokensOut: 1n,
-        contractsConfigured: true,
       });
       expect(built.params.dividendRewardAsset).toBe(ELYSIUM_ADDRESSES.XAUT0);
     });
@@ -1285,7 +1280,6 @@ describe('Whole-branch audit regressions', () => {
             onXHandleChange={() => {}}
             teamSplits={splits}
             onTeamSplitsChange={setSplits}
-            contractsConfigured={true}
           />
         );
       }
