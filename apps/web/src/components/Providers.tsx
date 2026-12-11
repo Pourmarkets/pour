@@ -5,6 +5,7 @@ import { MotionConfig } from 'framer-motion';
 import { type ReactNode, useState } from 'react';
 import { type Config, type State, WagmiProvider } from 'wagmi';
 import { ThemeProvider } from '@/components/ThemeProvider';
+import { getWebConfig } from '@/lib/config';
 import { wagmiConfig } from '@/lib/wagmi';
 
 export interface ProvidersProps {
@@ -15,12 +16,14 @@ export interface ProvidersProps {
 }
 
 function createDefaultQueryClient(): QueryClient {
+  const hasLiveApi = Boolean(getWebConfig().apiUrl);
   return new QueryClient({
     defaultOptions: {
       queries: {
         staleTime: 10_000,
         retry: 1,
-        refetchOnWindowFocus: false,
+        refetchOnWindowFocus: hasLiveApi,
+        refetchInterval: hasLiveApi ? 15_000 : false,
       },
     },
   });

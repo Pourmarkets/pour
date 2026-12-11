@@ -1,12 +1,30 @@
 'use client';
 
+import type { InfiniteData, QueryClient } from '@tanstack/react-query';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { getAddress, isAddress } from 'viem';
 import { getWebConfig } from '@/lib/config';
-import type { PreviewCandlesQuery, PreviewTokensQuery, PreviewUnclaimedQuery } from '@/lib/previewData';
+import type {
+  PreviewCandlesQuery,
+  PreviewTokensQuery,
+  PreviewUnclaimedQuery,
+} from '@/lib/previewData';
+import type { TokenSummary } from '@/lib/schemas';
 import { PourWsClient, type WsConnectionStatus, type WsConstructor } from '@/lib/ws';
 import { useMounted } from './useMounted';
+
+interface TokenCursorPage {
+  readonly items: readonly TokenSummary[];
+  readonly nextCursor: string | null;
+  readonly hasMore: boolean;
+  readonly limit: number;
+}
+
+interface TokenPageResult {
+  readonly data: TokenCursorPage;
+  readonly isPreview: boolean;
+}
 
 export const pourQueryKeys = {
   stats: () => ['pour', 'stats'] as const,
@@ -16,10 +34,122 @@ export const pourQueryKeys = {
   tokenCandlesAll: (address: string) => ['pour', 'candles', address.toLowerCase()] as const,
   tokenCandles: (address: string, query?: PreviewCandlesQuery) =>
     ['pour', 'candles', address.toLowerCase(), query ?? {}] as const,
+  arenaAll: () => ['pour', 'arena'] as const,
   arena: (epoch?: number) => ['pour', 'arena', epoch ?? 'current'] as const,
+  unclaimedXAll: () => ['pour', 'social', 'unclaimed'] as const,
   unclaimedX: (query?: PreviewUnclaimedQuery) => ['pour', 'social', 'unclaimed', query ?? {}] as const,
   saltStats: () => ['pour', 'salts', 'stats'] as const,
 } as const;
+
+interface SharedWsEntry {
+  readonly client: PourWsClient;
+  readonly statusListeners: Set<(status: WsConnectionStatus) => void>;
+  status: WsConnectionStatus;
+  refCount: number;
+}
+
+const sharedClients = new Map<string, SharedWsEntry>();
+
+function acquireSharedClient(
+  wsUrl: string,
+  onStatus: (status: WsConnectionStatus) => void,
+): { readonly client: PourWsClient; release: () => void } {
+  let entry = sharedClients.get(wsUrl);
+  if (!entry) {
+    const statusListeners = new Set<(status: WsConnectionStatus) => void>();
+    const created: SharedWsEntry = {
+      statusListeners,
+      status: 'connecting',
+      refCount: 0,
+      client: new PourWsClient(wsUrl, {
+        onStatusChange: (next) => {
+          created.status = next;
+          for (const listener of [...statusListeners]) {
+            listener(next);
+          }
+        },
+      }),
+    };
+    sharedClients.set(wsUrl, created);
+    entry = created;
+  }
+
+  entry.refCount += 1;
+  entry.statusListeners.add(onStatus);
+  onStatus(entry.status);
+
+  let released = false;
+  return {
+    client: entry.client,
+    release: () => {
+      if (released) return;
+      released = true;
+      entry.statusListeners.delete(onStatus);
+      entry.refCount = Math.max(0, entry.refCount - 1);
+      if (entry.refCount === 0) {
+        entry.client.close();
+        sharedClients.delete(wsUrl);
+      }
+    },
+  };
+}
+
+/** Optimistically prepends a newly launched token into active unfiltered Markets & Trending queries before refetch completes. */
+export function prependLaunchedTokenToCache(queryClient: QueryClient, launched: TokenSummary): void {
+  const launchedLower = launched.address.toLowerCase();
+  const entries = queryClient.getQueriesData<
+    TokenPageResult | InfiniteData<TokenPageResult>
+  >({ queryKey: pourQueryKeys.tokensAll() });
+
+  for (const [queryKey, existing] of entries) {
+    if (!existing) continue;
+    const queryMeta = (queryKey[2] ?? {}) as PreviewTokensQuery;
+    const filter = queryMeta.filter ?? 'all';
+    const hasSearch = Boolean(queryMeta.q && queryMeta.q.trim().length > 0);
+    if (hasSearch) continue;
+
+    const matchesFilter =
+      filter === 'all' ||
+      (filter === 'cto' && launched.isCto) ||
+      (filter === 'x-claimable' && (launched.vaultMode === 1 || launched.vaultMode === 2));
+    if (!matchesFilter) continue;
+
+    if ('pages' in existing && Array.isArray(existing.pages) && existing.pages.length > 0) {
+      const firstPage = existing.pages[0]!;
+      const alreadyPresent = existing.pages.some((page) =>
+        page.data.items.some((item) => item.address.toLowerCase() === launchedLower),
+      );
+      if (alreadyPresent) continue;
+
+      const nextFirst: TokenPageResult = {
+        ...firstPage,
+        isPreview: false,
+        data: {
+          ...firstPage.data,
+          items: [launched, ...firstPage.data.items],
+        },
+      };
+      queryClient.setQueryData(queryKey, {
+        ...existing,
+        pages: [nextFirst, ...existing.pages.slice(1)],
+      });
+    } else if ('data' in existing && Array.isArray(existing.data.items)) {
+      const alreadyPresent = existing.data.items.some(
+        (item) => item.address.toLowerCase() === launchedLower,
+      );
+      if (alreadyPresent) continue;
+      const limit = queryMeta.limit ?? existing.data.limit ?? 12;
+      queryClient.setQueryData(queryKey, {
+        ...existing,
+        isPreview: false,
+        data: {
+          ...existing.data,
+          items: [launched, ...existing.data.items].slice(0, limit),
+        },
+      });
+    }
+  }
+}
 
 export interface UseLiveStreamOptions {
   readonly wsUrl?: string | null;
@@ -34,7 +164,7 @@ export interface UseLiveStreamResult {
   readonly status: WsConnectionStatus | 'disabled';
 }
 
-/** Connects to `PourWsClient` after mount and syncs live `stats`, `arena`, `launch`, and `swap` events into React Query. */
+/** Shares a single multiplexed `PourWsClient` per WS URL and syncs live launches, swaps, stats, and arena into React Query. */
 export function useLiveStream(options: UseLiveStreamOptions = {}): UseLiveStreamResult {
   const mounted = useMounted();
   const queryClient = useQueryClient();
@@ -54,10 +184,18 @@ export function useLiveStream(options: UseLiveStreamOptions = {}): UseLiveStream
       return;
     }
 
-    const client = new PourWsClient(resolvedWsUrl, {
-      WebSocketImpl: options.WebSocketImpl,
-      onStatusChange: setStatus,
-    });
+    const useStandalone = Boolean(options.WebSocketImpl);
+    const acquired = useStandalone
+      ? {
+          client: new PourWsClient(resolvedWsUrl, {
+            WebSocketImpl: options.WebSocketImpl,
+            onStatusChange: setStatus,
+          }),
+          release: () => {},
+        }
+      : acquireSharedClient(resolvedWsUrl, setStatus);
+
+    const { client } = acquired;
 
     const unsubStats = client.subscribe('stats', (msg) => {
       if (msg.type === 'stats') {
@@ -80,8 +218,11 @@ export function useLiveStream(options: UseLiveStreamOptions = {}): UseLiveStream
 
     const unsubLaunches = client.subscribe('launches', (msg) => {
       if (msg.type === 'launch') {
+        prependLaunchedTokenToCache(queryClient, msg.data);
         void queryClient.invalidateQueries({ queryKey: pourQueryKeys.tokensAll() });
         void queryClient.invalidateQueries({ queryKey: pourQueryKeys.stats() });
+        void queryClient.invalidateQueries({ queryKey: pourQueryKeys.unclaimedXAll() });
+        void queryClient.invalidateQueries({ queryKey: pourQueryKeys.saltStats() });
       }
     });
 
@@ -94,6 +235,9 @@ export function useLiveStream(options: UseLiveStreamOptions = {}): UseLiveStream
             void queryClient.invalidateQueries({
               queryKey: pourQueryKeys.tokenCandlesAll(normalizedToken),
             });
+            void queryClient.invalidateQueries({ queryKey: pourQueryKeys.tokensAll() });
+            void queryClient.invalidateQueries({ queryKey: pourQueryKeys.stats() });
+            void queryClient.invalidateQueries({ queryKey: pourQueryKeys.unclaimedXAll() });
           }
         })
       : () => {};
@@ -103,7 +247,11 @@ export function useLiveStream(options: UseLiveStreamOptions = {}): UseLiveStream
       unsubLaunches();
       unsubArena();
       unsubStats();
-      client.close();
+      if (useStandalone) {
+        client.close();
+      } else {
+        acquired.release();
+      }
     };
   }, [enabled, mounted, normalizedToken, options.WebSocketImpl, queryClient, resolvedWsUrl, subscribeArena]);
 

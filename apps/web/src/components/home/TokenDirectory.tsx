@@ -2,7 +2,7 @@
 
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { motion } from 'framer-motion';
-import { ArrowDownUp, ArrowUpRight, LayoutGrid, List, Search, X } from 'lucide-react';
+import { ArrowDownUp, ArrowUpRight, ChevronDown, LayoutGrid, List, Search, X } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { zeroAddress } from 'viem';
@@ -12,9 +12,9 @@ import { SparklineSvg } from '@/components/motion/MotionPrimitives';
 import { AssetBadge } from '@/components/ui/AssetBadge';
 import { TokenAvatar } from '@/components/ui/TokenAvatar';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
-import { fetchTokens } from '@/lib/api';
+import { fetchStats, fetchTokens } from '@/lib/api';
 import { formatBps, formatCompactUsd, formatUsd } from '@/lib/format';
-import { listPreviewTokens } from '@/lib/previewData';
+import { getPreviewStats, listPreviewTokens } from '@/lib/previewData';
 import type { TokenFilter, TokenSort, TokenSummary } from '@/lib/schemas';
 
 const PAGE_LIMIT = 12;
@@ -95,6 +95,12 @@ export function TokenDirectory({ className = '' }: TokenDirectoryProps) {
     };
   }, [searchInput, debouncedQ]);
 
+  const { data: statsResult } = useQuery({
+    queryKey: pourQueryKeys.stats(),
+    queryFn: fetchStats,
+    placeholderData: () => ({ data: getPreviewStats(), isPreview: true }),
+  });
+
   const { data: trendingResult } = useQuery({
     queryKey: pourQueryKeys.tokens({ filter: 'all', sort: 'trending', limit: 5 }),
     queryFn: () => fetchTokens({ filter: 'all', sort: 'trending', limit: 5 }),
@@ -134,6 +140,11 @@ export function TokenDirectory({ className = '' }: TokenDirectoryProps) {
 
   const trendingTokens = trendingResult?.data.items.slice(0, 5) ?? [];
   const tokens = data?.pages.flatMap((page) => page.data.items) ?? [];
+  const isFiltered = filter !== 'all' || debouncedQ.length > 0;
+  const totalListed = statsResult?.data.totalLaunches ?? tokens.length;
+  const countLabel = isFiltered
+    ? `${tokens.length} matching`
+    : `${Math.max(totalListed, tokens.length).toLocaleString('en-US')} listed`;
 
   function handleResetFilters(): void {
     setFilter('all');
@@ -217,7 +228,7 @@ export function TokenDirectory({ className = '' }: TokenDirectoryProps) {
           <div className="flex items-baseline gap-3">
             <h2 className="font-serif-editorial text-3xl text-ink">Markets</h2>
             <span className="font-mono text-xs text-ink-muted tabular-nums">
-              {tokens.length} listed
+              {countLabel}
             </span>
           </div>
 
@@ -259,14 +270,22 @@ export function TokenDirectory({ className = '' }: TokenDirectoryProps) {
                 value={sort}
                 onChange={(event) => setSort(event.target.value as TokenSort)}
                 aria-label="Sort tokens"
-                className="h-9 cursor-pointer appearance-none rounded-lg border border-hairline bg-[var(--pour-surface)] pr-7 pl-8 text-xs font-medium text-ink transition-colors hover:border-[var(--pour-border-strong)] focus:border-[var(--pour-accent)] focus:outline-none"
+                className="input-porcelain h-9 cursor-pointer appearance-none rounded-lg pr-8 pl-8 text-xs font-medium"
               >
                 {SORT_OPTIONS.map((option) => (
-                  <option key={option.id} value={option.id}>
+                  <option
+                    key={option.id}
+                    value={option.id}
+                    className="bg-[var(--pour-surface)] text-ink"
+                  >
                     {option.label}
                   </option>
                 ))}
               </select>
+              <ChevronDown
+                className="pointer-events-none absolute right-2.5 h-3.5 w-3.5 text-ink-muted"
+                aria-hidden="true"
+              />
             </div>
 
             <div
