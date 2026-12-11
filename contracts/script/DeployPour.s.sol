@@ -15,8 +15,10 @@ import {ProtoBuybackVault} from "../src/ProtoBuybackVault.sol";
 import {ReferralVault} from "../src/ReferralVault.sol";
 import {SocialFeeVault} from "../src/SocialFeeVault.sol";
 import {ZapRouter} from "../src/ZapRouter.sol";
+import {MontraRegistryAdapter} from "../src/adapters/MontraRegistryAdapter.sol";
 import {AssetConfig, IMontraRegistry} from "../src/interfaces/IPourInterfaces.sol";
 import {PourErrors} from "../src/libraries/PourErrors.sol";
+import {PourLens} from "../src/periphery/PourLens.sol";
 
 /// @notice Minimal Safe v1.4.1 multisig interface enforced for mainnet governance and treasury wallets.
 interface ISafeMultisig {
@@ -42,6 +44,7 @@ contract DeployPour is Script {
     address public constant ELYSIUM_POOL_MANAGER = 0xE2e105d3F7209A9DA11f83cCf3E7398a753823F1;
     address public constant ELYSIUM_SWAP_ROUTER_02 = 0x2d01411773c8C24805306E89A41F7855C3c4Fe65;
     address public constant ELYSIUM_WHYPE = 0xbA876237B0F021A6c6D852d6c26E107997cC5E81;
+    address public constant ELYSIUM_MONTRA_DIRECTORY = 0xF1E2FA75422F889e565F3142bdbf60B28dce2aa7;
 
     // Canonical Elysium Mainnet (99901) Tier 1 / Tier 2 / Tier 3 hard assets.
     address public constant ELYSIUM_USDC = 0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65;
@@ -80,6 +83,7 @@ contract DeployPour is Script {
 
     /// @notice Deployed POUR protocol contract addresses returned by `run()`.
     struct DeployedAddresses {
+        address montraRegistryAdapter;
         address assetRegistry;
         address memeTokenImpl;
         address referralVault;
@@ -91,6 +95,7 @@ contract DeployPour is Script {
         address launchHook;
         address launchFactory;
         address zapRouter;
+        address pourLens;
     }
 
     function run() external returns (DeployedAddresses memory deployed) {
@@ -170,12 +175,26 @@ contract DeployPour is Script {
         // 5. Post-deploy wiring assertions guaranteeing zero unwired dependencies.
         _verifyWiring(factory, hook, referralVault, socialFeeVault, dividendVault, dailyArena, filler, zapRouter);
 
-        // 6. Seed AssetRegistry configs (mainnet/local canonical presets; native HYPE only on testnet 99801).
+        // 6. Deploy stateless read-only PourLens view aggregator bound to all canonical core contracts.
+        PourLens pourLens = new PourLens(
+            cfg.poolManager,
+            address(registry),
+            address(factory),
+            address(hook),
+            address(dividendVault),
+            address(socialFeeVault),
+            address(referralVault),
+            address(dailyArena),
+            address(protoBuybackVault)
+        );
+
+        // 7. Seed AssetRegistry configs (mainnet/local canonical presets; native HYPE only on testnet 99801).
         _seedOrLogGovernanceSetup(cfg, registry, filler, protoBuybackVault, address(zapRouter));
 
         vm.stopBroadcast();
 
         deployed = DeployedAddresses({
+            montraRegistryAdapter: cfg.montraRegistry,
             assetRegistry: address(registry),
             memeTokenImpl: address(memeImpl),
             referralVault: address(referralVault),
@@ -186,7 +205,8 @@ contract DeployPour is Script {
             protoBuybackVault: address(protoBuybackVault),
             launchHook: address(hook),
             launchFactory: address(factory),
-            zapRouter: address(zapRouter)
+            zapRouter: address(zapRouter),
+            pourLens: address(pourLens)
         });
 
         _logDeploymentSummary(deployed);
@@ -206,8 +226,19 @@ contract DeployPour is Script {
             cfg.poolManager = vm.envOr("POUR_POOL_MANAGER", ELYSIUM_POOL_MANAGER);
             cfg.swapRouter02 = vm.envOr("POUR_SWAP_ROUTER_02", ELYSIUM_SWAP_ROUTER_02);
             cfg.whype = vm.envOr("POUR_WHYPE", ELYSIUM_WHYPE);
-            // Mainnet MUST explicitly specify an IMontraRegistry-compliant adapter (never default to raw 0xF1E2...2aa7).
-            cfg.montraRegistry = vm.envAddress("POUR_MONTRA_REGISTRY");
+            // Auto-deploy canonical MontraRegistryAdapter against Elysium's Montra Protocol Directory when unset.
+            address configuredMontra = vm.envOr("POUR_MONTRA_REGISTRY", address(0));
+            if (configuredMontra != address(0)) {
+                cfg.montraRegistry = configuredMontra;
+            } else {
+                address montraDir = vm.envOr("POUR_MONTRA_DIRECTORY", ELYSIUM_MONTRA_DIRECTORY);
+                MontraRegistryAdapter adapter = new MontraRegistryAdapter(montraDir);
+                address liveLens = adapter.resolveLens();
+                if (liveLens == address(0) || liveLens.code.length == 0) {
+                    revert PourErrors.InvalidMontraOrigin();
+                }
+                cfg.montraRegistry = address(adapter);
+            }
 
             // Enforce >= 2-of-3 Safe multisig threshold and owner count on both Governance and Treasury on Mainnet (99901).
             _requireSafeThreshold(cfg.governance);
@@ -509,6 +540,7 @@ contract DeployPour is Script {
 
     function _logDeploymentSummary(DeployedAddresses memory d) internal pure {
         console2.log("=== POUR Protocol Deployment Summary ===");
+        console2.log("MontraRegistryAdapter:  ", d.montraRegistryAdapter);
         console2.log("AssetRegistry:          ", d.assetRegistry);
         console2.log("MemeTokenImpl:          ", d.memeTokenImpl);
         console2.log("ReferralVault:          ", d.referralVault);
@@ -520,5 +552,6 @@ contract DeployPour is Script {
         console2.log("LaunchHook:             ", d.launchHook);
         console2.log("LaunchFactory:          ", d.launchFactory);
         console2.log("ZapRouter:              ", d.zapRouter);
+        console2.log("PourLens:               ", d.pourLens);
     }
 }

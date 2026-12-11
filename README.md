@@ -14,11 +14,12 @@ POUR launches tokens directly into permanently locked Uniswap V4 liquidity pools
 - **Social X-Handle Escrow:** Routes creator fees to any verified X handle via EIP-712 OAuth2 PKCE attestation with permanent self-custodial wallet binding and a 60-day unclaimed burn fallback.
 - **Instant Web Referral Kickbacks:** Credits `25%` of protocol fees (`10 bps`) on-chain to referrers in the same block.
 - **Daily `HYPE` Buyback Arena:** Allocates `15%` of protocol fees from native `HYPE` pools to a 24h UTC leaderboard settled via a trustless 15-minute challenge window and `<= 50%` / `<= 20%` anti-wash-trade payout caps.
+- **Periphery & Adapters:** Includes `MontraRegistryAdapter` (trustless live Montra token verification for verified CTO launches) and `PourLens` (stateless single-RPC view aggregator for pools, dividends, portfolios, X vaults, and Daily Arena snapshots).
 
 ## Repository Structure
 
 ```text
-contracts/          Foundry Solidity 0.8.28 smart contracts, invariant fuzzers, and Elysium fork tests
+contracts/          Foundry Solidity 0.8.28 smart contracts (11 core contracts, MontraRegistryAdapter, PourLens), invariant fuzzers, and live Elysium fork tests
 packages/shared/    Canonical Elysium chain config, typed ABIs, fee/arena math, EIP-712, and 0x...901d CREATE2 utilities
 services/indexer/   108ms Elysium event ingester, 11-table Drizzle Postgres schema, adaptive -32005 halving, and atomic reorg rollback
 services/api/       Fastify 5 REST + WebSocket hub, cursor pagination, magic-byte image guard, X OAuth2 PKCE attestor, and salt reservation service
