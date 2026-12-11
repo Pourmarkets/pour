@@ -50,6 +50,11 @@ vi.mock('wagmi', async (importOriginal) => {
       isLoading: false,
       refetch: vi.fn(),
     }),
+    useReadContracts: () => ({
+      data: undefined,
+      isLoading: false,
+      refetch: vi.fn(),
+    }),
     useWriteContract: () => ({
       writeContractAsync: wagmiMock.writeContractAsync,
       data: wagmiMock.txHash,

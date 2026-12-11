@@ -64,31 +64,24 @@ export function TopLiveStrip({ className = '' }: TopLiveStripProps) {
 
         <div className="relative hidden min-w-0 flex-1 overflow-hidden md:block">
           <div className="pour-marquee-track items-center gap-5">
-            {marqueeItems.map((token, idx) => {
-              const positive = (idx + token.symbol.charCodeAt(0)) % 4 !== 0;
-              return (
-                <Link
-                  key={`${token.address}-${idx}`}
-                  href={`/token/${token.address}`}
-                  className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap transition-colors hover:text-ink"
-                >
-                  <span className="font-mono font-semibold text-ink">${token.symbol}</span>
-                  <span className="font-mono tabular-nums text-ink-secondary">
-                    {formatCompactUsd(token.marketCapUsd)}
-                  </span>
-                  <span
-                    className={`font-mono text-[10px] font-medium tabular-nums ${
-                      positive ? 'text-[var(--pour-positive)]' : 'text-[var(--pour-negative)]'
-                    }`}
-                  >
-                    {formatUsd(token.totalDividendsUsd)} paid
-                  </span>
-                  <span className="ml-2 text-ink-muted/40" aria-hidden="true">
-                    /
-                  </span>
-                </Link>
-              );
-            })}
+            {marqueeItems.map((token, idx) => (
+              <Link
+                key={`${token.address}-${idx}`}
+                href={`/token/${token.address}`}
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap transition-colors hover:text-ink"
+              >
+                <span className="font-mono font-semibold text-ink">${token.symbol}</span>
+                <span className="font-mono tabular-nums text-ink-secondary">
+                  {formatCompactUsd(token.marketCapUsd)}
+                </span>
+                <span className="font-mono text-[10px] font-medium tabular-nums text-[var(--pour-positive)]">
+                  {formatUsd(token.totalDividendsUsd)} paid
+                </span>
+                <span className="ml-2 text-ink-muted/40" aria-hidden="true">
+                  /
+                </span>
+              </Link>
+            ))}
           </div>
         </div>
 

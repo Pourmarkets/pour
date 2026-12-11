@@ -18,7 +18,7 @@ import {
   Zap,
 } from 'lucide-react';
 import Link from 'next/link';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 interface DocSectionLink {
   readonly id: string;
@@ -76,9 +76,29 @@ const FEE_TIERS = [
   { total: '5.00%', vault: '4.60%', protocol: '0.40%', note: 'Maximum reward flow for active communities' },
 ] as const;
 
-/** Clean, human-readable POUR protocol documentation with sticky navigation and quick links. */
+/** Clean, human-readable POUR protocol documentation with sticky scroll-spy navigation and quick links. */
 export function DocsView() {
   const [activeSection, setActiveSection] = useState<string>('overview');
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const visible = entries
+          .filter((entry) => entry.isIntersecting)
+          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+        if (visible[0]?.target.id) {
+          setActiveSection(visible[0].target.id);
+        }
+      },
+      { rootMargin: '-18% 0px -65% 0px', threshold: 0 },
+    );
+    for (const section of DOC_SECTIONS) {
+      const el = document.getElementById(section.id);
+      if (el) observer.observe(el);
+    }
+    return () => observer.disconnect();
+  }, []);
 
   return (
     <div className="space-y-8">
@@ -178,7 +198,7 @@ export function DocsView() {
               <div className="rounded-xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-4">
                 <p className="font-mono text-lg font-bold text-ink">0x...901d</p>
                 <p className="mt-1 text-xs leading-relaxed text-ink-secondary">
-                  Every token deploys to a deterministic vanity contract address ending in{' '}
+                  Every token deploys to a matching vanity address ending in{' '}
                   <span className="font-mono text-ink">901d</span>.
                 </p>
               </div>
@@ -214,7 +234,7 @@ export function DocsView() {
                   Choose one of the five fee vaults and pick a swap fee between 1% and 5%. Optional
                   extras include the <strong>Anti-Sniper Shield</strong> (starts at 99% on buys and
                   decays linearly over 15 minutes so bots cannot front-run your pool) and an{' '}
-                  <strong>atomic first buy</strong> capped strictly at 10% of supply inside your
+                  <strong>optional first buy</strong> capped strictly at 10% of supply inside your
                   launch transaction.
                 </p>
               </li>
@@ -272,7 +292,7 @@ export function DocsView() {
                 </div>
                 <p className="mt-2 text-xs leading-relaxed text-ink-secondary">
                   Trade any POUR token with native HYPE — even if its pool is quoted in USDC,
-                  SpaceX, or NVIDIA. ZapRouter handles the V3-to-V4 routing in a single click. When
+                  SpaceX, or NVIDIA. POUR handles the conversion in a single click. When
                   selling, flip <strong>Keep Quote Asset</strong> on if you prefer receiving the
                   pool&apos;s quote asset directly instead of HYPE.
                 </p>
@@ -349,17 +369,17 @@ export function DocsView() {
             <p className="text-sm leading-relaxed text-ink-secondary">
               Anyone can launch a community token that routes fees to an X creator&apos;s{' '}
               <span className="font-mono text-ink">@handle</span>. The creator does not need to
-              approve the launch or connect a wallet beforehand — fees accumulate safely in{' '}
-              <span className="font-mono text-ink">SocialFeeVault</span>.
+              approve the launch or connect a wallet beforehand — fees are held safely in a
+              dedicated on-chain vault.
             </p>
             <p className="text-sm leading-relaxed text-ink-secondary">
               To claim, the handle owner connects a wallet on{' '}
               <Link href="/claim" className="font-medium text-ink underline">
                 /claim
               </Link>{' '}
-              and signs in once via X OAuth2 PKCE. That generates an EIP-712 proof binding their
-              wallet on-chain permanently. If fees remain unclaimed for 60 days, anyone can trigger
-              the expiry sweep so the balance buys back and burns the token instead of staying stuck
+              and signs in once with X. That links their wallet on-chain permanently so future
+              claims take one click. If fees remain unclaimed for 60 days, anyone can trigger the
+              expiry sweep so the balance buys back and burns the token instead of staying stuck
               forever.
             </p>
           </section>
@@ -435,7 +455,7 @@ export function DocsView() {
               <div className="flex items-start gap-2.5 rounded-xl border border-hairline bg-[var(--pour-surface-secondary)]/60 p-4">
                 <Lock className="mt-0.5 h-4 w-4 shrink-0 text-[var(--pour-accent)]" aria-hidden="true" />
                 <div className="text-xs leading-relaxed text-ink-secondary">
-                  <p className="font-semibold text-ink">Non-Custodial Pull Claims</p>
+                  <p className="font-semibold text-ink">Self-Custodial Claims</p>
                   <p className="mt-1">
                     Dividends, referrals, team splits, and Arena prizes stay in immutable vaults
                     until the rightful owner pulls them. No admin can withdraw user balances.
@@ -449,7 +469,7 @@ export function DocsView() {
                   <p className="font-semibold text-ink">0% Token Transfer Tax</p>
                   <p className="mt-1">
                     Standard ERC-20 transfers between wallets carry zero tax. Fees apply only on
-                    Uniswap V4 pool swaps and are enforced transparently inside LaunchHook.
+                    Uniswap V4 pool swaps and are enforced automatically on-chain.
                   </p>
                 </div>
               </div>

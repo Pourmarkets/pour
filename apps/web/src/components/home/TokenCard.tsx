@@ -25,13 +25,13 @@ export function TokenCard({ token, className = '' }: TokenCardProps) {
 
   return (
     <article
-      className={`card-porcelain-interactive relative flex min-w-0 flex-col justify-between gap-3.5 rounded-2xl p-4 ${className}`.trim()}
+      className={`card-porcelain-interactive relative flex min-w-0 flex-col justify-between gap-3.5 rounded-2xl p-4 focus-within:ring-2 focus-within:ring-[var(--pour-accent)]/50 ${className}`.trim()}
     >
       <div className="space-y-3">
         <div className="flex items-start justify-between gap-2.5">
           <Link
             href={`/token/${token.address}`}
-            className="group flex min-w-0 flex-1 items-center gap-2.5 rounded-lg focus:outline-none"
+            className="group flex min-w-0 flex-1 items-center gap-2.5 rounded-lg"
           >
             <span className="absolute inset-0 rounded-2xl" aria-hidden="true" />
             <TokenAvatar

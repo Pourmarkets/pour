@@ -52,14 +52,14 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
   if (normalizedAddress === null) {
     return (
       <div className={`card-porcelain mx-auto max-w-xl rounded-2xl p-8 text-center ${className}`.trim()}>
-        <span className="mx-auto inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-[#FEE2E2] text-[#B91C1C]">
+        <span className="mx-auto inline-flex h-12 w-12 items-center justify-center rounded-2xl border border-red-500/25 bg-red-500/10 text-[var(--pour-negative)]">
           <ShieldAlert className="h-6 w-6" aria-hidden="true" />
         </span>
-        <h1 className="mt-4 font-display text-2xl font-extrabold text-ink">
+        <h1 className="mt-4 font-serif-editorial text-3xl text-ink sm:text-4xl">
           Invalid Token Address
         </h1>
         <p className="mt-2 text-sm text-ink-secondary">
-          The requested path does not contain a valid non-zero EVM contract address.
+          The requested path does not contain a valid Elysium token address.
         </p>
         <Link
           href="/"
@@ -87,7 +87,7 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
   if (detailQuery.isError) {
     return (
       <div className={`card-porcelain mx-auto max-w-xl rounded-2xl p-8 text-center ${className}`.trim()}>
-        <h1 className="font-display text-xl font-extrabold text-ink">
+        <h1 className="font-serif-editorial text-3xl text-ink">
           Unable to Load Token Terminal
         </h1>
         <p className="mt-2 text-sm text-ink-secondary">
@@ -116,7 +116,7 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
     return (
       <div className={`card-porcelain mx-auto max-w-xl rounded-2xl p-8 text-center ${className}`.trim()}>
         <GoldenGooseMark size={64} title="Token not found" className="mx-auto" />
-        <h1 className="mt-4 font-display text-2xl font-extrabold text-ink">
+        <h1 className="mt-4 font-serif-editorial text-3xl text-ink sm:text-4xl">
           Token Not Found
         </h1>
         <p className="mt-2 text-sm text-ink-secondary">
@@ -179,9 +179,9 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
 
               <div className="flex flex-wrap items-center gap-1.5">
                 {isModeDBuyback ? (
-                  <AssetBadge tag="buyback" size="sm" label="Mode D Buyback" />
+                  <AssetBadge tag="buyback" size="sm" label="Buyback & Burn" />
                 ) : isTeamVault ? (
-                  <AssetBadge tag="team" size="sm" label="Team Vault" />
+                  <AssetBadge tag="team" size="sm" label="Team Split" />
                 ) : (
                   hasRewardAsset && <AssetBadge address={token.dividendRewardAsset} size="sm" />
                 )}

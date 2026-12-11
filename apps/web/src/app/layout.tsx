@@ -10,7 +10,10 @@ const SITE_URL = 'https://pourmarkets.xyz';
 export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
-  themeColor: '#F7F5F0',
+  themeColor: [
+    { media: '(prefers-color-scheme: light)', color: '#F1EDE5' },
+    { media: '(prefers-color-scheme: dark)', color: '#0A0A0C' },
+  ],
 };
 
 export const metadata: Metadata = {
@@ -51,6 +54,9 @@ export const metadata: Metadata = {
   },
 };
 
+const THEME_INIT_SCRIPT =
+  "try{var t=localStorage.getItem('pour:theme');if(t==='dark'){document.documentElement.dataset.theme='dark';document.documentElement.classList.add('dark');}else{document.documentElement.dataset.theme='light';}}catch(e){}";
+
 export default function RootLayout({ children }: Readonly<{ children: ReactNode }>) {
   return (
     <html
@@ -58,6 +64,9 @@ export default function RootLayout({ children }: Readonly<{ children: ReactNode 
       className={`${instrumentSerif.variable} ${bricolage.variable} ${jakarta.variable} ${jetbrains.variable}`}
       suppressHydrationWarning
     >
+      <head>
+        <script>{THEME_INIT_SCRIPT}</script>
+      </head>
       <body className="min-h-screen font-sans antialiased selection:bg-amber-300/40">
         <Providers>
           <AppShell>{children}</AppShell>

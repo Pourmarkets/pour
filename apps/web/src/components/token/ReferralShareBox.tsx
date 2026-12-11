@@ -62,8 +62,9 @@ export function ReferralShareBox({
     abi: REFERRAL_VAULT_ABI,
     functionName: 'claimable',
     args: address ? [address, zeroAddress] : undefined,
+    chainId: webConfig.chainId,
     query: {
-      enabled: mounted && isConnected && Boolean(address) && contractsReady && onConfiguredChain,
+      enabled: mounted && isConnected && Boolean(address) && contractsReady,
     },
   });
 
@@ -72,13 +73,13 @@ export function ReferralShareBox({
     abi: REFERRAL_VAULT_ABI,
     functionName: 'claimable',
     args: address ? [address, normalizedQuoteAsset] : undefined,
+    chainId: webConfig.chainId,
     query: {
       enabled:
         mounted &&
         isConnected &&
         Boolean(address) &&
         contractsReady &&
-        onConfiguredChain &&
         hasNonNativeQuote,
     },
   });
@@ -144,9 +145,7 @@ export function ReferralShareBox({
   async function handleClaimReferral(): Promise<void> {
     setFeedback(null);
     if (!contractsReady) {
-      setFeedback(
-        'Preview Mode: Configure NEXT_PUBLIC_REFERRAL_VAULT_ADDRESS to claim referral HYPE on-chain.',
-      );
+      setFeedback('Preview mode — referral claims open once POUR contracts deploy on Elysium.');
       return;
     }
     if (!walletReady) {
@@ -190,7 +189,7 @@ export function ReferralShareBox({
     >
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-2">
-          <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#FEF3C7] text-[#B45309]">
+          <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--pour-accent-soft)] text-[var(--pour-accent)]">
             <Share2 className="h-4 w-4" aria-hidden="true" />
           </span>
           <div>
@@ -213,7 +212,7 @@ export function ReferralShareBox({
       >
         {copied ? (
           <>
-            <Check className="h-4 w-4 shrink-0 text-[#047857]" aria-hidden="true" />
+            <Check className="h-4 w-4 shrink-0 text-[#12100E]" aria-hidden="true" />
             <span>Referral Link Copied</span>
           </>
         ) : (
@@ -234,7 +233,7 @@ export function ReferralShareBox({
         <div className="space-y-1.5">
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink-secondary">
-              <Gift className="h-3.5 w-3.5 text-[#B45309]" aria-hidden="true" />
+              <Gift className="h-3.5 w-3.5 text-[var(--pour-accent)]" aria-hidden="true" />
               <span>Claimable Referral HYPE</span>
             </span>
             <span className="font-mono text-sm font-extrabold tabular-nums text-ink">
@@ -283,7 +282,7 @@ export function ReferralShareBox({
       {feedback && (
         <div
           role="alert"
-          className="rounded-2xl border border-[#B45309]/25 bg-[#FEF3C7] px-3.5 py-2 text-xs font-medium text-[#92400E]"
+          className="rounded-2xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-xs font-medium text-[var(--pour-accent)]"
         >
           {feedback}
         </div>
@@ -292,11 +291,11 @@ export function ReferralShareBox({
       {txHash && (
         <div
           role="status"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#047857]/20 bg-[#ECFDF5] px-3.5 py-2 text-xs font-semibold text-[#047857]"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2 text-xs font-semibold text-[var(--pour-positive)]"
         >
           <span className="inline-flex items-center gap-1.5">
             <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>{isConfirmed ? 'Referral HYPE claimed!' : 'Claim pending...'}</span>
+            <span>{isConfirmed ? 'Referral rewards claimed!' : 'Claim pending...'}</span>
           </span>
           <a
             href={`${EXPLORER_BASE}/tx/${txHash}`}

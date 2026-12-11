@@ -77,6 +77,7 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
     address: launchFactoryAddress,
     abi: LAUNCH_FACTORY_ABI,
     functionName: 'montraRegistry',
+    chainId: webConfig.chainId,
     query: {
       enabled: mounted && contractsReady && needsFactoryRegistryLookup,
     },
@@ -97,6 +98,7 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
     abi: LAUNCH_FACTORY_ABI,
     functionName: 'ctoUsed',
     args: validOrigin ? [validOrigin] : undefined,
+    chainId: webConfig.chainId,
     query: {
       enabled: mounted && contractsReady && validOrigin !== null,
     },
@@ -111,6 +113,7 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
     abi: MONTRA_REGISTRY_ABI,
     functionName: 'isRegistered',
     args: validOrigin ? [validOrigin] : undefined,
+    chainId: webConfig.chainId,
     query: {
       enabled:
         mounted &&
@@ -269,14 +272,14 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
             >
               <XCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
               <span>
-                Enter a valid 0x EVM address (non-zero 42-character hexadecimal address).
+                Enter a valid token address starting with 0x.
               </span>
             </div>
           )}
 
           {status === 'checking' && (
             <div className="rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-5 text-xs font-semibold text-ink-secondary">
-              Checking IMontraRegistry.isRegistered and LaunchFactory.ctoUsed on Elysium...
+              Checking Montra registry status on Elysium...
             </div>
           )}
 
@@ -295,9 +298,8 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
                 <CopyAddress address={validOrigin} />
               </div>
               <p className="text-xs leading-relaxed text-ink-secondary">
-                Could not confirm <code className="font-mono text-ink">LaunchFactory.montraRegistry()</code>{' '}
-                or <code className="font-mono text-ink">IMontraRegistry.isRegistered</code> from RPC. Retry
-                once your Elysium RPC connection responds.
+                Couldn&apos;t reach the Elysium network to verify this address. Please try again in
+                a moment.
               </p>
             </div>
           )}
@@ -316,8 +318,8 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
                     </h2>
                     <p className="mt-1 text-xs text-[var(--pour-positive)]">
                       {contractsReady
-                        ? 'Confirmed registered on IMontraRegistry and unclaimed on LaunchFactory.'
-                        : 'Preview Mode check: valid unused origin ready to prefill Launch Wizard.'}
+                        ? 'Verified as a Montra token and available for a one-time migration.'
+                        : 'Preview check: valid unused origin ready to prefill Launch Wizard.'}
                     </p>
                   </div>
                 </div>
@@ -346,8 +348,8 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
                 <CopyAddress address={validOrigin} />
               </div>
               <p className="text-xs leading-relaxed text-ink-secondary">
-                <code className="font-mono text-ink">LaunchFactory.ctoUsed</code> is already marked true for this Montra origin address. Each
-                Montra token may only mint one Verified CTO launch on POUR.
+                This Montra token has already been migrated. Each original token may only mint one
+                Verified migration on POUR.
               </p>
             </div>
           )}
@@ -364,8 +366,8 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
                 <CopyAddress address={validOrigin} />
               </div>
               <p className="text-xs leading-relaxed text-ink-secondary">
-                <code className="font-mono text-ink">IMontraRegistry.isRegistered</code> returned false for this address. Only registered
-                Montra origin tokens qualify for the Verified CTO provenance badge and Day-1 boost.
+                This address isn&apos;t listed as a Montra token. Only verified Montra tokens
+                qualify for the Verified badge and Day-1 Arena boost.
               </p>
             </div>
           )}
@@ -373,20 +375,20 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
 
         <aside className="card-porcelain min-w-0 space-y-4 rounded-2xl p-5 sm:p-6 lg:col-span-5">
           <div className="flex items-center gap-2">
-            <Crown className="h-5 w-5 text-[#B45309]" aria-hidden="true" />
-            <h2 className="font-display text-lg font-extrabold text-ink">
-              Montra CTO Protocol Rules
+            <Crown className="h-5 w-5 text-[var(--pour-accent)]" aria-hidden="true" />
+            <h2 className="font-serif-editorial text-2xl font-normal text-ink">
+              Migration Rules
             </h2>
           </div>
 
           <ul className="space-y-3 text-xs leading-relaxed text-ink-secondary">
             <li className="rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-3.5">
               <p className="font-display text-sm font-extrabold text-ink">
-                1.2x Strictly Ranking Multiplier ({boostHours}h Day-1)
+                1.2x Day-1 Arena Boost ({boostHours}h)
               </p>
               <p className="mt-1">
-                Verified CTO launches earn a 1.2x ranking multiplier on <code className="font-mono text-ink">DailyArena.tokenScore</code> during
-                their first 24 hours live (12 / 10), never altering swap fees or payouts.
+                Verified migrations get a 1.2x Arena ranking boost during their first 24 hours live
+                without changing swap fees or payouts.
               </p>
             </li>
 
@@ -395,20 +397,20 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
                 {washCapPct}% Anti-Wash Cap Unchanged
               </p>
               <p className="mt-1">
-                Daily Arena buyback awards remain strictly capped at {washCapPct}% of the winning token&apos;s
-                epoch HYPE fees (<code className="font-mono text-ink">ANTI_WASH_CAP_BPS</code>), with &gt;= 15 unique qualifying buyers required.
+                Daily Arena buyback awards stay capped at {washCapPct}% of the winning token&apos;s
+                daily HYPE fees, and still require at least 15 unique buyers.
               </p>
             </li>
 
             <li className="rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-3.5">
               <p className="font-display text-sm font-extrabold text-ink">
-                One-Time On-Chain Provenance
+                One-Time Verified Origin
               </p>
               <p className="mt-1 flex items-center gap-1.5">
-                <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[#047857]" aria-hidden="true" />
+                <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--pour-positive)]" aria-hidden="true" />
                 <span>
-                  <code className="font-mono text-ink">LaunchFactory.tokenCtoOrigin</code> permanently records provenance on-chain at $0
-                  platform launch fee.
+                  The original Montra token address is linked permanently on-chain with 0 HYPE
+                  launch fee.
                 </span>
               </p>
             </li>

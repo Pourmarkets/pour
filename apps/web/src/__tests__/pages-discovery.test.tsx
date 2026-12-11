@@ -327,7 +327,7 @@ describe('Unclaimed X-Handle Fee Vaults page (/claim)', () => {
     const dialog = screen.getByRole('dialog');
     expect(dialog).toHaveAttribute('aria-modal', 'true');
     expect(
-      within(dialog).getByRole('button', { name: /Verify with X \(OAuth2 PKCE\)/i }),
+      within(dialog).getByRole('button', { name: /Sign in with X/i }),
     ).toBeInTheDocument();
 
     fireEvent.keyDown(window, { key: 'Escape' });
@@ -354,7 +354,7 @@ describe('Unclaimed X-Handle Fee Vaults page (/claim)', () => {
     });
     fireEvent.click(screen.getAllByRole('button', { name: /Verify @handle & Claim/i })[0]!);
     const dialog = screen.getByRole('dialog');
-    fireEvent.click(within(dialog).getByRole('button', { name: /Verify with X \(OAuth2 PKCE\)/i }));
-    expect(within(dialog).getByRole('alert')).toHaveTextContent(/Preview Mode/i);
+    fireEvent.click(within(dialog).getByRole('button', { name: /Sign in with X/i }));
+    expect(within(dialog).getByRole('alert')).toHaveTextContent(/Preview mode/i);
   });
 });

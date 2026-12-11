@@ -24,7 +24,7 @@ const FRESHNESS_STYLES: Record<FreshnessState, FreshnessStyle> = {
   },
   delayed: {
     label: 'Delayed',
-    pillClass: 'border-orange-500/25 bg-orange-500/10 text-orange-500',
+    pillClass: 'border-orange-500/25 bg-orange-500/10 text-orange-700 dark:text-orange-400',
     dotClass: 'bg-orange-500',
     pulse: false,
   },

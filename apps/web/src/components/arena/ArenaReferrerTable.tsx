@@ -6,6 +6,7 @@ import {
   MIN_UNIQUE_USERS_REFERRER,
   REFERRER_WEIGHT_BPS,
 } from '@pour/shared';
+import { useQueryClient } from '@tanstack/react-query';
 import { Award, CheckCircle2, ExternalLink, Gift, Sparkles } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { type Address, zeroAddress } from 'viem';
@@ -18,6 +19,7 @@ import {
 } from 'wagmi';
 import type { ArenaEpochStatus } from '@/components/arena/ArenaOverview';
 import { CopyAddress } from '@/components/ui/CopyAddress';
+import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { getWebConfig } from '@/lib/config';
 import { formatHypeFromWei } from '@/lib/format';
@@ -43,6 +45,7 @@ export function ArenaReferrerTable({
   className = '',
 }: ArenaReferrerTableProps) {
   const mounted = useMounted();
+  const queryClient = useQueryClient();
   const { address, isConnected } = useAccount();
   const chainId = useChainId();
   const webConfig = getWebConfig();
@@ -55,8 +58,9 @@ export function ArenaReferrerTable({
     abi: DAILY_ARENA_ABI,
     functionName: 'claimablePrizes',
     args: address ? [address] : undefined,
+    chainId: webConfig.chainId,
     query: {
-      enabled: mounted && isConnected && Boolean(address) && contractsReady && onConfiguredChain,
+      enabled: mounted && isConnected && Boolean(address) && contractsReady,
     },
   });
 
@@ -71,8 +75,10 @@ export function ArenaReferrerTable({
   useEffect(() => {
     if (isConfirmed) {
       void refetch();
+      void queryClient.invalidateQueries({ queryKey: pourQueryKeys.arenaAll() });
+      void queryClient.invalidateQueries({ queryKey: pourQueryKeys.stats() });
     }
-  }, [isConfirmed, refetch]);
+  }, [isConfirmed, queryClient, refetch]);
 
   const claimableWei = typeof claimableData === 'bigint' ? claimableData : 0n;
   const txBusy = isWriting || isConfirming;
@@ -82,9 +88,7 @@ export function ArenaReferrerTable({
   async function handleProposeTopReferrer(referrer: Address): Promise<void> {
     setClaimError(null);
     if (!contractsReady) {
-      setClaimError(
-        'Preview Mode: Configure NEXT_PUBLIC_DAILY_ARENA_ADDRESS to propose top referrers on-chain.',
-      );
+      setClaimError('Preview mode — proposals open once POUR contracts deploy on Elysium.');
       return;
     }
     if (!showWalletReady) {
@@ -112,7 +116,7 @@ export function ArenaReferrerTable({
   async function handleClaimPrize(): Promise<void> {
     setClaimError(null);
     if (!contractsReady) {
-      setClaimError('Preview Mode: Configure NEXT_PUBLIC_DAILY_ARENA_ADDRESS to claim referrer prizes on-chain.');
+      setClaimError('Preview mode — prize claims open once POUR contracts deploy on Elysium.');
       return;
     }
     if (!showWalletReady) {
@@ -145,8 +149,8 @@ export function ArenaReferrerTable({
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline pb-4">
           <div>
             <div className="flex items-center gap-2">
-              <Award className="h-4 w-4 text-[#B45309]" aria-hidden="true" />
-              <h2 className="font-display text-xl font-extrabold tracking-tight text-ink">
+              <Award className="h-4 w-4 text-[var(--pour-accent)]" aria-hidden="true" />
+              <h2 className="font-serif-editorial text-2xl font-normal tracking-tight text-ink">
                 Top-5 Referrers
               </h2>
             </div>
@@ -178,7 +182,7 @@ export function ArenaReferrerTable({
                   )}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#EAE2D6]">
+              <tbody className="divide-y divide-[var(--pour-border)]">
                 {arena.referrers.map((entry) => {
                   const userProgress = Math.min(100, Math.round((entry.uniqueUsers / MIN_REF_USERS) * 100));
                   const canPropose =
@@ -187,12 +191,12 @@ export function ArenaReferrerTable({
                     contractsReady &&
                     entry.uniqueUsers >= MIN_REF_USERS;
                   return (
-                    <tr key={`${entry.rank}-${entry.referrer}`} className="hover:bg-[var(--pour-surface-secondary)]/65/80">
+                    <tr key={`${entry.rank}-${entry.referrer}`} className="hover:bg-[var(--pour-surface-secondary)]/65">
                       <td className="py-3.5 pr-3 whitespace-nowrap">
                         <span
                           className={`inline-flex items-center rounded-xl px-2.5 py-1 font-mono text-xs font-bold tabular-nums ${
                             entry.rank === 0
-                              ? 'bg-molten-gold text-ink'
+                              ? 'bg-molten-gold text-[#12100E]'
                               : 'border border-hairline bg-[var(--pour-surface-secondary)]/65 text-ink'
                           }`}
                         >
@@ -210,10 +214,12 @@ export function ArenaReferrerTable({
 
                       <td className="px-3 py-3.5 whitespace-nowrap">
                         <div className="flex items-center gap-2">
-                          <div className="h-1.5 w-16 overflow-hidden rounded-full bg-[#EAE2D6]">
+                          <div className="h-1.5 w-16 overflow-hidden rounded-full bg-[var(--pour-surface-secondary)]">
                             <div
                               className={`h-full rounded-full ${
-                                entry.uniqueUsers >= MIN_REF_USERS ? 'bg-[#059669]' : 'bg-[#F59E0B]'
+                                entry.uniqueUsers >= MIN_REF_USERS
+                                  ? 'bg-[var(--pour-positive)]'
+                                  : 'bg-[var(--pour-accent)]'
                               }`}
                               style={{ width: `${userProgress}%` }}
                             />
@@ -224,7 +230,7 @@ export function ArenaReferrerTable({
                         </div>
                       </td>
 
-                      <td className="py-3.5 pl-3 text-right font-mono text-xs font-bold tabular-nums whitespace-nowrap text-[#047857]">
+                      <td className="py-3.5 pl-3 text-right font-mono text-xs font-bold tabular-nums whitespace-nowrap text-[var(--pour-positive)]">
                         {formatHypeFromWei(entry.projectedPrizeHype, 2)} HYPE
                       </td>
 
@@ -235,7 +241,7 @@ export function ArenaReferrerTable({
                             disabled={txBusy || !canPropose}
                             title={
                               !contractsReady
-                                ? 'Configure DailyArena contract to propose on-chain'
+                                ? 'Live proposals open once contracts deploy on Elysium'
                                 : !walletReady
                                   ? 'Connect Elysium wallet to propose top referrer'
                                   : entry.uniqueUsers < MIN_REF_USERS
@@ -263,18 +269,18 @@ export function ArenaReferrerTable({
       <aside className="card-porcelain flex min-w-0 flex-col justify-between gap-4 rounded-2xl p-5 sm:p-6 lg:col-span-4">
         <div className="space-y-4">
           <div className="flex items-center gap-2">
-            <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-[#FEF3C7] text-[#B45309]">
+            <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-[var(--pour-accent-soft)] text-[var(--pour-accent)]">
               <Gift className="h-4 w-4" aria-hidden="true" />
             </span>
             <div>
-              <h2 className="font-display text-lg font-extrabold text-ink">
+              <h2 className="font-serif-editorial text-2xl font-normal text-ink">
                 Your Referrer Arena Prizes
               </h2>
-              <p className="text-xs text-ink-secondary">Pull-claim settled HYPE rewards anytime</p>
+              <p className="text-xs text-ink-secondary">Claim your settled HYPE prizes anytime</p>
             </div>
           </div>
 
-          <div className="rounded-2xl border border-hairline bg-gradient-to-br from-[#FFFBEB] via-[#FAF7F2] to-[#F4EFE6] p-4">
+          <div className="rounded-2xl border border-[var(--pour-accent)]/25 bg-[var(--pour-accent-soft)] p-4">
             <p className="text-[11px] font-semibold tracking-wider text-ink-secondary uppercase">
               Claimable Arena Balance
             </p>
@@ -285,7 +291,7 @@ export function ArenaReferrerTable({
               {!showWalletReady
                 ? 'Connect your wallet in the top bar to check claimable prizes.'
                 : !contractsReady
-                  ? 'Preview Mode active — live prizes unlock once DailyArena deploys.'
+                  ? 'Preview mode — live prizes appear once contracts deploy on Elysium.'
                   : !onConfiguredChain
                     ? `Switch wallet to ${webConfig.chain.name} (${webConfig.chainId}).`
                     : claimableWei > 0n
@@ -297,7 +303,7 @@ export function ArenaReferrerTable({
           {claimError && (
             <div
               role="alert"
-              className="rounded-2xl border border-[#B45309]/25 bg-[#FEF3C7] px-3.5 py-2.5 text-xs font-medium text-[#92400E]"
+              className="rounded-2xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs font-medium text-[var(--pour-accent)]"
             >
               {claimError}
             </div>
@@ -306,7 +312,7 @@ export function ArenaReferrerTable({
           {txHash && (
             <div
               role="status"
-              className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#047857]/20 bg-[#ECFDF5] px-3.5 py-2.5 text-xs font-semibold text-[#047857]"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2.5 text-xs font-semibold text-[var(--pour-positive)]"
             >
               <span className="inline-flex items-center gap-1.5">
                 <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />

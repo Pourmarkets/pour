@@ -115,9 +115,9 @@ export function CandleChart({
       <div className="flex flex-col gap-3 border-b border-hairline pb-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <BarChart3 className="h-4 w-4 text-[#B45309]" aria-hidden="true" />
-            <h2 className="font-display text-lg font-extrabold text-ink">
-              ${symbol} / USD · {timeframe} OHLCV
+            <BarChart3 className="h-4 w-4 text-[var(--pour-accent)]" aria-hidden="true" />
+            <h2 className="font-serif-editorial text-2xl font-normal text-ink">
+              ${symbol} / USD · {timeframe}
             </h2>
           </div>
 
@@ -130,10 +130,10 @@ export function CandleChart({
                 O <strong className="text-ink">{formatUsd(activeBar.open)}</strong>
               </span>
               <span>
-                H <strong className="text-[#047857]">{formatUsd(activeBar.high)}</strong>
+                H <strong className="text-[var(--pour-positive)]">{formatUsd(activeBar.high)}</strong>
               </span>
               <span>
-                L <strong className="text-[#B91C1C]">{formatUsd(activeBar.low)}</strong>
+                L <strong className="text-[var(--pour-negative)]">{formatUsd(activeBar.low)}</strong>
               </span>
               <span>
                 C <strong className="text-ink">{formatUsd(activeBar.close)}</strong>
@@ -147,7 +147,7 @@ export function CandleChart({
             </div>
           ) : (
             <p className="mt-1 text-xs text-ink-secondary">
-              1m candle aggregation powered by Elysium swap telemetry
+              Live price history from Elysium pool trades
             </p>
           )}
         </div>
@@ -242,7 +242,7 @@ export function CandleChart({
                 y1={PAD_TOP}
                 x2={PAD_LEFT + (safeHoverIdx + 0.5) * stepWidth}
                 y2={VOL_BOTTOM}
-                stroke="#F59E0B"
+                stroke="var(--pour-accent)"
                 strokeOpacity={0.45}
                 strokeDasharray="3 3"
                 strokeWidth={1.2}
@@ -252,8 +252,8 @@ export function CandleChart({
             {/* OHLCV Candles + Volume Bars */}
             {bars.map((bar, idx) => {
               const isBull = bar.close >= bar.open;
-              const stroke = isBull ? '#059669' : '#DC2626';
-              const fill = isBull ? '#059669' : '#DC2626';
+              const stroke = isBull ? 'var(--pour-positive)' : 'var(--pour-negative)';
+              const fill = isBull ? 'var(--pour-positive)' : 'var(--pour-negative)';
               const xCenter = PAD_LEFT + (idx + 0.5) * stepWidth;
               const yHigh = priceToY(bar.high);
               const yLow = priceToY(bar.low);
@@ -269,11 +269,9 @@ export function CandleChart({
                 <g
                   key={bar.bucket}
                   data-testid="ohlcv-candle"
-                  tabIndex={0}
                   aria-label={`${formatCandleTimeUtc(bar.bucket, timeframe === '1h')}: Close ${formatUsd(bar.close)}`}
                   onMouseEnter={() => setHoverIndex(idx)}
-                  onFocus={() => setHoverIndex(idx)}
-                  className="cursor-crosshair outline-none"
+                  className="cursor-crosshair"
                 >
                   {/* Transparent hover hitbox */}
                   <rect

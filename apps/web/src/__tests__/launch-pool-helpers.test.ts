@@ -109,7 +109,7 @@ describe('Solidity-parity PoolKey & quoting helpers', () => {
 
     expect(applySlippageMinOut(1_000n, 100)).toBe(990n);
     expect(applySlippageMinOut(1n, 500)).toBe(1n);
-    expect(applySlippageMinOut(0n, 100)).toBe(1n);
+    expect(applySlippageMinOut(0n, 100)).toBe(0n);
 
     expect(
       estimateBuyMemeOut({
@@ -179,6 +179,17 @@ describe('Launch wizard validation, fee splits, image auth & salt preview helper
     expect(
       validateTeamSplits([{ account: zeroAddress, bps: '10000' }]).valid,
     ).toBe(false);
+
+    // Reject duplicate wallet addresses in Team / CTO split
+    expect(
+      validateTeamSplits([
+        { account: alice, bps: '5000' },
+        { account: alice, bps: '5000' },
+      ]),
+    ).toMatchObject({
+      valid: false,
+      error: expect.stringMatching(/duplicates/i),
+    });
   });
 
   it('mines genuine deterministic 0x...901d vanity salt preview via mineVanitySalt', () => {

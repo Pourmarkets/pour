@@ -31,6 +31,7 @@ export function XBeneficiaryCard({ token, className = '' }: XBeneficiaryCardProp
     abi: SOCIAL_FEE_VAULT_ABI,
     functionName: 'boundWallet',
     args: [handleHash],
+    chainId: webConfig.chainId,
     query: {
       enabled: mounted && contractsReady && isXMode,
     },
@@ -41,6 +42,7 @@ export function XBeneficiaryCard({ token, className = '' }: XBeneficiaryCardProp
     abi: SOCIAL_FEE_VAULT_ABI,
     functionName: 'unclaimed',
     args: [getAddress(token.address), handleHash, getAddress(token.quoteAsset)],
+    chainId: webConfig.chainId,
     query: {
       enabled: mounted && contractsReady && isXMode,
     },
@@ -67,18 +69,18 @@ export function XBeneficiaryCard({ token, className = '' }: XBeneficiaryCardProp
     >
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-2.5">
-          <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#141210] text-white">
+          <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--pour-ink)] text-[var(--pour-canvas)]">
             <AtSign className="h-4 w-4" aria-hidden="true" />
           </span>
           <div className="min-w-0">
             <h3 className="font-display text-sm font-extrabold text-ink">
               X-Handle Beneficiary
             </h3>
-            <p className="truncate font-mono text-xs font-bold text-[#B45309]">{handleLabel}</p>
+            <p className="truncate font-mono text-xs font-bold text-[var(--pour-accent)]">{handleLabel}</p>
           </div>
         </div>
 
-        <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#B45309]/25 bg-[#FEF3C7] px-2.5 py-1 text-[11px] font-bold text-[#B45309]">
+        <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-bold text-[var(--pour-accent)]">
           <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
           <span>60-Day Burn Window</span>
         </span>
@@ -87,12 +89,12 @@ export function XBeneficiaryCard({ token, className = '' }: XBeneficiaryCardProp
       <div className="space-y-1.5 rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-3.5 text-xs">
         <p className="text-ink-secondary">
           {token.vaultMode === 2
-            ? '50% of creator swap fees accrue in SocialFeeVault for this X handle.'
-            : '100% of creator swap fees accrue in SocialFeeVault for this X handle.'}
+            ? '50% of creator swap fees are held on-chain for this X handle.'
+            : '100% of creator swap fees are held on-chain for this X handle.'}
         </p>
 
         {boundWallet ? (
-          <p className="flex items-center gap-1.5 font-semibold text-[#047857]">
+          <p className="flex items-center gap-1.5 font-semibold text-[var(--pour-positive)]">
             <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>Bound to {shortenAddress(boundWallet)}</span>
           </p>

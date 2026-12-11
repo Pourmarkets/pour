@@ -1,14 +1,16 @@
 'use client';
 
 import { type ArenaLeaderboard, DAILY_ARENA_ABI, MIN_UNIQUE_BUYERS_TOKEN } from '@pour/shared';
+import { useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, Crown, ExternalLink, Gavel, Trophy } from 'lucide-react';
 import Link from 'next/link';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { type Address, zeroAddress } from 'viem';
 import { useAccount, useChainId, useWaitForTransactionReceipt, useWriteContract } from 'wagmi';
 import type { ArenaEpochStatus } from '@/components/arena/ArenaOverview';
 import { AssetBadge } from '@/components/ui/AssetBadge';
 import { CopyAddress } from '@/components/ui/CopyAddress';
+import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { getWebConfig } from '@/lib/config';
 import { formatHypeFromWei, formatTokenAmount } from '@/lib/format';
@@ -25,12 +27,19 @@ export interface ArenaTokenTableProps {
 /** Responsive token contender leaderboard with CTO 1.2x tags and permissionless propose/finalize actions. */
 export function ArenaTokenTable({ arena, status, className = '' }: ArenaTokenTableProps) {
   const mounted = useMounted();
+  const queryClient = useQueryClient();
   const { isConnected } = useAccount();
   const chainId = useChainId();
   const { writeContractAsync, data: txHash, isPending: isWriting } = useWriteContract();
   const { isLoading: isConfirming, isSuccess: isConfirmed } = useWaitForTransactionReceipt({
     hash: txHash,
   });
+
+  useEffect(() => {
+    if (!isConfirmed) return;
+    void queryClient.invalidateQueries({ queryKey: pourQueryKeys.arenaAll() });
+    void queryClient.invalidateQueries({ queryKey: pourQueryKeys.stats() });
+  }, [isConfirmed, queryClient]);
 
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
   const [activeActionLabel, setActiveActionLabel] = useState<string | null>(null);
@@ -45,7 +54,7 @@ export function ArenaTokenTable({ arena, status, className = '' }: ArenaTokenTab
   async function handleProposeWinner(token: Address, symbol: string): Promise<void> {
     setActionFeedback(null);
     if (!contractsReady) {
-      setActionFeedback('Preview Mode: Configure NEXT_PUBLIC_DAILY_ARENA_ADDRESS to propose winners on-chain.');
+      setActionFeedback('Preview mode — proposals open once POUR contracts deploy on Elysium.');
       return;
     }
     if (!mounted || !isConnected) {
@@ -73,7 +82,7 @@ export function ArenaTokenTable({ arena, status, className = '' }: ArenaTokenTab
   async function handleFinalizeEpoch(): Promise<void> {
     setActionFeedback(null);
     if (!contractsReady) {
-      setActionFeedback('Preview Mode: Configure NEXT_PUBLIC_DAILY_ARENA_ADDRESS to finalize epochs on-chain.');
+      setActionFeedback('Preview mode — epoch settlement opens once POUR contracts deploy on Elysium.');
       return;
     }
     if (!mounted || !isConnected) {
@@ -106,8 +115,8 @@ export function ArenaTokenTable({ arena, status, className = '' }: ArenaTokenTab
       <div className="flex flex-col gap-3 border-b border-hairline pb-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <div className="flex items-center gap-2">
-            <Trophy className="h-4 w-4 text-[#B45309]" aria-hidden="true" />
-            <h2 className="font-display text-xl font-extrabold tracking-tight text-ink">
+            <Trophy className="h-4 w-4 text-[var(--pour-accent)]" aria-hidden="true" />
+            <h2 className="font-serif-editorial text-2xl font-normal tracking-tight text-ink">
               Token Contenders
             </h2>
           </div>
@@ -134,7 +143,7 @@ export function ArenaTokenTable({ arena, status, className = '' }: ArenaTokenTab
       {actionFeedback && (
         <div
           role="alert"
-          className="mt-4 rounded-2xl border border-[#B45309]/25 bg-[#FEF3C7] px-4 py-2.5 text-xs font-medium text-[#92400E]"
+          className="mt-4 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs font-medium text-[var(--pour-accent)]"
         >
           {actionFeedback}
         </div>
@@ -143,7 +152,7 @@ export function ArenaTokenTable({ arena, status, className = '' }: ArenaTokenTab
       {txHash && (
         <div
           role="status"
-          className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#047857]/20 bg-[#ECFDF5] px-4 py-2.5 text-xs font-semibold text-[#047857]"
+          className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-500/25 bg-emerald-500/10 px-4 py-2.5 text-xs font-semibold text-[var(--pour-positive)]"
         >
           <span className="inline-flex items-center gap-1.5">
             <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -156,7 +165,7 @@ export function ArenaTokenTable({ arena, status, className = '' }: ArenaTokenTab
             href={`${EXPLORER_BASE}/tx/${txHash}`}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 font-mono underline hover:text-[#065F46]"
+            className="inline-flex items-center gap-1 font-mono underline hover:opacity-80"
           >
             <span>View Tx</span>
             <ExternalLink className="h-3 w-3" aria-hidden="true" />
@@ -182,7 +191,7 @@ export function ArenaTokenTable({ arena, status, className = '' }: ArenaTokenTab
                 <th className="py-2.5 pl-3 text-right">Action</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#EAE2D6]">
+            <tbody className="divide-y divide-[var(--pour-border)]">
               {arena.tokens.map((entry, idx) => {
                 const isLeader =
                   idx === 0 ||
@@ -198,13 +207,17 @@ export function ArenaTokenTable({ arena, status, className = '' }: ArenaTokenTab
                 return (
                   <tr
                     key={entry.token}
-                    className={isLeader ? 'bg-[#FFFBEB]/60' : 'hover:bg-[var(--pour-surface-secondary)]/65/80'}
+                    className={
+                      isLeader
+                        ? 'bg-[var(--pour-accent-soft)]'
+                        : 'hover:bg-[var(--pour-surface-secondary)]/65'
+                    }
                   >
                     <td className="py-3.5 pr-3 whitespace-nowrap">
                       <span
                         className={`inline-flex h-7 w-7 items-center justify-center rounded-xl font-mono text-xs font-bold tabular-nums ${
                           idx === 0
-                            ? 'bg-molten-gold text-ink shadow-2xs'
+                            ? 'bg-molten-gold text-[#12100E] shadow-2xs'
                             : 'border border-hairline bg-[var(--pour-surface-secondary)]/65 text-ink-secondary'
                         }`}
                       >
@@ -220,7 +233,7 @@ export function ArenaTokenTable({ arena, status, className = '' }: ArenaTokenTab
                       <div className="flex flex-wrap items-center gap-2">
                         <Link
                           href={`/token/${entry.token}`}
-                          className="font-display text-sm font-extrabold text-ink hover:text-[#B45309]"
+                          className="font-display text-sm font-extrabold text-ink hover:text-[var(--pour-accent)]"
                         >
                           ${entry.symbol}
                         </Link>
@@ -237,10 +250,12 @@ export function ArenaTokenTable({ arena, status, className = '' }: ArenaTokenTab
 
                     <td className="px-3 py-3.5 whitespace-nowrap">
                       <div className="flex items-center gap-2">
-                        <div className="h-1.5 w-20 overflow-hidden rounded-full bg-[#EAE2D6]">
+                        <div className="h-1.5 w-20 overflow-hidden rounded-full bg-[var(--pour-surface-secondary)]">
                           <div
                             className={`h-full rounded-full ${
-                              entry.uniqueBuyers >= MIN_BUYERS ? 'bg-[#059669]' : 'bg-[#F59E0B]'
+                              entry.uniqueBuyers >= MIN_BUYERS
+                                ? 'bg-[var(--pour-positive)]'
+                                : 'bg-[var(--pour-accent)]'
                             }`}
                             style={{ width: `${buyerProgress}%` }}
                           />
@@ -255,7 +270,7 @@ export function ArenaTokenTable({ arena, status, className = '' }: ArenaTokenTab
                       {formatTokenAmount(entry.score, 18, 0)}
                     </td>
 
-                    <td className="px-3 py-3.5 text-right font-mono text-xs font-bold tabular-nums whitespace-nowrap text-[#047857]">
+                    <td className="px-3 py-3.5 text-right font-mono text-xs font-bold tabular-nums whitespace-nowrap text-[var(--pour-positive)]">
                       {formatHypeFromWei(entry.projectedBuybackHype, 2)} HYPE
                     </td>
 
@@ -274,7 +289,7 @@ export function ArenaTokenTable({ arena, status, className = '' }: ArenaTokenTab
                             disabled={txBusy || !canPropose}
                             title={
                               !contractsReady
-                                ? 'Configure DailyArena contract to propose on-chain'
+                                ? 'Live proposals open once contracts deploy on Elysium'
                                 : !walletReady
                                   ? 'Connect Elysium wallet to propose winner'
                                   : `Propose $${entry.symbol} as epoch winner`

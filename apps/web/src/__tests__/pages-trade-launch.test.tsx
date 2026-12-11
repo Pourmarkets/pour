@@ -296,7 +296,7 @@ describe('Verified Montra CTO page (/cto)', () => {
 
     // Invalid EVM address rejection
     fireEvent.change(input, { target: { value: 'not-an-address' } });
-    expect(screen.getByRole('alert')).toHaveTextContent(/valid 0x EVM address/i);
+    expect(screen.getByRole('alert')).toHaveTextContent(/valid token address/i);
 
     // Already Migrated preview CTO origin from PREVIEW_TOKENS
     const migratedOrigin = getAddress('0x7777000000000000000000000000000000000001');
@@ -364,7 +364,7 @@ describe('ZapTradePanel', () => {
     renderWithProviders(<ZapTradePanel token={usdcToken} />);
 
     // Active ?ref= kickback badge
-    expect(screen.getByText(/25% Instant HYPE/i)).toBeInTheDocument();
+    expect(screen.getByText(/25% Instant USDC/i)).toBeInTheDocument();
 
     // Buy tab active with HYPE presets
     const buyTab = screen.getByRole('tab', { name: /Buy/i });

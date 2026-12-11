@@ -60,30 +60,30 @@ const STATUS_META: Record<ArenaEpochStatus, StatusBadgeMeta> = {
 const ECONOMICS_RULES = [
   {
     icon: Flame,
-    tone: 'text-[#FF7A18]',
+    tone: 'text-[var(--pour-accent)]',
     title: '70% Token Buyback',
     cap: '<= 50% fee cap',
-    body: '70% of the daily HYPE pot buys and burns the #1 token, capped at 50% of its epoch fees.',
+    body: '70% of the daily HYPE pot buys and burns the #1 token, capped at 50% of its daily fees.',
   },
   {
     icon: Award,
-    tone: 'text-[#B45309]',
+    tone: 'text-[var(--pour-accent)]',
     title: '30% Top-5 Referrers',
     cap: '<= 20% fee cap',
     body: 'Split 40% / 25% / 15% / 10% / 10% across the top 5 referrers, capped at 20% of referred fees.',
   },
   {
     icon: Users,
-    tone: 'text-[#047857]',
+    tone: 'text-[var(--pour-positive)]',
     title: '>= 15 Unique Buyers',
     cap: '>= 0.25 HYPE',
-    body: 'Tokens require 15+ qualifying buyers (referrers need 5+). Day-1 Montra CTOs receive a 1.2x rank boost.',
+    body: 'Tokens require 15+ qualifying buyers (referrers need 5+). Day-1 Montra migrations receive a 1.2x rank boost.',
   },
   {
     icon: RefreshCw,
-    tone: 'text-[#1D4ED8]',
+    tone: 'text-blue-600 dark:text-blue-400',
     title: 'Surplus Rolls Over',
-    cap: '100% non-custodial',
+    cap: '100% on-chain',
     body: 'Any wash-capped remainder or unclaimed slot rolls automatically into tomorrow’s HYPE pot.',
   },
 ] as const;
@@ -189,14 +189,14 @@ export function ArenaOverview({
 
             <div className="rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-4">
               <div className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-ink-secondary uppercase">
-                <Clock className="h-3.5 w-3.5 text-[#B45309]" aria-hidden="true" />
+                <Clock className="h-3.5 w-3.5 text-[var(--pour-accent)]" aria-hidden="true" />
                 <span>{countdownLabel}</span>
               </div>
               <p className="mt-1 font-mono text-2xl font-extrabold tabular-nums text-ink">
                 {countdownText}
               </p>
               <p className="mt-0.5 flex items-center gap-1 text-[11px] font-medium text-ink-secondary">
-                <ShieldCheck className="h-3 w-3 text-[#047857]" aria-hidden="true" />
+                <ShieldCheck className="h-3 w-3 text-[var(--pour-positive)]" aria-hidden="true" />
                 <span>24h UTC · 15m challenge</span>
               </p>
             </div>
