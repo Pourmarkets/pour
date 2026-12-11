@@ -688,6 +688,39 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         emit TokenBuybackBurned(token, quoteAsset, quoteSpent, burned);
     }
 
+    /// @inheritdoc ILaunchHook
+    function executeProtoBuybackBurn(bytes32 poolId, address protoToken, uint256 minProtoOut)
+        external
+        payable
+        override
+        nonReentrant
+        returns (uint256 protoOut)
+    {
+        if (msg.sender != address(protoBuybackVault)) revert PourErrors.Unauthorized();
+        if (msg.value == 0) revert PourErrors.ZeroAmount();
+        if (minProtoOut == 0) revert PourErrors.SlippageExceeded();
+
+        PoolId id = PoolId.wrap(poolId);
+        if (!poolAuthorized[id]) revert PourErrors.PoolNotAuthorized();
+
+        PoolConfig storage cfg = poolConfigs[id];
+        if (cfg.token != protoToken || cfg.quoteAsset != address(0)) revert PourErrors.PoolNotAuthorized();
+
+        uint256 deadBefore = IERC20(protoToken).balanceOf(DEAD_ADDRESS);
+        PoolKey memory key = poolKeys[id];
+
+        bytes memory res = poolManager.unlock(
+            abi.encode(
+                CallbackAction.TOKEN_BUYBACK, abi.encode(key, !cfg.tokenIsCurrency0, msg.value, address(0), protoToken)
+            )
+        );
+        (uint256 quoteSpent,) = abi.decode(res, (uint256, uint256));
+        if (quoteSpent != msg.value) revert PourErrors.InsufficientLiquidity();
+
+        protoOut = IERC20(protoToken).balanceOf(DEAD_ADDRESS) - deadBefore;
+        if (protoOut < minProtoOut) revert PourErrors.SlippageExceeded();
+    }
+
     /// @notice Pull-claims the caller's accrued team/CTO split or protocol treasury fees in `asset`.
     /// @param asset Token address to claim, or `address(0)` for native `HYPE`.
     function claimTeamFees(address asset) external nonReentrant {
@@ -801,8 +834,9 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         uint16 effectiveFeeBps = _effectiveFeeBps(poolId, cfg, isBuyingMeme);
         uint256 specifiedAbs = isExactIn ? uint256(-params.amountSpecified) : uint256(params.amountSpecified);
         uint256 totalFee = isExactIn
-            ? FullMath.mulDiv(specifiedAbs, effectiveFeeBps, BPS_DENOMINATOR)
+            ? FullMath.mulDivRoundingUp(specifiedAbs, effectiveFeeBps, BPS_DENOMINATOR)
             : FullMath.mulDivRoundingUp(specifiedAbs, effectiveFeeBps, BPS_DENOMINATOR - effectiveFeeBps);
+        if (isExactIn && totalFee >= specifiedAbs) revert PourErrors.InsufficientLiquidity();
         uint256 grossQuoteVolume = isExactIn ? specifiedAbs : specifiedAbs + totalFee;
 
         Currency quoteCurrency = quoteIsCurrency0 ? key.currency0 : key.currency1;
@@ -855,7 +889,7 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         uint256 absQuote = quoteDelta >= 0 ? uint256(int256(quoteDelta)) : uint256(-int256(quoteDelta));
         uint16 effectiveFeeBps = _effectiveFeeBps(poolId, cfg, isBuyingMeme);
         uint256 totalFee = isExactIn
-            ? FullMath.mulDiv(absQuote, effectiveFeeBps, BPS_DENOMINATOR)
+            ? FullMath.mulDivRoundingUp(absQuote, effectiveFeeBps, BPS_DENOMINATOR)
             : FullMath.mulDivRoundingUp(absQuote, effectiveFeeBps, BPS_DENOMINATOR - effectiveFeeBps);
         uint256 grossQuoteVolume = isExactIn ? absQuote : absQuote + totalFee;
 

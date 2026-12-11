@@ -223,6 +223,9 @@ interface IProtoBuybackVault {
     /// @notice Accrues `amount` of `asset` (`address(0)` for native `HYPE`) toward protocol buybacks.
     function accrueFee(address asset, uint256 amount) external payable;
 
+    /// @notice One-time wiring setter authorizing the canonical `LaunchHook` for fee-exempt protocol buybacks.
+    function setHookOnce(address hook) external;
+
     /// @notice One-time wiring setter configuring the protocol token and its Uniswap V4 pool identifier.
     function setProtoPoolOnce(address protoToken, bytes32 poolId) external;
 }
@@ -254,6 +257,12 @@ interface ILaunchHook {
 
     /// @notice Accrues `amount` of `quoteAsset` to buy back and burn `token`.
     function accrueTokenBuyback(address token, address quoteAsset, uint256 amount) external payable;
+
+    /// @notice Executes a fee-exempt native `HYPE -> protoToken` buyback-and-burn directly to `DEAD_ADDRESS`.
+    function executeProtoBuybackBurn(bytes32 poolId, address protoToken, uint256 minProtoOut)
+        external
+        payable
+        returns (uint256 protoOut);
 
     /// @notice One-time wiring setter authorizing the canonical `LaunchFactory`.
     function setLaunchFactoryOnce(address factory) external;
