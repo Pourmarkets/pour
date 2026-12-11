@@ -195,12 +195,12 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
         </div>
 
         <h1 className="mt-3 font-serif-editorial text-3xl font-normal tracking-tight text-ink sm:text-4xl">
-          Verified Montra CTO Migrate
+          Migrate a Token from Montra
         </h1>
         <p className="mt-2 max-w-2xl text-sm leading-relaxed text-ink-secondary sm:text-base">
-          Migrate an existing Montra community takeover onto POUR in one transaction. Provenance
-          is verified directly against <span className="font-mono text-ink">IMontraRegistry</span>{' '}
-          and <span className="font-mono text-ink">LaunchFactory.ctoUsed</span>.
+          Taking over a community token originally launched on Montra? Paste its contract address
+          below to verify it on-chain and relaunch on POUR for 0 HYPE with a Verified badge and a
+          1.2x Day-1 Arena boost.
         </p>
       </header>
 

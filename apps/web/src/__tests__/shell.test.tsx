@@ -457,7 +457,7 @@ describe('Navbar', () => {
     expect(screen.getByRole('link', { name: 'Explore' })).not.toHaveAttribute('aria-current');
     expect(screen.getByRole('link', { name: 'Portfolio' })).toHaveAttribute('href', '/portfolio');
     expect(screen.getByRole('link', { name: 'Claim X' })).toHaveAttribute('href', '/claim');
-    expect(screen.getByRole('link', { name: 'CTO' })).toHaveAttribute('href', '/cto');
+    expect(screen.getByRole('link', { name: 'Docs' })).toHaveAttribute('href', '/docs');
     expect(screen.getAllByRole('link', { name: /^Launch$/i })[0]).toHaveAttribute('href', '/launch');
 
     fireEvent.click(screen.getByRole('button', { name: /^Connect$/i }));
@@ -554,7 +554,8 @@ describe('Footer', () => {
     expect(screen.getByRole('link', { name: 'Claim X Vaults' })).toHaveAttribute('href', '/claim');
     expect(screen.getByRole('link', { name: 'Launch' })).toHaveAttribute('href', '/launch');
     expect(screen.getByRole('link', { name: 'Portfolio' })).toHaveAttribute('href', '/portfolio');
-    expect(screen.getByRole('link', { name: 'Montra CTO' })).toHaveAttribute('href', '/cto');
+    expect(screen.getByRole('link', { name: 'Migrate from Montra' })).toHaveAttribute('href', '/cto');
+    expect(screen.getByRole('link', { name: 'Documentation' })).toHaveAttribute('href', '/docs');
 
     const githubLink = screen.getByRole('link', { name: /github/i });
     expect(githubLink).toHaveAttribute('href', 'https://github.com/Pourmarkets/pour');

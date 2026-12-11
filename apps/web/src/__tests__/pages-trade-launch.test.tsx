@@ -289,7 +289,7 @@ describe('Verified Montra CTO page (/cto)', () => {
     renderWithProviders(<CtoPage />);
 
     expect(
-      screen.getByRole('heading', { name: /Verified Montra CTO Migrate/i }),
+      screen.getByRole('heading', { name: /Migrate a Token from Montra/i }),
     ).toBeInTheDocument();
 
     const input = screen.getByLabelText(/Montra Origin Token Address/i);

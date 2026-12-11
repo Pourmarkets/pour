@@ -23,7 +23,7 @@ const NAV_ITEMS: readonly NavItem[] = [
   { href: '/portfolio', label: 'Portfolio' },
   { href: '/arena', label: 'Arena' },
   { href: '/claim', label: 'Claim X' },
-  { href: '/cto', label: 'CTO' },
+  { href: '/docs', label: 'Docs' },
 ];
 
 function isRouteActive(pathname: string, href: string): boolean {

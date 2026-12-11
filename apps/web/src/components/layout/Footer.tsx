@@ -8,12 +8,13 @@ const PROTOCOL_LINKS = [
   { href: '/portfolio', label: 'Portfolio' },
   { href: '/arena', label: 'Daily Arena' },
   { href: '/claim', label: 'Claim X Vaults' },
-  { href: '/cto', label: 'Montra CTO' },
+  { href: '/cto', label: 'Migrate from Montra' },
 ] as const;
 
 const RESOURCE_LINKS = [
-  { href: 'https://github.com/Pourmarkets/pour', label: 'GitHub' },
-  { href: 'https://explorer.elysium.kinetiq.xyz', label: 'Elysium Explorer' },
+  { href: '/docs', label: 'Documentation', external: false },
+  { href: 'https://github.com/Pourmarkets/pour', label: 'GitHub', external: true },
+  { href: 'https://explorer.elysium.kinetiq.xyz', label: 'Elysium Explorer', external: true },
 ] as const;
 
 export interface FooterProps {
@@ -70,15 +71,24 @@ export function Footer({ className = '' }: FooterProps) {
             <ul className="space-y-2 text-sm">
               {RESOURCE_LINKS.map((item) => (
                 <li key={item.href}>
-                  <a
-                    href={item.href}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 text-ink-secondary transition-colors hover:text-ink"
-                  >
-                    <span>{item.label}</span>
-                    <ExternalLink className="h-3.5 w-3.5 shrink-0 opacity-60" aria-hidden="true" />
-                  </a>
+                  {item.external ? (
+                    <a
+                      href={item.href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 text-ink-secondary transition-colors hover:text-ink"
+                    >
+                      <span>{item.label}</span>
+                      <ExternalLink className="h-3.5 w-3.5 shrink-0 opacity-60" aria-hidden="true" />
+                    </a>
+                  ) : (
+                    <Link
+                      href={item.href}
+                      className="inline-flex items-center text-ink-secondary transition-colors hover:text-ink"
+                    >
+                      {item.label}
+                    </Link>
+                  )}
                 </li>
               ))}
             </ul>

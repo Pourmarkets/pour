@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { renderToString } from 'react-dom/server';
 import { getAddress, parseEther, zeroAddress } from 'viem';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import DocsPage from '@/app/docs/page';
 import PortfolioPage from '@/app/portfolio/page';
 import { Providers } from '@/components/Providers';
 import { Navbar } from '@/components/layout/Navbar';
@@ -210,5 +211,25 @@ describe('Portfolio Page (/portfolio)', () => {
         else process.env[k] = v;
       }
     }
+  });
+});
+
+describe('Docs Page (/docs)', () => {
+  it('renders clean protocol documentation with sticky TOC, fee table, and zero data: URIs', () => {
+    const html = renderToString(<DocsPage />);
+    expect(html).toContain('How');
+    expect(html).toContain('The 5 Fee Vaults');
+    expect(html).not.toContain('data:');
+
+    render(<DocsPage />);
+    expect(screen.getByRole('heading', { name: /How POUR works/i })).toBeInTheDocument();
+    expect(screen.getByRole('navigation', { name: /Documentation sections/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /The 5 Fee Vaults/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /Daily HYPE Buyback Arena/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /Migrating from Montra/i })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Open the Launch Wizard/i })).toHaveAttribute(
+      'href',
+      '/launch',
+    );
   });
 });
