@@ -33,6 +33,48 @@ export function hasInjectedEthereum(): boolean {
   return typeof win.ethereum !== 'undefined' && win.ethereum !== null;
 }
 
+const NON_METAMASK_PROVIDER_FLAGS = [
+  'isApexWallet',
+  'isAvalanche',
+  'isBitKeep',
+  'isBlockWallet',
+  'isBraveWallet',
+  'isCoinbaseWallet',
+  'isKuCoinWallet',
+  'isMathWallet',
+  'isOkxWallet',
+  'isOKExWallet',
+  'isOpera',
+  'isPhantom',
+  'isPortal',
+  'isRabby',
+  'isTokenPocket',
+  'isTokenary',
+  'isUniswapWallet',
+  'isZerion',
+] as const;
+
+function isGenuineMetaMaskProvider(candidate: unknown): boolean {
+  if (typeof candidate !== 'object' || candidate === null) return false;
+  const record = candidate as Record<string, unknown>;
+  if (record.isMetaMask !== true) return false;
+  for (const flag of NON_METAMASK_PROVIDER_FLAGS) {
+    if (record[flag]) return false;
+  }
+  return true;
+}
+
+/** Returns true when genuine MetaMask is injected on `window.ethereum` or `window.ethereum.providers`. */
+export function hasMetaMaskEthereum(): boolean {
+  if (typeof window === 'undefined') return false;
+  const ethereum = (window as Window & { ethereum?: { providers?: unknown[] } }).ethereum;
+  if (!ethereum || typeof ethereum !== 'object') return false;
+  if (Array.isArray(ethereum.providers)) {
+    return ethereum.providers.some((provider) => isGenuineMetaMaskProvider(provider));
+  }
+  return isGenuineMetaMaskProvider(ethereum);
+}
+
 function parseSafeHttpUrl(rawUrl: string): URL | null {
   if (typeof rawUrl !== 'string') return null;
   const trimmed = rawUrl.trim();

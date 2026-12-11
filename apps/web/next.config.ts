@@ -16,7 +16,7 @@ const securityHeaders = [
       "default-src 'self'",
       "script-src 'self' 'unsafe-inline'",
       "style-src 'self' 'unsafe-inline'",
-      "img-src 'self' https: blob:",
+      "img-src 'self' https: blob: data:",
       "font-src 'self'",
       "connect-src 'self' https: wss: ws:",
       "object-src 'none'",
