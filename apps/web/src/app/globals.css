@@ -29,12 +29,20 @@
   --pour-border-strong: #BFB5A3;
   --pour-ink: #12100E;
   --pour-ink-secondary: #4B453D;
-  --pour-ink-muted: #6E665C;
+  --pour-ink-muted: #5F574D;
   --pour-accent: #C98212;
+  --pour-accent-text: #9A5508;
   --pour-accent-soft: rgba(201, 130, 18, 0.13);
   --pour-accent-ring: rgba(201, 130, 18, 0.18);
   --pour-positive: #057A55;
   --pour-negative: #C81E1E;
+  --pour-logo-bg: #141210;
+  --pour-logo-rim: #2D2722;
+  --pour-goose-halo-start: #FEF3C7;
+  --pour-goose-halo-end: #FAF7F2;
+  --pour-goose-rim: #EAE2D6;
+  --pour-goose-stroke: #141210;
+  --pour-goose-plinth: #141210;
   --pour-gradient-molten: linear-gradient(135deg, #EA7317 0%, #D99116 55%, #EAB308 100%);
   --pour-shadow-card: 0 1px 3px rgba(18, 16, 14, 0.06), 0 10px 26px -14px rgba(18, 16, 14, 0.11);
   --pour-shadow-card-hover: 0 3px 8px rgba(18, 16, 14, 0.08), 0 18px 36px -16px rgba(18, 16, 14, 0.16);
@@ -53,12 +61,20 @@
   --pour-border-strong: #424252;
   --pour-ink: #F5F2EB;
   --pour-ink-secondary: #B4AEA4;
-  --pour-ink-muted: #847E75;
+  --pour-ink-muted: #969086;
   --pour-accent: #F0B429;
+  --pour-accent-text: #F0B429;
   --pour-accent-soft: rgba(240, 180, 41, 0.15);
   --pour-accent-ring: rgba(240, 180, 41, 0.22);
   --pour-positive: #34D399;
   --pour-negative: #F87171;
+  --pour-logo-bg: #1D1B18;
+  --pour-logo-rim: rgba(240, 180, 41, 0.34);
+  --pour-goose-halo-start: #262118;
+  --pour-goose-halo-end: #17161C;
+  --pour-goose-rim: rgba(240, 180, 41, 0.3);
+  --pour-goose-stroke: #0B0A09;
+  --pour-goose-plinth: #F0B429;
   --pour-gradient-molten: linear-gradient(135deg, #F59E0B 0%, #F0B429 55%, #FDE047 100%);
   --pour-shadow-card: 0 1px 0 rgba(255, 255, 255, 0.04), 0 12px 32px -18px rgba(0, 0, 0, 0.72);
   --pour-shadow-card-hover: 0 1px 0 rgba(255, 255, 255, 0.08), 0 20px 44px -18px rgba(0, 0, 0, 0.9);
@@ -93,7 +109,7 @@ body {
   textarea:focus-visible,
   select:focus,
   select:focus-visible {
-    outline: none;
+    outline: 2px solid transparent;
   }
 }
 
@@ -136,6 +152,23 @@ body {
   animation-play-state: paused;
 }
 
+.marquee-edge-mask {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent,
+    black 28px,
+    black calc(100% - 28px),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    black 28px,
+    black calc(100% - 28px),
+    transparent
+  );
+}
+
 @layer utilities {
   .tabular-nums {
     font-variant-numeric: tabular-nums lining-nums;
@@ -173,6 +206,7 @@ body {
   }
 
   .card-porcelain-interactive {
+    position: relative;
     background-color: var(--pour-surface);
     border: 1px solid var(--pour-border);
     box-shadow: var(--pour-shadow-card);
@@ -183,10 +217,27 @@ body {
       background-color 180ms ease;
   }
 
+  .card-porcelain-interactive::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 1rem;
+    right: 1rem;
+    height: 1px;
+    pointer-events: none;
+    background: linear-gradient(90deg, transparent 0%, var(--pour-accent) 50%, transparent 100%);
+    opacity: 0;
+    transition: opacity 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
   .card-porcelain-interactive:hover {
     transform: translateY(-2px);
     border-color: var(--pour-border-strong);
     box-shadow: var(--pour-shadow-card-hover);
+  }
+
+  .card-porcelain-interactive:hover::before {
+    opacity: 0.72;
   }
 
   .btn-editorial-primary {
@@ -289,7 +340,7 @@ body {
     background-color: var(--pour-surface);
     border-color: var(--pour-accent);
     box-shadow: 0 0 0 3px var(--pour-accent-ring);
-    outline: none;
+    outline: 2px solid transparent;
   }
 
   .input-group-porcelain {
@@ -317,7 +368,7 @@ body {
     background: transparent;
     border: 0;
     box-shadow: none;
-    outline: none;
+    outline: 2px solid transparent;
   }
 
   .border-hairline {
@@ -411,6 +462,7 @@ body {
     animation: none;
   }
   .card-porcelain-interactive,
+  .card-porcelain-interactive::before,
   .btn-molten,
   .btn-porcelain,
   .btn-editorial-primary {

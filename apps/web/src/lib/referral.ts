@@ -38,6 +38,16 @@ export function saveReferrer(addr: string): Address | null {
   return normalized;
 }
 
+/** Clears any persisted referrer address from `localStorage` safely. */
+export function clearStoredReferrer(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(REFERRAL_STORAGE_KEY);
+  } catch {
+    // Ignore storage failures in Safari Private Browsing or restricted iframes
+  }
+}
+
 /** Captures `?ref=` from a URL search string, persists it, or falls back to the stored referrer. */
 export function captureReferrerFromSearch(search: string): Address | null {
   const params = new URLSearchParams(search.startsWith('?') ? search : `?${search}`);

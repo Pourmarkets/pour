@@ -100,6 +100,10 @@ export function getMobileWalletDeepLinks(currentUrl: string): readonly MobileWal
     return [];
   }
 
+  // Strip sensitive OAuth callback params before embedding the URL into third-party deep-links.
+  parsed.searchParams.delete('code');
+  parsed.searchParams.delete('state');
+
   const normalizedUrl = parsed.toString();
   const encodedUrl = encodeURIComponent(normalizedUrl);
   const hostAndPath = `${parsed.host}${parsed.pathname}${parsed.search}${parsed.hash}`;
