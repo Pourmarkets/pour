@@ -25,12 +25,30 @@ vi.mock('next/navigation', () => ({
   usePathname: () => navigationMock.pathname,
 }));
 
+interface MockConnector {
+  readonly id: string;
+  readonly uid?: string;
+  readonly name: string;
+  readonly type: string;
+  readonly icon?: string;
+  readonly getProvider?: () => Promise<unknown>;
+}
+
+const DEFAULT_CONNECTORS: MockConnector[] = [
+  { id: 'injected', uid: 'uid-injected', name: 'Injected', type: 'injected' },
+];
+
 const wagmiMock = vi.hoisted(() => ({
   address: undefined as `0x${string}` | undefined,
   isConnected: false,
   chainId: 99901,
+  accountChainId: undefined as number | undefined,
+  activeConnector: undefined as MockConnector | undefined,
+  connectors: [{ id: 'injected', uid: 'uid-injected', name: 'Injected', type: 'injected' }] as MockConnector[],
   connectAsync: vi.fn(),
+  connectReset: vi.fn(),
   disconnect: vi.fn(),
+  disconnectAsync: vi.fn(),
   switchChainAsync: vi.fn(),
 }));
 
@@ -41,18 +59,21 @@ vi.mock('wagmi', async (importOriginal) => {
     useAccount: () => ({
       address: wagmiMock.address,
       isConnected: wagmiMock.isConnected,
-      chainId: wagmiMock.chainId,
+      chainId: wagmiMock.accountChainId ?? wagmiMock.chainId,
+      connector: wagmiMock.activeConnector,
     }),
     useChainId: () => wagmiMock.chainId,
     useConnect: () => ({
-      connectors: [{ id: 'injected', name: 'Injected', type: 'injected' }],
+      connectors: wagmiMock.connectors,
       connect: wagmiMock.connectAsync,
       connectAsync: wagmiMock.connectAsync,
+      reset: wagmiMock.connectReset,
       isPending: false,
       error: null,
     }),
     useDisconnect: () => ({
       disconnect: wagmiMock.disconnect,
+      disconnectAsync: wagmiMock.disconnectAsync,
     }),
     useSwitchChain: () => ({
       switchChain: wagmiMock.switchChainAsync,
@@ -70,8 +91,13 @@ beforeEach(() => {
   wagmiMock.address = undefined;
   wagmiMock.isConnected = false;
   wagmiMock.chainId = 99901;
+  wagmiMock.accountChainId = undefined;
+  wagmiMock.activeConnector = undefined;
+  wagmiMock.connectors = [...DEFAULT_CONNECTORS];
   wagmiMock.connectAsync.mockReset();
+  wagmiMock.connectReset.mockReset();
   wagmiMock.disconnect.mockReset();
+  wagmiMock.disconnectAsync.mockReset().mockResolvedValue(undefined);
   wagmiMock.switchChainAsync.mockReset();
 });
 
@@ -347,8 +373,12 @@ describe('WalletModal', () => {
     expect(screen.getByText(/no browser wallet extension detected/i)).toBeInTheDocument();
     expect(wagmiMock.connectAsync).not.toHaveBeenCalled();
 
+    const installMetaMaskLink = screen.getByRole('link', { name: /install browser extension/i });
+    expect(installMetaMaskLink).toHaveAttribute('href', 'https://metamask.io/download/');
+    expect(installMetaMaskLink).toHaveAttribute('rel', 'noopener noreferrer');
+
     for (const walletName of ['MetaMask', 'Rabby', 'OKX Wallet', 'Coinbase Wallet']) {
-      const link = screen.getByRole('link', { name: new RegExp(walletName, 'i') });
+      const link = screen.getByRole('link', { name: new RegExp(`^${walletName}$`, 'i') });
       expect(link).toHaveAttribute('rel', 'noopener noreferrer');
       expect(link).toHaveAttribute('target', '_blank');
       expect(link.getAttribute('href')).toMatch(/^https:\/\//);
@@ -430,6 +460,120 @@ describe('WalletModal', () => {
       expect(screen.getByText(/cancelled in your wallet/i)).toBeInTheDocument();
     });
     expect(ethereumRequest).not.toHaveBeenCalled();
+  });
+
+  it('lists EIP-6963 browser extensions with MetaMask first and connects directly even without window.ethereum', async () => {
+    const rabbyConnector = {
+      id: 'io.rabby',
+      uid: 'uid-rabby',
+      name: 'Rabby Wallet',
+      type: 'injected',
+      icon: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+    };
+    const metamaskConnector = {
+      id: 'io.metamask',
+      uid: 'uid-metamask',
+      name: 'MetaMask',
+      type: 'injected',
+      icon: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+    };
+    wagmiMock.connectors = [
+      { id: 'metaMask', uid: 'uid-mm-legacy', name: 'MetaMask', type: 'injected' },
+      { id: 'injected', uid: 'uid-injected', name: 'Injected', type: 'injected' },
+      rabbyConnector,
+      metamaskConnector,
+    ];
+    wagmiMock.connectAsync.mockResolvedValueOnce(undefined);
+
+    render(
+      <Providers>
+        <WalletModal open={true} onClose={() => {}} />
+      </Providers>,
+    );
+
+    // Must deduplicate MetaMask (1 button, not 2) and show Rabby alongside it
+    const mmButtons = screen.getAllByRole('button', { name: /metamask/i });
+    expect(mmButtons).toHaveLength(1);
+    expect(screen.getByRole('button', { name: /rabby wallet/i })).toBeInTheDocument();
+
+    fireEvent.click(mmButtons[0]!);
+    await waitFor(() => {
+      expect(wagmiMock.connectAsync).toHaveBeenCalledWith({ connector: metamaskConnector });
+    });
+  });
+
+  it('shows clear guidance on pending MetaMask prompt (-32002) and auto-recovers on ConnectorAlreadyConnectedError', async () => {
+    const metamaskConnector = {
+      id: 'io.metamask',
+      uid: 'uid-metamask',
+      name: 'MetaMask',
+      type: 'injected',
+    };
+    wagmiMock.connectors = [metamaskConnector];
+
+    wagmiMock.connectAsync.mockRejectedValueOnce(
+      Object.assign(new Error('Request already pending'), { code: -32002 }),
+    );
+
+    render(
+      <Providers>
+        <WalletModal open={true} onClose={() => {}} />
+      </Providers>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /metamask/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(/already open/i);
+    });
+
+    const alreadyConnectedError = new Error('Connector already connected');
+    alreadyConnectedError.name = 'ConnectorAlreadyConnectedError';
+    wagmiMock.connectAsync
+      .mockRejectedValueOnce(alreadyConnectedError)
+      .mockResolvedValueOnce(undefined);
+
+    fireEvent.click(screen.getByRole('button', { name: /metamask/i }));
+    await waitFor(() => {
+      expect(wagmiMock.disconnectAsync).toHaveBeenCalledTimes(1);
+      expect(wagmiMock.connectAsync).toHaveBeenCalledTimes(3);
+    });
+  });
+
+  it('uses account chainId (not default config chainId) and active connector provider for wallet_addEthereumChain', async () => {
+    const activeProviderRequest = vi.fn().mockResolvedValue(null);
+    const windowEthereumRequest = vi.fn().mockResolvedValue(null);
+    (window as Window & { ethereum?: unknown }).ethereum = {
+      request: windowEthereumRequest,
+    };
+
+    wagmiMock.isConnected = true;
+    wagmiMock.address = '0x000000000000000000000000000000000000901d';
+    // Config default is 99901, but MetaMask is actually on Ethereum Mainnet (1)
+    wagmiMock.chainId = 99901;
+    wagmiMock.accountChainId = 1;
+    wagmiMock.activeConnector = {
+      id: 'io.metamask',
+      uid: 'uid-metamask',
+      name: 'MetaMask',
+      type: 'injected',
+      getProvider: vi.fn().mockResolvedValue({ request: activeProviderRequest }),
+    };
+    wagmiMock.switchChainAsync.mockRejectedValueOnce(new Error('Unrecognized chain ID'));
+
+    render(
+      <Providers>
+        <WalletModal open={true} onClose={() => {}} />
+      </Providers>,
+    );
+
+    expect(screen.getByText(/Chain 1/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /switch to elysium \(99901\)/i }));
+    await waitFor(() => {
+      expect(activeProviderRequest).toHaveBeenCalledWith(
+        expect.objectContaining({ method: 'wallet_addEthereumChain' }),
+      );
+    });
+    expect(windowEthereumRequest).not.toHaveBeenCalled();
   });
 });
 

@@ -4,6 +4,7 @@ import {
   buildAddElysiumChainParams,
   getMobileWalletDeepLinks,
   hasInjectedEthereum,
+  hasMetaMaskEthereum,
   isMobileUserAgent,
 } from '@/lib/mobileWallet';
 
@@ -25,6 +26,17 @@ describe('mobileWallet helpers', () => {
     expect(hasInjectedEthereum()).toBe(false);
     (window as Window & { ethereum?: unknown }).ethereum = { isMetaMask: true };
     expect(hasInjectedEthereum()).toBe(true);
+  });
+
+  it('detects genuine MetaMask across single provider and multi-wallet providers arrays', () => {
+    expect(hasMetaMaskEthereum()).toBe(false);
+    (window as Window & { ethereum?: unknown }).ethereum = { isMetaMask: true, isRabby: true };
+    expect(hasMetaMaskEthereum()).toBe(false);
+    (window as Window & { ethereum?: unknown }).ethereum = {
+      isOkxWallet: true,
+      providers: [{ isCoinbaseWallet: true }, { isMetaMask: true }],
+    };
+    expect(hasMetaMaskEthereum()).toBe(true);
   });
 
   it('generates 1-tap deep-links for MetaMask, Rabby, OKX Wallet, and Coinbase Wallet', () => {
