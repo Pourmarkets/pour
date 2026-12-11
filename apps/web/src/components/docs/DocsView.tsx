@@ -257,7 +257,7 @@ export function DocsView() {
                 <p className="font-semibold text-ink">1. Identity &amp; Trading Pair</p>
                 <p className="mt-1 text-xs leading-relaxed">
                   Pick your token name, ticker, optional artwork, and the base currency your pool
-                  trades against (HYPE, USDC, kHYPE, UBTC, wNVDAx, EQSPCX, wSPYx, EQTSLA, or wQQQx).
+                  trades against (HYPE, KNTQ, USDC, kHYPE, UBTC, wNVDAx, EQSPCX, wSPYx, EQTSLA, or wQQQx).
                 </p>
               </li>
               <li className="rounded-xl border border-hairline bg-[var(--pour-surface-secondary)]/60 p-4">

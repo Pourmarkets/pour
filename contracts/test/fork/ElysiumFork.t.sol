@@ -69,6 +69,7 @@ contract ElysiumForkTest is Test {
 
     // Canonical Elysium (99901) bridged quotes and hard assets.
     address internal constant WHYPE = 0xbA876237B0F021A6c6D852d6c26E107997cC5E81;
+    address internal constant KNTQ = 0xe45a355d9e9cAd2aD85F2d03E3eE3102A036acF0;
     address internal constant USDC = 0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65;
     address internal constant KHYPE = 0x248888D396A546A69A188f3Deb476964e581E9d0;
     address internal constant WNVDAX = 0x11265018bF2d5a99fb71EFaE73aD670203C1dF44;
@@ -116,6 +117,7 @@ contract ElysiumForkTest is Test {
         assertGt(MONTRA_PROTOCOL_REGISTRY.code.length, 0, "Montra registry missing bytecode");
 
         assertGt(WHYPE.code.length, 0, "WHYPE missing bytecode");
+        assertGt(KNTQ.code.length, 0, "KNTQ missing bytecode");
         assertGt(USDC.code.length, 0, "USDC missing bytecode");
         assertGt(KHYPE.code.length, 0, "kHYPE missing bytecode");
         assertGt(WNVDAX.code.length, 0, "wNVDAx missing bytecode");
@@ -132,6 +134,7 @@ contract ElysiumForkTest is Test {
         assertGt(EQMU.code.length, 0, "EQMU missing bytecode");
 
         assertEq(IERC20Metadata(WHYPE).decimals(), 18);
+        assertEq(IERC20Metadata(KNTQ).decimals(), 18);
         assertEq(IERC20Metadata(USDC).decimals(), 6);
         assertEq(IERC20Metadata(KHYPE).decimals(), 18);
         assertEq(IERC20Metadata(WNVDAX).decimals(), 18);
@@ -406,6 +409,96 @@ contract ElysiumForkTest is Test {
         assertEq(protocolSnap.totalLaunches, 1, "PourLens totalLaunches mismatch");
         assertGt(protocolSnap.currentEpochPot, 0, "PourLens currentEpochPot must be positive");
         assertGt(protocolSnap.quoteBalances[0].referralTotalUnclaimed, 0, "PourLens referralTotalUnclaimed mismatch");
+    }
+
+    function test_kntqQuoteLaunchAndZapBuySellOnLiveElysiumFork() public {
+        ForkStack memory s = _deployForkStack();
+
+        vm.prank(governance);
+        s.registry
+            .setAssetConfig(
+                KNTQ,
+                AssetConfig({
+                    directQuoteEnabled: true,
+                    dividendRewardEnabled: true,
+                    startTick: 111_200,
+                    lpRangeTicks: 49_600,
+                    maxImpactBps: 300,
+                    cooldownSeconds: 300,
+                    minConvertAmount: 30 ether,
+                    maxClipQuote: 3500 ether,
+                    twapPool: address(0),
+                    v3FeeTier: 3000
+                })
+            );
+
+        vm.deal(creator, 10 ether);
+        vm.deal(trader, 10 ether);
+
+        (bytes32 userSalt, address predictedToken) =
+            _mineClientSalt(address(s.memeImpl), address(s.factory), creator, 1);
+        LaunchParams memory params = LaunchParams({
+            name: "Kinetiq Gold",
+            symbol: "KGOLD",
+            quoteAsset: KNTQ,
+            totalFeeBps: 200,
+            antiSniperEnabled: false,
+            vaultMode: VaultMode.BUYBACK_BURN,
+            dividendRewardAsset: address(0),
+            xHandleHash: bytes32(0),
+            teamSplits: new SplitRecipient[](0),
+            ctoOriginAddress: address(0),
+            userSalt: userSalt,
+            saltSig: "",
+            saltDeadline: 0,
+            devBuyQuote: 0,
+            minDevTokensOut: 0
+        });
+
+        vm.prank(creator);
+        (address token, bytes32 rawPoolId) = s.factory.launch(params);
+        PoolId poolId = PoolId.wrap(rawPoolId);
+
+        assertEq(token, predictedToken, "KNTQ-quoted vanity token address mismatch");
+        assertEq(uint256(uint160(token)) & 0xffff, 0x901d, "KNTQ-quoted vanity suffix mismatch");
+
+        (Currency c0, Currency c1, uint24 fee, int24 tickSpacing, IHooks hooks_) = s.hook.poolKeys(poolId);
+        PoolKey memory key = PoolKey({currency0: c0, currency1: c1, fee: fee, tickSpacing: tickSpacing, hooks: hooks_});
+
+        // 1-click buy via native HYPE -> live V4 HYPE/KNTQ (fee=3000) -> KNTQ/KGOLD POUR pool.
+        vm.prank(trader, trader);
+        uint256 memeOut = s.zapRouter.buyExactHype{value: 2 ether}(key, 1, referrer, 3000, block.timestamp + 60);
+        assertGt(memeOut, 0, "Zap buy on KNTQ-quoted pool must deliver tokens");
+        assertEq(IERC20(token).balanceOf(trader), memeOut);
+
+        if (s.hook.pendingReferralFees(referrer, KNTQ) > 0) {
+            s.hook.flushReferralFees(referrer, KNTQ);
+        }
+        assertGt(s.referralVault.claimable(referrer, KNTQ), 0, "referrer must accrue KNTQ fee kickback");
+
+        // 1-click sell half back to native HYPE via live V4 HYPE/KNTQ pool.
+        uint256 sellToHype = memeOut / 3;
+        uint256 traderHypeBefore = trader.balance;
+        vm.startPrank(trader, trader);
+        IERC20(token).approve(address(s.zapRouter), sellToHype);
+        uint256 hypeOut = s.zapRouter.sellExactMeme(key, sellToHype, 1, referrer, false, 3000, block.timestamp + 60);
+        vm.stopPrank();
+        assertGt(hypeOut, 0, "Zap sell to native HYPE must succeed");
+        assertEq(trader.balance - traderHypeBefore, hypeOut);
+
+        // 1-click sell with keepQuote=true delivers KNTQ directly.
+        uint256 sellToKntq = memeOut / 3;
+        uint256 traderKntqBefore = IERC20(KNTQ).balanceOf(trader);
+        vm.startPrank(trader, trader);
+        IERC20(token).approve(address(s.zapRouter), sellToKntq);
+        uint256 kntqOut = s.zapRouter.sellExactMeme(key, sellToKntq, 1, referrer, true, 3000, block.timestamp + 60);
+        vm.stopPrank();
+        assertGt(kntqOut, 0, "Zap sell with keepQuote=true must deliver KNTQ");
+        assertEq(IERC20(KNTQ).balanceOf(trader) - traderKntqBefore, kntqOut);
+
+        assertEq(address(s.zapRouter).balance, 0, "ZapRouter must hold 0 stranded HYPE");
+        assertEq(IERC20(KNTQ).balanceOf(address(s.zapRouter)), 0, "ZapRouter must hold 0 stranded KNTQ");
+        assertEq(IERC20(token).balanceOf(address(s.zapRouter)), 0, "ZapRouter must hold 0 stranded MemeToken");
     }
 
     function _deployForkStack() internal returns (ForkStack memory s) {
