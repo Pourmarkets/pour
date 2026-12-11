@@ -50,11 +50,14 @@ Complete operational checklist for deploying, verifying, and launching **POUR** 
    ```bash
    forge script script/DeployPour.s.sol:DeployPour --rpc-url "$ELYSIUM_RPC_URL" --broadcast --slow -vvvv
    ```
-4. **Governance Safe Post-Deploy Queue:** When `deployer != POUR_GOVERNANCE`, execute the two calldata payloads emitted by `DeployPour` from the Governance Safe:
-   - **Tx 1:** `AssetRegistry.setAssetConfigsBatch(assets, configs)` — seeds all 15 canonical Tier 1–3 Elysium assets (`HYPE`, `USDC`, `kHYPE`, `UBTC`, `wNVDAx`, `EQSPCX`, `wSPYx`, `EQTSLA`, `wQQQx`, `EQAAPL`, `EQAMZN`, `EQGOOG`, `EQMETA`, `EQMSFT`, `EQMU`).
+4. **Governance Safe Post-Deploy Queue:** When `deployer != POUR_GOVERNANCE`, execute Safe **Tx 1 through Tx 14** emitted by `DeployPour` from the Governance Safe:
+   - **Tx 1:** `AssetRegistry.setAssetConfigsBatch(assets, configs)` — seeds all **22** canonical Tier 1–3 Elysium assets (`HYPE`, `KNTQ`, `USDC`, `kHYPE`, `UBTC`, `wNVDAx`, `EQSPCX`, `wSPYx`, `EQTSLA`, `wQQQx`, `EQAAPL`, `EQAMZN`, `EQGOOG`, `EQMETA`, `EQMSFT`, `EQMU`, `XAUt0`, `UETH`, `EQNVDA`, `EQANT`, `EQSPY`, `EQQQQ`).
    - **Tx 2:** `PourBuybackVault.setBuybackRouter(zapRouter)`.
+   - **Tx 3–Tx 4:** `HardAssetFiller.setRateBounds` for `HYPE -> XAUt0` and `USDC -> XAUt0`.
+   - **Tx 5–Tx 9:** `HardAssetFiller.setRateBounds` for `HYPE -> UETH`, `HYPE -> EQNVDA`, `HYPE -> EQANT`, `HYPE -> EQSPY`, and `HYPE -> EQQQQ`.
+   - **Tx 10–Tx 14:** `HardAssetFiller.setRateBounds` for `USDC -> UETH`, `USDC -> EQNVDA`, `USDC -> EQANT`, `USDC -> EQSPY`, and `USDC -> EQQQQ`.
 5. Configure live Uniswap V3 TWAP/swap routes on `AssetRegistry.setPairRoute(quote, reward, twapPool, v3FeeTier)` for each active dividend route.
-6. If any off-exchange filler routes (`HardAssetFiller`) are activated, configure `HardAssetFiller.setRateBounds(quote, hardAsset, minRateE18, maxRateE18)` from Governance Safe before keeper rate updates or inventory funding.
+6. Fund `HardAssetFiller` with Treasury inventory for `XAUt0`, `UETH`, `EQNVDA`, `EQANT`, `EQSPY`, and `EQQQQ`, and publish initial keeper `setRate()` quotes within the Tx 3–Tx 14 governance collars.
 
 ---
 
@@ -114,7 +117,8 @@ Confirm each Blockscout UI page displays **`Exact match`** (not `Partial match`)
 
 - [ ] **Wallet & RPC Check:** Connect wallet on **Kinetiq Elysium (`99901`)** with live `RPC_URL` and confirm zero preview-mode banners appear in `apps/web`.
 - [ ] **Vanity Salt Reservation:** Open `/launch` and confirm a fresh server-signed `0x...901d` EIP-712 salt reserves with an active expiration countdown.
-- [ ] **Hard Asset Reward Selection:** Verify `VaultModeSelector` shows only live `AssetRegistry`-backed hard assets (`EQSPCX`, `USDC`, `kHYPE`, `UBTC`, `wNVDAx`, etc.) and excludes any unconfigured preview sentinels.
+- [ ] **Hard Asset Reward Selection:** Verify `VaultModeSelector` shows all 22 live `AssetRegistry`-backed hard assets (`HYPE`, `KNTQ`, `USDC`, `kHYPE`, `UBTC`, `wNVDAx`, `EQSPCX`, `wSPYx`, `EQTSLA`, `wQQQx`, `EQAAPL`, `EQAMZN`, `EQGOOG`, `EQMETA`, `EQMSFT`, `EQMU`, `XAUt0`, `UETH`, `EQNVDA`, `EQANT`, `EQSPY`, `EQQQQ`).
+- [ ] **POUR Split (Vault Mode 5) Verification:** Confirm launching with `VaultMode.POUR_SPLIT` requires two distinct non-zero wallets (`marketing != treasury`) at `1,500 bps` each, locks `dividendRewardAsset = address(0)` (`HYPE`), and routes creator fees `50%` to `PourBuybackVault`, `20%` to `HardAssetDividendVault`, `15%` to marketing, and `15%` to treasury (pull-claimable via `LaunchHook.claimTeamFees`).
 - [ ] **Launch + Metadata Image:** Execute `LaunchFactory.launch` (optional dev buy <= 10% supply / `100,000,000` tokens), confirm signed `PUT /v1/tokens/:addr/image` PNG/JPEG/WebP upload succeeds cleanly, and verify `/token/<address>` opens with immutable `imageUrl`.
 - [ ] **Anti-Sniper Window Check:** During the initial 15-minute post-launch decay window, confirm `ZapTradePanel` displays the amber `Sniper Protection Active` badge with live decaying fee percentage and exact countdown.
 - [ ] **Trade, Dividend, Social & Arena Flow:** Execute >= `0.25 HYPE` test swaps, verify `HardAssetDividendVault`, `ReferralVault`, and `SocialFeeVault` live balances update via indexer + `/ws`, and verify Daily Arena leaderboard tracking starts immediately.
