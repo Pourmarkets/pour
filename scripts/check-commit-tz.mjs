@@ -1,18 +1,31 @@
 import { execFileSync } from 'node:child_process';
 
+const ZERO_SHA_PATTERN = /^0+$/;
+
 function resolveRange() {
+  const cliRange = process.argv[2]?.trim();
+  if (cliRange) {
+    return cliRange;
+  }
+
+  const base = process.env.COMMIT_TZ_BASE?.trim() ?? '';
+  const head = process.env.COMMIT_TZ_HEAD?.trim() || 'HEAD';
+  if (base.length > 0 && !ZERO_SHA_PATTERN.test(base)) {
+    return `${base}..${head}`;
+  }
+
   try {
     const upstream = execFileSync('git', ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
     if (upstream.length > 0) {
-      return '@{u}..HEAD';
+      return `@{u}..${head}`;
     }
   } catch {
     // Fall back to origin/main when no upstream branch is configured.
   }
-  return 'origin/main..HEAD';
+  return `origin/main..${head}`;
 }
 
 const range = resolveRange();
