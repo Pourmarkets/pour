@@ -4,7 +4,7 @@ import { UnclaimedXVaultSchema, type UnclaimedXVault } from '@pour/shared';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Clock, Search, ShieldCheck, Sparkles, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { GoldenGooseMark } from '@/components/brand/GoldenGooseMark';
+import { PourMark } from '@/components/brand/PourMark';
 import { UnclaimedVaultCard } from '@/components/claim/UnclaimedVaultCard';
 import {
   type OAuthCallbackParams,
@@ -342,7 +342,7 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
           </div>
         ) : vaults.length === 0 ? (
           <div className="card-porcelain flex flex-col items-center rounded-2xl px-6 py-12 text-center">
-            <GoldenGooseMark size={64} title="No matching X vaults" />
+            <PourMark size={64} title="No matching X vaults" />
             <h2 className="mt-4 font-serif-editorial text-2xl text-ink">
               No unclaimed X vaults match your search
             </h2>

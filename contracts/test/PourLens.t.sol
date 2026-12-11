@@ -510,7 +510,7 @@ contract PourLensTest is Test {
 
         // 1. Dividend pool with anti-sniper enabled + dev buy.
         (address divToken, bytes32 divPoolId) = _launchHypePool(
-            "SpaceX Goose",
+            "SpaceX Token",
             "SPCXG",
             200,
             true,
@@ -571,7 +571,7 @@ contract PourLensTest is Test {
         splits[1] = SplitRecipient({account: teamB, bps: 3000});
 
         (address ctoToken,) = _launchHypePool(
-            "CTO Goose",
+            "CTO Token",
             "CTOG",
             300,
             false,
@@ -596,7 +596,7 @@ contract PourLensTest is Test {
 
         // 3. BUYBACK_BURN pool with keeper buyback burn.
         (address burnToken, bytes32 burnPoolId) = _launchHypePool(
-            "Burn Goose",
+            "Burn Token",
             "BURNG",
             200,
             false,

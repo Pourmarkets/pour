@@ -6,7 +6,7 @@ import { ArrowDownUp, ArrowUpRight, ChevronDown, LayoutGrid, List, Search, X } f
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { zeroAddress } from 'viem';
-import { GoldenGooseMark } from '@/components/brand/GoldenGooseMark';
+import { PourMark } from '@/components/brand/PourMark';
 import { TokenCard } from '@/components/home/TokenCard';
 import { ActivityMeter } from '@/components/ui/ActivityMeter';
 import { AssetBadge } from '@/components/ui/AssetBadge';
@@ -399,7 +399,7 @@ export function TokenDirectory({ className = '' }: TokenDirectoryProps) {
           </div>
         ) : tokens.length === 0 ? (
           <div className="card-porcelain flex flex-col items-center rounded-2xl px-6 py-12 text-center">
-            <GoldenGooseMark size={56} title="No matching launches" />
+            <PourMark size={56} title="No matching launches" />
             <h3 className="mt-4 font-serif-editorial text-2xl text-ink">
               No markets match your filter
             </h3>

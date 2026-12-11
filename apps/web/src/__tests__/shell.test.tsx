@@ -691,7 +691,7 @@ describe('Footer', () => {
   it('renders brand mark, Elysium 99901 network pill, Protocol/Resources links, and non-custodial notice', () => {
     render(<Footer />);
 
-    expect(screen.getByText('POUR')).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'POUR' })).toBeInTheDocument();
     expect(screen.getByText(/99901/)).toBeInTheDocument();
 
     expect(screen.getByRole('link', { name: 'Explore' })).toHaveAttribute('href', '/');

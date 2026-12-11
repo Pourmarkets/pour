@@ -51,6 +51,7 @@ WORKDIR /app
 RUN addgroup -S pour && adduser -S pour -G pour
 COPY --from=builder --chown=pour:pour /app/apps/web/.next/standalone ./
 COPY --from=builder --chown=pour:pour /app/apps/web/.next/static ./apps/web/.next/static
+COPY --from=builder --chown=pour:pour /app/apps/web/public ./apps/web/public
 USER pour
 EXPOSE 3000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=15s --retries=3 \

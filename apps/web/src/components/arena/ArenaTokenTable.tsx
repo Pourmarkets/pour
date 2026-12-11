@@ -2,12 +2,13 @@
 
 import { type ArenaLeaderboard, DAILY_ARENA_ABI, MIN_UNIQUE_BUYERS_TOKEN } from '@pour/shared';
 import { useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, Crown, ExternalLink, Gavel, Trophy } from 'lucide-react';
+import { CheckCircle2, ExternalLink, Gavel, Trophy } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { type Address, zeroAddress } from 'viem';
 import { useAccount, useChainId, useWaitForTransactionReceipt, useWriteContract } from 'wagmi';
 import type { ArenaEpochStatus } from '@/components/arena/ArenaOverview';
+import { PourMark } from '@/components/brand/PourMark';
 import { AssetBadge } from '@/components/ui/AssetBadge';
 import { CopyAddress } from '@/components/ui/CopyAddress';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
@@ -216,19 +217,13 @@ export function ArenaTokenTable({ arena, status, className = '' }: ArenaTokenTab
                     }
                   >
                     <td className="py-3.5 pr-3 whitespace-nowrap">
-                      <span
-                        className={`inline-flex h-7 w-7 items-center justify-center rounded-xl font-mono text-xs font-bold tabular-nums ${
-                          idx === 0
-                            ? 'bg-molten-gold text-[#12100E] shadow-2xs'
-                            : 'border border-hairline bg-[var(--pour-surface-secondary)]/65 text-ink-secondary'
-                        }`}
-                      >
-                        {idx === 0 ? (
-                          <Crown className="h-3.5 w-3.5" aria-label="Rank 1" />
-                        ) : (
-                          `#${idx + 1}`
-                        )}
-                      </span>
+                      {idx === 0 ? (
+                        <PourMark size={32} expression="win" title="Rank 1 Arena winner" />
+                      ) : (
+                        <span className="inline-flex h-7 w-7 items-center justify-center rounded-xl border border-hairline bg-[var(--pour-surface-secondary)]/65 font-mono text-xs font-bold tabular-nums text-ink-secondary">
+                          {`#${idx + 1}`}
+                        </span>
+                      )}
                     </td>
 
                     <td className="px-3 py-3.5">

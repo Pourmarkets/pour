@@ -2,7 +2,7 @@
 
 import { HARD_ASSET_DIVIDEND_VAULT_ABI } from '@pour/shared';
 import { useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, Coins, ExternalLink, Sparkles } from 'lucide-react';
+import { CheckCircle2, ExternalLink, Sparkles } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { getAddress, zeroAddress } from 'viem';
 import {
@@ -12,6 +12,7 @@ import {
   useWaitForTransactionReceipt,
   useWriteContract,
 } from 'wagmi';
+import { PourMark } from '@/components/brand/PourMark';
 import { AssetBadge, resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
@@ -114,10 +115,8 @@ export function ClaimableDividendBox({ token, className = '' }: ClaimableDividen
       className={`card-porcelain min-w-0 space-y-4 rounded-2xl p-5 ${className}`.trim()}
     >
       <div className="flex items-start justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--pour-accent-soft)] text-[var(--pour-accent)]">
-            <Coins className="h-4 w-4" aria-hidden="true" />
-          </span>
+        <div className="flex items-center gap-2.5">
+          <PourMark size={40} expression="coin" title="Claimable hard-asset dividends" />
           <div>
             <h3 className="font-display text-sm font-extrabold text-ink">
               Your Claimable Hard-Asset Dividends

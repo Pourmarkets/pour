@@ -1,6 +1,7 @@
 import { ArrowLeft, Compass } from 'lucide-react';
 import type { Metadata } from 'next';
 import Link from 'next/link';
+import { PourMark } from '@/components/brand/PourMark';
 
 export const metadata: Metadata = {
   title: '404 · Page Not Found',
@@ -15,6 +16,7 @@ export default function NotFound() {
         aria-label="Page not found"
         className="card-porcelain w-full rounded-2xl px-6 py-12 text-center sm:px-10"
       >
+        <PourMark size={80} expression="sleep" title="Page not found" className="mx-auto mb-5" />
         <p className="font-mono text-xs font-medium tracking-wider text-ink-muted uppercase">
           404 · Not Found
         </p>
