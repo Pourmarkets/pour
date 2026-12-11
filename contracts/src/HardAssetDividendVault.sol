@@ -37,6 +37,9 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, Reent
     /// @notice Fixed-point scaling factor for cumulative rewards per eligible token share (`1e36`).
     uint256 public constant ACC_PRECISION = 1e36;
 
+    /// @notice Linear reward streaming window preventing single-block flash-loan dividend sniping (6 hours).
+    uint256 public constant REWARD_STREAM_DURATION = 6 hours;
+
     /// @notice Stall duration after which any caller may trigger TWAP-bounded emergency conversion (24 hours).
     uint256 public constant EMERGENCY_STALL_WINDOW = 24 hours;
 
@@ -48,6 +51,9 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, Reent
 
     /// @dev Basis points denominator (100%).
     uint256 private constant BPS_DENOMINATOR = 10_000;
+
+    /// @dev Fixed-point precision scaling for per-second reward streaming rates (`1e18`).
+    uint256 private constant RATE_PRECISION = 1e18;
 
     /// @dev Hard protocol ceiling on TWAP price impact tolerance (3%).
     uint16 private constant MAX_IMPACT_BPS = 300;
@@ -74,6 +80,18 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, Reent
         uint40 firstPendingSince;
         /// @notice True once the token has been registered by `launchFactory`.
         bool registered;
+    }
+
+    /// @notice Linear Synthetix-style reward streaming state per token preventing single-block flash-loan sniping.
+    struct RewardStream {
+        /// @notice Linear emission rate in reward units per second, scaled by `RATE_PRECISION`.
+        uint256 rewardRate;
+        /// @notice Exact unstreamed reward remainder left in the active stream, scaled by `RATE_PRECISION`.
+        uint256 remainingScaled;
+        /// @notice Unix timestamp when the active linear reward stream completes.
+        uint40 periodFinish;
+        /// @notice Unix timestamp of the most recent pool accumulator synchronization.
+        uint40 lastUpdateTime;
     }
 
     /// @notice Immutable deployer authorized to bind `launchFactory` and `launchHook` exactly once.
@@ -108,6 +126,9 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, Reent
 
     /// @notice Dividend state tracked per registered `MemeToken` clone.
     mapping(address token => TokenDividendState) public tokenStates;
+
+    /// @notice Active linear reward streaming schedule per registered `MemeToken` clone.
+    mapping(address token => RewardStream) public rewardStreams;
 
     /// @notice Addresses permanently excluded from earning dividends for a given `token`.
     mapping(address token => mapping(address account => bool)) public isExcluded;
@@ -276,15 +297,20 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, Reent
         if (!state.registered) revert PourErrors.PoolNotAuthorized();
         if (amount == 0) revert PourErrors.ZeroAmount();
 
+        uint256 received;
         address quoteAsset = state.quoteAsset;
         if (quoteAsset == address(0)) {
             if (msg.value != amount) revert PourErrors.ZeroAmount();
+            received = amount;
         } else {
             if (msg.value != 0) revert PourErrors.ZeroAmount();
+            uint256 balBefore = IERC20(quoteAsset).balanceOf(address(this));
             IERC20(quoteAsset).safeTransferFrom(msg.sender, address(this), amount);
+            received = IERC20(quoteAsset).balanceOf(address(this)) - balBefore;
+            if (received == 0) revert PourErrors.ZeroAmount();
         }
 
-        uint256 newPending = state.pendingQuote + amount;
+        uint256 newPending = state.pendingQuote + received;
         state.pendingQuote = newPending;
 
         AssetConfig memory quoteCfg = assetRegistry.getAssetConfig(quoteAsset);
@@ -292,7 +318,7 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, Reent
             state.firstPendingSince = uint40(block.timestamp);
         }
 
-        emit QuoteAccrued(token, quoteAsset, amount, newPending);
+        emit QuoteAccrued(token, quoteAsset, received, newPending);
     }
 
     /// @inheritdoc IHardAssetDividendVault
@@ -304,7 +330,7 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, Reent
         if (!state.registered) revert PourErrors.Unauthorized();
         if (amount == 0 || from == to) return;
 
-        uint256 acc = state.accRewardPerShare;
+        uint256 acc = _syncPoolReward(msg.sender, state);
 
         if (!isExcluded[msg.sender][from]) {
             uint256 fromBal = holderBalance[msg.sender][from];
@@ -445,7 +471,9 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, Reent
         TokenDividendState storage state = tokenStates[token];
         if (!state.registered || isExcluded[token][account]) return 0;
 
-        uint256 accumulated = FullMath.mulDiv(holderBalance[token][account], state.accRewardPerShare, ACC_PRECISION);
+        (, uint256 deltaAcc,) = _pendingPoolDelta(token, state);
+        uint256 acc = state.accRewardPerShare + deltaAcc;
+        uint256 accumulated = FullMath.mulDiv(holderBalance[token][account], acc, ACC_PRECISION);
         uint256 debt = rewardDebt[token][account];
         uint256 unsettled = accumulated > debt ? accumulated - debt : 0;
         uint256 owed = accruedRewards[token][account] + unsettled;
@@ -482,7 +510,8 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, Reent
         TokenDividendState storage state = tokenStates[token];
         if (!state.registered || isExcluded[token][account]) return 0;
 
-        uint256 accumulated = FullMath.mulDiv(holderBalance[token][account], state.accRewardPerShare, ACC_PRECISION);
+        uint256 acc = _syncPoolReward(token, state);
+        uint256 accumulated = FullMath.mulDiv(holderBalance[token][account], acc, ACC_PRECISION);
         uint256 debt = rewardDebt[token][account];
         uint256 unsettled = accumulated > debt ? accumulated - debt : 0;
         owed = accruedRewards[token][account] + unsettled;
@@ -672,7 +701,56 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, Reent
         if (minRewardOut == 0) revert PourErrors.SlippageExceeded();
     }
 
-    /// @dev Credits `received` reward units across `state.eligibleSupply` and emits `DividendsDistributed`.
+    /// @dev Computes elapsed streamed rewards and accumulator increment for `token` without mutating state.
+    function _pendingPoolDelta(address token, TokenDividendState storage state)
+        internal
+        view
+        returns (uint256 streamedScaled, uint256 deltaAcc, uint40 applicableTime)
+    {
+        RewardStream storage stream = rewardStreams[token];
+        uint40 finish = stream.periodFinish;
+        applicableTime = block.timestamp < finish ? uint40(block.timestamp) : finish;
+        if (applicableTime <= stream.lastUpdateTime) {
+            return (0, 0, applicableTime);
+        }
+
+        uint256 remaining = stream.remainingScaled;
+        uint256 supply = state.eligibleSupply;
+        if (remaining == 0 || supply == 0) {
+            return (0, 0, applicableTime);
+        }
+
+        uint256 linearStreamed = uint256(applicableTime - stream.lastUpdateTime) * stream.rewardRate;
+        if (applicableTime == finish) {
+            // Flush sub-rate division remainder at stream end without lump-summing zero-supply pauses.
+            uint256 maxFlush = linearStreamed + REWARD_STREAM_DURATION;
+            streamedScaled = remaining <= maxFlush ? remaining : linearStreamed;
+        } else {
+            streamedScaled = linearStreamed > remaining ? remaining : linearStreamed;
+        }
+
+        if (streamedScaled > 0) {
+            deltaAcc = FullMath.mulDiv(streamedScaled, ACC_PRECISION / RATE_PRECISION, supply);
+        }
+    }
+
+    /// @dev Synchronizes elapsed linear stream emissions into `state.accRewardPerShare`.
+    function _syncPoolReward(address token, TokenDividendState storage state) internal returns (uint256 acc) {
+        RewardStream storage stream = rewardStreams[token];
+        (uint256 streamedScaled, uint256 deltaAcc, uint40 applicableTime) = _pendingPoolDelta(token, state);
+        if (applicableTime > stream.lastUpdateTime) {
+            stream.lastUpdateTime = applicableTime;
+            if (streamedScaled > 0) {
+                stream.remainingScaled -= streamedScaled;
+                if (deltaAcc > 0) {
+                    state.accRewardPerShare += deltaAcc;
+                }
+            }
+        }
+        acc = state.accRewardPerShare;
+    }
+
+    /// @dev Streams `received` reward units linearly over `REWARD_STREAM_DURATION` and emits `DividendsDistributed`.
     function _distribute(
         address token,
         TokenDividendState storage state,
@@ -680,17 +758,21 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, Reent
         uint256 received,
         bool isEmergency
     ) internal {
-        uint256 supply = state.eligibleSupply;
-        if (supply == 0) revert PourErrors.ZeroEligibleSupply();
+        if (state.eligibleSupply == 0) revert PourErrors.ZeroEligibleSupply();
+        if (received == 0) revert PourErrors.ZeroAmount();
 
-        uint256 deltaAcc = FullMath.mulDiv(received, ACC_PRECISION, supply);
-        if (deltaAcc == 0) revert PourErrors.ZeroAmount();
+        uint256 acc = _syncPoolReward(token, state);
 
-        uint256 newAcc = state.accRewardPerShare + deltaAcc;
-        state.accRewardPerShare = newAcc;
+        RewardStream storage stream = rewardStreams[token];
+        uint256 newRemainingScaled = stream.remainingScaled + (received * RATE_PRECISION);
+        stream.remainingScaled = newRemainingScaled;
+        stream.rewardRate = newRemainingScaled / REWARD_STREAM_DURATION;
+        stream.lastUpdateTime = uint40(block.timestamp);
+        stream.periodFinish = uint40(block.timestamp + REWARD_STREAM_DURATION);
+
         state.totalConverted += received;
 
-        emit DividendsDistributed(token, state.quoteAsset, state.rewardAsset, clipAmount, received, newAcc, isEmergency);
+        emit DividendsDistributed(token, state.quoteAsset, state.rewardAsset, clipAmount, received, acc, isEmergency);
     }
 
     /// @dev Transfers `amount` of native `HYPE` (`address(0)`) or an ERC-20 token to `recipient`.
