@@ -7,6 +7,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
@@ -33,6 +34,7 @@ import {
 } from "../../src/interfaces/IPourInterfaces.sol";
 import {PourErrors} from "../../src/libraries/PourErrors.sol";
 import {VanityCloneLib} from "../../src/libraries/VanityCloneLib.sol";
+import {DeployPour} from "../../script/DeployPour.s.sol";
 
 /// @notice Minimal interface observed on Elysium's deployed Montra Protocol Registry (`0xF1E2...2aa7`).
 interface IMontraProtocolDirectory {
@@ -618,6 +620,8 @@ contract ElysiumForkTest is Test {
         assertEq(IERC20(XAUT0).balanceOf(trader) - traderGoldBefore, claimableGold, "trader must receive real XAUt0");
     }
 
+    bytes32 internal constant V4_HYPE_USDC_POOL_ID = 0xb3032695ffb0a66e6342876dd2386835471466cb2bb70f341947d98a69e265cc;
+
     struct RewardAssetCheck {
         address asset;
         uint8 expectedDecimals;
@@ -625,11 +629,16 @@ contract ElysiumForkTest is Test {
         address v4Hook;
         bytes32 expectedV4PoolId;
         uint256 fillerInventory;
-        uint256 ratePerHypeE18;
+        uint256 minRateE18;
+        uint256 maxRateE18;
     }
 
     function test_fiveNewTier3HardAssetsDecimalsV4PoolStateAndRewardConversionOnLiveElysiumFork() public {
         ForkStack memory s = _deployForkStack();
+        DeployPour deploy = new DeployPour();
+        bytes32 hypeSlot = keccak256(abi.encode(V4_HYPE_USDC_POOL_ID, uint256(6)));
+        uint160 sqrtPriceHypeX96 = uint160(uint256(IPoolManager(POOL_MANAGER).extsload(hypeSlot)));
+        assertGt(sqrtPriceHypeX96, 0, "V4 HYPE/USDC pool uninitialized");
 
         RewardAssetCheck[5] memory checks = [
             RewardAssetCheck({
@@ -639,7 +648,8 @@ contract ElysiumForkTest is Test {
                 v4Hook: 0x92D6C4edA4cf5aA1e1D41A997b45D853F26CFDE3,
                 expectedV4PoolId: 0xb265a59bfb53b9e6813bff1264eb6c1d98b57ed8e48b10b3458bdf4511f3e576,
                 fillerInventory: 2 ether,
-                ratePerHypeE18: 0.02 ether
+                minRateE18: deploy.UETH_HYPE_MIN_RATE_E18(),
+                maxRateE18: deploy.UETH_HYPE_MAX_RATE_E18()
             }),
             RewardAssetCheck({
                 asset: EQNVDA,
@@ -648,7 +658,8 @@ contract ElysiumForkTest is Test {
                 v4Hook: 0x005a4e0Cbf74C3f02f112143B3d04f175833bDe3,
                 expectedV4PoolId: 0xf07e9062c064d8631f8e2eb89a5070b0775e13a4ad859f6692c77ccecc1fb082,
                 fillerInventory: 100e8,
-                ratePerHypeE18: 2e7
+                minRateE18: deploy.EQNVDA_HYPE_MIN_RATE_E18(),
+                maxRateE18: deploy.EQNVDA_HYPE_MAX_RATE_E18()
             }),
             RewardAssetCheck({
                 asset: EQANT,
@@ -657,7 +668,8 @@ contract ElysiumForkTest is Test {
                 v4Hook: 0x2Ee5c05815C88f837864E7831B3AdF9680fD3dE3,
                 expectedV4PoolId: 0xca649062a508eee68b5ddd7719ddbcb331cf74013c29e4ada5b0dcef43dc0228,
                 fillerInventory: 100e8,
-                ratePerHypeE18: 2e7
+                minRateE18: deploy.EQANT_HYPE_MIN_RATE_E18(),
+                maxRateE18: deploy.EQANT_HYPE_MAX_RATE_E18()
             }),
             RewardAssetCheck({
                 asset: EQSPY,
@@ -666,7 +678,8 @@ contract ElysiumForkTest is Test {
                 v4Hook: 0xE02b5cB1176030D9b1d449276d78a88A34957dE3,
                 expectedV4PoolId: 0x27576f28e206d5d4df94ad64acf57fdaeea5e4353b35766f0b73bc54c7220517,
                 fillerInventory: 50e8,
-                ratePerHypeE18: 5e6
+                minRateE18: deploy.EQSPY_HYPE_MIN_RATE_E18(),
+                maxRateE18: deploy.EQSPY_HYPE_MAX_RATE_E18()
             }),
             RewardAssetCheck({
                 asset: EQQQQ,
@@ -675,7 +688,8 @@ contract ElysiumForkTest is Test {
                 v4Hook: 0xa8ADD739ae797D29f9D099638C899D1Ea4E93DE3,
                 expectedV4PoolId: 0x4231a7abbd74ac27469c60e639b3e3487bf735c2f25af51ca5f0ca7d55a0c150,
                 fillerInventory: 50e8,
-                ratePerHypeE18: 5e6
+                minRateE18: deploy.EQQQQ_HYPE_MIN_RATE_E18(),
+                maxRateE18: deploy.EQQQQ_HYPE_MAX_RATE_E18()
             })
         ];
 
@@ -683,11 +697,13 @@ contract ElysiumForkTest is Test {
         vm.deal(trader, 50 ether);
 
         for (uint256 i; i < checks.length; ++i) {
-            _verifyTier3RewardAsset(s, checks[i], i);
+            _verifyTier3RewardAsset(s, checks[i], sqrtPriceHypeX96, i);
         }
     }
 
-    function _verifyTier3RewardAsset(ForkStack memory s, RewardAssetCheck memory c, uint256 i) internal {
+    function _verifyTier3RewardAsset(ForkStack memory s, RewardAssetCheck memory c, uint160 sqrtPriceHypeX96, uint256 i)
+        internal
+    {
         uint24 dynamicFeeFlag = 0x800000;
 
         // 1. Verify live ERC-20 bytecode and exact on-chain decimals.
@@ -710,7 +726,14 @@ contract ElysiumForkTest is Test {
         assertGt(sqrtPriceX96, 0, "V4 pool uninitialized");
         assertGt(v4Liq, 0, "V4 pool liquidity zero");
 
-        // 3. Seed AssetRegistry (reward-only, v3FeeTier=0 since live liquidity is V4 hooked dynamic-fee, not V3).
+        // Derive live spot HYPE -> asset rate from live V4 HYPE/USDC and ASSET/USDC sqrtPriceX96 values.
+        uint256 spotRateE18 = FullMath.mulDiv(
+            1e18, uint256(sqrtPriceHypeX96) * uint256(sqrtPriceHypeX96), uint256(sqrtPriceX96) * uint256(sqrtPriceX96)
+        );
+        assertGe(spotRateE18, c.minRateE18, "live spot rate below DeployPour min bound");
+        assertLe(spotRateE18, c.maxRateE18, "live spot rate above DeployPour max bound");
+
+        // 3. Seed AssetRegistry and HardAssetFiller using DeployPour canonical rate bounds.
         vm.startPrank(governance);
         s.registry
             .setAssetConfig(
@@ -728,11 +751,14 @@ contract ElysiumForkTest is Test {
                     v3FeeTier: 0
                 })
             );
-        s.filler.setRateBounds(address(0), c.asset, c.ratePerHypeE18 / 2, c.ratePerHypeE18 * 2);
+        s.filler.setRateBounds(address(0), c.asset, c.minRateE18, c.maxRateE18);
         vm.stopPrank();
 
-        vm.prank(keeper);
-        s.filler.setRate(address(0), c.asset, c.ratePerHypeE18, 3600, 50);
+        vm.startPrank(keeper);
+        vm.expectRevert(PourErrors.InvalidImpactCap.selector);
+        s.filler.setRate(address(0), c.asset, c.maxRateE18 + 1, 3600, 50);
+        s.filler.setRate(address(0), c.asset, spotRateE18, 3600, 50);
+        vm.stopPrank();
         deal(c.asset, address(s.filler), c.fillerInventory);
 
         // 4. Launch a 0x...901d token paying this reward asset and run 1 real buy + conversion + claim.
