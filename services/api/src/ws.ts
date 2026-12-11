@@ -66,6 +66,7 @@ export interface WsHub {
   broadcastTokenSwap(tokenAddress: Address, swap: unknown): void;
   getClientCount(): number;
   getChannelSubscriberCount(channel: string): number;
+  getSubscribedTokenAddresses(): readonly Address[];
   closeAll(): void;
 }
 
@@ -354,6 +355,15 @@ export function createWsHub(options: WsHubOptions = {}): WsHub {
     },
     getChannelSubscriberCount(channel: string): number {
       return channelSubscribers.get(channel)?.size ?? 0;
+    },
+    getSubscribedTokenAddresses(): readonly Address[] {
+      const addresses: Address[] = [];
+      for (const [channel, subs] of channelSubscribers.entries()) {
+        if (subs.size > 0 && channel.startsWith(TOKEN_CHANNEL_PREFIX)) {
+          addresses.push(getAddress(channel.slice(TOKEN_CHANNEL_PREFIX.length)));
+        }
+      }
+      return addresses;
     },
     closeAll(): void {
       if (heartbeatTimer !== null) {

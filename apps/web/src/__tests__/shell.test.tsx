@@ -246,7 +246,7 @@ describe('CopyAddress', () => {
     render(<CopyAddress address={lowercaseVanity} />);
 
     const suffix = screen.getByText('901D');
-    expect(suffix).toHaveClass('bg-[#FEF3C7]', 'text-[#B45309]');
+    expect(suffix).toHaveClass('bg-[var(--pour-accent-soft)]', 'text-[var(--pour-accent)]');
 
     const button = screen.getByRole('button', {
       name: `Copy address ${checksummedVanity}`,
@@ -273,7 +273,7 @@ describe('CopyAddress', () => {
 });
 
 describe('TopLiveStrip', () => {
-  it('renders canonical KPIs with hydration-safe --:--:-- on SSR and live UTC countdown on client', async () => {
+  it('renders live Buyback Pot ticker with hydration-safe --:--:-- on SSR and live UTC countdown on client', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-10T23:59:45Z'));
 
@@ -283,9 +283,7 @@ describe('TopLiveStrip', () => {
           <TopLiveStrip />
         </Providers>,
       );
-      expect(ssrHtml).toContain('DAILY BUYBACK POT');
-      expect(ssrHtml).toContain('UNCLAIMED X VAULTS');
-      expect(ssrHtml).toContain('HARD ASSETS PAID');
+      expect(ssrHtml).toContain('Buyback Pot');
       expect(ssrHtml).toContain('--:--:--');
 
       const queryClient = new QueryClient();
@@ -293,8 +291,6 @@ describe('TopLiveStrip', () => {
         ...getPreviewStats(),
         dailyPotUsd: '6250.00',
         dailyPotHype: (250n * 10n ** 18n).toString(),
-        totalUnclaimedXUsd: '9400.00',
-        totalDividendsPaidUsd: '124500.50',
       };
       queryClient.setQueryData(pourQueryKeys.stats(), {
         data: customStats,
@@ -309,14 +305,12 @@ describe('TopLiveStrip', () => {
 
       expect(screen.getByText(/\$6,250\.00/)).toBeInTheDocument();
       expect(screen.getByText(/250 HYPE/)).toBeInTheDocument();
-      expect(screen.getByText('00:00:15')).toBeInTheDocument();
-      expect(screen.getByText('$9,400.00')).toBeInTheDocument();
-      expect(screen.getByText('$124,500.50')).toBeInTheDocument();
+      expect(screen.getByText(/00:00:15/)).toBeInTheDocument();
 
       act(() => {
         vi.advanceTimersByTime(2_000);
       });
-      expect(screen.getByText('00:00:13')).toBeInTheDocument();
+      expect(screen.getByText(/00:00:13/)).toBeInTheDocument();
     } finally {
       vi.useRealTimers();
     }
@@ -397,7 +391,7 @@ describe('WalletModal', () => {
     );
 
     expect(screen.getByText('901d')).toBeInTheDocument();
-    expect(screen.getByText(/wrong network/i)).toBeInTheDocument();
+    expect(screen.getByText(/Chain 1/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /switch to elysium \(99901\)/i }));
     await waitFor(() => {
@@ -440,15 +434,15 @@ describe('WalletModal', () => {
 });
 
 describe('Navbar', () => {
-  it('renders brand link, active route indicator, Launch CTA, and hydration-safe Connect Wallet button', () => {
+  it('renders brand link, active route indicator, Portfolio route, Theme toggle, Launch CTA, and Connect button', () => {
     navigationMock.pathname = '/arena';
     const ssrHtml = renderToString(
       <Providers>
         <Navbar />
       </Providers>,
     );
-    expect(ssrHtml).toContain('Connect Wallet');
-    expect(ssrHtml).toContain('Launch — 0 HYPE');
+    expect(ssrHtml).toContain('Connect');
+    expect(ssrHtml).toContain('Launch');
 
     render(
       <Providers>
@@ -456,16 +450,17 @@ describe('Navbar', () => {
       </Providers>,
     );
 
-    const arenaLink = screen.getByRole('link', { name: 'Daily War' });
+    const arenaLink = screen.getByRole('link', { name: 'Arena' });
     expect(arenaLink).toHaveAttribute('aria-current', 'page');
     expect(arenaLink).toHaveAttribute('href', '/arena');
 
     expect(screen.getByRole('link', { name: 'Explore' })).not.toHaveAttribute('aria-current');
-    expect(screen.getByRole('link', { name: 'Claim X Fees' })).toHaveAttribute('href', '/claim');
-    expect(screen.getByRole('link', { name: 'Montra CTO' })).toHaveAttribute('href', '/cto');
-    expect(screen.getByRole('link', { name: /launch — 0 hype/i })).toHaveAttribute('href', '/launch');
+    expect(screen.getByRole('link', { name: 'Portfolio' })).toHaveAttribute('href', '/portfolio');
+    expect(screen.getByRole('link', { name: 'Claim X' })).toHaveAttribute('href', '/claim');
+    expect(screen.getByRole('link', { name: 'Docs' })).toHaveAttribute('href', '/docs');
+    expect(screen.getAllByRole('link', { name: /^Launch$/i })[0]).toHaveAttribute('href', '/launch');
 
-    fireEvent.click(screen.getByRole('button', { name: /connect wallet/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Connect$/i }));
     expect(screen.getByRole('dialog')).toBeInTheDocument();
   });
 
@@ -491,7 +486,8 @@ describe('Navbar', () => {
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
     const drawer = document.getElementById(controlsId!);
     expect(drawer).not.toBeNull();
-    expect(drawer).toHaveTextContent('Daily War');
+    expect(drawer).toHaveTextContent('Arena');
+    expect(drawer).toHaveTextContent('Portfolio');
 
     const drawerArenaLink = drawer!.querySelector('a[href="/arena"]');
     expect(drawerArenaLink).not.toBeNull();
@@ -521,7 +517,7 @@ describe('ReferralBanner', () => {
 
     const banner = screen.getByRole('status', { name: /referral attribution/i });
     expect(banner).toHaveTextContent(
-      'Referred by 0x3333...3333 · 25% of protocol fees routed to your referrer at zero extra cost',
+      'Referred by 0x3333...3333 · 25% of protocol fees go to your referrer at zero extra cost',
     );
 
     // Anti-self-referral check when connected account matches referrer
@@ -554,10 +550,12 @@ describe('Footer', () => {
     expect(screen.getByText(/99901/)).toBeInTheDocument();
 
     expect(screen.getByRole('link', { name: 'Explore' })).toHaveAttribute('href', '/');
-    expect(screen.getByRole('link', { name: 'Daily War' })).toHaveAttribute('href', '/arena');
-    expect(screen.getByRole('link', { name: 'Claim X Fees' })).toHaveAttribute('href', '/claim');
+    expect(screen.getByRole('link', { name: 'Daily Arena' })).toHaveAttribute('href', '/arena');
+    expect(screen.getByRole('link', { name: 'Claim X Vaults' })).toHaveAttribute('href', '/claim');
     expect(screen.getByRole('link', { name: 'Launch' })).toHaveAttribute('href', '/launch');
-    expect(screen.getByRole('link', { name: 'Montra CTO' })).toHaveAttribute('href', '/cto');
+    expect(screen.getByRole('link', { name: 'Portfolio' })).toHaveAttribute('href', '/portfolio');
+    expect(screen.getByRole('link', { name: 'Migrate from Montra' })).toHaveAttribute('href', '/cto');
+    expect(screen.getByRole('link', { name: 'Documentation' })).toHaveAttribute('href', '/docs');
 
     const githubLink = screen.getByRole('link', { name: /github/i });
     expect(githubLink).toHaveAttribute('href', 'https://github.com/Pourmarkets/pour');
@@ -582,7 +580,7 @@ describe('AppShell', () => {
         </AppShell>
       </Providers>,
     );
-    expect(ssrHtml).toContain('DAILY BUYBACK POT');
+    expect(ssrHtml).toContain('Buyback Pot');
     expect(ssrHtml).toContain('<main class="flex-1"><div>Page Content</div></main>');
 
     render(
@@ -596,7 +594,7 @@ describe('AppShell', () => {
     const main = screen.getByRole('main');
     expect(main).toHaveClass('flex-1');
     expect(main).toContainElement(screen.getByTestId('child-view'));
-    expect(screen.getByLabelText('Live protocol telemetry')).toBeInTheDocument();
+    expect(screen.getByLabelText('Live market ticker')).toBeInTheDocument();
     expect(screen.getByRole('navigation', { name: 'Primary' })).toBeInTheDocument();
     expect(screen.getByRole('status', { name: /referral attribution/i })).toBeInTheDocument();
     expect(screen.getByRole('contentinfo')).toBeInTheDocument();

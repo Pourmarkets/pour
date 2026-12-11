@@ -1,6 +1,7 @@
 'use client';
 
 import { SOCIAL_FEE_VAULT_ABI, type UnclaimedXVault } from '@pour/shared';
+import { useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, ExternalLink, KeyRound, ShieldCheck, Wallet, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { type Address, type Hex, zeroAddress } from 'viem';
@@ -15,6 +16,7 @@ import {
 } from '@/components/claim/UnclaimedVaultCard';
 import { resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { CopyAddress } from '@/components/ui/CopyAddress';
+import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import {
   ApiClientError,
@@ -31,32 +33,42 @@ const EXPLORER_BASE = 'https://explorer.elysium.kinetiq.xyz';
 export interface OAuthCallbackParams {
   readonly code: string;
   readonly state: string;
+  readonly expectedRecipient?: string;
 }
 
 export interface XClaimModalProps {
   readonly open: boolean;
   readonly vault: UnclaimedXVault | null;
   readonly oauthCallback?: OAuthCallbackParams | null;
+  readonly onSelectVaultByHandleHash?: (handleHash: string) => void;
   readonly onClearCallback?: () => void;
   readonly onClose: () => void;
 }
 
-/** Accessible 3-step X OAuth2 PKCE verification and on-chain `SocialFeeVault.claimWithAttestation` modal. */
+/** Accessible 3-step X sign-in verification and on-chain claim modal. */
 export function XClaimModal({
   open,
   vault,
   oauthCallback = null,
+  onSelectVaultByHandleHash,
   onClearCallback,
   onClose,
 }: XClaimModalProps) {
   const titleId = useId();
   const mounted = useMounted();
+  const queryClient = useQueryClient();
   const { address, isConnected } = useAccount();
   const chainId = useChainId();
   const { writeContractAsync, data: txHash, isPending: isWriting, reset: resetWrite } = useWriteContract();
   const { isLoading: isConfirming, isSuccess: isConfirmed } = useWaitForTransactionReceipt({
     hash: txHash,
   });
+
+  useEffect(() => {
+    if (!isConfirmed) return;
+    void queryClient.invalidateQueries({ queryKey: pourQueryKeys.unclaimedXAll() });
+    void queryClient.invalidateQueries({ queryKey: pourQueryKeys.stats() });
+  }, [isConfirmed, queryClient]);
 
   const [oauthPending, setOauthPending] = useState(false);
   const [attesting, setAttesting] = useState(false);
@@ -66,11 +78,16 @@ export function XClaimModal({
   const activeRequestKeyRef = useRef<string | null>(null);
   const isMountedRef = useRef(true);
   const onClearCallbackRef = useRef(onClearCallback);
+  const onSelectVaultByHandleHashRef = useRef(onSelectVaultByHandleHash);
   const lastVaultKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     onClearCallbackRef.current = onClearCallback;
   }, [onClearCallback]);
+
+  useEffect(() => {
+    onSelectVaultByHandleHashRef.current = onSelectVaultByHandleHash;
+  }, [onSelectVaultByHandleHash]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -116,6 +133,15 @@ export function XClaimModal({
       return;
     }
     if (!mounted || !address || !oauthCallback) return;
+    if (
+      oauthCallback.expectedRecipient &&
+      oauthCallback.expectedRecipient.toLowerCase() !== address.toLowerCase()
+    ) {
+      setFeedback(
+        `Switch back to wallet ${shortenAddress(oauthCallback.expectedRecipient)} to finish verifying your X account.`,
+      );
+      return;
+    }
     const requestKey = `${oauthCallback.state}:${oauthCallback.code}:${address.toLowerCase()}`;
     if (processedCallbackKeyRef.current === requestKey) return;
     processedCallbackKeyRef.current = requestKey;
@@ -132,17 +158,18 @@ export function XClaimModal({
       .then((res) => {
         if (!isMountedRef.current || activeRequestKeyRef.current !== requestKey) return;
         setAttestation(res);
+        if (vault && res.handleHash.toLowerCase() !== vault.handleHash.toLowerCase()) {
+          onSelectVaultByHandleHashRef.current?.(res.handleHash);
+        }
         onClearCallbackRef.current?.();
       })
       .catch((error: unknown) => {
         if (!isMountedRef.current || activeRequestKeyRef.current !== requestKey) return;
         if (error instanceof ApiClientError && error.code === 'PREVIEW_MODE_READONLY') {
-          setFeedback(
-            'Preview Mode: Attestation exchange requires a live POUR API connection (NEXT_PUBLIC_API_URL).',
-          );
+          setFeedback('Preview mode — X verification requires the live POUR server.');
         } else {
           setFeedback(
-            error instanceof Error ? error.message : 'Failed to exchange X OAuth2 code for attestation.',
+            error instanceof Error ? error.message : 'Unable to verify your X sign-in. Please try again.',
           );
         }
         onClearCallbackRef.current?.();
@@ -152,7 +179,7 @@ export function XClaimModal({
           setAttesting(false);
         }
       });
-  }, [address, mounted, oauthCallback, open]);
+  }, [address, mounted, oauthCallback, open, vault]);
 
   if (!open || !vault) {
     return null;
@@ -180,14 +207,12 @@ export function XClaimModal({
   async function handleStartOAuth(): Promise<void> {
     setFeedback(null);
     if (!walletConnected || !address) {
-      setFeedback('Connect your self-custodial recipient wallet in the top bar before verifying with X.');
+      setFeedback('Connect your payout wallet in the top bar before signing in with X.');
       return;
     }
 
     if (!webConfig.apiUrl) {
-      setFeedback(
-        'Preview Mode: Live X OAuth2 PKCE verification requires NEXT_PUBLIC_API_URL and a configured SocialFeeVault attestor.',
-      );
+      setFeedback('Preview mode — X verification opens once the live POUR server is active.');
       return;
     }
 
@@ -211,12 +236,10 @@ export function XClaimModal({
       }
     } catch (error) {
       if (error instanceof ApiClientError && error.code === 'PREVIEW_MODE_READONLY') {
-        setFeedback(
-          'Preview Mode: Live X OAuth2 PKCE verification requires NEXT_PUBLIC_API_URL and a configured SocialFeeVault attestor.',
-        );
+        setFeedback('Preview mode — X verification opens once the live POUR server is active.');
       } else {
         setFeedback(
-          error instanceof Error ? error.message : 'Unable to start X OAuth2 verification.',
+          error instanceof Error ? error.message : 'Unable to start X verification.',
         );
       }
     } finally {
@@ -231,11 +254,21 @@ export function XClaimModal({
       return;
     }
     if (!attestation || !handleMatches) {
-      setFeedback('Complete X OAuth2 verification for this handle before claiming.');
+      setFeedback('Sign in with X for this handle before claiming.');
+      return;
+    }
+    if (attestation.recipient.toLowerCase() !== address.toLowerCase()) {
+      setFeedback(
+        `Switch back to wallet ${shortenAddress(attestation.recipient)} to submit this claim.`,
+      );
+      return;
+    }
+    if (BigInt(attestation.deadline) <= BigInt(Math.floor(Date.now() / 1000))) {
+      setFeedback('Your X verification proof expired. Sign in with X again to refresh it.');
       return;
     }
     if (!contractsReady) {
-      setFeedback('Preview Mode: Configure NEXT_PUBLIC_SOCIAL_FEE_VAULT_ADDRESS to claim on-chain.');
+      setFeedback('Preview mode — on-chain claims open once POUR contracts deploy on Elysium.');
       return;
     }
     if (!onConfiguredChain) {
@@ -270,27 +303,27 @@ export function XClaimModal({
           handleClose();
         }
       }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#141210]/35 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs"
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="card-porcelain relative max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-3xl p-6 shadow-xl"
+        className="card-porcelain relative max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl p-6 shadow-xl"
       >
-        <div className="flex items-start justify-between gap-3 border-b border-[#EAE2D6] pb-4">
+        <div className="flex items-start justify-between gap-3 border-b border-hairline pb-4">
           <div className="min-w-0 space-y-1">
-            <div className="inline-flex items-center gap-1.5 rounded-full border border-[#EAE2D6] bg-[#F4EFE6] px-2.5 py-0.5 text-[11px] font-semibold text-[#6B655D]">
-              <KeyRound className="h-3 w-3 text-[#B45309]" aria-hidden="true" />
-              <span>X OAuth2 PKCE Claim</span>
+            <div className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-[var(--pour-surface-secondary)] px-2.5 py-0.5 text-[11px] font-semibold text-ink-secondary">
+              <KeyRound className="h-3 w-3 text-[var(--pour-accent)]" aria-hidden="true" />
+              <span>X Creator Claim</span>
             </div>
             <h2
               id={titleId}
-              className="truncate font-display text-xl font-extrabold tracking-tight text-[#141210]"
+              className="truncate font-serif-editorial text-2xl font-normal tracking-tight text-ink"
             >
               Claim Fees for {handleDisplay}
             </h2>
-            <p className="font-mono text-xs tabular-nums text-[#6B655D]">
+            <p className="font-mono text-xs tabular-nums text-ink-secondary">
               {formatUsd(vault.unclaimedUsd)} ({formatTokenAmount(vault.unclaimedAmount, quoteDecimals, 4)}{' '}
               {quoteMeta.symbol}) · ${vault.tokenSymbol}
             </p>
@@ -300,7 +333,7 @@ export function XClaimModal({
             type="button"
             onClick={handleClose}
             aria-label="Close X claim modal"
-            className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-[#EAE2D6] bg-white text-[#6B655D] transition-colors hover:bg-[#FAF7F2] hover:text-[#141210]"
+            className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-hairline bg-[var(--pour-surface)] text-ink-secondary transition-colors hover:bg-[var(--pour-surface-secondary)]/65 hover:text-ink"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -309,7 +342,7 @@ export function XClaimModal({
         {feedback && (
           <div
             role="alert"
-            className="mt-4 rounded-2xl border border-[#B45309]/25 bg-[#FEF3C7] px-3.5 py-2.5 text-xs font-medium text-[#92400E]"
+            className="mt-4 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs font-medium text-[var(--pour-accent)]"
           >
             {feedback}
           </div>
@@ -317,18 +350,18 @@ export function XClaimModal({
 
         <div className="mt-5 space-y-4">
           {/* Step 1 */}
-          <div className="rounded-2xl border border-[#EAE2D6] bg-[#FAF7F2] p-4">
+          <div className="rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#141210] font-mono text-xs font-bold text-white">
+                <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[var(--pour-ink)] font-mono text-xs font-bold text-[var(--pour-canvas)]">
                   1
                 </span>
-                <span className="font-display text-sm font-extrabold text-[#141210]">
+                <span className="font-display text-sm font-extrabold text-ink">
                   Confirm Recipient Wallet
                 </span>
               </div>
               {walletConnected && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-[#D1FAE5] px-2 py-0.5 text-[11px] font-bold text-[#047857]">
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/25 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-bold text-[var(--pour-positive)]">
                   <ShieldCheck className="h-3 w-3" aria-hidden="true" />
                   Ready
                 </span>
@@ -339,47 +372,47 @@ export function XClaimModal({
               <div className="mt-3 space-y-2">
                 <CopyAddress address={address} truncate={false} className="w-full justify-between" />
                 {!onConfiguredChain && (
-                  <p className="text-xs font-medium text-[#C2410C]">
+                  <p className="text-xs font-medium text-[var(--pour-accent)]">
                     Switch your wallet to {webConfig.chain.name} ({webConfig.chainId}) before submitting on-chain.
                   </p>
                 )}
               </div>
             ) : (
-              <p className="mt-2.5 flex items-center gap-1.5 text-xs text-[#6B655D]">
-                <Wallet className="h-3.5 w-3.5 shrink-0 text-[#B45309]" aria-hidden="true" />
+              <p className="mt-2.5 flex items-center gap-1.5 text-xs text-ink-secondary">
+                <Wallet className="h-3.5 w-3.5 shrink-0 text-[var(--pour-accent)]" aria-hidden="true" />
                 <span>
-                  Connect your self-custodial wallet via the top bar before verifying with X.
+                  Connect your payout wallet in the top bar before signing in with X.
                 </span>
               </p>
             )}
           </div>
 
           {/* Step 2 */}
-          <div className="rounded-2xl border border-[#EAE2D6] bg-[#FAF7F2] p-4">
+          <div className="rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#141210] font-mono text-xs font-bold text-white">
+                <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[var(--pour-ink)] font-mono text-xs font-bold text-[var(--pour-canvas)]">
                   2
                 </span>
-                <span className="font-display text-sm font-extrabold text-[#141210]">
-                  Verify with X (OAuth2 PKCE)
+                <span className="font-display text-sm font-extrabold text-ink">
+                  Sign in with X
                 </span>
               </div>
               {attestation && handleMatches && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-[#D1FAE5] px-2 py-0.5 text-[11px] font-bold text-[#047857]">
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/25 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-bold text-[var(--pour-positive)]">
                   Verified @{attestation.handle}
                 </span>
               )}
             </div>
 
-            <p className="mt-2 text-xs leading-relaxed text-[#6B655D]">
-              Sign in with X using PKCE to mint a short-lived EIP-712 claim attestation binding{' '}
-              <span className="font-semibold text-[#141210]">{handleDisplay}</span> permanently to
-              your wallet.
+            <p className="mt-2 text-xs leading-relaxed text-ink-secondary">
+              Sign in with X to prove you own{' '}
+              <span className="font-semibold text-ink">{handleDisplay}</span> and link it
+              permanently to your wallet.
             </p>
 
             {attestation && !handleMatches && (
-              <p className="mt-2 rounded-xl border border-[#B91C1C]/20 bg-[#FEE2E2] px-3 py-2 text-xs font-semibold text-[#B91C1C]">
+              <p className="mt-2 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs font-semibold text-[var(--pour-negative)]">
                 Verified account @{attestation.handle} does not match {handleDisplay}.
               </p>
             )}
@@ -394,40 +427,40 @@ export function XClaimModal({
             >
               <span>
                 {attesting
-                  ? 'Exchanging X OAuth Code...'
+                  ? 'Verifying your X account...'
                   : oauthPending
                     ? 'Redirecting to X...'
                     : attestation && handleMatches
                       ? `Verified as @${attestation.handle}`
-                      : 'Verify with X (OAuth2 PKCE)'}
+                      : 'Sign in with X'}
               </span>
             </button>
           </div>
 
           {/* Step 3 */}
-          <div className="rounded-2xl border border-[#EAE2D6] bg-[#FAF7F2] p-4">
+          <div className="rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-4">
             <div className="flex items-center gap-2">
-              <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#141210] font-mono text-xs font-bold text-white">
+              <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[var(--pour-ink)] font-mono text-xs font-bold text-[var(--pour-canvas)]">
                 3
               </span>
-              <span className="font-display text-sm font-extrabold text-[#141210]">
-                Bind Wallet &amp; Claim On-Chain
+              <span className="font-display text-sm font-extrabold text-ink">
+                Link Wallet &amp; Claim On-Chain
               </span>
             </div>
 
-            <p className="mt-2 text-xs leading-relaxed text-[#6B655D]">
-              Executes <span className="font-mono text-[#141210]">SocialFeeVault.claimWithAttestation</span>{' '}
-              to permanently bind your wallet and transfer accrued fees. Future claims skip OAuth.
+            <p className="mt-2 text-xs leading-relaxed text-ink-secondary">
+              Links your payout wallet on-chain and sends all accrued fees. Future claims take one
+              click with no X sign-in.
             </p>
 
             {txHash && (
               <div
                 role="status"
-                className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#047857]/20 bg-[#ECFDF5] px-3 py-2 text-xs font-semibold text-[#047857]"
+                className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-xs font-semibold text-[var(--pour-positive)]"
               >
                 <span className="inline-flex items-center gap-1.5">
                   <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span>{isConfirmed ? 'Handle bound & fees claimed!' : 'Claim pending...'}</span>
+                  <span>{isConfirmed ? 'Handle linked & fees claimed!' : 'Claim pending...'}</span>
                 </span>
                 <a
                   href={`${EXPLORER_BASE}/tx/${txHash}`}
@@ -435,7 +468,7 @@ export function XClaimModal({
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1 font-mono underline"
                 >
-                  <span>Blockscout</span>
+                  <span>Explorer</span>
                   <ExternalLink className="h-3 w-3" aria-hidden="true" />
                 </a>
               </div>

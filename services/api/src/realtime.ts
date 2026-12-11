@@ -1,0 +1,158 @@
+import type { Address } from 'viem';
+import type { PourApiRepository } from './store.js';
+import type { WsHub } from './ws.js';
+
+export const DEFAULT_REALTIME_POLL_MS = 2_000;
+const MAX_LAUNCH_BATCH = 10;
+
+export interface RealtimeBroadcasterOptions {
+  readonly repo: PourApiRepository;
+  readonly wsHub: WsHub;
+  readonly pollIntervalMs?: number;
+  readonly onError?: (error: unknown) => void;
+}
+
+export interface RealtimeBroadcaster {
+  pollOnce(): Promise<void>;
+  start(): void;
+  stop(): void;
+}
+
+/** Polls Postgres changes while WebSocket clients are connected and fans out stats, launches, arena, and swaps to WsHub. */
+export function createRealtimeBroadcaster(
+  options: RealtimeBroadcasterOptions,
+): RealtimeBroadcaster {
+  const { repo, wsHub } = options;
+  const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_REALTIME_POLL_MS;
+  const onError = options.onError;
+
+  let timer: ReturnType<typeof setInterval> | null = null;
+  let running = false;
+  let initialized = false;
+  let lastStatsKey: string | null = null;
+  let lastArenaKey: string | null = null;
+  const seenLaunches = new Set<string>();
+  const seenSwapsByToken = new Map<string, Set<string>>();
+
+  async function pollOnce(): Promise<void> {
+    if (running || wsHub.getClientCount() === 0) {
+      return;
+    }
+    running = true;
+    try {
+      const stats = await repo.getCanonicalStats();
+      const statsKey = [
+        stats.indexedBlock,
+        stats.totalLaunches,
+        stats.totalVolume24hUsd,
+        stats.dailyPotHype,
+        stats.totalDividendsPaidUsd,
+        stats.totalUnclaimedXUsd,
+        stats.freshnessState,
+      ].join('|');
+
+      const statsChanged = statsKey !== lastStatsKey;
+      lastStatsKey = statsKey;
+
+      if (statsChanged && initialized && wsHub.getChannelSubscriberCount('stats') > 0) {
+        wsHub.broadcastStats(stats);
+      }
+
+      if (wsHub.getChannelSubscriberCount('launches') > 0) {
+        const latestPage = await repo.listTokens({
+          filter: 'all',
+          sort: 'newest',
+          limit: MAX_LAUNCH_BATCH,
+        });
+        if (!initialized) {
+          for (const token of latestPage.items) {
+            seenLaunches.add(token.address.toLowerCase());
+          }
+        } else {
+          const fresh = latestPage.items
+            .filter((token) => !seenLaunches.has(token.address.toLowerCase()))
+            .reverse();
+          for (const token of fresh) {
+            seenLaunches.add(token.address.toLowerCase());
+            wsHub.broadcastLaunch(token);
+          }
+        }
+      }
+
+      if (wsHub.getChannelSubscriberCount('arena') > 0 && (statsChanged || lastArenaKey === null)) {
+        const arena = await repo.getArenaLeaderboard();
+        const arenaKey = [
+          arena.epoch,
+          arena.potHype,
+          arena.finalized,
+          arena.tokens.length,
+          arena.tokens[0]?.token ?? '',
+          arena.tokens[0]?.score ?? '',
+          arena.referrers[0]?.referrer ?? '',
+        ].join('|');
+        const arenaChanged = arenaKey !== lastArenaKey;
+        lastArenaKey = arenaKey;
+        if (initialized && arenaChanged) {
+          wsHub.broadcastArena(arena);
+        }
+      }
+
+      const subscribedTokens = wsHub.getSubscribedTokenAddresses();
+      const activeLower = new Set(subscribedTokens.map((addr) => addr.toLowerCase()));
+      for (const tracked of seenSwapsByToken.keys()) {
+        if (!activeLower.has(tracked)) {
+          seenSwapsByToken.delete(tracked);
+        }
+      }
+
+      for (const tokenAddress of subscribedTokens) {
+        const key = tokenAddress.toLowerCase();
+        const seen = seenSwapsByToken.get(key);
+        if (!seen || statsChanged) {
+          const detail = await repo.getTokenDetail(tokenAddress as Address);
+          if (!detail) continue;
+          if (!seen) {
+            const initialSet = new Set<string>();
+            for (const swap of detail.recentSwaps) {
+              initialSet.add(swap.id);
+            }
+            seenSwapsByToken.set(key, initialSet);
+          } else {
+            const newSwaps = detail.recentSwaps.filter((swap) => !seen.has(swap.id)).reverse();
+            for (const swap of newSwaps) {
+              seen.add(swap.id);
+              wsHub.broadcastTokenSwap(tokenAddress, swap);
+            }
+            if (seen.size > 200) {
+              const keep = new Set(detail.recentSwaps.map((swap) => swap.id));
+              seenSwapsByToken.set(key, keep);
+            }
+          }
+        }
+      }
+
+      initialized = true;
+    } catch (error) {
+      onError?.(error);
+    } finally {
+      running = false;
+    }
+  }
+
+  return {
+    pollOnce,
+    start(): void {
+      if (timer !== null || pollIntervalMs <= 0) return;
+      timer = setInterval(() => {
+        void pollOnce();
+      }, pollIntervalMs);
+      timer.unref?.();
+    },
+    stop(): void {
+      if (timer !== null) {
+        clearInterval(timer);
+        timer = null;
+      }
+    },
+  };
+}

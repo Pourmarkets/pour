@@ -1,5 +1,6 @@
 'use client';
 
+import { usePathname } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { type Address, zeroAddress } from 'viem';
 import { useAccount } from 'wagmi';
@@ -27,9 +28,10 @@ interface ReferralMountState {
   readonly pathname: string;
 }
 
-/** Captures `?ref=` safely on mount and resolves anti-self-referral attribution for connected wallets. */
+/** Captures `?ref=` safely on mount and across route transitions, resolving anti-self-referral attribution. */
 export function useReferral(options: UseReferralOptions = {}): UseReferralResult {
   const mounted = useMounted();
+  const currentRoutePath = usePathname();
   const { address } = useAccount();
   const [state, setState] = useState<ReferralMountState>({
     referrer: null,
@@ -45,7 +47,7 @@ export function useReferral(options: UseReferralOptions = {}): UseReferralResult
       origin: window.location.origin,
       pathname: window.location.pathname,
     });
-  }, [mounted]);
+  }, [mounted, currentRoutePath]);
 
   if (!mounted) {
     return {

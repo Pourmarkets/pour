@@ -22,7 +22,12 @@ type ClaimSort = 'amount' | 'expiring';
 const PAGE_LIMIT = 12;
 const SEARCH_DEBOUNCE_MS = 200;
 
-function readPendingVaultFromStorage(expectedState: string): UnclaimedXVault | null {
+interface RestoredPendingClaim {
+  readonly vault: UnclaimedXVault;
+  readonly recipient: string | null;
+}
+
+function readPendingVaultFromStorage(expectedState: string): RestoredPendingClaim | null {
   if (typeof window === 'undefined') return null;
   try {
     const raw = window.sessionStorage.getItem(PENDING_X_CLAIM_STORAGE_KEY);
@@ -39,7 +44,12 @@ function readPendingVaultFromStorage(expectedState: string): UnclaimedXVault | n
       return null;
     }
     const validated = UnclaimedXVaultSchema.safeParse((parsed as { vault?: unknown }).vault);
-    return validated.success ? validated.data : null;
+    if (!validated.success) return null;
+    const rawRecipient = (parsed as { recipient?: unknown }).recipient;
+    return {
+      vault: validated.data,
+      recipient: typeof rawRecipient === 'string' && rawRecipient.length > 0 ? rawRecipient : null,
+    };
   } catch {
     return null;
   }
@@ -79,10 +89,14 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
     const state = params.get('state')?.trim() ?? '';
     if (code.length === 0 || state.length === 0) return;
 
-    const restoredVault = readPendingVaultFromStorage(state);
-    setOauthCallback({ code, state });
-    if (restoredVault) {
-      setSelectedVault(restoredVault);
+    const restored = readPendingVaultFromStorage(state);
+    setOauthCallback({
+      code,
+      state,
+      expectedRecipient: restored?.recipient ?? undefined,
+    });
+    if (restored) {
+      setSelectedVault(restored.vault);
       setModalOpen(true);
     }
 
@@ -168,35 +182,35 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
     <div className={`min-w-0 space-y-8 ${className}`.trim()}>
       <section
         aria-label="Unclaimed X-Handle Fee Vaults overview"
-        className="card-porcelain rounded-3xl p-5 sm:p-8"
+        className="card-porcelain rounded-2xl p-5 sm:p-8"
       >
         <div className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
           <div className="max-w-2xl space-y-3">
-            <div className="inline-flex items-center gap-2 rounded-full border border-[#EAE2D6] bg-[#F4EFE6] px-3 py-1 text-xs font-semibold text-[#6B655D]">
-              <Sparkles className="h-3.5 w-3.5 text-[#B45309]" aria-hidden="true" />
-              <span>60-Day Non-Custodial X Fee Escrow</span>
+            <div className="inline-flex items-center gap-2 rounded-full border border-hairline bg-[var(--pour-surface-secondary)] px-3 py-1 text-xs font-semibold text-ink-secondary">
+              <Sparkles className="h-3.5 w-3.5 text-[var(--pour-accent)]" aria-hidden="true" />
+              <span>60-Day X Creator Fee Vault</span>
             </div>
 
-            <h1 className="font-display text-2xl font-extrabold tracking-tight text-[#141210] sm:text-4xl">
+            <h1 className="font-serif-editorial text-3xl font-normal tracking-tight text-ink sm:text-4xl">
               Unclaimed X-Handle Fee Vaults
             </h1>
 
-            <p className="text-sm leading-relaxed text-[#6B655D] sm:text-base">
+            <p className="text-sm leading-relaxed text-ink-secondary sm:text-base">
               Creators earn swap fees on tokens launched for their X handle even before connecting
-              a wallet. Verify ownership once via X OAuth2 PKCE to permanently bind your
-              payout wallet, or claim bound fees directly on-chain.
+              a wallet. Sign in with X once to permanently link your payout wallet, or claim linked
+              fees directly on-chain.
             </p>
           </div>
 
-          <div className="shrink-0 rounded-2xl border border-[#EAE2D6] bg-gradient-to-br from-[#FFFBEB] via-[#FAF7F2] to-[#F4EFE6] p-5 lg:min-w-[290px]">
-            <p className="text-[11px] font-semibold tracking-wider text-[#6B655D] uppercase">
+          <div className="shrink-0 rounded-2xl border border-[var(--pour-accent)]/25 bg-[var(--pour-accent-soft)] p-5 lg:min-w-[290px]">
+            <p className="text-[11px] font-semibold tracking-wider text-ink-secondary uppercase">
               Total Unclaimed X Fees
             </p>
-            <p className="mt-1 font-display text-3xl font-extrabold tabular-nums text-[#141210]">
+            <p className="mt-1 font-display text-3xl font-extrabold tabular-nums text-ink">
               {formatUsd(stats.totalUnclaimedXUsd)}
             </p>
-            <p className="mt-2 flex items-center gap-1.5 text-xs font-medium text-[#6B655D]">
-              <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[#047857]" aria-hidden="true" />
+            <p className="mt-2 flex items-center gap-1.5 text-xs font-medium text-ink-secondary">
+              <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--pour-positive)]" aria-hidden="true" />
               <span>Unclaimed balances sweep to token buyback after 60 days</span>
             </p>
           </div>
@@ -207,7 +221,7 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div className="relative min-w-0 flex-1 lg:max-w-md">
             <Search
-              className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[#6B655D]"
+              className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-ink-secondary"
               aria-hidden="true"
             />
             <input
@@ -216,7 +230,7 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
               onChange={(event) => setSearchInput(event.target.value)}
               placeholder="Search @handle, $SYMBOL, or token 0x..."
               aria-label="Search X fee vaults by handle, token symbol, or address"
-              className="w-full rounded-xl border border-[#EAE2D6] bg-white py-2.5 pr-9 pl-10 text-sm text-[#141210] placeholder:text-[#6B655D]/70 shadow-2xs transition-colors focus:border-[#F59E0B] focus:outline-none"
+              className="input-porcelain w-full rounded-xl py-2.5 pr-9 pl-10 text-sm placeholder:text-ink-muted"
             />
             {searchInput.length > 0 && (
               <button
@@ -226,7 +240,7 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
                   setDebouncedQ('');
                 }}
                 aria-label="Clear search"
-                className="absolute top-1/2 right-2.5 inline-flex h-6 w-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-lg text-[#6B655D] hover:bg-[#FAF7F2] hover:text-[#141210]"
+                className="absolute top-1/2 right-2.5 inline-flex h-6 w-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-lg text-ink-secondary hover:bg-[var(--pour-surface-secondary)]/65 hover:text-ink"
               >
                 <X className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
@@ -237,7 +251,7 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
             <div
               role="group"
               aria-label="Sort X vaults"
-              className="inline-flex rounded-xl border border-[#EAE2D6] bg-[#F4EFE6] p-1"
+              className="inline-flex rounded-xl border border-hairline bg-[var(--pour-surface-secondary)] p-1"
             >
               <button
                 type="button"
@@ -245,8 +259,8 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
                 onClick={() => setSort('amount')}
                 className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-bold transition-colors ${
                   sort === 'amount'
-                    ? 'bg-white text-[#141210] shadow-2xs'
-                    : 'text-[#6B655D] hover:text-[#141210]'
+                    ? 'bg-[var(--pour-surface)] text-ink shadow-2xs'
+                    : 'text-ink-secondary hover:text-ink'
                 }`}
               >
                 Largest First
@@ -257,8 +271,8 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
                 onClick={() => setSort('expiring')}
                 className={`inline-flex cursor-pointer items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-bold transition-colors ${
                   sort === 'expiring'
-                    ? 'bg-white text-[#141210] shadow-2xs'
-                    : 'text-[#6B655D] hover:text-[#141210]'
+                    ? 'bg-[var(--pour-surface)] text-ink shadow-2xs'
+                    : 'text-ink-secondary hover:text-ink'
                 }`}
               >
                 <Clock className="h-3.5 w-3.5" aria-hidden="true" />
@@ -273,13 +287,13 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
               onClick={() => setIncludeExpired((prev) => !prev)}
               className={`inline-flex cursor-pointer items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-bold transition-colors ${
                 includeExpired
-                  ? 'border-[#141210] bg-[#141210] text-white'
-                  : 'border-[#EAE2D6] bg-white text-[#6B655D] hover:bg-[#FAF7F2] hover:text-[#141210]'
+                  ? 'border-[var(--pour-ink)] bg-[var(--pour-ink)] text-[var(--pour-canvas)]'
+                  : 'border-hairline bg-[var(--pour-surface)] text-ink-secondary hover:bg-[var(--pour-surface-secondary)]/65 hover:text-ink'
               }`}
             >
               <span
                 className={`h-2 w-2 rounded-full ${
-                  includeExpired ? 'bg-[#FACC15]' : 'bg-[#D9CEBC]'
+                  includeExpired ? 'bg-[var(--pour-accent)]' : 'bg-[var(--pour-border-strong)]'
                 }`}
                 aria-hidden="true"
               />
@@ -295,18 +309,18 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
           >
             {Array.from({ length: 3 }, (_, idx) => (
               <div key={idx} className="card-porcelain h-64 animate-pulse rounded-2xl p-5">
-                <div className="h-5 w-36 rounded-md bg-[#F4EFE6]" />
-                <div className="mt-6 h-20 rounded-2xl bg-[#FAF7F2]" />
-                <div className="mt-6 h-9 rounded-xl bg-[#F4EFE6]" />
+                <div className="h-5 w-36 rounded-md bg-[var(--pour-surface-secondary)]" />
+                <div className="mt-6 h-20 rounded-2xl bg-[var(--pour-surface-secondary)]/65" />
+                <div className="mt-6 h-9 rounded-xl bg-[var(--pour-surface-secondary)]" />
               </div>
             ))}
           </div>
         ) : isError ? (
-          <div className="card-porcelain rounded-3xl p-8 text-center">
-            <p className="font-display text-base font-bold text-[#141210]">
+          <div className="card-porcelain rounded-2xl p-8 text-center">
+            <p className="font-display text-base font-bold text-ink">
               Unable to load X fee vaults
             </p>
-            <p className="mt-1 text-sm text-[#6B655D]">
+            <p className="mt-1 text-sm text-ink-secondary">
               {error instanceof Error ? error.message : 'Please retry in a moment.'}
             </p>
             <button
@@ -320,12 +334,12 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
             </button>
           </div>
         ) : vaults.length === 0 ? (
-          <div className="card-porcelain flex flex-col items-center rounded-3xl px-6 py-12 text-center">
+          <div className="card-porcelain flex flex-col items-center rounded-2xl px-6 py-12 text-center">
             <GoldenGooseMark size={64} title="No matching X vaults" />
-            <h2 className="mt-4 font-display text-lg font-extrabold text-[#141210]">
+            <h2 className="mt-4 font-serif-editorial text-2xl text-ink">
               No unclaimed X vaults match your search
             </h2>
-            <p className="mt-1 max-w-md text-sm text-[#6B655D]">
+            <p className="mt-1 max-w-md text-sm text-ink-secondary">
               Try searching a different X handle or toggling expired vaults into view.
             </p>
             <button
@@ -374,6 +388,17 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
         open={modalOpen}
         vault={selectedVault}
         oauthCallback={oauthCallback}
+        onSelectVaultByHandleHash={(handleHash) => {
+          const match = vaults.find(
+            (item) =>
+              !item.expired &&
+              item.boundWallet === null &&
+              item.handleHash.toLowerCase() === handleHash.toLowerCase(),
+          );
+          if (match) {
+            setSelectedVault(match);
+          }
+        }}
         onClearCallback={handleClearCallback}
         onClose={handleCloseModal}
       />

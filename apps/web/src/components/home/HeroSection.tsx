@@ -1,33 +1,25 @@
 'use client';
 
 import { useQuery } from '@tanstack/react-query';
-import { ArrowRight, Flame, Layers, TrendingUp } from 'lucide-react';
+import { motion } from 'framer-motion';
+import { ArrowRight, Flame, Trophy } from 'lucide-react';
 import Link from 'next/link';
-import { HeroLiveCard } from '@/components/home/HeroLiveCard';
+import { LiquidGoldCanvas } from '@/components/motion/LiquidGoldCanvas';
+import { EDITORIAL_EASE } from '@/components/motion/MotionPrimitives';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
+import { useUtcCountdown } from '@/hooks/useUtcCountdown';
 import { fetchStats } from '@/lib/api';
-import { formatCompactUsd } from '@/lib/format';
+import { formatCompactUsd, formatHypeFromWei, formatUsd } from '@/lib/format';
 import { getPreviewStats } from '@/lib/previewData';
-
-const POUR_BURN_FORMATTER = new Intl.NumberFormat('en-US', {
-  minimumFractionDigits: 0,
-  maximumFractionDigits: 0,
-});
-
-function formatPourBurned(raw: string): string {
-  const num = Number(raw);
-  if (!Number.isFinite(num) || num <= 0) {
-    return '0 POUR';
-  }
-  return `${POUR_BURN_FORMATTER.format(Math.floor(num))} POUR`;
-}
 
 export interface HeroSectionProps {
   readonly className?: string;
 }
 
-/** Sunlit Foundry split hero showcasing POUR value proposition, canonical protocol KPIs, and HeroLiveCard. */
+/** Compact editorial stage backed by Three.js liquid-gold WebGL so live markets remain visible above the fold. */
 export function HeroSection({ className = '' }: HeroSectionProps) {
+  const countdown = useUtcCountdown();
+
   const { data: statsResult } = useQuery({
     queryKey: pourQueryKeys.stats(),
     queryFn: fetchStats,
@@ -38,78 +30,113 @@ export function HeroSection({ className = '' }: HeroSectionProps) {
 
   return (
     <section
-      aria-label="Protocol overview"
-      className={`grid grid-cols-1 gap-8 lg:grid-cols-12 lg:items-center ${className}`.trim()}
+      aria-label="POUR Markets overview"
+      className={`card-porcelain relative overflow-hidden rounded-2xl ${className}`.trim()}
     >
-      <div className="min-w-0 space-y-6 lg:col-span-7">
-        <div className="inline-flex max-w-full flex-wrap items-center gap-2 rounded-full border border-[#EAE2D6] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#6B655D] shadow-2xs">
-          <span className="h-2 w-2 shrink-0 rounded-full bg-[#F59E0B]" aria-hidden="true" />
-          <span className="text-[#141210]">Kinetiq Elysium · 108ms · $0 Launch Fee</span>
+      <LiquidGoldCanvas variant="hero" />
+
+      <div className="relative z-10 grid grid-cols-1 gap-6 p-6 sm:p-8 lg:grid-cols-12 lg:items-center lg:gap-8">
+        <div className="space-y-4 lg:col-span-7">
+          <motion.div
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.45, ease: EDITORIAL_EASE }}
+          >
+            <h1 className="font-serif-editorial text-4xl leading-[1.03] text-ink sm:text-5xl lg:text-[3.4rem]">
+              Launch tokens backed by{' '}
+              <span className="italic text-molten-gold">real assets</span>.
+            </h1>
+          </motion.div>
+
+          <motion.p
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.45, delay: 0.08, ease: EDITORIAL_EASE }}
+            className="max-w-xl text-sm leading-relaxed text-ink-secondary sm:text-[15px]"
+          >
+            Zero launch fee on Elysium. Pick a hard-asset dividend or X creator vault, and your
+            locked Uniswap V4 pool opens live the moment you sign.
+          </motion.p>
+
+          <motion.div
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.45, delay: 0.14, ease: EDITORIAL_EASE }}
+            className="flex flex-wrap items-center gap-2.5 pt-1"
+          >
+            <Link
+              href="/launch"
+              className="btn-editorial-primary inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm"
+            >
+              <span>Launch a token</span>
+              <ArrowRight className="h-4 w-4" aria-hidden="true" />
+            </Link>
+
+            <a
+              href="#markets"
+              className="btn-porcelain inline-flex items-center rounded-xl px-4 py-2.5 text-sm"
+            >
+              Explore markets
+            </a>
+
+            <Link
+              href="/cto"
+              className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium text-ink-secondary transition-colors hover:text-ink"
+            >
+              <span>Migrate from Montra</span>
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </Link>
+          </motion.div>
         </div>
 
-        <h1 className="font-display text-3xl leading-[1.08] font-extrabold tracking-tight text-[#141210] sm:text-5xl lg:text-[3.25rem] lg:leading-[1.04]">
-          Pour Memes Into{' '}
-          <span className="text-molten-gold">Real Gold, Silver &amp; SpaceX.</span> Fees
-          Claimable by Any X Handle.
-        </h1>
-
-        <p className="max-w-2xl text-base leading-relaxed text-[#6B655D] sm:text-lg">
-          Direct-to-Pool Uniswap V4 launches on Elysium with 20+ hard-asset dividend vaults,
-          trustless 60-day X creator fee escrow, and instant 25% on-chain referral kickbacks.
-        </p>
-
-        <div className="flex flex-wrap items-center gap-3">
+        <motion.div
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.5, delay: 0.16, ease: EDITORIAL_EASE }}
+          className="grid grid-cols-2 gap-2.5 lg:col-span-5"
+        >
           <Link
-            href="/launch"
-            className="btn-molten inline-flex items-center gap-2 rounded-2xl px-5 py-3 text-sm"
+            href="/arena"
+            className="group col-span-2 flex items-center justify-between gap-3 rounded-xl border border-hairline bg-[var(--pour-surface)]/85 p-3.5 backdrop-blur-sm transition-colors hover:border-[var(--pour-border-strong)]"
           >
-            <span>Launch Token — 0 HYPE</span>
-            <ArrowRight className="h-4 w-4" aria-hidden="true" />
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-ink-secondary">
+                <Trophy className="h-3.5 w-3.5 text-[var(--pour-accent)]" aria-hidden="true" />
+                <span>Daily Buyback Pot</span>
+                <span className="font-mono text-ink-muted">· {countdown.formatted}</span>
+              </div>
+              <div className="mt-1 flex items-baseline gap-2">
+                <span className="font-mono text-xl font-bold tabular-nums text-ink">
+                  {formatUsd(stats.dailyPotUsd)}
+                </span>
+                <span className="font-mono text-xs font-medium tabular-nums text-[var(--pour-accent)]">
+                  {formatHypeFromWei(stats.dailyPotHype, 1)} HYPE
+                </span>
+              </div>
+            </div>
+            <ArrowRight
+              className="h-4 w-4 shrink-0 text-ink-muted transition-transform group-hover:translate-x-0.5 group-hover:text-ink"
+              aria-hidden="true"
+            />
           </Link>
 
-          <Link
-            href="/cto"
-            className="btn-porcelain inline-flex items-center gap-2 rounded-2xl px-5 py-3 text-sm"
-          >
-            <span>Montra CTO Migrate</span>
-          </Link>
-        </div>
-
-        <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-3">
-          <div className="card-porcelain rounded-2xl px-4 py-3.5">
-            <div className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-[#6B655D] uppercase">
-              <Layers className="h-3.5 w-3.5 text-[#B45309]" aria-hidden="true" />
-              <span>Total Launches</span>
-            </div>
-            <p className="mt-1 font-display text-xl font-extrabold tabular-nums text-[#141210]">
-              {stats.totalLaunches.toLocaleString('en-US')}
-            </p>
-          </div>
-
-          <div className="card-porcelain rounded-2xl px-4 py-3.5">
-            <div className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-[#6B655D] uppercase">
-              <TrendingUp className="h-3.5 w-3.5 text-[#047857]" aria-hidden="true" />
-              <span>24h Volume</span>
-            </div>
-            <p className="mt-1 font-display text-xl font-extrabold tabular-nums text-[#141210]">
+          <div className="rounded-xl border border-hairline bg-[var(--pour-surface)]/85 p-3.5 backdrop-blur-sm">
+            <p className="text-[11px] font-medium text-ink-secondary">24h Volume</p>
+            <p className="mt-1 font-mono text-lg font-bold tabular-nums text-ink">
               {formatCompactUsd(stats.totalVolume24hUsd)}
             </p>
           </div>
 
-          <div className="card-porcelain rounded-2xl px-4 py-3.5">
-            <div className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-[#6B655D] uppercase">
-              <Flame className="h-3.5 w-3.5 text-[#FF7A18]" aria-hidden="true" />
-              <span>$POUR Burned</span>
-            </div>
-            <p className="mt-1 font-display text-xl font-extrabold tabular-nums text-[#141210]">
-              {formatPourBurned(stats.totalPourBurned)}
+          <div className="rounded-xl border border-hairline bg-[var(--pour-surface)]/85 p-3.5 backdrop-blur-sm">
+            <p className="flex items-center gap-1 text-[11px] font-medium text-ink-secondary">
+              <Flame className="h-3 w-3 text-[var(--pour-accent)]" aria-hidden="true" />
+              <span>Hard Assets Paid</span>
+            </p>
+            <p className="mt-1 font-mono text-lg font-bold tabular-nums text-[var(--pour-positive)]">
+              {formatCompactUsd(stats.totalDividendsPaidUsd)}
             </p>
           </div>
-        </div>
-      </div>
-
-      <div className="min-w-0 lg:col-span-5">
-        <HeroLiveCard />
+        </motion.div>
       </div>
     </section>
   );

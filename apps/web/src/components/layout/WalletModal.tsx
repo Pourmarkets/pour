@@ -1,6 +1,7 @@
 'use client';
 
-import { ArrowRightLeft, ExternalLink, LogOut, ShieldCheck, Wallet, X } from 'lucide-react';
+import { ArrowRightLeft, ExternalLink, LogOut, PieChart, ShieldCheck, Wallet, X } from 'lucide-react';
+import Link from 'next/link';
 import { useEffect, useId, useState } from 'react';
 import { useAccount, useChainId, useConnect, useDisconnect, useSwitchChain } from 'wagmi';
 import { CopyAddress } from '@/components/ui/CopyAddress';
@@ -41,7 +42,7 @@ function isUserRejectedError(error: unknown): boolean {
   return 'code' in error && (error as { code?: unknown }).code === 4001;
 }
 
-/** Accessible light-porcelain wallet modal supporting injected browsers, mobile deep-links, and Elysium network switching. */
+/** Accessible theme-adaptive wallet modal supporting injected browsers, mobile deep-links, and Elysium switching. */
 export function WalletModal({ open, onClose }: WalletModalProps) {
   const titleId = useId();
   const mounted = useMounted();
@@ -87,7 +88,9 @@ export function WalletModal({ open, onClose }: WalletModalProps) {
     connectors[0];
 
   const showConnected = mounted && isConnected && Boolean(address);
-  const isElysiumMainnet = chainId === 99901;
+  const targetChainId = webConfig.chainId;
+  const targetChainName = webConfig.chain.name;
+  const isTargetChain = chainId === targetChainId;
   const isElysiumTestnet = chainId === 99801;
 
   function handleClose(): void {
@@ -99,7 +102,7 @@ export function WalletModal({ open, onClose }: WalletModalProps) {
     setFeedback(null);
     if (!hasInjectedEthereum() || !injectedConnector) {
       setFeedback(
-        'No browser wallet extension detected. Install MetaMask or Rabby, or tap a mobile wallet below.',
+        'No browser wallet extension detected. Install MetaMask or Rabby, or use a mobile wallet below.',
       );
       return;
     }
@@ -116,7 +119,7 @@ export function WalletModal({ open, onClose }: WalletModalProps) {
   async function handleSwitchToElysium(): Promise<void> {
     setFeedback(null);
     try {
-      await switchChainAsync({ chainId: 99901 });
+      await switchChainAsync({ chainId: targetChainId });
     } catch (error) {
       if (isUserRejectedError(error)) {
         setFeedback('Network switch was cancelled in your wallet.');
@@ -126,24 +129,25 @@ export function WalletModal({ open, onClose }: WalletModalProps) {
       const provider = getInjectedProvider();
       if (provider) {
         try {
-          const rpcOverride = webConfig.chainId === 99901 ? webConfig.rpcUrl : undefined;
           await provider.request({
             method: 'wallet_addEthereumChain',
-            params: [buildAddElysiumChainParams(99901, rpcOverride)],
+            params: [buildAddElysiumChainParams(targetChainId, webConfig.rpcUrl)],
           });
           return;
         } catch (addError) {
           setFeedback(
             addError instanceof Error
               ? addError.message
-              : 'Could not add Kinetiq Elysium (99901) to your wallet.',
+              : `Could not add ${targetChainName} (${targetChainId}) to your wallet.`,
           );
           return;
         }
       }
 
       setFeedback(
-        error instanceof Error ? error.message : 'Unable to switch to Kinetiq Elysium (99901).',
+        error instanceof Error
+          ? error.message
+          : `Unable to switch to ${targetChainName} (${targetChainId}).`,
       );
     }
   }
@@ -155,23 +159,23 @@ export function WalletModal({ open, onClose }: WalletModalProps) {
           handleClose();
         }
       }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#141210]/35 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs"
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="card-porcelain relative w-full max-w-md rounded-3xl p-6 shadow-xl"
+        className="card-porcelain relative w-full max-w-md rounded-2xl p-6 shadow-2xl"
       >
-        <div className="flex items-start justify-between gap-3 border-b border-[#EAE2D6] pb-4">
+        <div className="flex items-start justify-between gap-3 border-b border-hairline pb-4">
           <div className="space-y-1">
-            <div className="inline-flex items-center gap-1.5 rounded-full border border-[#EAE2D6] bg-[#F4EFE6] px-2.5 py-0.5 text-[11px] font-semibold text-[#6B655D]">
-              <span className="h-1.5 w-1.5 rounded-full bg-[#F59E0B]" aria-hidden="true" />
-              <span>Kinetiq Elysium · 99901</span>
+            <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-ink-secondary">
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--pour-accent)]" aria-hidden="true" />
+              <span>{targetChainName} · {targetChainId}</span>
             </div>
             <h2
               id={titleId}
-              className="font-display text-xl font-extrabold tracking-tight text-[#141210]"
+              className="font-serif-editorial text-2xl text-ink"
             >
               {showConnected ? 'Wallet Connected' : 'Connect Wallet'}
             </h2>
@@ -181,7 +185,7 @@ export function WalletModal({ open, onClose }: WalletModalProps) {
             type="button"
             onClick={handleClose}
             aria-label="Close wallet modal"
-            className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-[#EAE2D6] bg-white text-[#6B655D] transition-colors hover:bg-[#FAF7F2] hover:text-[#141210]"
+            className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-hairline bg-[var(--pour-surface)] text-ink-secondary transition-colors hover:bg-[var(--pour-surface-secondary)] hover:text-ink"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -190,79 +194,86 @@ export function WalletModal({ open, onClose }: WalletModalProps) {
         {feedback && (
           <div
             role="alert"
-            className="mt-4 rounded-2xl border border-[#B45309]/25 bg-[#FEF3C7] px-3.5 py-2.5 text-xs font-medium text-[#92400E]"
+            className="mt-4 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs font-medium text-ink"
           >
             {feedback}
           </div>
         )}
 
         {showConnected && address ? (
-          <div className="mt-5 space-y-4">
-            <div className="rounded-2xl border border-[#EAE2D6] bg-[#F4EFE6] p-4">
-              <div className="mb-2 flex items-center justify-between gap-2 text-xs font-semibold text-[#6B655D]">
+          <div className="mt-5 space-y-3.5">
+            <div className="rounded-xl border border-hairline bg-[var(--pour-surface-secondary)] p-3.5">
+              <div className="mb-2 flex items-center justify-between gap-2 text-xs text-ink-secondary">
                 <span>Active Account</span>
-                <span
-                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
-                    isElysiumMainnet
-                      ? 'border-[#047857]/20 bg-[#D1FAE5] text-[#047857]'
-                      : isElysiumTestnet
-                        ? 'border-[#B45309]/20 bg-[#FEF3C7] text-[#B45309]'
-                        : 'border-[#C2410C]/20 bg-[#FFEDD5] text-[#C2410C]'
-                  }`}
-                >
+                <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-medium text-ink">
                   <span
                     className={`h-1.5 w-1.5 rounded-full ${
-                      isElysiumMainnet
-                        ? 'bg-[#059669]'
+                      isTargetChain
+                        ? 'bg-[var(--pour-positive)]'
                         : isElysiumTestnet
-                          ? 'bg-[#D97706]'
-                          : 'bg-[#EA580C]'
+                          ? 'bg-[var(--pour-accent)]'
+                          : 'bg-[var(--pour-negative)]'
                     }`}
                     aria-hidden="true"
                   />
-                  {isElysiumMainnet
-                    ? 'Elysium (99901)'
-                    : isElysiumTestnet
-                      ? 'Elysium Testnet (99801)'
-                      : `Wrong Network (${chainId})`}
+                  {isTargetChain
+                    ? `${targetChainName} (${targetChainId})`
+                    : chainId === 99901
+                      ? 'Elysium (99901)'
+                      : isElysiumTestnet
+                        ? 'Testnet (99801)'
+                        : `Chain ${chainId}`}
                 </span>
               </div>
 
               <CopyAddress address={address} truncate={false} className="w-full justify-between" />
             </div>
 
-            {!isElysiumMainnet && (
+            {!isTargetChain && (
               <button
                 type="button"
                 disabled={isSwitching}
                 onClick={() => {
                   void handleSwitchToElysium();
                 }}
-                className="btn-molten flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl px-4 py-3 text-sm disabled:cursor-not-allowed disabled:opacity-60"
+                className="btn-molten flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <ArrowRightLeft className="h-4 w-4" aria-hidden="true" />
-                <span>{isSwitching ? 'Switching Network...' : 'Switch to Elysium (99901)'}</span>
+                <span>
+                  {isSwitching ? 'Switching Network...' : `Switch to Elysium (${targetChainId})`}
+                </span>
               </button>
             )}
 
-            {isElysiumMainnet && (
-              <div className="flex items-center gap-2 rounded-2xl border border-[#047857]/20 bg-[#ECFDF5] px-4 py-2.5 text-xs font-semibold text-[#047857]">
+            {isTargetChain && (
+              <div className="flex items-center gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2 text-xs font-medium text-[var(--pour-positive)]">
                 <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Ready for 0 HYPE launches &amp; 1-click hard-asset zaps on Elysium.</span>
+                <span>Connected to {targetChainName}.</span>
               </div>
             )}
 
-            <button
-              type="button"
-              onClick={() => {
-                setFeedback(null);
-                disconnect();
-              }}
-              className="btn-porcelain flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl px-4 py-2.5 text-sm"
-            >
-              <LogOut className="h-4 w-4 text-[#6B655D]" aria-hidden="true" />
-              <span>Disconnect</span>
-            </button>
+            <div className="grid grid-cols-2 gap-2">
+              <Link
+                href="/portfolio"
+                onClick={handleClose}
+                className="btn-porcelain inline-flex items-center justify-center gap-1.5 rounded-xl px-3.5 py-2.5 text-xs"
+              >
+                <PieChart className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>View Portfolio</span>
+              </Link>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setFeedback(null);
+                  disconnect();
+                }}
+                className="btn-porcelain inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-xl px-3.5 py-2.5 text-xs"
+              >
+                <LogOut className="h-3.5 w-3.5 text-ink-secondary" aria-hidden="true" />
+                <span>Disconnect</span>
+              </button>
+            </div>
           </div>
         ) : (
           <div className="mt-5 space-y-5">
@@ -272,33 +283,33 @@ export function WalletModal({ open, onClose }: WalletModalProps) {
               onClick={() => {
                 void handleConnectBrowser();
               }}
-              className="btn-molten flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl px-4 py-3.5 text-sm disabled:cursor-not-allowed disabled:opacity-60"
+              className="btn-molten flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm disabled:cursor-not-allowed disabled:opacity-60"
             >
               <Wallet className="h-4 w-4" aria-hidden="true" />
               <span>{isConnecting ? 'Connecting...' : 'Connect Browser Wallet'}</span>
             </button>
 
             <div className="space-y-2.5">
-              <div className="flex items-center justify-between text-xs font-semibold text-[#6B655D]">
-                <span>Mobile 1-Tap Deep-Links</span>
+              <div className="flex items-center justify-between text-xs text-ink-secondary">
+                <span>Mobile Wallets</span>
                 {isMobile && (
-                  <span className="rounded-full bg-[#FEF3C7] px-2 py-0.5 text-[10px] font-semibold text-[#B45309]">
-                    Mobile Detected
+                  <span className="font-mono text-[10px] font-medium text-[var(--pour-accent)]">
+                    Mobile detected
                   </span>
                 )}
               </div>
 
-              <div className="grid grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-2 gap-2">
                 {mobileLinks.map((wallet) => (
                   <a
                     key={wallet.id}
                     href={wallet.href}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="btn-porcelain flex items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5 text-xs"
+                    className="btn-porcelain flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
                   >
-                    <span className="truncate font-semibold text-[#141210]">{wallet.name}</span>
-                    <ExternalLink className="h-3.5 w-3.5 shrink-0 text-[#6B655D]" aria-hidden="true" />
+                    <span className="truncate font-medium text-ink">{wallet.name}</span>
+                    <ExternalLink className="h-3 w-3 shrink-0 text-ink-muted" aria-hidden="true" />
                   </a>
                 ))}
               </div>

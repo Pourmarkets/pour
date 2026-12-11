@@ -24,7 +24,21 @@ export interface VanitySaltCardProps {
   readonly memeTokenImpl: Address | undefined;
   readonly value: SelectedVanitySalt | null;
   readonly onChange: (next: SelectedVanitySalt) => void;
+  readonly compact?: boolean;
+  readonly autoInit?: boolean;
   readonly className?: string;
+}
+
+function randomStartNonce(): bigint {
+  if (typeof process !== 'undefined' && process.env?.NODE_ENV === 'test') {
+    return 0n;
+  }
+  if (typeof globalThis !== 'undefined' && globalThis.crypto?.getRandomValues) {
+    const buf = new Uint32Array(2);
+    globalThis.crypto.getRandomValues(buf);
+    return (BigInt(buf[0] ?? 0) << 32n) | BigInt(buf[1] ?? 0);
+  }
+  return BigInt(Date.now());
 }
 
 /** Reserves an API-signed `0x...901d` vanity salt or mines a local creator-bound fallback via `@pour/shared`. */
@@ -34,18 +48,27 @@ export function VanitySaltCard({
   memeTokenImpl,
   value,
   onChange,
+  compact = false,
+  autoInit = true,
   className = '',
 }: VanitySaltCardProps) {
   const mounted = useMounted();
   const [nowSeconds, setNowSeconds] = useState<number | null>(null);
   const [reserving, setReserving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
-  const nonceRef = useRef<bigint>(0n);
+  const nonceRef = useRef<bigint | null>(null);
   const lastScopeKeyRef = useRef<string | null>(null);
 
   const webConfig = getWebConfig();
   const hasApi = Boolean(webConfig.apiUrl);
   const hasCreator = Boolean(creator) && creator !== zeroAddress;
+
+  const nextStartNonce = useCallback((): bigint => {
+    if (nonceRef.current === null) {
+      nonceRef.current = randomStartNonce();
+    }
+    return nonceRef.current;
+  }, []);
 
   const runLocalMine = useCallback(
     (startNonce: bigint): SelectedVanitySalt => {
@@ -68,19 +91,17 @@ export function VanitySaltCard({
     [creator, launchFactory, memeTokenImpl],
   );
 
-  // Keep a deterministic 0x...901d address ready whenever creator or factory scope changes.
   useEffect(() => {
-    if (!mounted) return;
+    if (!mounted || !autoInit) return;
     const scopeKey = `${creator ?? 'none'}:${launchFactory}:${memeTokenImpl ?? 'none'}`;
     if (lastScopeKeyRef.current === scopeKey && value !== null) {
       return;
     }
     lastScopeKeyRef.current = scopeKey;
-    const next = runLocalMine(0n);
+    const next = runLocalMine(nextStartNonce());
     onChange(next);
-  }, [creator, launchFactory, memeTokenImpl, mounted, onChange, runLocalMine, value]);
+  }, [autoInit, creator, launchFactory, memeTokenImpl, mounted, nextStartNonce, onChange, runLocalMine, value]);
 
-  // Tick 1s expiry countdown solely when an API-signed salt reservation is active.
   useEffect(() => {
     if (!mounted || value?.source !== 'api' || value.saltDeadline <= 0n) {
       setNowSeconds(null);
@@ -99,13 +120,13 @@ export function VanitySaltCard({
   async function handleReserveFromApi(): Promise<void> {
     setFeedback(null);
     if (!hasCreator || !creator) {
-      setFeedback('Connect your creator wallet first to bind a signed 901d salt.');
+      setFeedback('Connect your wallet first to reserve a signed 0x...901d address.');
       return;
     }
     if (!hasApi) {
-      const localSalt = runLocalMine(nonceRef.current);
+      const localSalt = runLocalMine(nextStartNonce());
       onChange(localSalt);
-      setFeedback('Preview Mode: Mined local creator-bound 0x...901d salt via EIP-1167 CREATE2.');
+      setFeedback('Generated a fresh local 0x...901d address.');
       return;
     }
 
@@ -121,15 +142,15 @@ export function VanitySaltCard({
         isPreview: false,
       });
     } catch (error) {
-      const localSalt = runLocalMine(nonceRef.current);
+      const localSalt = runLocalMine(nextStartNonce());
       onChange(localSalt);
       if (error instanceof ApiClientError && error.code === 'PREVIEW_MODE_READONLY') {
-        setFeedback('Preview Mode: Switched to local creator-bound 0x...901d salt mining.');
+        setFeedback('Generated a fresh local 0x...901d address.');
       } else {
         setFeedback(
           error instanceof Error
-            ? `API reservation unavailable (${error.message}); fell back to local 0x...901d mining.`
-            : 'API reservation unavailable; fell back to local 0x...901d mining.',
+            ? `Server salt unavailable (${error.message}); using local 0x...901d address.`
+            : 'Server salt unavailable; using local 0x...901d address.',
         );
       }
     } finally {
@@ -139,7 +160,7 @@ export function VanitySaltCard({
 
   function handleMineLocal(): void {
     setFeedback(null);
-    const next = runLocalMine(nonceRef.current);
+    const next = runLocalMine(nextStartNonce());
     onChange(next);
   }
 
@@ -150,90 +171,77 @@ export function VanitySaltCard({
       : null;
   const reservationExpired = remainingSeconds !== null && remainingSeconds === 0;
 
+  if (compact) {
+    return null;
+  }
+
   return (
     <section
       aria-label="Vanity 901d address salt"
-      className={`rounded-2xl border border-[#EAE2D6] bg-[#FAF7F2] p-4 sm:p-5 ${className}`.trim()}
+      className={`space-y-3 rounded-xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-4 ${className}`.trim()}
     >
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2">
-            <Sparkles className="h-4 w-4 text-[#B45309]" aria-hidden="true" />
-            <h3 className="font-display text-sm font-extrabold text-[#141210]">
-              Vanity Token Address (`0x...901d`)
-            </h3>
-          </div>
-          <p className="text-xs text-[#6B655D]">
-            Every POUR clone deploys deterministically via EIP-1167 CREATE2 ending in{' '}
-            <span className="font-mono font-bold text-[#B45309]">901d</span>.
-          </p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 text-xs font-semibold text-ink">
+          <Sparkles className="h-3.5 w-3.5 text-[var(--pour-accent)]" aria-hidden="true" />
+          <span>Vanity address ending in 901d</span>
         </div>
 
         <span
-          className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+          className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
             value?.source === 'api'
               ? reservationExpired
-                ? 'border-[#DC2626]/25 bg-[#FEE2E2] text-[#B91C1C]'
-                : 'border-[#047857]/20 bg-[#ECFDF5] text-[#047857]'
-              : 'border-[#B45309]/25 bg-[#FEF3C7] text-[#B45309]'
+                ? 'border-red-500/25 bg-red-500/10 text-[var(--pour-negative)]'
+                : 'border-emerald-500/25 bg-emerald-500/10 text-[var(--pour-positive)]'
+              : 'border-amber-500/25 bg-amber-500/10 text-[var(--pour-accent)]'
           }`}
         >
           {value?.source === 'api'
             ? reservationExpired
-              ? 'Reservation Expired'
-              : 'API Signed Salt'
+              ? 'Expired'
+              : 'Signed'
             : value?.isPreview
-              ? 'Local Preview Salt'
-              : 'Creator-Bound Salt'}
+              ? 'Preview'
+              : 'Ready'}
         </span>
       </div>
 
-      <div className="mt-3 rounded-xl border border-[#EAE2D6] bg-white px-3.5 py-3">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold text-[#6B655D]">
-          <span>Predicted Contract Address</span>
+      <div className="rounded-lg border border-hairline bg-[var(--pour-surface)] px-3 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-muted">
+          <span>Contract address</span>
           {value?.source === 'api' && remainingSeconds !== null && (
-            <span className="inline-flex items-center gap-1 font-mono tabular-nums text-[#B45309]">
+            <span className="inline-flex items-center gap-1 font-mono tabular-nums text-[var(--pour-accent)]">
               <Clock className="h-3 w-3" aria-hidden="true" />
-              <span>Expires in {formatCountdown(remainingSeconds)}</span>
+              <span>{formatCountdown(remainingSeconds)}</span>
             </span>
           )}
         </div>
 
         <p
           data-testid="vanity-predicted-address"
-          className="mt-1.5 break-all font-mono text-xs font-semibold tabular-nums text-[#141210] sm:text-sm"
+          className="mt-1 break-all font-mono text-xs font-medium tabular-nums text-ink"
         >
           {parts ? (
             <>
               <span>{parts.prefix}</span>
               {parts.isVanity && (
-                <span className="ml-0.5 inline-block rounded bg-[#FEF3C7] px-1 py-0.5 font-bold text-[#B45309]">
+                <span className="ml-0.5 rounded bg-[var(--pour-accent-soft)] px-1 py-0.5 font-bold text-[var(--pour-accent)]">
                   {parts.suffix}
                 </span>
               )}
             </>
           ) : (
-            'Mining 0x...901d...'
+            'Preparing 0x...901d...'
           )}
         </p>
-
-        {value && (
-          <p className="mt-1.5 truncate font-mono text-[11px] text-[#6B655D]">
-            Salt: {value.userSalt}
-          </p>
-        )}
       </div>
 
       {feedback && (
-        <p
-          role="status"
-          className="mt-2.5 rounded-xl border border-[#B45309]/25 bg-[#FEF3C7] px-3 py-2 text-xs font-medium text-[#92400E]"
-        >
+        <p role="status" className="text-xs text-ink-secondary">
           {feedback}
         </p>
       )}
 
-      <div className="mt-3 flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         {hasApi && (
           <button
             type="button"
@@ -241,20 +249,20 @@ export function VanitySaltCard({
             onClick={() => {
               void handleReserveFromApi();
             }}
-            className="btn-molten inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs disabled:cursor-not-allowed disabled:opacity-55"
+            className="btn-molten inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs disabled:cursor-not-allowed disabled:opacity-55"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${reserving ? 'animate-spin' : ''}`} aria-hidden="true" />
-            <span>{reserving ? 'Reserving...' : 'Reserve Signed 901d Salt'}</span>
+            <RefreshCw className={`h-3 w-3 ${reserving ? 'animate-spin' : ''}`} aria-hidden="true" />
+            <span>{reserving ? 'Reserving...' : 'Reserve signed salt'}</span>
           </button>
         )}
 
         <button
           type="button"
           onClick={handleMineLocal}
-          className="btn-porcelain inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs"
+          className="btn-porcelain inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs"
         >
-          <Cpu className="h-3.5 w-3.5 text-[#B45309]" aria-hidden="true" />
-          <span>Mine Local 901d Salt</span>
+          <Cpu className="h-3 w-3 text-[var(--pour-accent)]" aria-hidden="true" />
+          <span>Roll new address</span>
         </button>
       </div>
     </section>

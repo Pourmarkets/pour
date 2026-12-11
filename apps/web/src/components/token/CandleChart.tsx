@@ -110,44 +110,44 @@ export function CandleChart({
   return (
     <section
       aria-label={`${symbol} price chart`}
-      className={`card-porcelain min-w-0 rounded-3xl p-4 sm:p-6 ${className}`.trim()}
+      className={`card-porcelain min-w-0 rounded-2xl p-4 sm:p-6 ${className}`.trim()}
     >
-      <div className="flex flex-col gap-3 border-b border-[#EAE2D6] pb-4 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-3 border-b border-hairline pb-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <BarChart3 className="h-4 w-4 text-[#B45309]" aria-hidden="true" />
-            <h2 className="font-display text-lg font-extrabold text-[#141210]">
-              ${symbol} / USD · {timeframe} OHLCV
+            <BarChart3 className="h-4 w-4 text-[var(--pour-accent)]" aria-hidden="true" />
+            <h2 className="font-serif-editorial text-2xl font-normal text-ink">
+              ${symbol} / USD · {timeframe}
             </h2>
           </div>
 
           {activeBar ? (
             <div
               data-testid="candle-ohlc-bar"
-              className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] tabular-nums text-[#6B655D]"
+              className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] tabular-nums text-ink-secondary"
             >
               <span>
-                O <strong className="text-[#141210]">{formatUsd(activeBar.open)}</strong>
+                O <strong className="text-ink">{formatUsd(activeBar.open)}</strong>
               </span>
               <span>
-                H <strong className="text-[#047857]">{formatUsd(activeBar.high)}</strong>
+                H <strong className="text-[var(--pour-positive)]">{formatUsd(activeBar.high)}</strong>
               </span>
               <span>
-                L <strong className="text-[#B91C1C]">{formatUsd(activeBar.low)}</strong>
+                L <strong className="text-[var(--pour-negative)]">{formatUsd(activeBar.low)}</strong>
               </span>
               <span>
-                C <strong className="text-[#141210]">{formatUsd(activeBar.close)}</strong>
+                C <strong className="text-ink">{formatUsd(activeBar.close)}</strong>
               </span>
               <span>
-                Vol <strong className="text-[#141210]">{formatCompactUsd(activeBar.volumeUsd)}</strong>
+                Vol <strong className="text-ink">{formatCompactUsd(activeBar.volumeUsd)}</strong>
               </span>
               <span>
-                Trades: <strong className="text-[#141210]">{activeBar.trades}</strong>
+                Trades: <strong className="text-ink">{activeBar.trades}</strong>
               </span>
             </div>
           ) : (
-            <p className="mt-1 text-xs text-[#6B655D]">
-              1m candle aggregation powered by Elysium swap telemetry
+            <p className="mt-1 text-xs text-ink-secondary">
+              Live price history from Elysium pool trades
             </p>
           )}
         </div>
@@ -155,7 +155,7 @@ export function CandleChart({
         <div
           role="group"
           aria-label="Chart timeframe"
-          className="inline-flex shrink-0 self-start rounded-xl border border-[#EAE2D6] bg-[#F4EFE6] p-1"
+          className="inline-flex shrink-0 self-start rounded-xl border border-hairline bg-[var(--pour-surface-secondary)] p-1"
         >
           {CHART_TIMEFRAMES.map((tf) => {
             const active = timeframe === tf;
@@ -170,8 +170,8 @@ export function CandleChart({
                 }}
                 className={`cursor-pointer rounded-lg px-2.5 py-1 font-mono text-xs font-bold transition-colors ${
                   active
-                    ? 'bg-white text-[#141210] shadow-2xs'
-                    : 'text-[#6B655D] hover:text-[#141210]'
+                    ? 'bg-[var(--pour-surface)] text-ink shadow-2xs'
+                    : 'text-ink-secondary hover:text-ink'
                 }`}
               >
                 {tf}
@@ -182,16 +182,16 @@ export function CandleChart({
       </div>
 
       {isLoading && bars.length === 0 ? (
-        <div className="mt-4 h-72 animate-pulse rounded-2xl bg-[#FAF7F2]" />
+        <div className="mt-4 h-72 animate-pulse rounded-2xl bg-[var(--pour-surface-secondary)]/65" />
       ) : bars.length === 0 ? (
-        <div className="mt-4 flex h-64 flex-col items-center justify-center rounded-2xl border border-[#EAE2D6] bg-[#FAF7F2] px-4 text-center">
-          <p className="font-display text-sm font-bold text-[#141210]">No candle history yet</p>
-          <p className="mt-1 text-xs text-[#6B655D]">
+        <div className="mt-4 flex h-64 flex-col items-center justify-center rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)]/65 px-4 text-center">
+          <p className="font-display text-sm font-bold text-ink">No candle history yet</p>
+          <p className="mt-1 text-xs text-ink-secondary">
             Candles populate automatically after the first Uniswap V4 swap on this pool.
           </p>
         </div>
       ) : (
-        <div className="mt-4 w-full overflow-hidden rounded-2xl border border-[#EAE2D6] bg-white p-2 sm:p-3">
+        <div className="mt-4 w-full overflow-hidden rounded-2xl border border-hairline bg-[var(--pour-surface)] p-2 sm:p-3">
           <svg
             viewBox={`0 0 ${SVG_WIDTH} ${SVG_HEIGHT}`}
             role="img"
@@ -199,7 +199,7 @@ export function CandleChart({
             className="block h-auto w-full select-none"
             onMouseLeave={() => setHoverIndex(null)}
           >
-            {/* Warm Porcelain horizontal price gridlines */}
+            {/* Adaptive horizontal price gridlines */}
             {scale.ticks.map((tickPrice, idx) => {
               const y = priceToY(tickPrice);
               return (
@@ -209,13 +209,13 @@ export function CandleChart({
                     y1={y}
                     x2={SVG_WIDTH - PAD_RIGHT}
                     y2={y}
-                    stroke="#F4EFE6"
+                    stroke="var(--pour-border)"
                     strokeWidth={1}
                   />
                   <text
                     x={SVG_WIDTH - PAD_RIGHT + 6}
                     y={y + 3.5}
-                    fill="#6B655D"
+                    fill="var(--pour-ink-muted)"
                     fontSize={10}
                     fontFamily="var(--font-mono), monospace"
                   >
@@ -231,7 +231,7 @@ export function CandleChart({
               y1={VOL_TOP - 6}
               x2={SVG_WIDTH - PAD_RIGHT}
               y2={VOL_TOP - 6}
-              stroke="#EAE2D6"
+              stroke="var(--pour-border-strong)"
               strokeWidth={1}
             />
 
@@ -242,7 +242,7 @@ export function CandleChart({
                 y1={PAD_TOP}
                 x2={PAD_LEFT + (safeHoverIdx + 0.5) * stepWidth}
                 y2={VOL_BOTTOM}
-                stroke="#F59E0B"
+                stroke="var(--pour-accent)"
                 strokeOpacity={0.45}
                 strokeDasharray="3 3"
                 strokeWidth={1.2}
@@ -252,8 +252,8 @@ export function CandleChart({
             {/* OHLCV Candles + Volume Bars */}
             {bars.map((bar, idx) => {
               const isBull = bar.close >= bar.open;
-              const stroke = isBull ? '#059669' : '#DC2626';
-              const fill = isBull ? '#059669' : '#DC2626';
+              const stroke = isBull ? 'var(--pour-positive)' : 'var(--pour-negative)';
+              const fill = isBull ? 'var(--pour-positive)' : 'var(--pour-negative)';
               const xCenter = PAD_LEFT + (idx + 0.5) * stepWidth;
               const yHigh = priceToY(bar.high);
               const yLow = priceToY(bar.low);
@@ -269,11 +269,9 @@ export function CandleChart({
                 <g
                   key={bar.bucket}
                   data-testid="ohlcv-candle"
-                  tabIndex={0}
                   aria-label={`${formatCandleTimeUtc(bar.bucket, timeframe === '1h')}: Close ${formatUsd(bar.close)}`}
                   onMouseEnter={() => setHoverIndex(idx)}
-                  onFocus={() => setHoverIndex(idx)}
-                  className="cursor-crosshair outline-none"
+                  className="cursor-crosshair"
                 >
                   {/* Transparent hover hitbox */}
                   <rect
@@ -330,7 +328,7 @@ export function CandleChart({
                   x={x}
                   y={SVG_HEIGHT - 10}
                   textAnchor={idx === 0 ? 'start' : idx === bars.length - 1 ? 'end' : 'middle'}
-                  fill="#6B655D"
+                  fill="var(--pour-ink-muted)"
                   fontSize={10}
                   fontFamily="var(--font-mono), monospace"
                 >

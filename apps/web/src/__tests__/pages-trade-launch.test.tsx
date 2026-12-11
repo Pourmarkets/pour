@@ -157,7 +157,7 @@ describe('VanitySaltCard', () => {
     });
 
     const firstAddr = screen.getByTestId('vanity-predicted-address').textContent;
-    fireEvent.click(screen.getByRole('button', { name: /Mine Local 901d Salt/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Roll new address/i }));
 
     await waitFor(() => {
       const secondAddr = screen.getByTestId('vanity-predicted-address').textContent;
@@ -203,66 +203,82 @@ describe('VaultModeSelector', () => {
     );
     expect(screen.getByRole('button', { name: /Tokenized Gold Bullion/i })).toBeInTheDocument();
 
-    // Mode 1: X-Handle Social Escrow
-    fireEvent.click(screen.getByRole('button', { name: /X-Handle Escrow/i }));
-    const handleInput = screen.getByLabelText(/Beneficiary X Handle/i);
+    // Mode 1: X Creator Vault
+    fireEvent.click(screen.getByRole('button', { name: /X Creator Vault/i }));
+    const handleInput = screen.getByLabelText(/Beneficiary X handle/i);
     fireEvent.change(handleInput, { target: { value: '@PourMarkets' } });
     expect(screen.getByText(hashXHandle('pourmarkets'))).toBeInTheDocument();
 
-    // Mode 2: Combo 50/50 shows both reward picker and X handle input
-    fireEvent.click(screen.getByRole('button', { name: /Combo 50\/50/i }));
-    expect(screen.getByLabelText(/Beneficiary X Handle/i)).toBeInTheDocument();
+    // Mode 2: 50/50 Combo shows both reward picker and X handle input
+    fireEvent.click(screen.getByRole('button', { name: /50\/50 Combo/i }));
+    expect(screen.getByLabelText(/Beneficiary X handle/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Wrapped NVIDIA/i })).toBeInTheDocument();
 
     // Mode 3: Buyback & Burn
     fireEvent.click(screen.getByRole('button', { name: /Buyback & Burn/i }));
     expect(screen.getByText(/0x000000000000000000000000000000000000dEaD/i)).toBeInTheDocument();
 
-    // Mode 4: Team / CTO Split checks 10,000 bps sum rule
+    // Mode 4: Team / CTO Split shows human-friendly % UI backed by 10,000 bps contract sum rule
     fireEvent.click(screen.getByRole('button', { name: /Team \/ CTO Split/i }));
-    expect(screen.getByText(/9,000 \/ 10,000 bps/i)).toBeInTheDocument();
-    const secondBpsInput = screen.getByLabelText(/Recipient #2 allocation bps/i);
-    fireEvent.change(secondBpsInput, { target: { value: '4000' } });
-    expect(screen.getByText(/10,000 \/ 10,000 bps/i)).toBeInTheDocument();
+    expect(screen.getByText(/90% \/ 100%/i)).toBeInTheDocument();
+    const secondPctInput = screen.getByLabelText(/Recipient #2 share percent/i);
+    fireEvent.change(secondPctInput, { target: { value: '40' } });
+    expect(screen.getByText(/100% \/ 100%/i)).toBeInTheDocument();
   });
 });
 
-describe('LaunchForm (/launch wizard)', () => {
-  it('prefills ?cto=0x... provenance, updates live computeFeeSplits breakdown across fee tiers, and shows 0 HYPE launch summary', async () => {
+describe('LaunchForm (/launch 2-step wizard)', () => {
+  it('prefills ?cto=0x... provenance, updates live preview and fee splits across steps, and shows 0 HYPE launch CTA', async () => {
     const ctoOrigin = getAddress('0x7777000000000000000000000000000000000001');
     navigationMock.search = `cto=${ctoOrigin}`;
 
     renderWithProviders(<LaunchForm />);
 
-    // Verified Montra CTO prefill pill
-    expect(screen.getByText(/Verified Montra CTO/i)).toBeInTheDocument();
-    expect(screen.getByText(ctoOrigin)).toBeInTheDocument();
+    // Verified Montra CTO prefill banner + sticky preview
+    expect(screen.getByText(/Montra CTO · 1\.2x Day-1 Boost/i)).toBeInTheDocument();
+    expect(screen.getByText('0x7777...0001')).toBeInTheDocument();
+    expect(screen.getByText('On the board')).toBeInTheDocument();
 
-    // Default 200 bps fee tier -> 40 bps protocol + 160 bps creator vault
-    expect(screen.getByTestId('summary-protocol-bps')).toHaveTextContent('40 bps (0.40%)');
-    expect(screen.getByTestId('summary-creator-bps')).toHaveTextContent('160 bps (1.60%)');
+    // Step 1: Fill identity and watch sticky preview update live
+    fireEvent.change(screen.getByLabelText(/^Name$/i), {
+      target: { value: 'Aurelia Reserve' },
+    });
+    fireEvent.change(screen.getByLabelText(/^Ticker$/i), {
+      target: { value: 'AURE' },
+    });
+    expect(screen.getByText('Aurelia Reserve')).toBeInTheDocument();
+    expect(screen.getByText('$AURE')).toBeInTheDocument();
 
-    // Switch to 500 bps tier -> 40 bps protocol + 460 bps creator vault
-    fireEvent.click(screen.getByRole('button', { name: /500 bps/i }));
-    expect(screen.getByTestId('summary-protocol-bps')).toHaveTextContent('40 bps (0.40%)');
-    expect(screen.getByTestId('summary-creator-bps')).toHaveTextContent('460 bps (4.60%)');
+    // Move to Step 2: Economics & Vault
+    fireEvent.click(screen.getByRole('button', { name: /Continue to Economics/i }));
 
-    // Predicted 0x...901d vanity address appears in summary
+    // Default 2.00% fee tier -> 1.60% to vault · 0.40% protocol
     await waitFor(() => {
-      expect(screen.getByTestId('summary-predicted-address').textContent?.toLowerCase()).toMatch(
+      expect(screen.getByText(/1\.60% to vault · 0\.40% protocol/i)).toBeInTheDocument();
+    });
+
+    // Switch to 5.00% tier -> 4.60% to vault · 0.40% protocol
+    fireEvent.click(screen.getByRole('button', { name: /5\.00%/i }));
+    expect(screen.getByText(/4\.60% to vault · 0\.40% protocol/i)).toBeInTheDocument();
+
+    // Expand Vanity panel to inspect predicted 0x...901d address
+    fireEvent.click(screen.getByRole('button', { name: /Vanity address \(0x\.\.\.901d\)/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('vanity-predicted-address').textContent?.toLowerCase()).toMatch(
         /^0x[0-9a-f]{36}901d$/,
       );
     });
 
-    // Primary CTA and 10% dev buy cap notice
-    expect(screen.getByRole('button', { name: /Launch Token — 0 HYPE/i })).toBeInTheDocument();
-    expect(screen.getByText(/10% supply cap/i)).toBeInTheDocument();
+    // Primary CTA and 10% dev buy cap inside advanced panel
+    expect(screen.getByRole('button', { name: /Launch Token · 0 HYPE/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Anti-snipe & first buy/i }));
+    expect(screen.getByText(/10%/i)).toBeInTheDocument();
   });
 
   it('renders /launch page cleanly inside Suspense with zero data: URIs', () => {
     const { container } = renderWithProviders(<LaunchPage />);
     expect(
-      screen.getByRole('heading', { name: /Launch a Token in 1 Transaction/i }),
+      screen.getByRole('heading', { name: /Launch a token on POUR/i }),
     ).toBeInTheDocument();
     expect(container.innerHTML).not.toContain('data:');
   });
@@ -273,14 +289,14 @@ describe('Verified Montra CTO page (/cto)', () => {
     renderWithProviders(<CtoPage />);
 
     expect(
-      screen.getByRole('heading', { name: /Verified Montra CTO Migrate/i }),
+      screen.getByRole('heading', { name: /Migrate a Token from Montra/i }),
     ).toBeInTheDocument();
 
     const input = screen.getByLabelText(/Montra Origin Token Address/i);
 
     // Invalid EVM address rejection
     fireEvent.change(input, { target: { value: 'not-an-address' } });
-    expect(screen.getByRole('alert')).toHaveTextContent(/valid 0x EVM address/i);
+    expect(screen.getByRole('alert')).toHaveTextContent(/valid token address/i);
 
     // Already Migrated preview CTO origin from PREVIEW_TOKENS
     const migratedOrigin = getAddress('0x7777000000000000000000000000000000000001');
@@ -348,7 +364,7 @@ describe('ZapTradePanel', () => {
     renderWithProviders(<ZapTradePanel token={usdcToken} />);
 
     // Active ?ref= kickback badge
-    expect(screen.getByText(/25% Instant HYPE/i)).toBeInTheDocument();
+    expect(screen.getByText(/25% Instant USDC/i)).toBeInTheDocument();
 
     // Buy tab active with HYPE presets
     const buyTab = screen.getByRole('tab', { name: /Buy/i });
@@ -567,23 +583,34 @@ describe('On-chain writeContract parity & SSR safety', () => {
 
       renderWithProviders(<LaunchForm />);
 
-      fireEvent.change(screen.getByLabelText(/Token Name/i), {
+      // Step 1: Identity
+      fireEvent.change(screen.getByLabelText(/^Name$/i), {
         target: { value: 'Sunlit Bullion' },
       });
-      fireEvent.change(screen.getByLabelText(/Ticker Symbol/i), {
+      fireEvent.change(screen.getByLabelText(/^Ticker$/i), {
         target: { value: 'SUNL' },
       });
-      fireEvent.change(screen.getByLabelText(/Optional Atomic Dev Buy/i), {
+      fireEvent.click(screen.getByRole('button', { name: /Continue to Economics/i }));
+
+      // Step 2: Expand First Buy and Vanity Address
+      await waitFor(() => {
+        expect(
+          screen.getByRole('button', { name: /Anti-snipe & first buy/i }),
+        ).toBeInTheDocument();
+      });
+      fireEvent.click(screen.getByRole('button', { name: /Anti-snipe & first buy/i }));
+      fireEvent.change(screen.getByLabelText(/First buy \(HYPE, optional\)/i), {
         target: { value: '0.5' },
       });
 
+      fireEvent.click(screen.getByRole('button', { name: /Vanity address \(0x\.\.\.901d\)/i }));
       await waitFor(() => {
         expect(screen.getByTestId('vanity-predicted-address').textContent?.toLowerCase()).toMatch(
           /^0x[0-9a-f]{36}901d$/,
         );
       });
 
-      fireEvent.click(screen.getByRole('button', { name: /Launch Token — 0\.5 HYPE Dev Buy/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Launch \+ Buy 0\.5 HYPE/i }));
 
       await waitFor(() => {
         expect(wagmiMock.writeContractAsync).toHaveBeenCalledTimes(1);

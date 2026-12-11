@@ -29,46 +29,60 @@ import {
 
 type AssetFilterCategory = 'all' | 'metal' | 'equity' | 'crypto';
 
+function formatBpsAsPercent(bpsValue: number): string {
+  return (bpsValue / 100).toFixed(2).replace(/\.?0+$/, '');
+}
+
+function bpsInputToPercentDisplay(rawBps: string): string {
+  const trimmed = rawBps.trim();
+  if (trimmed.length === 0) return '';
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed <= 0) return '0';
+  return formatBpsAsPercent(parsed);
+}
+
+function percentInputToBpsString(rawPercent: string): string {
+  const trimmed = rawPercent.trim();
+  if (trimmed.length === 0) return '0';
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed < 0) return '0';
+  return String(Math.round(parsed * 100));
+}
+
 const VAULT_MODES: readonly {
   readonly id: VaultModeId;
-  readonly code: string;
   readonly title: string;
   readonly subtitle: string;
   readonly icon: typeof Coins;
 }[] = [
   {
     id: 0,
-    code: 'Mode A',
     title: 'Hard-Asset Dividends',
-    subtitle: '100% creator fees stream to holders in Gold, Silver, SpaceX, NVDA, or HYPE.',
+    subtitle: 'Holders earn SpaceX, NVIDIA, Gold, or HYPE automatically.',
     icon: Coins,
   },
   {
     id: 1,
-    code: 'Mode B',
-    title: 'X-Handle Escrow',
-    subtitle: '100% creator fees held for any @handle with 60-day OAuth2 PKCE claim window.',
+    title: 'X Creator Vault',
+    subtitle: 'Route fees to any @handle — claimable by signing in on X.',
     icon: AtSign,
   },
   {
     id: 2,
-    code: 'Mode C',
-    title: 'Combo 50/50',
-    subtitle: '50% Hard-Asset holder dividends + 50% X-handle fee escrow.',
+    title: '50/50 Combo',
+    subtitle: 'Half to holders in hard assets, half to an X handle.',
     icon: Layers,
   },
   {
     id: 3,
-    code: 'Mode D',
     title: 'Buyback & Burn',
-    subtitle: '100% creator fees buy back and permanently burn supply to 0xdead.',
+    subtitle: 'Every creator fee buys back and burns supply forever.',
     icon: Flame,
   },
   {
     id: 4,
-    code: 'Mode E',
     title: 'Team / CTO Split',
-    subtitle: 'Route 100% creator fees across 1 to 5 EVM wallets summing to 10,000 bps.',
+    subtitle: 'Split fees across 1–5 wallets (totals 100%).',
     icon: Users,
   },
 ] as const;
@@ -87,7 +101,7 @@ export interface VaultModeSelectorProps {
   readonly className?: string;
 }
 
-/** Tactile 5-mode fee routing selector for Hard Assets, X-Handle Escrow, Combo, Burn, and Team Splits. */
+/** Clean 5-mode fee routing selector with plain-English copy and theme-adaptive surfaces. */
 export function VaultModeSelector({
   vaultMode,
   onVaultModeChange,
@@ -102,6 +116,7 @@ export function VaultModeSelector({
   className = '',
 }: VaultModeSelectorProps) {
   const [assetCategory, setAssetCategory] = useState<AssetFilterCategory>('all');
+  const [percentDrafts, setPercentDrafts] = useState<Record<number, string>>({});
 
   const usesDividends = vaultMode === 0 || vaultMode === 2;
   const usesXEscrow = vaultMode === 1 || vaultMode === 2;
@@ -158,7 +173,7 @@ export function VaultModeSelector({
         valid: false,
         normalized: '',
         hash: null,
-        error: 'Enter a valid 1-15 character X handle (letters, numbers, underscores).',
+        error: 'Enter 1–15 letters, numbers, or underscores.',
       };
     }
   }, [xHandle]);
@@ -167,26 +182,53 @@ export function VaultModeSelector({
 
   function handleAddRecipient(): void {
     if (teamSplits.length >= MAX_TEAM_SPLITS) return;
+    setPercentDrafts({});
     onTeamSplitsChange([...teamSplits, { account: '', bps: '0' }]);
   }
 
   function handleRemoveRecipient(index: number): void {
     if (teamSplits.length <= 1) return;
-    onTeamSplitsChange(teamSplits.filter((_, idx) => idx !== index));
+    setPercentDrafts({});
+    const remaining = teamSplits.filter((_, idx) => idx !== index);
+    if (remaining.length === 1 && remaining[0]) {
+      onTeamSplitsChange([{ ...remaining[0], bps: '10000' }]);
+      return;
+    }
+    onTeamSplitsChange(remaining);
   }
 
-  function handleUpdateRecipient(
-    index: number,
-    patch: Partial<TeamSplitRowInput>,
-  ): void {
+  function handleUpdateRecipient(index: number, patch: Partial<TeamSplitRowInput>): void {
     onTeamSplitsChange(
       teamSplits.map((row, idx) => (idx === index ? { ...row, ...patch } : row)),
     );
   }
 
+  function handlePercentChange(index: number, raw: string): void {
+    const cleaned = raw.replace(/,/g, '.');
+    if (cleaned !== '' && !/^\d{0,3}(\.\d{0,2})?$/.test(cleaned)) {
+      return;
+    }
+    const numeric = Number(cleaned);
+    if (cleaned !== '' && Number.isFinite(numeric) && numeric > 100) {
+      return;
+    }
+    setPercentDrafts((prev) => ({ ...prev, [index]: cleaned }));
+    handleUpdateRecipient(index, { bps: percentInputToBpsString(cleaned) });
+  }
+
+  function handlePercentBlur(index: number): void {
+    setPercentDrafts((prev) => {
+      if (!(index in prev)) return prev;
+      const next = { ...prev };
+      delete next[index];
+      return next;
+    });
+  }
+
   function handleDistributeEvenly(): void {
     const count = teamSplits.length;
     if (count === 0) return;
+    setPercentDrafts({});
     const base = Math.floor(10_000 / count);
     const remainder = 10_000 - base * count;
     onTeamSplitsChange(
@@ -199,7 +241,7 @@ export function VaultModeSelector({
 
   return (
     <div className={`space-y-4 ${className}`.trim()}>
-      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         {VAULT_MODES.map((mode) => {
           const Icon = mode.icon;
           const active = vaultMode === mode.id;
@@ -209,61 +251,48 @@ export function VaultModeSelector({
               type="button"
               aria-pressed={active}
               onClick={() => onVaultModeChange(mode.id)}
-              className={`flex cursor-pointer flex-col justify-between rounded-2xl border p-3.5 text-left transition-all ${
+              className={`flex cursor-pointer flex-col justify-between rounded-xl border p-3.5 text-left transition-all ${
                 active
-                  ? 'border-[#F59E0B] bg-gradient-to-br from-[#FFFBEB] via-white to-[#FAF7F2] shadow-sm ring-1 ring-[#F59E0B]/40'
-                  : 'border-[#EAE2D6] bg-white hover:border-[#D9CEBC] hover:bg-[#FAF7F2]'
+                  ? 'border-[var(--pour-accent)] bg-[var(--pour-accent-soft)] ring-1 ring-[var(--pour-accent)]/35'
+                  : 'border-hairline bg-[var(--pour-surface)] hover:border-[var(--pour-border-strong)] hover:bg-[var(--pour-surface-secondary)]/60'
               }`}
             >
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 font-display text-sm font-extrabold text-[#141210]">
-                  <Icon
-                    className={`h-4 w-4 shrink-0 ${active ? 'text-[#B45309]' : 'text-[#6B655D]'}`}
-                    aria-hidden="true"
-                  />
-                  <span>{mode.title}</span>
-                </span>
-                <span
-                  className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-bold ${
-                    active
-                      ? 'bg-[#FEF3C7] text-[#B45309]'
-                      : 'bg-[#F4EFE6] text-[#6B655D]'
-                  }`}
-                >
-                  {mode.code}
-                </span>
-              </div>
-              <p className="mt-1.5 text-xs leading-relaxed text-[#6B655D]">{mode.subtitle}</p>
+              <span className="inline-flex items-center gap-2 text-sm font-semibold text-ink">
+                <Icon
+                  className={`h-4 w-4 shrink-0 ${active ? 'text-[var(--pour-accent)]' : 'text-ink-muted'}`}
+                  aria-hidden="true"
+                />
+                <span>{mode.title}</span>
+              </span>
+              <p className="mt-1.5 text-xs leading-relaxed text-ink-secondary">{mode.subtitle}</p>
             </button>
           );
         })}
       </div>
 
       {usesDividends && (
-        <div className="rounded-2xl border border-[#EAE2D6] bg-[#FAF7F2] p-4">
+        <div className="rounded-xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h4 className="font-display text-sm font-extrabold text-[#141210]">
-                Hard-Asset Dividend Reward
-              </h4>
-              <p className="text-xs text-[#6B655D]">
+              <h4 className="text-xs font-semibold text-ink">Reward asset for holders</h4>
+              <p className="text-[11px] text-ink-secondary">
                 {vaultMode === 2
-                  ? '50% of creator fees convert into this asset for holders.'
-                  : '100% of creator fees convert into this asset for holders.'}
+                  ? 'Half of creator fees convert into this asset.'
+                  : 'All creator fees convert into this asset.'}
               </p>
             </div>
 
-            <div role="group" aria-label="Filter hard assets" className="flex flex-wrap gap-1.5">
+            <div role="group" aria-label="Filter hard assets" className="flex flex-wrap gap-1">
               {categoryButtons.map(([key, label]) => (
                 <button
                   key={key}
                   type="button"
                   aria-pressed={assetCategory === key}
                   onClick={() => setAssetCategory(key)}
-                  className={`cursor-pointer rounded-xl border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                  className={`cursor-pointer rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors ${
                     assetCategory === key
-                      ? 'border-[#141210] bg-[#141210] text-white'
-                      : 'border-[#EAE2D6] bg-white text-[#6B655D] hover:text-[#141210]'
+                      ? 'bg-[var(--pour-ink)] text-[var(--pour-canvas)]'
+                      : 'border border-hairline bg-[var(--pour-surface)] text-ink-secondary hover:text-ink'
                   }`}
                 >
                   {label}
@@ -273,14 +302,13 @@ export function VaultModeSelector({
           </div>
 
           {filteredAssets.length === 0 ? (
-            <p className="mt-3 rounded-xl border border-[#EAE2D6] bg-white px-3.5 py-3 text-xs text-[#6B655D]">
-              No matching hard-asset options on this network. Select &quot;All&quot;, Equities, or Crypto.
+            <p className="mt-3 rounded-lg border border-hairline bg-[var(--pour-surface)] px-3 py-2.5 text-xs text-ink-secondary">
+              No matching assets on this network. Switch to &quot;All&quot; to see live assets.
             </p>
           ) : (
-            <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
+            <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
               {filteredAssets.map((asset) => {
-                const selected =
-                  getAddress(dividendRewardAsset) === getAddress(asset.address);
+                const selected = getAddress(dividendRewardAsset) === getAddress(asset.address);
                 return (
                   <button
                     key={asset.address}
@@ -290,24 +318,22 @@ export function VaultModeSelector({
                     onClick={() => onDividendRewardAssetChange(asset.address)}
                     className={`flex cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left transition-all ${
                       selected
-                        ? 'border-[#F59E0B] bg-[#FFFBEB] ring-1 ring-[#F59E0B]/40'
-                        : 'border-[#EAE2D6] bg-white hover:border-[#D9CEBC]'
+                        ? 'border-[var(--pour-accent)] bg-[var(--pour-surface)] ring-1 ring-[var(--pour-accent)]/35'
+                        : 'border-hairline bg-[var(--pour-surface)] hover:border-[var(--pour-border-strong)]'
                     }`}
                   >
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
                         <AssetBadge address={asset.address} size="sm" />
                         {asset.isPreviewBullion && (
-                          <span className="rounded bg-[#F4EFE6] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#6B655D]">
+                          <span className="rounded bg-[var(--pour-surface-secondary)] px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
                             Preview
                           </span>
                         )}
                       </div>
-                      <p className="mt-1 truncate text-xs font-medium text-[#6B655D]">
-                        {asset.name}
-                      </p>
+                      <p className="mt-1 truncate text-[11px] text-ink-secondary">{asset.name}</p>
                     </div>
-                    <span className="shrink-0 font-mono text-[11px] font-bold text-[#141210]">
+                    <span className="shrink-0 font-mono text-xs font-semibold text-ink">
                       {asset.symbol}
                     </span>
                   </button>
@@ -319,29 +345,26 @@ export function VaultModeSelector({
       )}
 
       {usesXEscrow && (
-        <div className="rounded-2xl border border-[#EAE2D6] bg-[#FAF7F2] p-4">
+        <div className="rounded-xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <label
-                htmlFor="launch-x-handle"
-                className="font-display text-sm font-extrabold text-[#141210]"
-              >
-                Beneficiary X Handle
+              <label htmlFor="launch-x-handle" className="text-xs font-semibold text-ink">
+                Beneficiary X handle
               </label>
-              <p className="text-xs text-[#6B655D]">
-                Escrowed non-custodially for 60 days; claimable once the owner verifies via X OAuth2 PKCE.
+              <p className="text-[11px] text-ink-secondary">
+                Held safely on-chain for 60 days until the owner signs in with X to claim.
               </p>
             </div>
             {xValidation.valid && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-[#D1FAE5] px-2.5 py-0.5 text-[11px] font-bold text-[#047857]">
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--pour-positive)]">
                 <ShieldCheck className="h-3 w-3" aria-hidden="true" />
                 <span>@{xValidation.normalized}</span>
               </span>
             )}
           </div>
 
-          <div className="mt-3 flex items-center rounded-xl border border-[#EAE2D6] bg-white px-3 focus-within:border-[#F59E0B]">
-            <span className="font-mono text-sm font-bold text-[#6B655D]">@</span>
+          <div className="input-group-porcelain mt-3 flex items-center rounded-xl px-3.5">
+            <span className="select-none font-mono text-sm font-semibold text-ink-muted">@</span>
             <input
               id="launch-x-handle"
               type="text"
@@ -349,40 +372,35 @@ export function VaultModeSelector({
               onChange={(event) => onXHandleChange(event.target.value)}
               placeholder="pourmarkets"
               maxLength={16}
-              className="w-full bg-transparent px-2 py-2.5 font-mono text-sm text-[#141210] placeholder:text-[#6B655D]/60 focus:outline-none"
+              className="w-full px-2 py-2.5 font-mono text-sm text-ink placeholder:text-ink-muted"
             />
           </div>
 
           {xValidation.error && (
-            <p role="alert" className="mt-2 text-xs font-semibold text-[#B91C1C]">
+            <p role="alert" className="mt-2 text-xs font-medium text-[var(--pour-negative)]">
               {xValidation.error}
             </p>
           )}
 
-          {xValidation.hash && (
-            <p className="mt-2 break-all font-mono text-[11px] text-[#6B655D]">
-              keccak256 handleHash: <span className="text-[#141210]">{xValidation.hash}</span>
+          {xValidation.valid && xValidation.hash && (
+            <p className="mt-2 truncate font-mono text-[10px] text-ink-muted">
+              On-chain hash: <span className="text-ink-secondary">{xValidation.hash}</span>
             </p>
           )}
         </div>
       )}
 
       {vaultMode === 3 && (
-        <div className="rounded-2xl border border-[#EAE2D6] bg-[#FAF7F2] p-4">
+        <div className="rounded-xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-4">
           <div className="flex items-start gap-3">
-            <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#FEE2E2] text-[#B91C1C]">
+            <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--pour-accent-soft)] text-[var(--pour-accent)]">
               <Flame className="h-4 w-4" aria-hidden="true" />
             </span>
             <div className="min-w-0 space-y-1">
-              <h4 className="font-display text-sm font-extrabold text-[#141210]">
-                100% Creator Fees Buy Back &amp; Burn to Dead Address
-              </h4>
-              <p className="text-xs leading-relaxed text-[#6B655D]">
-                Every swap routes the creator share into automated clipped buybacks sent permanently to{' '}
-                <span className="break-all font-mono font-semibold text-[#141210]">
-                  {BURN_VAULT_ADDRESS}
-                </span>
-                .
+              <h4 className="text-xs font-semibold text-ink">Permanent buyback and burn</h4>
+              <p className="text-xs leading-relaxed text-ink-secondary">
+                Creator fees buy back this token on-chain and burn it permanently to{' '}
+                <span className="break-all font-mono text-ink">{BURN_VAULT_ADDRESS}</span>.
               </p>
             </div>
           </div>
@@ -390,40 +408,40 @@ export function VaultModeSelector({
       )}
 
       {usesTeamSplits && (
-        <div className="rounded-2xl border border-[#EAE2D6] bg-[#FAF7F2] p-4">
+        <div className="rounded-xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h4 className="font-display text-sm font-extrabold text-[#141210]">
-                Team / CTO Fee Split Recipients (1–{MAX_TEAM_SPLITS})
+              <h4 className="text-xs font-semibold text-ink">
+                Fee recipients (1–{MAX_TEAM_SPLITS} wallets)
               </h4>
-              <p className="text-xs text-[#6B655D]">
-                Pull-claimable quote fees split across recipient wallets summing to exactly 10,000 bps.
+              <p className="text-[11px] text-ink-secondary">
+                Shares must total 100%. Recipients claim anytime on-chain.
               </p>
             </div>
 
             <span
-              className={`rounded-full border px-2.5 py-1 font-mono text-xs font-bold tabular-nums ${
+              className={`rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${
                 splitValidation.valid
-                  ? 'border-[#047857]/20 bg-[#ECFDF5] text-[#047857]'
-                  : 'border-[#B45309]/25 bg-[#FEF3C7] text-[#B45309]'
+                  ? 'border-emerald-500/25 bg-emerald-500/10 text-[var(--pour-positive)]'
+                  : 'border-amber-500/30 bg-amber-500/10 text-[var(--pour-accent)]'
               }`}
             >
-              {splitValidation.totalBps.toLocaleString('en-US')} / 10,000 bps
+              {formatBpsAsPercent(splitValidation.totalBps)}% / 100%
             </span>
           </div>
 
-          <div className="mt-3 space-y-2.5">
+          <div className="mt-3 space-y-2">
             {teamSplits.map((row, idx) => (
               <div
                 key={idx}
-                className="flex flex-col gap-2 rounded-xl border border-[#EAE2D6] bg-white p-3 sm:flex-row sm:items-center"
+                className="flex flex-col gap-2 rounded-xl border border-hairline bg-[var(--pour-surface)] p-3 sm:flex-row sm:items-center"
               >
                 <div className="min-w-0 flex-1">
                   <label
                     htmlFor={`split-account-${idx}`}
-                    className="block text-[11px] font-semibold text-[#6B655D]"
+                    className="block text-[11px] text-ink-secondary"
                   >
-                    Recipient #{idx + 1} Wallet
+                    Recipient #{idx + 1} wallet
                   </label>
                   <input
                     id={`split-account-${idx}`}
@@ -434,7 +452,7 @@ export function VaultModeSelector({
                       handleUpdateRecipient(idx, { account: event.target.value })
                     }
                     placeholder="0x..."
-                    className="mt-1 w-full rounded-lg border border-[#EAE2D6] bg-[#FAF7F2] px-2.5 py-1.5 font-mono text-xs text-[#141210] focus:border-[#F59E0B] focus:outline-none"
+                    className="input-porcelain mt-1 w-full rounded-lg px-2.5 py-1.5 font-mono text-xs placeholder:text-ink-muted"
                   />
                 </div>
 
@@ -442,23 +460,28 @@ export function VaultModeSelector({
                   <div className="flex-1">
                     <label
                       htmlFor={`split-bps-${idx}`}
-                      className="block text-[11px] font-semibold text-[#6B655D]"
+                      className="block text-[11px] text-ink-secondary"
                     >
-                      Share (bps)
+                      Share (%)
                     </label>
-                    <input
-                      id={`split-bps-${idx}`}
-                      aria-label={`Recipient #${idx + 1} allocation bps`}
-                      type="number"
-                      min={1}
-                      max={10_000}
-                      step={1}
-                      value={row.bps}
-                      onChange={(event) =>
-                        handleUpdateRecipient(idx, { bps: event.target.value })
-                      }
-                      className="mt-1 w-full rounded-lg border border-[#EAE2D6] bg-[#FAF7F2] px-2.5 py-1.5 font-mono text-xs tabular-nums text-[#141210] focus:border-[#F59E0B] focus:outline-none"
-                    />
+                    <div className="input-group-porcelain mt-1 flex items-center rounded-lg px-2.5">
+                      <input
+                        id={`split-bps-${idx}`}
+                        aria-label={`Recipient #${idx + 1} share percent`}
+                        type="text"
+                        inputMode="decimal"
+                        value={
+                          percentDrafts[idx] !== undefined
+                            ? percentDrafts[idx]
+                            : bpsInputToPercentDisplay(row.bps)
+                        }
+                        onChange={(event) => handlePercentChange(idx, event.target.value)}
+                        onBlur={() => handlePercentBlur(idx)}
+                        placeholder="50"
+                        className="w-full py-1.5 font-mono text-xs tabular-nums text-ink placeholder:text-ink-muted"
+                      />
+                      <span className="select-none pl-1 font-mono text-xs text-ink-muted">%</span>
+                    </div>
                   </div>
 
                   {teamSplits.length > 1 && (
@@ -466,7 +489,7 @@ export function VaultModeSelector({
                       type="button"
                       onClick={() => handleRemoveRecipient(idx)}
                       aria-label={`Remove recipient #${idx + 1}`}
-                      className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-[#EAE2D6] bg-[#FAF7F2] text-[#6B655D] hover:bg-[#FEE2E2] hover:text-[#B91C1C]"
+                      className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-hairline bg-[var(--pour-surface-secondary)] text-ink-secondary hover:text-[var(--pour-negative)]"
                     >
                       <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
@@ -477,7 +500,7 @@ export function VaultModeSelector({
           </div>
 
           {splitValidation.error && (
-            <p role="alert" className="mt-2.5 text-xs font-semibold text-[#B91C1C]">
+            <p role="alert" className="mt-2 text-xs font-medium text-[var(--pour-negative)]">
               {splitValidation.error}
             </p>
           )}
@@ -487,19 +510,19 @@ export function VaultModeSelector({
               <button
                 type="button"
                 onClick={handleAddRecipient}
-                className="btn-porcelain inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs"
+                className="btn-porcelain inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs"
               >
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Add Recipient</span>
+                <span>Add wallet</span>
               </button>
             )}
 
             <button
               type="button"
               onClick={handleDistributeEvenly}
-              className="btn-porcelain inline-flex cursor-pointer items-center rounded-xl px-3 py-1.5 text-xs"
+              className="btn-porcelain inline-flex cursor-pointer items-center rounded-lg px-3 py-1.5 text-xs"
             >
-              Split Evenly (100%)
+              Split evenly
             </button>
           </div>
         </div>

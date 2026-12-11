@@ -103,7 +103,7 @@ export function TokenAvatar({
         referrerPolicy="no-referrer"
         onError={() => setFailedSrc(resolvedSrc)}
         style={{ width: size, height: size }}
-        className={`shrink-0 rounded-2xl border border-[#EAE2D6] bg-white object-cover shadow-xs ${className}`.trim()}
+        className={`shrink-0 rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)] object-cover shadow-xs ${className}`.trim()}
       />
     );
   }
@@ -117,7 +117,7 @@ export function TokenAvatar({
         height: size,
         fontSize: `${Math.max(11, Math.round(size * 0.36))}px`,
       }}
-      className={`inline-flex shrink-0 select-none items-center justify-center rounded-2xl border border-[#EAE2D6] bg-gradient-to-br from-[#FFFBEB] via-[#FEF3C7] to-[#F4EFE6] font-display font-extrabold tracking-tight text-[#141210] shadow-xs ${className}`.trim()}
+      className={`inline-flex shrink-0 select-none items-center justify-center rounded-2xl border border-[var(--pour-accent)]/30 bg-[var(--pour-accent-soft)] font-display font-extrabold tracking-tight text-ink shadow-xs ${className}`.trim()}
     >
       {monogram}
     </span>

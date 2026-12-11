@@ -4,6 +4,7 @@ import type { FastifyInstance } from 'fastify';
 import { zeroAddress } from 'viem';
 import { buildApiApp } from './app.js';
 import { loadApiConfig } from './config.js';
+import { type RealtimeBroadcaster, createRealtimeBroadcaster } from './realtime.js';
 import { createViemUsedSaltChecker } from './routes/salts.js';
 import { createViemSocialNonceReader, createXOAuthClient } from './routes/social.js';
 import { type ApiDbHandle, PostgresApiRepository, createApiDb } from './store.js';
@@ -12,6 +13,7 @@ import type { WsHub } from './ws.js';
 export * from './config.js';
 export * from './errors.js';
 export * from './images.js';
+export * from './realtime.js';
 export * from './store.js';
 export * from './ws.js';
 export * from './app.js';
@@ -24,6 +26,7 @@ export * from './routes/salts.js';
 export interface ApiServiceHandle {
   readonly app: FastifyInstance;
   readonly wsHub: WsHub;
+  readonly realtime: RealtimeBroadcaster;
   readonly dbHandle: ApiDbHandle;
   shutdown(): Promise<void>;
 }
@@ -78,14 +81,25 @@ export async function startApiService(env: NodeJS.ProcessEnv = process.env): Pro
     port: config.port,
   });
 
+  const realtime = createRealtimeBroadcaster({
+    repo,
+    wsHub,
+    onError: (error) => {
+      app.log.warn({ err: error }, 'realtime broadcast poll failed');
+    },
+  });
+  realtime.start();
+
   let shutdownPromise: Promise<void> | null = null;
   return {
     app,
     wsHub,
+    realtime,
     dbHandle,
     shutdown(): Promise<void> {
       if (!shutdownPromise) {
         shutdownPromise = (async () => {
+          realtime.stop();
           wsHub.closeAll();
           await app.close();
           await dbHandle.close();

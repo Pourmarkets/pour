@@ -1,6 +1,7 @@
 'use client';
 
 import { SOCIAL_FEE_VAULT_ABI, type UnclaimedXVault } from '@pour/shared';
+import { useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, Clock, ExternalLink, Lock, ShieldCheck } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
@@ -13,6 +14,7 @@ import {
 } from 'wagmi';
 import { resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { CopyAddress } from '@/components/ui/CopyAddress';
+import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { getWebConfig } from '@/lib/config';
 import {
@@ -91,6 +93,7 @@ export function UnclaimedVaultCard({
   className = '',
 }: UnclaimedVaultCardProps) {
   const mounted = useMounted();
+  const queryClient = useQueryClient();
   const [nowSeconds, setNowSeconds] = useState<number | null>(null);
   const { address, isConnected } = useAccount();
   const chainId = useChainId();
@@ -102,8 +105,17 @@ export function UnclaimedVaultCard({
 
   useEffect(() => {
     if (!mounted) return;
-    setNowSeconds(Math.floor(Date.now() / 1000));
+    const updateClock = (): void => setNowSeconds(Math.floor(Date.now() / 1000));
+    updateClock();
+    const timer = setInterval(updateClock, 60_000);
+    return () => clearInterval(timer);
   }, [mounted]);
+
+  useEffect(() => {
+    if (!isConfirmed) return;
+    void queryClient.invalidateQueries({ queryKey: pourQueryKeys.unclaimedXAll() });
+    void queryClient.invalidateQueries({ queryKey: pourQueryKeys.stats() });
+  }, [isConfirmed, queryClient]);
 
   const expiry = computeVaultExpiryState(vault, {
     mounted,
@@ -133,7 +145,7 @@ export function UnclaimedVaultCard({
   async function handleClaimBound(): Promise<void> {
     setBoundError(null);
     if (!contractsReady) {
-      setBoundError('Preview Mode: Configure NEXT_PUBLIC_SOCIAL_FEE_VAULT_ADDRESS to claim bound fees.');
+      setBoundError('Preview mode — live claims open once POUR contracts deploy on Elysium.');
       return;
     }
     if (!onConfiguredChain) {
@@ -164,13 +176,13 @@ export function UnclaimedVaultCard({
       <div className="space-y-4">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <h3 className="truncate font-display text-lg font-extrabold text-[#141210]">
+            <h3 className="truncate font-display text-lg font-extrabold text-ink">
               {vault.xHandle ? `@${vault.xHandle}` : shortenAddress(vault.handleHash)}
             </h3>
-            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[#6B655D]">
+            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-ink-secondary">
               <Link
                 href={`/token/${vault.token}`}
-                className="inline-flex items-center rounded-lg border border-[#EAE2D6] bg-[#FAF7F2] px-2 py-0.5 font-mono font-bold text-[#141210] transition-colors hover:border-[#D9CEBC] hover:text-[#B45309]"
+                className="inline-flex items-center rounded-lg border border-hairline bg-[var(--pour-surface-secondary)]/65 px-2 py-0.5 font-mono font-bold text-ink transition-colors hover:border-[var(--pour-border-strong)] hover:text-[var(--pour-accent)]"
               >
                 ${vault.tokenSymbol}
               </Link>
@@ -181,8 +193,8 @@ export function UnclaimedVaultCard({
           <span
             className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold whitespace-nowrap ${
               isBound
-                ? 'border-[#047857]/20 bg-[#ECFDF5] text-[#047857]'
-                : 'border-[#EAE2D6] bg-[#F4EFE6] text-[#141210]'
+                ? 'border-emerald-500/25 bg-emerald-500/10 text-[var(--pour-positive)]'
+                : 'border-hairline bg-[var(--pour-surface-secondary)] text-ink'
             }`}
           >
             {isBound ? (
@@ -192,22 +204,22 @@ export function UnclaimedVaultCard({
               </>
             ) : (
               <>
-                <Lock className="h-3 w-3 shrink-0 text-[#B45309]" aria-hidden="true" />
-                <span>Unbound Escrow</span>
+                <Lock className="h-3 w-3 shrink-0 text-[var(--pour-accent)]" aria-hidden="true" />
+                <span>Unclaimed Vault</span>
               </>
             )}
           </span>
         </div>
 
-        <div className="rounded-2xl border border-[#EAE2D6] bg-gradient-to-br from-[#FFFBEB] via-[#FAF7F2] to-[#F4EFE6] p-4">
-          <p className="text-[11px] font-semibold tracking-wider text-[#6B655D] uppercase">
+        <div className="rounded-2xl border border-[var(--pour-accent)]/25 bg-[var(--pour-accent-soft)] p-4">
+          <p className="text-[11px] font-semibold tracking-wider text-ink-secondary uppercase">
             Unclaimed Creator Fees
           </p>
           <div className="mt-1 flex flex-wrap items-baseline justify-between gap-2">
-            <span className="font-display text-2xl font-extrabold tabular-nums text-[#141210]">
+            <span className="font-display text-2xl font-extrabold tabular-nums text-ink">
               {formatUsd(vault.unclaimedUsd)}
             </span>
-            <span className="font-mono text-xs font-bold tabular-nums text-[#B45309]">
+            <span className="font-mono text-xs font-bold tabular-nums text-[var(--pour-accent)]">
               {formattedQuote} {quoteMeta.symbol}
             </span>
           </div>
@@ -215,17 +227,17 @@ export function UnclaimedVaultCard({
 
         <div className="space-y-1.5">
           <div className="flex items-center justify-between gap-2 text-xs">
-            <span className="inline-flex items-center gap-1 font-medium text-[#6B655D]">
+            <span className="inline-flex items-center gap-1 font-medium text-ink-secondary">
               <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>60-Day Escrow</span>
+              <span>60-Day Claim Window</span>
             </span>
             <span
               className={`font-mono text-xs font-semibold tabular-nums ${
                 expiry.expired
-                  ? 'text-[#B91C1C]'
+                  ? 'text-[var(--pour-negative)]'
                   : urgentWindow
-                    ? 'text-[#C2410C]'
-                    : 'text-[#141210]'
+                    ? 'text-[var(--pour-accent)]'
+                    : 'text-ink'
               }`}
             >
               {expiry.label}
@@ -238,15 +250,15 @@ export function UnclaimedVaultCard({
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={expiry.progressPercent}
-            className="h-2 w-full overflow-hidden rounded-full bg-[#EAE2D6]"
+            className="h-2 w-full overflow-hidden rounded-full bg-[var(--pour-surface-secondary)]"
           >
             <div
               className={`h-full rounded-full transition-all ${
                 expiry.expired
-                  ? 'bg-[#DC2626]'
+                  ? 'bg-[var(--pour-negative)]'
                   : urgentWindow
-                    ? 'bg-[#EA580C]'
-                    : 'bg-[#F59E0B]'
+                    ? 'bg-orange-500'
+                    : 'bg-[var(--pour-accent)]'
               }`}
               style={{ width: `${expiry.progressPercent}%` }}
             />
@@ -256,7 +268,7 @@ export function UnclaimedVaultCard({
         {boundError && (
           <div
             role="alert"
-            className="rounded-xl border border-[#B45309]/25 bg-[#FEF3C7] px-3 py-2 text-xs font-medium text-[#92400E]"
+            className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs font-medium text-[var(--pour-accent)]"
           >
             {boundError}
           </div>
@@ -265,7 +277,7 @@ export function UnclaimedVaultCard({
         {txHash && (
           <div
             role="status"
-            className="flex items-center justify-between gap-2 rounded-xl border border-[#047857]/20 bg-[#ECFDF5] px-3 py-2 text-xs font-semibold text-[#047857]"
+            className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-xs font-semibold text-[var(--pour-positive)]"
           >
             <span className="inline-flex items-center gap-1">
               <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -287,7 +299,7 @@ export function UnclaimedVaultCard({
       {isBoundToConnected ? (
         <button
           type="button"
-          disabled={txBusy || !contractsReady}
+          disabled={txBusy || !contractsReady || !onConfiguredChain}
           onClick={() => {
             void handleClaimBound();
           }}
@@ -299,7 +311,7 @@ export function UnclaimedVaultCard({
         <button
           type="button"
           disabled
-          className="btn-porcelain flex w-full cursor-not-allowed items-center justify-center rounded-xl px-4 py-2.5 text-xs text-[#6B655D] opacity-70"
+          className="btn-porcelain flex w-full cursor-not-allowed items-center justify-center rounded-xl px-4 py-2.5 text-xs text-ink-secondary opacity-70"
         >
           Bound to {shortenAddress(vault.boundWallet!)}
         </button>

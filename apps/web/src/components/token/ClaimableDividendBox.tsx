@@ -1,6 +1,7 @@
 'use client';
 
 import { HARD_ASSET_DIVIDEND_VAULT_ABI } from '@pour/shared';
+import { useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, Coins, ExternalLink, Sparkles } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { getAddress, zeroAddress } from 'viem';
@@ -12,6 +13,7 @@ import {
   useWriteContract,
 } from 'wagmi';
 import { AssetBadge, resolveAssetMeta } from '@/components/ui/AssetBadge';
+import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { getWebConfig } from '@/lib/config';
 import { formatTokenAmount, formatUsd } from '@/lib/format';
@@ -27,6 +29,7 @@ export interface ClaimableDividendBoxProps {
 /** Reads `HardAssetDividendVault.pendingReward` and provides 1-click `claim(token)` execution. */
 export function ClaimableDividendBox({ token, className = '' }: ClaimableDividendBoxProps) {
   const mounted = useMounted();
+  const queryClient = useQueryClient();
   const { address, isConnected } = useAccount();
   const chainId = useChainId();
   const webConfig = getWebConfig();
@@ -40,13 +43,13 @@ export function ClaimableDividendBox({ token, className = '' }: ClaimableDividen
     abi: HARD_ASSET_DIVIDEND_VAULT_ABI,
     functionName: 'pendingReward',
     args: address ? [getAddress(token.address), address] : undefined,
+    chainId: webConfig.chainId,
     query: {
       enabled:
         mounted &&
         isConnected &&
         Boolean(address) &&
         contractsReady &&
-        onConfiguredChain &&
         supportsDividends,
     },
   });
@@ -61,8 +64,10 @@ export function ClaimableDividendBox({ token, className = '' }: ClaimableDividen
   useEffect(() => {
     if (isConfirmed) {
       void refetch();
+      void queryClient.invalidateQueries({ queryKey: pourQueryKeys.tokenDetail(token.address) });
+      void queryClient.invalidateQueries({ queryKey: pourQueryKeys.stats() });
     }
-  }, [isConfirmed, refetch]);
+  }, [isConfirmed, queryClient, refetch, token.address]);
 
   const rewardMeta = resolveAssetMeta(token.dividendRewardAsset);
   const rewardDecimals = getAssetDecimals(token.dividendRewardAsset);
@@ -77,9 +82,7 @@ export function ClaimableDividendBox({ token, className = '' }: ClaimableDividen
       return;
     }
     if (!contractsReady) {
-      setClaimError(
-        'Preview Mode: Configure NEXT_PUBLIC_DIVIDEND_VAULT_ADDRESS to claim hard-asset dividends on-chain.',
-      );
+      setClaimError('Preview mode — dividend claims open once POUR contracts deploy on Elysium.');
       return;
     }
     if (!walletReady) {
@@ -106,18 +109,18 @@ export function ClaimableDividendBox({ token, className = '' }: ClaimableDividen
   return (
     <section
       aria-label="Claimable hard-asset dividends"
-      className={`card-porcelain min-w-0 space-y-4 rounded-3xl p-5 ${className}`.trim()}
+      className={`card-porcelain min-w-0 space-y-4 rounded-2xl p-5 ${className}`.trim()}
     >
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-2">
-          <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#FEF3C7] text-[#B45309]">
+          <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--pour-accent-soft)] text-[var(--pour-accent)]">
             <Coins className="h-4 w-4" aria-hidden="true" />
           </span>
           <div>
-            <h3 className="font-display text-sm font-extrabold text-[#141210]">
+            <h3 className="font-display text-sm font-extrabold text-ink">
               Your Claimable Hard-Asset Dividends
             </h3>
-            <p className="text-[11px] text-[#6B655D]">
+            <p className="text-[11px] text-ink-secondary">
               Total distributed: {formatUsd(token.totalDividendsUsd)}
             </p>
           </div>
@@ -127,29 +130,29 @@ export function ClaimableDividendBox({ token, className = '' }: ClaimableDividen
       </div>
 
       {!supportsDividends ? (
-        <div className="rounded-2xl border border-[#EAE2D6] bg-[#FAF7F2] p-3.5 text-xs text-[#6B655D]">
+        <div className="rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-3.5 text-xs text-ink-secondary">
           {token.vaultMode === 1
-            ? 'Mode B X-Handle Escrow pool — 100% of creator fees accrue to the beneficiary X handle.'
+            ? 'X Creator Vault — 100% of creator fees are held for the tagged X handle.'
             : token.vaultMode === 3
-              ? 'Mode D Buyback & Burn pool — 100% of creator fees buy back and burn supply.'
-              : 'Mode E Team Split pool — 100% of creator fees split across team wallets.'}
+              ? 'Buyback & Burn vault — 100% of creator fees buy back and burn supply.'
+              : 'Team / CTO Split vault — 100% of creator fees split across team wallets.'}
         </div>
       ) : (
         <>
-          <div className="rounded-2xl border border-[#EAE2D6] bg-gradient-to-br from-[#FFFBEB] via-[#FAF7F2] to-[#F4EFE6] p-4">
-            <p className="text-[11px] font-semibold tracking-wider text-[#6B655D] uppercase">
+          <div className="rounded-2xl border border-[var(--pour-accent)]/25 bg-[var(--pour-accent-soft)] p-4">
+            <p className="text-[11px] font-semibold tracking-wider text-ink-secondary uppercase">
               Pending {rewardMeta.label} Balance
             </p>
-            <p className="mt-1 font-mono text-2xl font-extrabold tabular-nums text-[#141210]">
+            <p className="mt-1 font-mono text-2xl font-extrabold tabular-nums text-ink">
               {walletReady
                 ? `${formatTokenAmount(pendingWei, rewardDecimals, 6)} ${rewardMeta.symbol}`
                 : `— ${rewardMeta.symbol}`}
             </p>
-            <p className="mt-1 text-xs text-[#6B655D]">
+            <p className="mt-1 text-xs text-ink-secondary">
               {!walletReady
-                ? 'Connect your wallet to inspect pending O(1) holder dividends.'
+                ? 'Connect your wallet to check your claimable dividends.'
                 : !contractsReady
-                  ? 'Preview Mode active — live balances appear once HardAssetDividendVault deploys.'
+                  ? 'Preview mode — live balances appear once POUR contracts deploy.'
                   : !onConfiguredChain
                     ? `Switch wallet to ${webConfig.chain.name} (${webConfig.chainId}).`
                     : pendingWei > 0n
@@ -161,7 +164,7 @@ export function ClaimableDividendBox({ token, className = '' }: ClaimableDividen
           {claimError && (
             <div
               role="alert"
-              className="rounded-2xl border border-[#B45309]/25 bg-[#FEF3C7] px-3.5 py-2.5 text-xs font-medium text-[#92400E]"
+              className="rounded-2xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs font-medium text-[var(--pour-accent)]"
             >
               {claimError}
             </div>
@@ -170,7 +173,7 @@ export function ClaimableDividendBox({ token, className = '' }: ClaimableDividen
           {txHash && (
             <div
               role="status"
-              className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#047857]/20 bg-[#ECFDF5] px-3.5 py-2.5 text-xs font-semibold text-[#047857]"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2.5 text-xs font-semibold text-[var(--pour-positive)]"
             >
               <span className="inline-flex items-center gap-1.5">
                 <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />

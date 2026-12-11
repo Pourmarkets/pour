@@ -9,6 +9,8 @@ import {
 
 export const WS_MIN_BACKOFF_MS = 1_000;
 export const WS_MAX_BACKOFF_MS = 15_000;
+export const WS_HEARTBEAT_INTERVAL_MS = 25_000;
+export const WS_PONG_TIMEOUT_MS = 10_000;
 const WS_OPEN_STATE = 1;
 
 export type WsChannel = 'stats' | 'arena' | 'launches' | `token:${string}`;
@@ -78,6 +80,8 @@ export class PourWsClient {
   private readonly listeners = new Map<WsChannel, Set<WsChannelListener>>();
   private socket: WsLike | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private pongTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempt = 0;
   private closed = false;
 
@@ -131,6 +135,7 @@ export class PourWsClient {
 
   close(): void {
     this.closed = true;
+    this.clearHeartbeat();
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -165,6 +170,7 @@ export class PourWsClient {
       if (this.closed || this.socket !== sock) return;
       this.reconnectAttempt = 0;
       this.onStatusChange?.('connected');
+      this.startHeartbeat(sock);
       for (const [channel, subs] of this.listeners.entries()) {
         if (subs.size > 0) {
           this.sendCommand({ type: 'subscribe', channel });
@@ -174,6 +180,7 @@ export class PourWsClient {
 
     sock.onmessage = (event: MessageEvent) => {
       if (this.closed || typeof event.data !== 'string') return;
+      this.clearPongTimer();
       let rawJson: unknown;
       try {
         rawJson = JSON.parse(event.data);
@@ -203,6 +210,7 @@ export class PourWsClient {
     };
 
     sock.onclose = () => {
+      this.clearHeartbeat();
       if (this.socket === sock) {
         this.socket = null;
       }
@@ -226,6 +234,45 @@ export class PourWsClient {
       this.reconnectTimer = null;
       this.ensureConnected();
     }, delayMs);
+  }
+
+  private startHeartbeat(sock: WsLike): void {
+    this.clearHeartbeat();
+    this.heartbeatTimer = setInterval(() => {
+      if (this.closed || this.socket !== sock || sock.readyState !== WS_OPEN_STATE) {
+        return;
+      }
+      try {
+        sock.send(JSON.stringify({ type: 'ping' }));
+      } catch {
+        return;
+      }
+      this.clearPongTimer();
+      this.pongTimer = setTimeout(() => {
+        if (this.socket === sock && !this.closed) {
+          try {
+            sock.close(4000, 'Heartbeat timeout');
+          } catch {
+            // Ignore close errors
+          }
+        }
+      }, WS_PONG_TIMEOUT_MS);
+    }, WS_HEARTBEAT_INTERVAL_MS);
+  }
+
+  private clearPongTimer(): void {
+    if (this.pongTimer !== null) {
+      clearTimeout(this.pongTimer);
+      this.pongTimer = null;
+    }
+  }
+
+  private clearHeartbeat(): void {
+    this.clearPongTimer();
+    if (this.heartbeatTimer !== null) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
   }
 
   private sendCommand(payload: { type: 'subscribe' | 'unsubscribe'; channel: WsChannel }): void {

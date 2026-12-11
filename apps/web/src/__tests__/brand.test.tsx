@@ -4,11 +4,11 @@ import { GoldenGooseMark } from '@/components/brand/GoldenGooseMark';
 import { PourLogo } from '@/components/brand/PourLogo';
 
 describe('PourLogo', () => {
-  it('renders the wordmark, pour.sh pill, and 36x36 crucible SVG by default', () => {
+  it('renders the wordmark, pourmarkets.xyz pill, and 36x36 crucible SVG by default', () => {
     const { container } = render(<PourLogo />);
 
     expect(screen.getByText('POUR')).toBeInTheDocument();
-    expect(screen.getByText('pour.sh')).toBeInTheDocument();
+    expect(screen.getByText('pourmarkets.xyz')).toBeInTheDocument();
 
     const svg = container.querySelector('svg');
     expect(svg).not.toBeNull();
@@ -22,7 +22,7 @@ describe('PourLogo', () => {
     render(<PourLogo size={40} showWordmark={false} />);
 
     expect(screen.queryByText('POUR')).not.toBeInTheDocument();
-    expect(screen.queryByText('pour.sh')).not.toBeInTheDocument();
+    expect(screen.queryByText('pourmarkets.xyz')).not.toBeInTheDocument();
 
     const icon = screen.getByRole('img', { name: 'POUR' });
     expect(icon).toHaveAttribute('width', '40');
@@ -33,7 +33,7 @@ describe('PourLogo', () => {
     render(<PourLogo showDomainPill={false} />);
 
     expect(screen.getByText('POUR')).toBeInTheDocument();
-    expect(screen.queryByText('pour.sh')).not.toBeInTheDocument();
+    expect(screen.queryByText('pourmarkets.xyz')).not.toBeInTheDocument();
   });
 
   it('assigns unique gradient IDs across multiple instances', () => {

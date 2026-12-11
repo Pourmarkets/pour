@@ -1,18 +1,19 @@
 'use client';
 
 import { useQuery } from '@tanstack/react-query';
+import Link from 'next/link';
 import { FreshnessPill } from '@/components/ui/FreshnessPill';
 import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
+import { fetchStats, fetchTokens } from '@/lib/api';
+import { formatCompactUsd, formatHypeFromWei, formatUsd } from '@/lib/format';
+import { getPreviewStats, listPreviewTokens } from '@/lib/previewData';
 import { useUtcCountdown } from '@/hooks/useUtcCountdown';
-import { fetchStats } from '@/lib/api';
-import { formatHypeFromWei, formatUsd } from '@/lib/format';
-import { getPreviewStats } from '@/lib/previewData';
 
 export interface TopLiveStripProps {
   readonly className?: string;
 }
 
-/** Single canonical KPI bar displaying Daily Buyback Pot, UTC reset timer, X vaults, and dividends paid. */
+/** Slim live market ticker tape pairing real Elysium markets with Daily Buyback Pot telemetry. */
 export function TopLiveStrip({ className = '' }: TopLiveStripProps) {
   useLiveStream();
   const countdown = useUtcCountdown();
@@ -23,58 +24,72 @@ export function TopLiveStrip({ className = '' }: TopLiveStripProps) {
     placeholderData: () => ({ data: getPreviewStats(), isPreview: true }),
   });
 
+  const { data: tickerResult } = useQuery({
+    queryKey: pourQueryKeys.tokens({ filter: 'all', sort: 'trending', limit: 8 }),
+    queryFn: () => fetchTokens({ filter: 'all', sort: 'trending', limit: 8 }),
+    placeholderData: () => ({
+      data: listPreviewTokens({ filter: 'all', sort: 'trending', limit: 8 }),
+      isPreview: true,
+    }),
+  });
+
   const stats = statsResult?.data ?? getPreviewStats();
   const isPreview = statsResult?.isPreview ?? true;
+  const tickerTokens = tickerResult?.data.items ?? [];
+
+  const marqueeItems = tickerTokens.length > 0 ? [...tickerTokens, ...tickerTokens] : [];
 
   return (
     <div
-      aria-label="Live protocol telemetry"
-      className={`w-full border-b border-[#EAE2D6] bg-[#F4EFE6] text-[#6B655D] ${className}`.trim()}
+      aria-label="Live market ticker"
+      className={`w-full border-b border-hairline bg-[var(--pour-surface-secondary)] text-[11px] text-ink-secondary ${className}`.trim()}
     >
-      <div className="mx-auto flex w-full max-w-7xl items-center justify-between gap-4 overflow-x-auto px-4 py-2 text-[11px] whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:px-6 sm:text-xs lg:px-8">
-        <div className="flex shrink-0 items-center gap-4 sm:gap-6">
-          <span className="inline-flex items-center gap-2">
-            <span className="relative flex h-2 w-2 shrink-0 items-center justify-center" aria-hidden="true">
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-500 opacity-60" />
-              <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-[#F59E0B]" />
-            </span>
-            <span className="font-semibold tracking-wide text-[#6B655D]">DAILY BUYBACK POT:</span>
-            <span className="font-mono font-semibold tabular-nums text-[#141210]">
-              {formatUsd(stats.dailyPotUsd)} ({formatHypeFromWei(stats.dailyPotHype, 2)} HYPE)
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>
-              Resets in{' '}
-              <span className="font-mono font-semibold tabular-nums text-[#B45309]">
-                {countdown.formatted}
-              </span>
-            </span>
+      <div className="mx-auto flex h-9 w-full max-w-[1360px] items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
+        <Link
+          href="/arena"
+          className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap transition-colors hover:text-ink"
+        >
+          <span className="relative flex h-1.5 w-1.5 shrink-0" aria-hidden="true">
+            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[var(--pour-accent)] opacity-60" />
+            <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-[var(--pour-accent)]" />
           </span>
-
-          <span className="h-3 w-px bg-[#D9CEBC]" aria-hidden="true" />
-
-          <span className="inline-flex items-center gap-1.5">
-            <span className="font-semibold tracking-wide text-[#6B655D]">UNCLAIMED X VAULTS:</span>
-            <span className="font-mono font-semibold tabular-nums text-[#141210]">
-              {formatUsd(stats.totalUnclaimedXUsd)}
-            </span>
+          <span className="font-medium tracking-wide uppercase">Buyback Pot</span>
+          <span className="font-mono font-semibold tabular-nums text-ink">
+            {formatUsd(stats.dailyPotUsd)}
           </span>
-
-          <span className="h-3 w-px bg-[#D9CEBC]" aria-hidden="true" />
-
-          <span className="inline-flex items-center gap-1.5">
-            <span className="font-semibold tracking-wide text-[#6B655D]">HARD ASSETS PAID:</span>
-            <span className="font-mono font-semibold tabular-nums text-[#047857]">
-              {formatUsd(stats.totalDividendsPaidUsd)}
-            </span>
+          <span className="hidden font-mono text-ink-muted tabular-nums sm:inline">
+            ({formatHypeFromWei(stats.dailyPotHype, 1)} HYPE · {countdown.formatted})
           </span>
+        </Link>
+
+        <div className="relative hidden min-w-0 flex-1 overflow-hidden md:block">
+          <div className="pour-marquee-track items-center gap-5">
+            {marqueeItems.map((token, idx) => (
+              <Link
+                key={`${token.address}-${idx}`}
+                href={`/token/${token.address}`}
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap transition-colors hover:text-ink"
+              >
+                <span className="font-mono font-semibold text-ink">${token.symbol}</span>
+                <span className="font-mono tabular-nums text-ink-secondary">
+                  {formatCompactUsd(token.marketCapUsd)}
+                </span>
+                <span className="font-mono text-[10px] font-medium tabular-nums text-[var(--pour-positive)]">
+                  {formatUsd(token.totalDividendsUsd)} paid
+                </span>
+                <span className="ml-2 text-ink-muted/40" aria-hidden="true">
+                  /
+                </span>
+              </Link>
+            ))}
+          </div>
         </div>
 
         <FreshnessPill
           state={stats.freshnessState}
           indexedBlock={stats.indexedBlock}
           isPreview={isPreview}
-          className="hidden shrink-0 py-0.5 text-[11px] lg:inline-flex"
+          className="shrink-0 py-0.5 text-[10px]"
         />
       </div>
     </div>
