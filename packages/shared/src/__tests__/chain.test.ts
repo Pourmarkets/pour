@@ -45,16 +45,17 @@ describe('Elysium chain configuration & canonical addresses', () => {
     expect(ELYSIUM_ADDRESSES.HYPE).toBe(zeroAddress);
   });
 
-  it('exposes the 15 canonical hard-asset catalog entries matching on-chain decimals and tiers', () => {
-    expect(HARD_ASSET_CATALOG.length).toBe(15);
+  it('exposes the 16 canonical hard-asset catalog entries matching on-chain decimals and tiers', () => {
+    expect(HARD_ASSET_CATALOG.length).toBe(16);
 
     const symbols = new Set(HARD_ASSET_CATALOG.map((item) => item.symbol));
     const addresses = new Set(HARD_ASSET_CATALOG.map((item) => item.address));
-    expect(symbols.size).toBe(15);
-    expect(addresses.size).toBe(15);
+    expect(symbols.size).toBe(16);
+    expect(addresses.size).toBe(16);
 
     const decimalsBySymbol: Record<string, number> = {
       HYPE: 18,
+      KNTQ: 18,
       USDC: 6,
       kHYPE: 18,
       UBTC: 8,

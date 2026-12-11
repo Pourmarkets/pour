@@ -44,11 +44,13 @@ export function startKeeperService(env: NodeJS.ProcessEnv = process.env): Keeper
               ELYSIUM_ADDRESSES.WHYPE,
               ELYSIUM_ADDRESSES.USDC,
               ELYSIUM_ADDRESSES.KHYPE,
+              ELYSIUM_ADDRESSES.KNTQ,
             ],
             erc20QuoteAssets: [
               ELYSIUM_ADDRESSES.WHYPE,
               ELYSIUM_ADDRESSES.USDC,
               ELYSIUM_ADDRESSES.KHYPE,
+              ELYSIUM_ADDRESSES.KNTQ,
             ],
             arenaEpochs: currentEpoch > 0n ? [currentEpoch - 1n, currentEpoch] : [currentEpoch],
             poolIds: [],
