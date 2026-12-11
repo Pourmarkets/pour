@@ -2,7 +2,7 @@
 
 import { ArrowRightLeft, ExternalLink, LogOut, PieChart, ShieldCheck, Wallet, X } from 'lucide-react';
 import Link from 'next/link';
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import {
   type Connector,
   useAccount,
@@ -11,6 +11,7 @@ import {
   useDisconnect,
   useSwitchChain,
 } from 'wagmi';
+import { EditorialModal } from '@/components/motion/MotionPrimitives';
 import { CopyAddress } from '@/components/ui/CopyAddress';
 import { useMounted } from '@/hooks/useMounted';
 import { getWebConfig } from '@/lib/config';
@@ -21,10 +22,12 @@ import {
   hasMetaMaskEthereum,
   isMobileUserAgent,
 } from '@/lib/mobileWallet';
+import { formatWalletError, isUserRejectedError } from '@/lib/walletError';
 
 export interface WalletModalProps {
   readonly open: boolean;
   readonly onClose: () => void;
+  readonly backdropClassName?: string;
 }
 
 interface Eip1193Provider {
@@ -48,44 +51,8 @@ function getInjectedProvider(): Eip1193Provider | null {
   return isEip1193Provider(candidate) ? candidate : null;
 }
 
-function getErrorCode(error: unknown): number | undefined {
-  if (typeof error !== 'object' || error === null) return undefined;
-  if ('code' in error && typeof (error as { code?: unknown }).code === 'number') {
-    return (error as { code: number }).code;
-  }
-  if ('cause' in error) {
-    return getErrorCode((error as { cause?: unknown }).cause);
-  }
-  return undefined;
-}
-
-function isUserRejectedError(error: unknown): boolean {
-  if (getErrorCode(error) === 4001) return true;
-  if (error instanceof Error && error.name === 'UserRejectedRequestError') return true;
-  return false;
-}
-
 function isAlreadyConnectedError(error: unknown): boolean {
   return error instanceof Error && error.name === 'ConnectorAlreadyConnectedError';
-}
-
-function formatWalletError(error: unknown, fallback: string): string {
-  if (isUserRejectedError(error)) {
-    return 'Connection request was cancelled in your wallet.';
-  }
-  if (getErrorCode(error) === -32002) {
-    return 'A connection request is already open in your wallet extension — click its icon in your browser toolbar to approve it.';
-  }
-  if (typeof error === 'object' && error !== null && 'shortMessage' in error) {
-    const shortMessage = (error as { shortMessage?: unknown }).shortMessage;
-    if (typeof shortMessage === 'string' && shortMessage.trim().length > 0) {
-      return shortMessage.trim();
-    }
-  }
-  if (error instanceof Error && error.message.trim().length > 0) {
-    return error.message.split('\n')[0] ?? fallback;
-  }
-  return fallback;
 }
 
 function isSafeIconUrl(icon: string | undefined): icon is string {
@@ -145,7 +112,7 @@ function resolveBrowserConnectors(
 }
 
 /** Accessible theme-adaptive wallet modal supporting EIP-6963 browser extensions (MetaMask first), mobile deep-links, and Elysium switching. */
-export function WalletModal({ open, onClose }: WalletModalProps) {
+export function WalletModal({ open, onClose, backdropClassName = 'z-50' }: WalletModalProps) {
   const titleId = useId();
   const mounted = useMounted();
   const {
@@ -161,6 +128,13 @@ export function WalletModal({ open, onClose }: WalletModalProps) {
   const [feedback, setFeedback] = useState<string | null>(null);
   const [pendingConnectorKey, setPendingConnectorKey] = useState<string | null>(null);
 
+  const handleClose = useCallback((): void => {
+    setFeedback(null);
+    setPendingConnectorKey(null);
+    resetConnect?.();
+    onClose();
+  }, [onClose, resetConnect]);
+
   useEffect(() => {
     if (!open) return;
 
@@ -168,34 +142,12 @@ export function WalletModal({ open, onClose }: WalletModalProps) {
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new Event('eip6963:requestProvider'));
     }
-
-    const handleKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') {
-        setFeedback(null);
-        setPendingConnectorKey(null);
-        resetConnect?.();
-        onClose();
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown);
-      document.body.style.overflow = previousOverflow;
-    };
-  }, [open, onClose, resetConnect]);
+  }, [open]);
 
   const detectedWallets = useMemo(
     () => resolveBrowserConnectors(connectors, mounted),
     [connectors, mounted],
   );
-
-  if (!open) {
-    return null;
-  }
 
   const webConfig = getWebConfig();
   const currentUrl =
@@ -215,13 +167,6 @@ export function WalletModal({ open, onClose }: WalletModalProps) {
   const isTargetChain = chainId === targetChainId;
   const isElysiumTestnet = chainId === 99801;
   const hasDetectedMetaMask = detectedWallets.some(isMetaMaskConnector);
-
-  function handleClose(): void {
-    setFeedback(null);
-    setPendingConnectorKey(null);
-    resetConnect?.();
-    onClose();
-  }
 
   async function connectWithConnector(connector: Connector): Promise<void> {
     setFeedback(null);
@@ -318,21 +263,14 @@ export function WalletModal({ open, onClose }: WalletModalProps) {
   }
 
   return (
-    <div
-      onClick={(event) => {
-        if (event.target === event.currentTarget) {
-          handleClose();
-        }
-      }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs"
+    <EditorialModal
+      open={open}
+      onClose={handleClose}
+      ariaLabelledBy={titleId}
+      maxWidthClass="max-w-md"
+      backdropClassName={backdropClassName}
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        className="card-porcelain relative w-full max-w-md rounded-2xl p-6 shadow-2xl"
-      >
-        <div className="flex items-start justify-between gap-3 border-b border-hairline pb-4">
+      <div className="flex items-start justify-between gap-3 border-b border-hairline pb-4">
           <div className="space-y-1">
             <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-ink-secondary">
               <span className="h-1.5 w-1.5 rounded-full bg-[var(--pour-accent)]" aria-hidden="true" />
@@ -474,6 +412,7 @@ export function WalletModal({ open, onClose }: WalletModalProps) {
                               src={connector.icon}
                               alt=""
                               aria-hidden="true"
+                              referrerPolicy="no-referrer"
                               className="h-5 w-5 shrink-0 rounded-md object-contain"
                             />
                           ) : (
@@ -531,7 +470,7 @@ export function WalletModal({ open, onClose }: WalletModalProps) {
               <div className="flex items-center justify-between text-xs text-ink-secondary">
                 <span>Mobile Wallet Apps</span>
                 {isMobile && (
-                  <span className="font-mono text-[10px] font-medium text-[var(--pour-accent)]">
+                  <span className="font-mono text-[10px] font-medium text-[var(--pour-accent-text)]">
                     Mobile detected
                   </span>
                 )}
@@ -554,7 +493,6 @@ export function WalletModal({ open, onClose }: WalletModalProps) {
             </div>
           </div>
         )}
-      </div>
-    </div>
+    </EditorialModal>
   );
 }

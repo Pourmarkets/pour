@@ -5,6 +5,7 @@ import { ArrowLeft, Lock, ShieldAlert, Sparkles } from 'lucide-react';
 import Link from 'next/link';
 import { getAddress, isAddress, zeroAddress } from 'viem';
 import { GoldenGooseMark } from '@/components/brand/GoldenGooseMark';
+import { EditorialReveal } from '@/components/motion/MotionPrimitives';
 import { CandleChart } from '@/components/token/CandleChart';
 import { ClaimableDividendBox } from '@/components/token/ClaimableDividendBox';
 import { ReferralShareBox } from '@/components/token/ReferralShareBox';
@@ -157,102 +158,109 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
       </div>
 
       {/* Token Header + 4 Key Metrics */}
-      <header className="card-porcelain rounded-2xl p-5 sm:p-6">
-        <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex min-w-0 items-start gap-4">
-            <TokenAvatar
-              symbol={token.symbol}
-              name={token.name}
-              imageUrl={token.imageUrl}
-              size={56}
-            />
-            <div className="min-w-0 space-y-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="truncate font-serif-editorial text-3xl font-normal tracking-tight text-ink sm:text-4xl">
-                  {token.name}
-                </h1>
-                <span className="rounded-lg border border-hairline bg-[var(--pour-surface-secondary)]/65 px-2 py-0.5 font-mono text-xs font-extrabold text-ink-secondary">
-                  ${token.symbol}
-                </span>
-                <CopyAddress address={token.address} />
-              </div>
-
-              <div className="flex flex-wrap items-center gap-1.5">
-                {isModeDBuyback ? (
-                  <AssetBadge tag="buyback" size="sm" label="Buyback & Burn" />
-                ) : isTeamVault ? (
-                  <AssetBadge tag="team" size="sm" label="Team Split" />
-                ) : (
-                  hasRewardAsset && <AssetBadge address={token.dividendRewardAsset} size="sm" />
-                )}
-
-                {isXClaimable && (
-                  <AssetBadge
-                    tag="x-claimable"
-                    size="sm"
-                    label={token.xHandle ? `X · @${token.xHandle}` : 'X-Claimable'}
-                  />
-                )}
-
-                {token.isCto && <AssetBadge tag="cto" size="sm" />}
-
-                {token.feeLocked && (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-[var(--pour-positive)]">
-                    <Lock className="h-3 w-3" aria-hidden="true" />
-                    <span>Fee Locked</span>
+      <EditorialReveal>
+        <header className="card-porcelain rounded-2xl p-5 sm:p-6">
+          <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex min-w-0 items-start gap-4">
+              <TokenAvatar
+                symbol={token.symbol}
+                name={token.name}
+                imageUrl={token.imageUrl}
+                size={56}
+              />
+              <div className="min-w-0 space-y-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h1 className="truncate font-serif-editorial text-3xl font-normal tracking-tight text-ink sm:text-4xl">
+                    {token.name}
+                  </h1>
+                  <span className="rounded-lg border border-hairline bg-[var(--pour-surface-secondary)]/65 px-2 py-0.5 font-mono text-xs font-extrabold text-ink-secondary">
+                    ${token.symbol}
                   </span>
-                )}
+                  <CopyAddress address={token.address} />
+                </div>
 
-                {token.antiSniperEnabled && (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/25 bg-amber-500/10 px-2 py-0.5 text-[11px] font-semibold text-[var(--pour-accent)]">
-                    <Sparkles className="h-3 w-3" aria-hidden="true" />
-                    <span>Anti-Sniper</span>
-                  </span>
-                )}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {isModeDBuyback ? (
+                    <AssetBadge tag="buyback" size="sm" label="Buyback & Burn" />
+                  ) : isTeamVault ? (
+                    <AssetBadge tag="team" size="sm" label="Team Split" />
+                  ) : (
+                    hasRewardAsset && <AssetBadge address={token.dividendRewardAsset} size="sm" />
+                  )}
+
+                  {isXClaimable && (
+                    <AssetBadge
+                      tag="x-claimable"
+                      size="sm"
+                      label={token.xHandle ? `X · @${token.xHandle}` : 'X-Claimable'}
+                    />
+                  )}
+
+                  {token.isCto && <AssetBadge tag="cto" size="sm" />}
+
+                  {token.feeLocked && (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-[var(--pour-positive)]">
+                      <Lock className="h-3 w-3" aria-hidden="true" />
+                      <span>Fee Locked</span>
+                    </span>
+                  )}
+
+                  {token.antiSniperEnabled && (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/25 bg-amber-500/10 px-2 py-0.5 text-[11px] font-semibold text-[var(--pour-accent-text)]">
+                      <Sparkles className="h-3 w-3" aria-hidden="true" />
+                      <span>Anti-Sniper</span>
+                    </span>
+                  )}
+                </div>
               </div>
             </div>
+
+            <dl className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:min-w-[440px]">
+              <div className="rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)]/65 px-3.5 py-2.5">
+                <dt className="text-[11px] font-semibold text-ink-secondary">Price</dt>
+                <dd className="mt-0.5 font-mono text-sm font-extrabold tabular-nums text-ink">
+                  {formatUsd(token.priceUsd)}
+                </dd>
+              </div>
+
+              <div className="rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)]/65 px-3.5 py-2.5">
+                <dt className="text-[11px] font-semibold text-ink-secondary">Market Cap</dt>
+                <dd className="mt-0.5 font-mono text-sm font-extrabold tabular-nums text-ink">
+                  {formatCompactUsd(token.marketCapUsd)}
+                </dd>
+              </div>
+
+              <div className="rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)]/65 px-3.5 py-2.5">
+                <dt className="text-[11px] font-semibold text-ink-secondary">24h Volume</dt>
+                <dd className="mt-0.5 font-mono text-sm font-extrabold tabular-nums text-ink">
+                  {formatCompactUsd(token.volume24hUsd)}
+                </dd>
+              </div>
+
+              <div className="rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)]/65 px-3.5 py-2.5">
+                <dt className="text-[11px] font-semibold text-ink-secondary">Dividends Paid</dt>
+                <dd className="mt-0.5 font-mono text-sm font-extrabold tabular-nums text-[var(--pour-positive)]">
+                  {formatUsd(token.totalDividendsUsd)}
+                </dd>
+              </div>
+            </dl>
           </div>
+        </header>
+      </EditorialReveal>
 
-          <dl className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:min-w-[440px]">
-            <div className="rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)]/65 px-3.5 py-2.5">
-              <dt className="text-[11px] font-semibold text-ink-secondary">Price</dt>
-              <dd className="mt-0.5 font-mono text-sm font-extrabold tabular-nums text-ink">
-                {formatUsd(token.priceUsd)}
-              </dd>
-            </div>
-
-            <div className="rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)]/65 px-3.5 py-2.5">
-              <dt className="text-[11px] font-semibold text-ink-secondary">Market Cap</dt>
-              <dd className="mt-0.5 font-mono text-sm font-extrabold tabular-nums text-ink">
-                {formatCompactUsd(token.marketCapUsd)}
-              </dd>
-            </div>
-
-            <div className="rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)]/65 px-3.5 py-2.5">
-              <dt className="text-[11px] font-semibold text-ink-secondary">24h Volume</dt>
-              <dd className="mt-0.5 font-mono text-sm font-extrabold tabular-nums text-ink">
-                {formatCompactUsd(token.volume24hUsd)}
-              </dd>
-            </div>
-
-            <div className="rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)]/65 px-3.5 py-2.5">
-              <dt className="text-[11px] font-semibold text-ink-secondary">Dividends Paid</dt>
-              <dd className="mt-0.5 font-mono text-sm font-extrabold tabular-nums text-[var(--pour-positive)]">
-                {formatUsd(token.totalDividendsUsd)}
-              </dd>
-            </div>
-          </dl>
-        </div>
-      </header>
-
-      {/* Main 2-column Trading Terminal */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <div className="min-w-0 space-y-6 lg:col-span-8">
+      {/* Main 2-column Trading Terminal: ZapTradePanel sticks beside chart; lower cards scroll freely */}
+      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
+        <div className="min-w-0 lg:col-span-8">
           <CandleChart
             candles={candles}
             symbol={token.symbol}
             isLoading={candlesQuery.isPending}
           />
+        </div>
+
+        <ZapTradePanel token={token} className="lg:sticky lg:top-20 lg:col-span-4" />
+
+        <div className="min-w-0 lg:col-span-8">
           <TradeAndDividendFeed
             token={token}
             recentSwaps={recentSwaps}
@@ -260,13 +268,10 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
           />
         </div>
 
-        <aside className="min-w-0 lg:col-span-4">
-          <div className="space-y-5 lg:sticky lg:top-20">
-            <ZapTradePanel token={token} />
-            <ClaimableDividendBox token={token} />
-            <XBeneficiaryCard token={token} />
-            <ReferralShareBox tokenAddress={token.address} quoteAsset={token.quoteAsset} />
-          </div>
+        <aside className="min-w-0 space-y-5 lg:col-span-4">
+          <ClaimableDividendBox token={token} />
+          <XBeneficiaryCard token={token} />
+          <ReferralShareBox tokenAddress={token.address} quoteAsset={token.quoteAsset} />
         </aside>
       </div>
     </div>

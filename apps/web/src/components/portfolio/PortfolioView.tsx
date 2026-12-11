@@ -43,6 +43,7 @@ import { formatCompactUsd, formatHypeFromWei, formatTokenAmount, formatUsd } fro
 import { DIRECT_QUOTE_OPTIONS, EXPLORER_BASE } from '@/lib/launch';
 import { listPreviewTokens } from '@/lib/previewData';
 import { buildReferralUrl } from '@/lib/referral';
+import { formatWalletError } from '@/lib/walletError';
 
 /** Dedicated Portfolio dashboard for wallet balances, token holdings, dividends, referrals, arena prizes, and team fees. */
 export function PortfolioView() {
@@ -247,7 +248,7 @@ export function PortfolioView() {
         });
       }
     } catch (error) {
-      setClaimError(error instanceof Error ? error.message : 'Claim transaction failed.');
+      setClaimError(formatWalletError(error, 'Claim transaction failed.'));
     }
   }
 

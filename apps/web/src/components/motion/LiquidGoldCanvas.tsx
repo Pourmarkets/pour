@@ -67,14 +67,16 @@ const FRAGMENT_SHADER = /* glsl */ `
   }
 `;
 
-/** Ambient Three.js WebGL liquid-gold silk ribbon with pointer parallax, visibility pause, and reduced-motion guard. */
+/** Ambient Three.js WebGL liquid-gold silk ribbon with viewport/visibility gating, cached rect parallax, and reduced-motion guard. */
 export function LiquidGoldCanvas({ className = '', variant = 'hero' }: LiquidGoldCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const darkUniformRef = useRef<number>(0);
+  const renderReducedThemeRef = useRef<(() => void) | null>(null);
   const { theme } = useTheme();
 
   useEffect(() => {
     darkUniformRef.current = theme === 'dark' ? 1 : 0;
+    renderReducedThemeRef.current?.();
   }, [theme]);
 
   useEffect(() => {
@@ -93,6 +95,9 @@ export function LiquidGoldCanvas({ className = '', variant = 'hero' }: LiquidGol
 
     let cancelled = false;
     let rafId = 0;
+    let isRunning = false;
+    let isIntersecting = true;
+    let contextLost = false;
     let cleanupFn: (() => void) | null = null;
 
     void (async () => {
@@ -120,10 +125,11 @@ export function LiquidGoldCanvas({ className = '', variant = 'hero' }: LiquidGol
         const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 20);
         camera.position.set(0, 0, variant === 'hero' ? 3.2 : 3.6);
 
+        const initialDark = darkUniformRef.current;
         const uniforms = {
-          uTime: { value: 0 },
+          uTime: { value: reducedMotion ? 1.2 : 0 },
           uPointer: { value: new THREE.Vector2(0.55, 0.5) },
-          uDark: { value: darkUniformRef.current },
+          uDark: { value: initialDark },
         };
 
         const planeGeo = new THREE.PlaneGeometry(7.2, 3.6, 56, 28);
@@ -143,8 +149,8 @@ export function LiquidGoldCanvas({ className = '', variant = 'hero' }: LiquidGol
         const moteCount = variant === 'hero' ? 36 : 22;
         const positions = new Float32Array(moteCount * 3);
         for (let i = 0; i < moteCount; i += 1) {
-          positions[i * 3] = (Math.sin(i * 12.9898) * 0.5) * 6.4;
-          positions[i * 3 + 1] = (Math.cos(i * 78.233) * 0.5) * 2.8;
+          positions[i * 3] = Math.sin(i * 12.9898) * 0.5 * 6.4;
+          positions[i * 3 + 1] = Math.cos(i * 78.233) * 0.5 * 2.8;
           positions[i * 3 + 2] = ((i % 7) / 7 - 0.5) * 1.1;
         }
         const moteGeo = new THREE.BufferGeometry();
@@ -153,62 +159,151 @@ export function LiquidGoldCanvas({ className = '', variant = 'hero' }: LiquidGol
           color: 0xd99116,
           size: 0.032,
           transparent: true,
-          opacity: 0.42,
+          opacity: 0.34 + initialDark * 0.21,
           depthWrite: false,
         });
         const motes = new THREE.Points(moteGeo, moteMat);
         scene.add(motes);
 
-        const targetPointer = { x: 0.55, y: 0.5 };
-        const onPointerMove = (e: PointerEvent) => {
-          const rect = container.getBoundingClientRect();
-          if (rect.width <= 0 || rect.height <= 0) return;
-          targetPointer.x = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-          targetPointer.y = Math.min(1, Math.max(0, 1 - (e.clientY - rect.top) / rect.height));
+        // Cache bounding rect via ResizeObserver + passive scroll to avoid layout thrashing in pointermove.
+        let cachedRect = container.getBoundingClientRect();
+        const refreshRect = () => {
+          cachedRect = container.getBoundingClientRect();
         };
 
-        const onResize = () => {
-          if (!container) return;
+        const updateSize = () => {
           const w = Math.max(container.clientWidth, 320);
           const h = Math.max(container.clientHeight, 180);
           camera.aspect = w / h;
           camera.updateProjectionMatrix();
           renderer.setSize(w, h, false);
+          refreshRect();
+          if (reducedMotion && !contextLost) {
+            renderer.render(scene, camera);
+          }
         };
 
-        window.addEventListener('pointermove', onPointerMove, { passive: true });
-        window.addEventListener('resize', onResize, { passive: true });
+        const targetPointer = { x: 0.55, y: 0.5 };
+        const onPointerMove = (e: PointerEvent) => {
+          if (cachedRect.width <= 0 || cachedRect.height <= 0) return;
+          targetPointer.x = Math.min(1, Math.max(0, (e.clientX - cachedRect.left) / cachedRect.width));
+          targetPointer.y = Math.min(
+            1,
+            Math.max(0, 1 - (e.clientY - cachedRect.top) / cachedRect.height),
+          );
+        };
+
+        const stopLoop = () => {
+          if (rafId !== 0) {
+            window.cancelAnimationFrame(rafId);
+            rafId = 0;
+          }
+          isRunning = false;
+        };
 
         const start = performance.now();
         const renderFrame = (now: number) => {
-          if (cancelled) return;
+          if (cancelled || !isIntersecting || document.hidden || contextLost) {
+            stopLoop();
+            return;
+          }
           const elapsed = (now - start) / 1000;
-          uniforms.uTime.value = reducedMotion ? 1.2 : elapsed;
+          uniforms.uTime.value = elapsed;
           uniforms.uDark.value += (darkUniformRef.current - uniforms.uDark.value) * 0.08;
           uniforms.uPointer.value.x += (targetPointer.x - uniforms.uPointer.value.x) * 0.05;
           uniforms.uPointer.value.y += (targetPointer.y - uniforms.uPointer.value.y) * 0.05;
 
-          motes.rotation.z = reducedMotion ? 0 : elapsed * 0.025;
-          motes.position.y = reducedMotion ? 0 : Math.sin(elapsed * 0.35) * 0.08;
-          moteMat.opacity = darkUniformRef.current > 0.5 ? 0.55 : 0.34;
+          motes.rotation.z = elapsed * 0.025;
+          motes.position.y = Math.sin(elapsed * 0.35) * 0.08;
+          // Continuously lerp mote opacity alongside uDark for silky light/dark transitions.
+          const targetMoteOpacity = 0.34 + uniforms.uDark.value * 0.21;
+          moteMat.opacity += (targetMoteOpacity - moteMat.opacity) * 0.08;
 
-          if (!document.hidden) {
-            renderer.render(scene, camera);
-          }
-          if (!reducedMotion) {
+          renderer.render(scene, camera);
+          rafId = window.requestAnimationFrame(renderFrame);
+        };
+
+        const syncLoopState = () => {
+          if (cancelled || reducedMotion) return;
+          const shouldRun = isIntersecting && !document.hidden && !contextLost;
+          if (shouldRun && !isRunning) {
+            isRunning = true;
             rafId = window.requestAnimationFrame(renderFrame);
+          } else if (!shouldRun && isRunning) {
+            stopLoop();
           }
         };
 
-        renderer.render(scene, camera);
-        if (!reducedMotion) {
-          rafId = window.requestAnimationFrame(renderFrame);
+        if (reducedMotion) {
+          renderReducedThemeRef.current = () => {
+            if (cancelled || contextLost) return;
+            uniforms.uDark.value = darkUniformRef.current;
+            moteMat.opacity = 0.34 + darkUniformRef.current * 0.21;
+            renderer.render(scene, camera);
+          };
         }
 
+        const onVisibilityChange = () => {
+          syncLoopState();
+        };
+
+        const onContextLost = (event: Event) => {
+          event.preventDefault();
+          contextLost = true;
+          stopLoop();
+        };
+
+        const onContextRestored = () => {
+          contextLost = false;
+          if (reducedMotion) {
+            renderer.render(scene, camera);
+          } else {
+            syncLoopState();
+          }
+        };
+
+        let resizeObserver: ResizeObserver | null = null;
+        if (typeof ResizeObserver !== 'undefined') {
+          resizeObserver = new ResizeObserver(updateSize);
+          resizeObserver.observe(container);
+        } else {
+          window.addEventListener('resize', updateSize, { passive: true });
+        }
+
+        let intersectionObserver: IntersectionObserver | null = null;
+        if (typeof IntersectionObserver !== 'undefined') {
+          intersectionObserver = new IntersectionObserver(
+            (entries) => {
+              const entry = entries[0];
+              if (!entry) return;
+              isIntersecting = entry.isIntersecting;
+              syncLoopState();
+            },
+            { threshold: 0.01 },
+          );
+          intersectionObserver.observe(container);
+        }
+
+        window.addEventListener('pointermove', onPointerMove, { passive: true });
+        window.addEventListener('scroll', refreshRect, { passive: true });
+        document.addEventListener('visibilitychange', onVisibilityChange);
+        renderer.domElement.addEventListener('webglcontextlost', onContextLost);
+        renderer.domElement.addEventListener('webglcontextrestored', onContextRestored);
+
+        renderer.render(scene, camera);
+        syncLoopState();
+
         cleanupFn = () => {
-          window.cancelAnimationFrame(rafId);
+          renderReducedThemeRef.current = null;
+          stopLoop();
+          resizeObserver?.disconnect();
+          intersectionObserver?.disconnect();
+          window.removeEventListener('resize', updateSize);
           window.removeEventListener('pointermove', onPointerMove);
-          window.removeEventListener('resize', onResize);
+          window.removeEventListener('scroll', refreshRect);
+          document.removeEventListener('visibilitychange', onVisibilityChange);
+          renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
+          renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
           planeGeo.dispose();
           planeMat.dispose();
           moteGeo.dispose();
@@ -219,13 +314,16 @@ export function LiquidGoldCanvas({ className = '', variant = 'hero' }: LiquidGol
           }
         };
       } catch {
-        // Fallback gracefully to subtle CSS gradient backdrop when WebGL is unavailable (e.g., jsdom or low-end GPU).
+        // Fallback gracefully to subtle CSS gradient backdrop when WebGL is unavailable.
       }
     })();
 
     return () => {
       cancelled = true;
-      window.cancelAnimationFrame(rafId);
+      renderReducedThemeRef.current = null;
+      if (rafId !== 0) {
+        window.cancelAnimationFrame(rafId);
+      }
       cleanupFn?.();
     };
   }, [variant]);

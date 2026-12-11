@@ -2,7 +2,6 @@
 
 import {
   ELYSIUM_ADDRESSES,
-  hashXHandle,
   normalizeXHandle,
 } from '@pour/shared';
 import {
@@ -17,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { type Address, getAddress, zeroAddress } from 'viem';
+import { EditorialCollapse } from '@/components/motion/MotionPrimitives';
 import { AssetBadge } from '@/components/ui/AssetBadge';
 import {
   BURN_VAULT_ADDRESS,
@@ -158,21 +158,19 @@ export function VaultModeSelector({
 
   const xValidation = useMemo(() => {
     if (xHandle.trim().length === 0) {
-      return { valid: false, normalized: '', hash: null as string | null, error: null as string | null };
+      return { valid: false, normalized: '', error: null as string | null };
     }
     try {
       const normalized = normalizeXHandle(xHandle);
       return {
         valid: true,
         normalized,
-        hash: hashXHandle(normalized),
         error: null,
       };
     } catch {
       return {
         valid: false,
         normalized: '',
-        hash: null,
         error: 'Enter 1–15 letters, numbers, or underscores.',
       };
     }
@@ -270,7 +268,7 @@ export function VaultModeSelector({
         })}
       </div>
 
-      {usesDividends && (
+      <EditorialCollapse open={usesDividends}>
         <div className="rounded-xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -342,9 +340,9 @@ export function VaultModeSelector({
             </div>
           )}
         </div>
-      )}
+      </EditorialCollapse>
 
-      {usesXEscrow && (
+      <EditorialCollapse open={usesXEscrow}>
         <div className="rounded-xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -381,16 +379,10 @@ export function VaultModeSelector({
               {xValidation.error}
             </p>
           )}
-
-          {xValidation.valid && xValidation.hash && (
-            <p className="mt-2 truncate font-mono text-[10px] text-ink-muted">
-              On-chain hash: <span className="text-ink-secondary">{xValidation.hash}</span>
-            </p>
-          )}
         </div>
-      )}
+      </EditorialCollapse>
 
-      {vaultMode === 3 && (
+      <EditorialCollapse open={vaultMode === 3}>
         <div className="rounded-xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-4">
           <div className="flex items-start gap-3">
             <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--pour-accent-soft)] text-[var(--pour-accent)]">
@@ -405,9 +397,9 @@ export function VaultModeSelector({
             </div>
           </div>
         </div>
-      )}
+      </EditorialCollapse>
 
-      {usesTeamSplits && (
+      <EditorialCollapse open={usesTeamSplits}>
         <div className="rounded-xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -423,7 +415,7 @@ export function VaultModeSelector({
               className={`rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${
                 splitValidation.valid
                   ? 'border-emerald-500/25 bg-emerald-500/10 text-[var(--pour-positive)]'
-                  : 'border-amber-500/30 bg-amber-500/10 text-[var(--pour-accent)]'
+                  : 'border-amber-500/30 bg-amber-500/10 text-[var(--pour-accent-text)]'
               }`}
             >
               {formatBpsAsPercent(splitValidation.totalBps)}% / 100%
@@ -526,7 +518,7 @@ export function VaultModeSelector({
             </button>
           </div>
         </div>
-      )}
+      </EditorialCollapse>
     </div>
   );
 }

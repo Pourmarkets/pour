@@ -19,6 +19,7 @@ import Link from 'next/link';
 import { useMemo, useState } from 'react';
 import { type Address, getAddress, isAddress, zeroAddress } from 'viem';
 import { useReadContract } from 'wagmi';
+import { EditorialReveal } from '@/components/motion/MotionPrimitives';
 import { AssetBadge } from '@/components/ui/AssetBadge';
 import { CopyAddress } from '@/components/ui/CopyAddress';
 import { useMounted } from '@/hooks/useMounted';
@@ -189,23 +190,25 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
 
   return (
     <div className={`min-w-0 space-y-6 ${className}`.trim()}>
-      <header className="card-porcelain rounded-2xl p-5 sm:p-8">
-        <div className="flex flex-wrap items-center gap-2">
-          <AssetBadge tag="cto" label="Verified Montra CTO" />
-          <span className="rounded-full border border-hairline bg-[var(--pour-surface-secondary)]/65 px-3 py-1 font-mono text-xs font-semibold text-ink-secondary">
-            1.2x Day-1 Arena Boost · 0 HYPE
-          </span>
-        </div>
+      <EditorialReveal>
+        <header className="card-porcelain rounded-2xl p-5 sm:p-8">
+          <div className="flex flex-wrap items-center gap-2">
+            <AssetBadge tag="cto" label="Verified Montra CTO" />
+            <span className="rounded-full border border-hairline bg-[var(--pour-surface-secondary)]/65 px-3 py-1 font-mono text-xs font-semibold text-ink-secondary">
+              1.2x Day-1 Arena Boost · 0 HYPE
+            </span>
+          </div>
 
-        <h1 className="mt-3 font-serif-editorial text-3xl font-normal tracking-tight text-ink sm:text-4xl">
-          Migrate a Token from Montra
-        </h1>
-        <p className="mt-2 max-w-2xl text-sm leading-relaxed text-ink-secondary sm:text-base">
-          Taking over a community token originally launched on Montra? Paste its contract address
-          below to verify it on-chain and relaunch on POUR for 0 HYPE with a Verified badge and a
-          1.2x Day-1 Arena boost.
-        </p>
-      </header>
+          <h1 className="mt-3 font-serif-editorial text-3xl font-normal tracking-tight text-ink sm:text-4xl">
+            Migrate a Token from Montra
+          </h1>
+          <p className="mt-2 max-w-2xl text-sm leading-relaxed text-ink-secondary sm:text-base">
+            Taking over a community token originally launched on Montra? Paste its contract address
+            below to verify it on-chain and relaunch on POUR for 0 HYPE with a Verified badge and a
+            1.2x Day-1 Arena boost.
+          </p>
+        </header>
+      </EditorialReveal>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <section
@@ -239,30 +242,32 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
               />
             </div>
 
-            <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
-              <span className="font-semibold text-ink-secondary">Quick samples:</span>
-              <button
-                type="button"
-                onClick={() => setRawOrigin(SAMPLE_ELIGIBLE_ORIGIN)}
-                className="btn-porcelain cursor-pointer rounded-xl px-2.5 py-1 text-[11px]"
-              >
-                Sample: Eligible
-              </button>
-              <button
-                type="button"
-                onClick={() => setRawOrigin(SAMPLE_MIGRATED_ORIGIN)}
-                className="btn-porcelain cursor-pointer rounded-xl px-2.5 py-1 text-[11px]"
-              >
-                Sample: Migrated
-              </button>
-              <button
-                type="button"
-                onClick={() => setRawOrigin(DEAD_ADDRESS)}
-                className="btn-porcelain cursor-pointer rounded-xl px-2.5 py-1 text-[11px]"
-              >
-                Sample: Unregistered
-              </button>
-            </div>
+            {!contractsReady && (
+              <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+                <span className="font-semibold text-ink-secondary">Quick samples:</span>
+                <button
+                  type="button"
+                  onClick={() => setRawOrigin(SAMPLE_ELIGIBLE_ORIGIN)}
+                  className="btn-porcelain cursor-pointer rounded-xl px-2.5 py-1 text-[11px]"
+                >
+                  Sample: Eligible
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRawOrigin(SAMPLE_MIGRATED_ORIGIN)}
+                  className="btn-porcelain cursor-pointer rounded-xl px-2.5 py-1 text-[11px]"
+                >
+                  Sample: Migrated
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRawOrigin(DEAD_ADDRESS)}
+                  className="btn-porcelain cursor-pointer rounded-xl px-2.5 py-1 text-[11px]"
+                >
+                  Sample: Unregistered
+                </button>
+              </div>
+            )}
           </div>
 
           {invalidInput && (

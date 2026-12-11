@@ -272,7 +272,7 @@ describe('CopyAddress', () => {
     render(<CopyAddress address={lowercaseVanity} />);
 
     const suffix = screen.getByText('901D');
-    expect(suffix).toHaveClass('bg-[var(--pour-accent-soft)]', 'text-[var(--pour-accent)]');
+    expect(suffix).toHaveClass('bg-[var(--pour-accent-soft)]', 'text-[var(--pour-accent-text)]');
 
     const button = screen.getByRole('button', {
       name: `Copy address ${checksummedVanity}`,
@@ -491,10 +491,15 @@ describe('WalletModal', () => {
       </Providers>,
     );
 
-    // Must deduplicate MetaMask (1 button, not 2) and show Rabby alongside it
+    // Must deduplicate MetaMask (1 button, not 2), attach no-referrer on extension icons, and show Rabby alongside it
     const mmButtons = screen.getAllByRole('button', { name: /metamask/i });
     expect(mmButtons).toHaveLength(1);
     expect(screen.getByRole('button', { name: /rabby wallet/i })).toBeInTheDocument();
+    const icons = document.querySelectorAll('img');
+    expect(icons.length).toBeGreaterThanOrEqual(2);
+    icons.forEach((img) => {
+      expect(img).toHaveAttribute('referrerpolicy', 'no-referrer');
+    });
 
     fireEvent.click(mmButtons[0]!);
     await waitFor(() => {
@@ -683,6 +688,7 @@ describe('ReferralBanner', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: /dismiss referral banner/i }));
     expect(screen.queryByText(/Referred by/i)).not.toBeInTheDocument();
+    expect(window.localStorage.getItem('pour:referrer')).toBeNull();
   });
 });
 

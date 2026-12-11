@@ -23,6 +23,7 @@ import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { getWebConfig } from '@/lib/config';
 import { formatHypeFromWei } from '@/lib/format';
+import { formatWalletError } from '@/lib/walletError';
 
 const MIN_REF_USERS = Number(MIN_UNIQUE_USERS_REFERRER);
 const EXPLORER_BASE = 'https://explorer.elysium.kinetiq.xyz';
@@ -110,7 +111,7 @@ export function ArenaReferrerTable({
         args: [BigInt(arena.epoch), referrer],
       });
     } catch (error) {
-      setClaimError(error instanceof Error ? error.message : 'Top referrer proposal failed.');
+      setClaimError(formatWalletError(error, 'Top referrer proposal failed.'));
     }
   }
 
@@ -137,7 +138,7 @@ export function ArenaReferrerTable({
         functionName: 'claimPrize',
       });
     } catch (error) {
-      setClaimError(error instanceof Error ? error.message : 'Prize claim transaction failed.');
+      setClaimError(formatWalletError(error, 'Prize claim transaction failed.'));
     }
   }
 
@@ -156,7 +157,7 @@ export function ArenaReferrerTable({
               </h2>
             </div>
             <p className="mt-0.5 text-xs text-ink-secondary">
-              30% of the daily HYPE pot split 40% / 25% / 15% / 10% / 10% (&gt;= {MIN_REF_USERS} referred buyers).
+              30% of the daily HYPE pot split 40% / 25% / 15% / 10% / 10% (≥ {MIN_REF_USERS} referred buyers).
             </p>
           </div>
           <span className="rounded-full border border-hairline bg-[var(--pour-surface-secondary)]/65 px-3 py-1 font-mono text-[11px] font-semibold text-ink-secondary">
@@ -246,7 +247,7 @@ export function ArenaReferrerTable({
                                 : !walletReady
                                   ? 'Connect Elysium wallet to propose top referrer'
                                   : entry.uniqueUsers < MIN_REF_USERS
-                                    ? `Requires >= ${MIN_REF_USERS} unique referred buyers`
+                                    ? `Requires ≥ ${MIN_REF_USERS} unique referred buyers`
                                     : `Propose top referrer for Epoch #${arena.epoch}`
                             }
                             onClick={() => {
@@ -304,7 +305,7 @@ export function ArenaReferrerTable({
           {claimError && (
             <div
               role="alert"
-              className="rounded-2xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs font-medium text-[var(--pour-accent)]"
+              className="rounded-2xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs font-medium text-[var(--pour-accent-text)]"
             >
               {claimError}
             </div>

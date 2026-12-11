@@ -2,7 +2,8 @@
 
 import type { Candle1m } from '@pour/shared';
 import { BarChart3 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { type PointerEvent as ReactPointerEvent, useCallback, useMemo, useRef, useState } from 'react';
+import { SegmentedPill } from '@/components/motion/MotionPrimitives';
 import {
   CHART_TIMEFRAMES,
   type ChartTimeframe,
@@ -39,10 +40,27 @@ export function CandleChart({
 }: CandleChartProps) {
   const [timeframe, setTimeframe] = useState<ChartTimeframe>('1m');
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
 
   const bars = useMemo(
     () => aggregateCandles(candles, timeframe),
     [candles, timeframe],
+  );
+
+  const updateIndexFromPointer = useCallback(
+    (event: ReactPointerEvent<SVGSVGElement>) => {
+      if (bars.length === 0) return;
+      const svg = svgRef.current;
+      if (!svg) return;
+      const rect = svg.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const svgX = ((event.clientX - rect.left) / rect.width) * SVG_WIDTH;
+      const relX = svgX - PAD_LEFT;
+      if (relX < 0 || relX > PLOT_WIDTH) return;
+      const idx = Math.min(bars.length - 1, Math.max(0, Math.floor((relX / PLOT_WIDTH) * bars.length)));
+      setHoverIndex(idx);
+    },
+    [bars.length],
   );
 
   const safeHoverIdx =
@@ -152,33 +170,18 @@ export function CandleChart({
           )}
         </div>
 
-        <div
-          role="group"
-          aria-label="Chart timeframe"
-          className="inline-flex shrink-0 self-start rounded-xl border border-hairline bg-[var(--pour-surface-secondary)] p-1"
-        >
-          {CHART_TIMEFRAMES.map((tf) => {
-            const active = timeframe === tf;
-            return (
-              <button
-                key={tf}
-                type="button"
-                aria-pressed={active}
-                onClick={() => {
-                  setTimeframe(tf);
-                  setHoverIndex(null);
-                }}
-                className={`cursor-pointer rounded-lg px-2.5 py-1 font-mono text-xs font-bold transition-colors ${
-                  active
-                    ? 'bg-[var(--pour-surface)] text-ink shadow-2xs'
-                    : 'text-ink-secondary hover:text-ink'
-                }`}
-              >
-                {tf}
-              </button>
-            );
-          })}
-        </div>
+        <SegmentedPill<ChartTimeframe>
+          layoutId="pour-chart-timeframe-pill"
+          ariaLabel="Chart timeframe"
+          value={timeframe}
+          onChange={(tf) => {
+            setTimeframe(tf);
+            setHoverIndex(null);
+          }}
+          className="shrink-0 self-start"
+          buttonClassName="rounded-lg px-2.5 py-1 font-mono text-xs font-bold"
+          options={CHART_TIMEFRAMES.map((tf) => ({ value: tf, label: tf }))}
+        />
       </div>
 
       {isLoading && bars.length === 0 ? (
@@ -193,10 +196,14 @@ export function CandleChart({
       ) : (
         <div className="mt-4 w-full overflow-hidden rounded-2xl border border-hairline bg-[var(--pour-surface)] p-2 sm:p-3">
           <svg
+            ref={svgRef}
             viewBox={`0 0 ${SVG_WIDTH} ${SVG_HEIGHT}`}
             role="img"
             aria-label={`${symbol} ${timeframe} OHLCV candlestick chart`}
-            className="block h-auto w-full select-none"
+            className="block h-auto w-full touch-pan-y select-none"
+            onPointerDown={updateIndexFromPointer}
+            onPointerMove={updateIndexFromPointer}
+            onPointerLeave={() => setHoverIndex(null)}
             onMouseLeave={() => setHoverIndex(null)}
           >
             {/* Adaptive horizontal price gridlines */}

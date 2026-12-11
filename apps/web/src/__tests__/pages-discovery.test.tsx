@@ -139,9 +139,11 @@ describe('Home Discovery page (/)', () => {
     expect(container.querySelector('a a')).toBeNull();
     expect(container.querySelector('a button')).toBeNull();
 
-    // Toggle to Table view and back to Grid view
+    // Toggle to Table view (with honest Activity column) and back to Grid view
     fireEvent.click(screen.getByRole('button', { name: 'Table view' }));
-    expect(screen.getByRole('table')).toBeInTheDocument();
+    const table = screen.getByRole('table');
+    expect(table).toBeInTheDocument();
+    expect(within(table).getByRole('columnheader', { name: 'Activity' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Grid view' }));
     expect(screen.getByTestId('token-directory-grid')).toBeInTheDocument();
 
@@ -246,7 +248,7 @@ describe('Daily Buyback Arena page (/arena)', () => {
     // 4 economics rules cards
     expect(screen.getByText('70% Token Buyback')).toBeInTheDocument();
     expect(screen.getByText('30% Top-5 Referrers')).toBeInTheDocument();
-    expect(screen.getByText('>= 15 Unique Buyers')).toBeInTheDocument();
+    expect(screen.getByText('≥ 15 Unique Buyers')).toBeInTheDocument();
     expect(screen.getByText('Surplus Rolls Over')).toBeInTheDocument();
 
     // Token leaderboard entries + CTO 1.2x badge + x/15 buyer progress
@@ -331,7 +333,9 @@ describe('Unclaimed X-Handle Fee Vaults page (/claim)', () => {
     ).toBeInTheDocument();
 
     fireEvent.keyDown(window, { key: 'Escape' });
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
   });
 
   it('shows Preview Mode notice on X OAuth start in preview and renders Claim Bound Fees for bound wallet', async () => {
@@ -345,7 +349,7 @@ describe('Unclaimed X-Handle Fee Vaults page (/claim)', () => {
     renderWithProviders(
       <UnclaimedVaultCard vault={boundVault} isPreview={true} onOpenClaimModal={() => {}} />,
     );
-    expect(screen.getByRole('button', { name: /Claim Bound Fees/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Claim Linked Fees/i })).toBeInTheDocument();
 
     // Open XClaimModal in ClaimPage while connected and trigger Preview Mode OAuth notice
     renderWithProviders(<ClaimPage />);

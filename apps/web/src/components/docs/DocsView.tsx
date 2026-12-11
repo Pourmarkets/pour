@@ -1,5 +1,6 @@
 'use client';
 
+import { motion, useScroll, useSpring } from 'framer-motion';
 import {
   ArrowRight,
   AtSign,
@@ -19,6 +20,7 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
+import { EditorialReveal, SEGMENT_SPRING } from '@/components/motion/MotionPrimitives';
 
 interface DocSectionLink {
   readonly id: string;
@@ -79,6 +81,12 @@ const FEE_TIERS = [
 /** Clean, human-readable POUR protocol documentation with sticky scroll-spy navigation and quick links. */
 export function DocsView() {
   const [activeSection, setActiveSection] = useState<string>('overview');
+  const { scrollYProgress } = useScroll();
+  const smoothProgress = useSpring(scrollYProgress, {
+    stiffness: 220,
+    damping: 32,
+    restDelta: 0.001,
+  });
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof IntersectionObserver === 'undefined') return;
@@ -102,45 +110,54 @@ export function DocsView() {
 
   return (
     <div className="space-y-8">
+      {/* Sleek 2px molten-gold reading progress bar pinned below sticky Navbar */}
+      <motion.div
+        aria-hidden="true"
+        style={{ scaleX: smoothProgress }}
+        className="bg-molten-gold pointer-events-none fixed inset-x-0 top-[58px] z-30 h-[2px] origin-left"
+      />
+
       {/* Header */}
-      <header className="card-porcelain rounded-2xl p-6 sm:p-8">
-        <div className="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
-          <div className="max-w-2xl space-y-2.5">
-            <div className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-[var(--pour-surface-secondary)] px-3 py-1 text-xs font-medium text-ink-secondary">
-              <BookOpen className="h-3.5 w-3.5 text-[var(--pour-accent)]" aria-hidden="true" />
-              <span>POUR Protocol Guide · Kinetiq Elysium (99901)</span>
+      <EditorialReveal>
+        <header className="card-porcelain rounded-2xl p-6 sm:p-8">
+          <div className="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
+            <div className="max-w-2xl space-y-2.5">
+              <div className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-[var(--pour-surface-secondary)] px-3 py-1 text-xs font-medium text-ink-secondary">
+                <BookOpen className="h-3.5 w-3.5 text-[var(--pour-accent)]" aria-hidden="true" />
+                <span>POUR Protocol Guide · Kinetiq Elysium (99901)</span>
+              </div>
+
+              <h1 className="font-serif-editorial text-4xl leading-[1.06] text-ink sm:text-5xl">
+                How <span className="italic text-molten-gold">POUR</span> works.
+              </h1>
+
+              <p className="text-sm leading-relaxed text-ink-secondary sm:text-[15px]">
+                Everything you need to launch a token, earn hard-asset dividends, claim X creator
+                fees, or compete in the Daily HYPE Buyback Arena — written in plain English.
+              </p>
             </div>
 
-            <h1 className="font-serif-editorial text-4xl leading-[1.06] text-ink sm:text-5xl">
-              How <span className="italic text-molten-gold">POUR</span> works.
-            </h1>
-
-            <p className="text-sm leading-relaxed text-ink-secondary sm:text-[15px]">
-              Everything you need to launch a token, earn hard-asset dividends, claim X creator
-              fees, or compete in the Daily HYPE Buyback Arena — written in plain English.
-            </p>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <Link
+                href="/launch"
+                className="btn-editorial-primary inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs sm:text-sm"
+              >
+                <Rocket className="h-4 w-4" aria-hidden="true" />
+                <span>Launch a token</span>
+              </Link>
+              <a
+                href="https://github.com/Pourmarkets/pour"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn-porcelain inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs sm:text-sm"
+              >
+                <span>Open-Source Code</span>
+                <ExternalLink className="h-3.5 w-3.5 opacity-70" aria-hidden="true" />
+              </a>
+            </div>
           </div>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            <Link
-              href="/launch"
-              className="btn-editorial-primary inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs sm:text-sm"
-            >
-              <Rocket className="h-4 w-4" aria-hidden="true" />
-              <span>Launch a token</span>
-            </Link>
-            <a
-              href="https://github.com/Pourmarkets/pour"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="btn-porcelain inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs sm:text-sm"
-            >
-              <span>Open-Source Code</span>
-              <ExternalLink className="h-3.5 w-3.5 opacity-70" aria-hidden="true" />
-            </a>
-          </div>
-        </div>
-      </header>
+        </header>
+      </EditorialReveal>
 
       {/* Main 2-column Documentation Layout */}
       <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-12">
@@ -161,13 +178,21 @@ export function DocsView() {
                     <a
                       href={`#${section.id}`}
                       onClick={() => setActiveSection(section.id)}
-                      className={`block rounded-lg px-2.5 py-2 text-xs font-medium transition-colors ${
+                      className={`relative block rounded-lg py-2 pr-2.5 pl-3.5 text-xs font-medium transition-colors ${
                         active
-                          ? 'bg-[var(--pour-surface-secondary)] text-ink font-semibold'
+                          ? 'bg-[var(--pour-surface-secondary)] font-semibold text-ink'
                           : 'text-ink-secondary hover:bg-[var(--pour-surface-secondary)]/60 hover:text-ink'
                       }`}
                     >
-                      {section.label}
+                      {active && (
+                        <motion.span
+                          layoutId="pour-docs-toc-active"
+                          transition={SEGMENT_SPRING}
+                          aria-hidden="true"
+                          className="absolute top-1.5 bottom-1.5 left-1 w-[2.5px] rounded-full bg-[var(--pour-accent)]"
+                        />
+                      )}
+                      <span>{section.label}</span>
                     </a>
                   </li>
                 );
@@ -243,7 +268,7 @@ export function DocsView() {
             <div className="pt-1">
               <Link
                 href="/launch"
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--pour-accent)] hover:underline"
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--pour-accent-text)] hover:underline"
               >
                 <span>Open the Launch Wizard</span>
                 <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -319,7 +344,7 @@ export function DocsView() {
               <h2 className="font-serif-editorial text-3xl text-ink">Daily HYPE Buyback Arena</h2>
               <Link
                 href="/arena"
-                className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--pour-accent)] hover:underline"
+                className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--pour-accent-text)] hover:underline"
               >
                 <Trophy className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>View live leaderboard</span>
@@ -359,7 +384,7 @@ export function DocsView() {
               <h2 className="font-serif-editorial text-3xl text-ink">X Creator Claims</h2>
               <Link
                 href="/claim"
-                className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--pour-accent)] hover:underline"
+                className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--pour-accent-text)] hover:underline"
               >
                 <span>Check unclaimed vaults</span>
                 <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -390,7 +415,7 @@ export function DocsView() {
               <h2 className="font-serif-editorial text-3xl text-ink">Migrating from Montra</h2>
               <Link
                 href="/cto"
-                className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--pour-accent)] hover:underline"
+                className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--pour-accent-text)] hover:underline"
               >
                 <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Verify Montra token</span>

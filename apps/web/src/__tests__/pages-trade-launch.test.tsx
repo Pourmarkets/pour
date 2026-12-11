@@ -1,5 +1,5 @@
 import { QueryClient } from '@tanstack/react-query';
-import { ELYSIUM_ADDRESSES, hashXHandle } from '@pour/shared';
+import { ELYSIUM_ADDRESSES } from '@pour/shared';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
 import { renderToString } from 'react-dom/server';
@@ -207,7 +207,7 @@ describe('VaultModeSelector', () => {
     fireEvent.click(screen.getByRole('button', { name: /X Creator Vault/i }));
     const handleInput = screen.getByLabelText(/Beneficiary X handle/i);
     fireEvent.change(handleInput, { target: { value: '@PourMarkets' } });
-    expect(screen.getByText(hashXHandle('pourmarkets'))).toBeInTheDocument();
+    expect(screen.getByText('@pourmarkets')).toBeInTheDocument();
 
     // Mode 2: 50/50 Combo shows both reward picker and X handle input
     fireEvent.click(screen.getByRole('button', { name: /50\/50 Combo/i }));
@@ -488,7 +488,7 @@ describe('TradeAndDividendFeed', () => {
     fireEvent.click(distTab);
     expect(distTab).toHaveAttribute('aria-selected', 'true');
     expect(screen.getAllByText('Gold').length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/Filler/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Instant Fill/i).length).toBeGreaterThan(0);
   });
 });
 
@@ -667,7 +667,7 @@ describe('On-chain writeContract parity & SSR safety', () => {
       fireEvent.change(screen.getByLabelText(/Sell SLVRX amount/i), {
         target: { value: '1000' },
       });
-      fireEvent.click(screen.getByRole('button', { name: /Sell \$SLVRX -> USDC/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Sell \$SLVRX → USDC/i }));
 
       await waitFor(() => {
         expect(wagmiMock.writeContractAsync).toHaveBeenCalledTimes(2);

@@ -1,6 +1,6 @@
 'use client';
 
-import { motion } from 'framer-motion';
+import { AnimatePresence, motion } from 'framer-motion';
 import { Menu, Moon, Plus, Sun, Wallet, X } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
@@ -9,6 +9,7 @@ import { useAccount, useChainId } from 'wagmi';
 import { useTheme } from '@/components/ThemeProvider';
 import { PourLogo } from '@/components/brand/PourLogo';
 import { WalletModal } from '@/components/layout/WalletModal';
+import { EditorialCollapse } from '@/components/motion/MotionPrimitives';
 import { useMounted } from '@/hooks/useMounted';
 import { getWebConfig } from '@/lib/config';
 import { shortenAddress } from '@/lib/format';
@@ -111,13 +112,33 @@ export function Navbar({ className = '' }: NavbarProps) {
               onClick={toggleTheme}
               aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
               title={theme === 'dark' ? 'Light mode' : 'Dark mode'}
-              className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-hairline bg-[var(--pour-surface)] text-ink-secondary transition-colors hover:border-[var(--pour-border-strong)] hover:text-ink"
+              className="relative inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-lg border border-hairline bg-[var(--pour-surface)] text-ink-secondary transition-colors hover:border-[var(--pour-border-strong)] hover:text-ink"
             >
-              {mounted && theme === 'dark' ? (
-                <Sun className="h-3.5 w-3.5" aria-hidden="true" />
-              ) : (
-                <Moon className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
+              <AnimatePresence mode="wait" initial={false}>
+                {mounted && theme === 'dark' ? (
+                  <motion.span
+                    key="theme-sun"
+                    initial={{ opacity: 0, rotate: -45, scale: 0.75 }}
+                    animate={{ opacity: 1, rotate: 0, scale: 1 }}
+                    exit={{ opacity: 0, rotate: 45, scale: 0.75 }}
+                    transition={{ duration: 0.18, ease: 'easeOut' }}
+                    className="inline-flex items-center justify-center"
+                  >
+                    <Sun className="h-3.5 w-3.5" aria-hidden="true" />
+                  </motion.span>
+                ) : (
+                  <motion.span
+                    key="theme-moon"
+                    initial={{ opacity: 0, rotate: 45, scale: 0.75 }}
+                    animate={{ opacity: 1, rotate: 0, scale: 1 }}
+                    exit={{ opacity: 0, rotate: -45, scale: 0.75 }}
+                    transition={{ duration: 0.18, ease: 'easeOut' }}
+                    className="inline-flex items-center justify-center"
+                  >
+                    <Moon className="h-3.5 w-3.5" aria-hidden="true" />
+                  </motion.span>
+                )}
+              </AnimatePresence>
             </button>
 
             <Link
@@ -170,11 +191,12 @@ export function Navbar({ className = '' }: NavbarProps) {
           </div>
         </div>
 
-        {mobileOpen && (
-          <div
-            id={drawerId}
-            className="border-t border-hairline bg-[var(--pour-canvas)] px-4 py-3 md:hidden"
-          >
+        <EditorialCollapse
+          open={mobileOpen}
+          id={drawerId}
+          className="border-t border-hairline bg-[var(--pour-canvas)] md:hidden"
+        >
+          <div className="px-4 py-3">
             <nav aria-label="Mobile navigation" className="flex flex-col gap-1">
               {NAV_ITEMS.map((item) => {
                 const active = isRouteActive(pathname, item.href);
@@ -211,7 +233,7 @@ export function Navbar({ className = '' }: NavbarProps) {
               </Link>
             </nav>
           </div>
-        )}
+        </EditorialCollapse>
       </header>
 
       <WalletModal open={walletOpen} onClose={() => setWalletOpen(false)} />

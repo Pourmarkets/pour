@@ -1,9 +1,19 @@
 'use client';
 
-import { motion } from 'framer-motion';
-import { type ReactNode, useId } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
+import { type ReactNode, useEffect, useRef } from 'react';
 
 export const EDITORIAL_EASE: readonly [number, number, number, number] = [0.22, 1, 0.36, 1];
+export const SEGMENT_SPRING = { type: 'spring' as const, stiffness: 420, damping: 34 };
+
+const FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'button:not([disabled])',
+  'textarea:not([disabled])',
+  'input:not([disabled])',
+  'select:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(', ');
 
 export interface EditorialRevealProps {
   readonly children: ReactNode;
@@ -31,82 +41,248 @@ export function EditorialReveal({
   );
 }
 
-export interface SparklineSvgProps {
-  readonly seed: string;
-  readonly positive: boolean;
-  readonly width?: number;
-  readonly height?: number;
+export interface EditorialModalProps {
+  readonly open: boolean;
+  readonly onClose: () => void;
+  readonly ariaLabelledBy: string;
+  readonly active?: boolean;
+  readonly maxWidthClass?: string;
+  readonly backdropClassName?: string;
   readonly className?: string;
+  readonly children: ReactNode;
 }
 
-/** Deterministic crisp SVG area sparkline derived from a token's address + 24h delta for dense market rows and cards. */
-export function SparklineSvg({
-  seed,
-  positive,
-  width = 88,
-  height = 28,
+/** Accessible animated modal with keyboard focus trap, focus restoration, Escape close, and backdrop dismissal. */
+export function EditorialModal({
+  open,
+  onClose,
+  ariaLabelledBy,
+  active = true,
+  maxWidthClass = 'max-w-md',
+  backdropClassName = 'z-50',
   className = '',
-}: SparklineSvgProps) {
-  const uid = useId();
-  const gradId = `spark-${uid}`;
+  children,
+}: EditorialModalProps) {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
 
-  // Build 14 deterministic wave points trending upward or downward based on `positive`.
-  let hash = 2166136261;
-  for (let i = 0; i < seed.length; i += 1) {
-    hash ^= seed.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
-  const count = 14;
-  const pts: number[] = [];
-  let cursor = positive ? 0.34 : 0.68;
-  for (let i = 0; i < count; i += 1) {
-    hash = Math.imul(hash ^ (i + 17), 16777619);
-    const noise = ((hash >>> 0) % 1000) / 1000 - 0.5;
-    const drift = positive ? 0.036 : -0.034;
-    cursor = Math.min(0.92, Math.max(0.1, cursor + drift + noise * 0.16));
-    pts.push(cursor);
-  }
+  useEffect(() => {
+    if (!open || typeof document === 'undefined') return;
 
-  const padY = 3;
-  const usableH = height - padY * 2;
-  const stepX = width / (count - 1);
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
-  const coords = pts.map((v, idx) => ({
-    x: Number((idx * stepX).toFixed(2)),
-    y: Number((height - padY - v * usableH).toFixed(2)),
-  }));
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
 
-  const linePath = coords
-    .map((p, idx) => `${idx === 0 ? 'M' : 'L'}${p.x},${p.y}`)
-    .join(' ');
-  const areaPath = `${linePath} L${width},${height} L0,${height} Z`;
+    const dialogNode = dialogRef.current;
+    if (dialogNode && !dialogNode.contains(document.activeElement)) {
+      dialogNode.focus({ preventScroll: true });
+    }
 
-  const stroke = positive ? 'var(--pour-positive)' : 'var(--pour-negative)';
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      const prev = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (prev && prev.isConnected) {
+        prev.focus({ preventScroll: true });
+      }
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || !active || typeof window === 'undefined') return;
+
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        onCloseRef.current();
+        return;
+      }
+      if (event.key !== 'Tab') return;
+
+      const dialogNode = dialogRef.current;
+      if (!dialogNode) return;
+
+      const focusables = Array.from(
+        dialogNode.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+      ).filter((el) => el.tabIndex !== -1 && !el.hasAttribute('hidden') && el.getAttribute('aria-hidden') !== 'true');
+
+      if (focusables.length === 0) {
+        event.preventDefault();
+        dialogNode.focus();
+        return;
+      }
+
+      const first = focusables[0]!;
+      const last = focusables[focusables.length - 1]!;
+      const current = document.activeElement;
+
+      if (event.shiftKey) {
+        if (current === first || current === dialogNode || !dialogNode.contains(current)) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (current === last || !dialogNode.contains(current)) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [active, open]);
 
   return (
-    <svg
-      width={width}
-      height={height}
-      viewBox={`0 0 ${width} ${height}`}
-      fill="none"
-      aria-hidden="true"
-      className={`overflow-visible ${className}`.trim()}
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          key="editorial-modal-backdrop"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.18, ease: 'easeOut' }}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              onClose();
+            }
+          }}
+          className={`fixed inset-0 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs ${backdropClassName}`.trim()}
+        >
+          <motion.div
+            ref={dialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={ariaLabelledBy}
+            tabIndex={-1}
+            initial={{ opacity: 0, y: 10, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 6, scale: 0.98 }}
+            transition={{ duration: 0.22, ease: EDITORIAL_EASE }}
+            className={`card-porcelain relative max-h-[90vh] w-full overflow-y-auto rounded-2xl p-6 shadow-2xl focus:outline-none ${maxWidthClass} ${className}`.trim()}
+          >
+            {children}
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}
+
+export interface EditorialCollapseProps {
+  readonly open: boolean;
+  readonly id?: string;
+  readonly className?: string;
+  readonly children: ReactNode;
+}
+
+/** Smooth height and opacity accordion/drawer transition. */
+export function EditorialCollapse({
+  open,
+  id,
+  className = '',
+  children,
+}: EditorialCollapseProps) {
+  return (
+    <AnimatePresence initial={false}>
+      {open && (
+        <motion.div
+          id={id}
+          initial={{ height: 0, opacity: 0 }}
+          animate={{ height: 'auto', opacity: 1 }}
+          exit={{ height: 0, opacity: 0 }}
+          transition={{ duration: 0.2, ease: EDITORIAL_EASE }}
+          className={`overflow-hidden ${className}`.trim()}
+        >
+          {children}
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}
+
+export interface SegmentedPillOption<T extends string> {
+  readonly value: T;
+  readonly label: ReactNode;
+  readonly activePillClassName?: string;
+  readonly activeTextClassName?: string;
+  readonly inactiveTextClassName?: string;
+  readonly buttonClassName?: string;
+}
+
+export interface SegmentedPillProps<T extends string> {
+  readonly layoutId: string;
+  readonly value: T;
+  readonly onChange: (value: T) => void;
+  readonly options: readonly SegmentedPillOption<T>[];
+  readonly ariaLabel: string;
+  readonly role?: 'tablist' | 'group';
+  readonly className?: string;
+  readonly pillClassName?: string;
+  readonly buttonClassName?: string;
+  readonly activeTextClassName?: string;
+  readonly inactiveTextClassName?: string;
+}
+
+/** GPU-composited Framer Motion segmented control with spring-driven sliding pill indicator. */
+export function SegmentedPill<T extends string>({
+  layoutId,
+  value,
+  onChange,
+  options,
+  ariaLabel,
+  role = 'group',
+  className = '',
+  pillClassName = 'rounded-lg bg-[var(--pour-surface)] shadow-2xs',
+  buttonClassName = 'rounded-lg px-3 py-1.5 text-xs font-bold',
+  activeTextClassName = 'text-ink',
+  inactiveTextClassName = 'text-ink-secondary hover:text-ink',
+}: SegmentedPillProps<T>) {
+  const isTabList = role === 'tablist';
+
+  return (
+    <div
+      role={role}
+      aria-label={ariaLabel}
+      className={`inline-flex items-center rounded-xl border border-hairline bg-[var(--pour-surface-secondary)] p-1 ${className}`.trim()}
     >
-      <defs>
-        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor={stroke} stopOpacity="0.22" />
-          <stop offset="100%" stopColor={stroke} stopOpacity="0" />
-        </linearGradient>
-      </defs>
-      <path d={areaPath} fill={`url(#${gradId})`} />
-      <path
-        d={linePath}
-        stroke={stroke}
-        strokeWidth="1.6"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
+      {options.map((option) => {
+        const active = option.value === value;
+        const resolvedActiveText = option.activeTextClassName ?? activeTextClassName;
+        const resolvedInactiveText = option.inactiveTextClassName ?? inactiveTextClassName;
+        const resolvedPill = option.activePillClassName ?? pillClassName;
+        const resolvedBtn = option.buttonClassName ?? buttonClassName;
+
+        return (
+          <button
+            key={option.value}
+            type="button"
+            role={isTabList ? 'tab' : undefined}
+            aria-selected={isTabList ? active : undefined}
+            aria-pressed={isTabList ? undefined : active}
+            onClick={() => onChange(option.value)}
+            className={`relative z-0 inline-flex cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${resolvedBtn} ${
+              active ? resolvedActiveText : resolvedInactiveText
+            }`.trim()}
+          >
+            {active && (
+              <motion.span
+                layoutId={layoutId}
+                transition={SEGMENT_SPRING}
+                aria-hidden="true"
+                className={`absolute inset-0 -z-10 ${resolvedPill}`.trim()}
+              />
+            )}
+            <span className="relative z-10 inline-flex items-center gap-1.5">{option.label}</span>
+          </button>
+        );
+      })}
+    </div>
   );
 }

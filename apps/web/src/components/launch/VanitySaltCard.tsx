@@ -192,7 +192,7 @@ export function VanitySaltCard({
               ? reservationExpired
                 ? 'border-red-500/25 bg-red-500/10 text-[var(--pour-negative)]'
                 : 'border-emerald-500/25 bg-emerald-500/10 text-[var(--pour-positive)]'
-              : 'border-amber-500/25 bg-amber-500/10 text-[var(--pour-accent)]'
+              : 'border-amber-500/25 bg-amber-500/10 text-[var(--pour-accent-text)]'
           }`}
         >
           {value?.source === 'api'
@@ -209,7 +209,7 @@ export function VanitySaltCard({
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-muted">
           <span>Contract address</span>
           {value?.source === 'api' && remainingSeconds !== null && (
-            <span className="inline-flex items-center gap-1 font-mono tabular-nums text-[var(--pour-accent)]">
+            <span className="inline-flex items-center gap-1 font-mono tabular-nums text-[var(--pour-accent-text)]">
               <Clock className="h-3 w-3" aria-hidden="true" />
               <span>{formatCountdown(remainingSeconds)}</span>
             </span>
@@ -224,7 +224,7 @@ export function VanitySaltCard({
             <>
               <span>{parts.prefix}</span>
               {parts.isVanity && (
-                <span className="ml-0.5 rounded bg-[var(--pour-accent-soft)] px-1 py-0.5 font-bold text-[var(--pour-accent)]">
+                <span className="ml-0.5 rounded bg-[var(--pour-accent-soft)] px-1 py-0.5 font-bold text-[var(--pour-accent-text)]">
                   {parts.suffix}
                 </span>
               )}
