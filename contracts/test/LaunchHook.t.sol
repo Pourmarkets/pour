@@ -464,7 +464,8 @@ contract LaunchHookTest is Test {
             dividendRewardAsset: address(0),
             xHandleHash: xHandleHash
         });
-        bool needsDiv = (mode == VaultMode.HARD_ASSET_DIVIDEND || mode == VaultMode.COMBO_50_50);
+        bool needsDiv =
+            (mode == VaultMode.HARD_ASSET_DIVIDEND || mode == VaultMode.COMBO_50_50 || mode == VaultMode.POUR_SPLIT);
         // Single-sided currency1 (token) liquidity on [0, 60_000] starting at tick 60_000.
         factory.launchPool(
             token, key, cfg, splits, TickMath.getSqrtPriceAtTick(60_000), 0, 60_000, 10_000_000e18, needsDiv
@@ -1924,6 +1925,206 @@ contract LaunchHookTest is Test {
             + (hook.pendingPourFees(address(ubtc)) - ubtcPourBefore)
             + (hook.pendingTreasuryFees(address(ubtc)) - ubtcTreasuryBefore);
         assertEq(ubtcFeeCaptured, 1);
+    }
+
+    function test_pour_split_50_20_15_15_exact_and_odd_wei_conservation_and_protocol_fee_unchanged() public {
+        address marketing = makeAddr("pourMarketing");
+        address pourTreasury = makeAddr("pourTreasury");
+        SplitRecipient[] memory splits = new SplitRecipient[](2);
+        splits[0] = SplitRecipient({account: marketing, bps: hook.POUR_SPLIT_MARKETING_BPS()});
+        splits[1] = SplitRecipient({account: pourTreasury, bps: hook.POUR_SPLIT_TREASURY_BPS()});
+
+        (address token, PoolKey memory key) =
+            _launchNativePool(bytes32("pour-split-1"), 200, false, VaultMode.POUR_SPLIT, bytes32(0), splits);
+
+        PoolId poolId = key.toId();
+        bytes memory refData = abi.encode(referrer);
+        uint256 epoch = dailyArena.currentEpoch();
+
+        // 1) Clean divisible 10 HYPE swap (200 bps = 0.20 HYPE: 0.04 protocol + 0.16 creator).
+        vm.prank(trader, trader);
+        swapRouter.swap{value: 10 ether}(
+            key,
+            IPoolManager.SwapParams({
+                zeroForOne: true, amountSpecified: -10 ether, sqrtPriceLimitX96: TickMath.MIN_SQRT_PRICE + 1
+            }),
+            refData
+        );
+        _flushAllPending(poolId, address(0), referrer, epoch);
+        _assertZeroPending(poolId, address(0), referrer, epoch);
+
+        // Protocol fee 40 bps (0.04 HYPE) unchanged: 25% treasury, 25% ref, 15% arena, 35% pour buyback.
+        assertEq(hook.teamClaimable(treasury, address(0)), 0.01 ether);
+        assertEq(referralVault.claimable(referrer, address(0)), 0.01 ether);
+        assertEq(dailyArena.epochPot(epoch), 0.006 ether);
+
+        // Creator fee 160 bps (0.16 HYPE): 50% burn (0.08) + 20% HYPE dividend (0.032) + 15% mkt (0.024) + 15% trs (0.024).
+        assertEq(pourBuybackVault.pendingHype(), 0.014 ether + 0.08 ether);
+        (,,,, uint256 divPending,,,,,) = dividendVault.tokenStates(token);
+        assertEq(divPending, 0.032 ether);
+        assertEq(hook.teamClaimable(marketing, address(0)), 0.024 ether);
+        assertEq(hook.teamClaimable(pourTreasury, address(0)), 0.024 ether);
+
+        // Claim marketing and treasury splits via claimTeamFees.
+        uint256 mktBalBefore = marketing.balance;
+        uint256 trsBalBefore = pourTreasury.balance;
+        vm.prank(marketing);
+        hook.claimTeamFees(address(0));
+        vm.prank(pourTreasury);
+        hook.claimTeamFees(address(0));
+        assertEq(marketing.balance - mktBalBefore, 0.024 ether);
+        assertEq(pourTreasury.balance - trsBalBefore, 0.024 ether);
+        assertEq(hook.teamClaimable(marketing, address(0)), 0);
+        assertEq(hook.teamClaimable(pourTreasury, address(0)), 0);
+
+        // 2) Odd-wei non-divisible swap (1_000_101 wei at 200 bps -> totalFee = 20_003 wei, protocolFee = 4_000 wei,
+        //    creatorFee = 16_003 wei) on funded PoolManager (direct take path) proving exact wei conservation and
+        //    rounding remainder (+2 wei) routed to PourBuybackVault.
+        uint256 treasuryBefore = hook.teamClaimable(treasury, address(0));
+        uint256 refBefore = referralVault.claimable(referrer, address(0));
+        uint256 arenaBefore = dailyArena.epochPot(epoch);
+        uint256 pourBefore = pourBuybackVault.pendingHype();
+        uint256 divBefore = divPending;
+
+        uint256 oddSwapIn = 1_000_101;
+        vm.prank(trader, trader);
+        swapRouter.swap{value: oddSwapIn}(
+            key,
+            IPoolManager.SwapParams({
+                zeroForOne: true, amountSpecified: -int256(oddSwapIn), sqrtPriceLimitX96: TickMath.MIN_SQRT_PRICE + 1
+            }),
+            refData
+        );
+        _assertZeroPending(poolId, address(0), referrer, epoch);
+
+        uint256 expectedTotalFee = FullMath.mulDivRoundingUp(oddSwapIn, 200, 10_000);
+        assertEq(expectedTotalFee, 20_003);
+
+        uint256 treasuryDelta = hook.teamClaimable(treasury, address(0)) - treasuryBefore;
+        uint256 refDelta = referralVault.claimable(referrer, address(0)) - refBefore;
+        uint256 arenaDelta = dailyArena.epochPot(epoch) - arenaBefore;
+        uint256 pourDelta = pourBuybackVault.pendingHype() - pourBefore;
+        (,,,, divPending,,,,,) = dividendVault.tokenStates(token);
+        uint256 divDelta = divPending - divBefore;
+        uint256 mktDelta = hook.teamClaimable(marketing, address(0));
+        uint256 trsDelta = hook.teamClaimable(pourTreasury, address(0));
+
+        // Protocol fee 4_000 wei split 25/25/15/35 -> 1_000 / 1_000 / 600 / 1_400.
+        assertEq(treasuryDelta, 1000);
+        assertEq(refDelta, 1000);
+        assertEq(arenaDelta, 600);
+
+        // Creator fee 16_003 wei: dividend=3_200, marketing=2_400, treasury=2_400, burn=8_003 (floor 8_001 + 2 wei dust).
+        assertEq(divDelta, 3200);
+        assertEq(mktDelta, 2400);
+        assertEq(trsDelta, 2400);
+        assertEq(pourDelta, 1400 + 8003);
+        assertEq(treasuryDelta + refDelta + arenaDelta + pourDelta + divDelta + mktDelta + trsDelta, expectedTotalFee);
+
+        // Claim odd-wei marketing and treasury balances cleanly.
+        mktBalBefore = marketing.balance;
+        trsBalBefore = pourTreasury.balance;
+        vm.prank(marketing);
+        hook.claimTeamFees(address(0));
+        vm.prank(pourTreasury);
+        hook.claimTeamFees(address(0));
+        assertEq(marketing.balance - mktBalBefore, 2400);
+        assertEq(pourTreasury.balance - trsBalBefore, 2400);
+    }
+
+    function test_pour_split_register_validation_and_wallet_immutability() public {
+        address marketing = makeAddr("hookMkt");
+        address pourTreasury = makeAddr("hookTrs");
+        address token = factory.deployCloneWithOrder(bytes32("pour-val"), address(0), false);
+        PoolKey memory key = PoolKey({
+            currency0: CurrencyLibrary.ADDRESS_ZERO,
+            currency1: Currency.wrap(token),
+            fee: 0,
+            tickSpacing: 60,
+            hooks: IHooks(address(hook))
+        });
+        PoolConfig memory cfg = PoolConfig({
+            token: token,
+            quoteAsset: address(0),
+            creator: creator,
+            launchedAt: uint40(block.timestamp),
+            totalFeeBps: 200,
+            feeLocked: false,
+            antiSniperEnabled: false,
+            isCto: false,
+            tokenIsCurrency0: false,
+            vaultMode: VaultMode.POUR_SPLIT,
+            dividendRewardAsset: address(0),
+            xHandleHash: bytes32(0)
+        });
+
+        SplitRecipient[] memory validSplits = new SplitRecipient[](2);
+        validSplits[0] = SplitRecipient({account: marketing, bps: 1500});
+        validSplits[1] = SplitRecipient({account: pourTreasury, bps: 1500});
+
+        // Non-HYPE dividendRewardAsset reverts AssetNotRewardEnabled.
+        cfg.dividendRewardAsset = makeAddr("nonHypeReward");
+        vm.expectRevert(PourErrors.AssetNotRewardEnabled.selector);
+        factory.registerOnly(key, cfg, validSplits);
+        cfg.dividendRewardAsset = address(0);
+
+        // Wrong split counts (0, 1, 3) revert InvalidSplitBps.
+        vm.expectRevert(PourErrors.InvalidSplitBps.selector);
+        factory.registerOnly(key, cfg, new SplitRecipient[](0));
+
+        SplitRecipient[] memory oneSplit = new SplitRecipient[](1);
+        oneSplit[0] = SplitRecipient({account: marketing, bps: 1500});
+        vm.expectRevert(PourErrors.InvalidSplitBps.selector);
+        factory.registerOnly(key, cfg, oneSplit);
+
+        SplitRecipient[] memory threeSplits = new SplitRecipient[](3);
+        threeSplits[0] = SplitRecipient({account: marketing, bps: 1500});
+        threeSplits[1] = SplitRecipient({account: pourTreasury, bps: 1500});
+        threeSplits[2] = SplitRecipient({account: creator, bps: 1000});
+        vm.expectRevert(PourErrors.InvalidSplitBps.selector);
+        factory.registerOnly(key, cfg, threeSplits);
+
+        // Zero wallet address reverts ZeroAddress.
+        SplitRecipient[] memory zeroMkt = new SplitRecipient[](2);
+        zeroMkt[0] = SplitRecipient({account: address(0), bps: 1500});
+        zeroMkt[1] = SplitRecipient({account: pourTreasury, bps: 1500});
+        vm.expectRevert(PourErrors.ZeroAddress.selector);
+        factory.registerOnly(key, cfg, zeroMkt);
+
+        SplitRecipient[] memory zeroTrs = new SplitRecipient[](2);
+        zeroTrs[0] = SplitRecipient({account: marketing, bps: 1500});
+        zeroTrs[1] = SplitRecipient({account: address(0), bps: 1500});
+        vm.expectRevert(PourErrors.ZeroAddress.selector);
+        factory.registerOnly(key, cfg, zeroTrs);
+
+        // Wrong bps reverts InvalidSplitBps.
+        SplitRecipient[] memory badBpsA = new SplitRecipient[](2);
+        badBpsA[0] = SplitRecipient({account: marketing, bps: 2000});
+        badBpsA[1] = SplitRecipient({account: pourTreasury, bps: 1000});
+        vm.expectRevert(PourErrors.InvalidSplitBps.selector);
+        factory.registerOnly(key, cfg, badBpsA);
+
+        SplitRecipient[] memory badBpsB = new SplitRecipient[](2);
+        badBpsB[0] = SplitRecipient({account: marketing, bps: 1500});
+        badBpsB[1] = SplitRecipient({account: pourTreasury, bps: 1501});
+        vm.expectRevert(PourErrors.InvalidSplitBps.selector);
+        factory.registerOnly(key, cfg, badBpsB);
+
+        // Valid registration succeeds and permanently locks marketing/treasury wallets.
+        factory.registerOnly(key, cfg, validSplits);
+        SplitRecipient[] memory stored = hook.getTeamSplits(key.toId());
+        assertEq(stored.length, 2);
+        assertEq(stored[0].account, marketing);
+        assertEq(stored[0].bps, 1500);
+        assertEq(stored[1].account, pourTreasury);
+        assertEq(stored[1].bps, 1500);
+
+        // Re-registering with altered wallets reverts AlreadyInitialized (immutable post-launch).
+        SplitRecipient[] memory attackerSplits = new SplitRecipient[](2);
+        attackerSplits[0] = SplitRecipient({account: trader, bps: 1500});
+        attackerSplits[1] = SplitRecipient({account: trader, bps: 1500});
+        vm.expectRevert(PourErrors.AlreadyInitialized.selector);
+        factory.registerOnly(key, cfg, attackerSplits);
     }
 
     function _totalNativeFeesRecorded(PoolId poolId, address token, uint256 epoch) internal view returns (uint256) {

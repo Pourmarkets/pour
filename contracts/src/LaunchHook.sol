@@ -58,6 +58,18 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
     /// @notice Portion of `PROTOCOL_FEE_BPS` routed to the protocol treasury (`25%` of protocol fee).
     uint16 public constant TREASURY_BPS = 10;
 
+    /// @notice Creator fee share routed to `$POUR` buyback-and-burn in `VaultMode.POUR_SPLIT` (`50%`).
+    uint16 public constant POUR_SPLIT_BURN_BPS = 5000;
+
+    /// @notice Creator fee share routed to native `HYPE` holder dividends in `VaultMode.POUR_SPLIT` (`20%`).
+    uint16 public constant POUR_SPLIT_DIVIDEND_BPS = 2000;
+
+    /// @notice Creator fee share routed to the marketing wallet in `VaultMode.POUR_SPLIT` (`15%`).
+    uint16 public constant POUR_SPLIT_MARKETING_BPS = 1500;
+
+    /// @notice Creator fee share routed to the treasury wallet in `VaultMode.POUR_SPLIT` (`15%`).
+    uint16 public constant POUR_SPLIT_TREASURY_BPS = 1500;
+
     /// @notice Initial anti-sniper buy fee in basis points at `t = 0` (`99%`).
     uint16 public constant SNIPER_START_FEE_BPS = 9900;
 
@@ -148,10 +160,10 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
     /// @notice Temporary bypass toggled exclusively by `launchFactory` during atomic launch developer buys.
     mapping(PoolId poolId => bool) public devBuyBypass;
 
-    /// @dev Team or CTO fee split recipients per pool (`VaultMode.TEAM_CTO_SPLIT`).
+    /// @dev Fee split recipients per pool (`VaultMode.TEAM_CTO_SPLIT` and `VaultMode.POUR_SPLIT`).
     mapping(PoolId poolId => SplitRecipient[]) private _teamSplits;
 
-    /// @notice Pull-claimable fee balances for `TEAM_CTO_SPLIT` recipients and the protocol treasury.
+    /// @notice Pull-claimable fee balances for split recipients (`TEAM_CTO_SPLIT`, `POUR_SPLIT`) and the protocol treasury.
     mapping(address recipient => mapping(address asset => uint256)) public teamClaimable;
 
     /// @notice Pending quote balances accrued for keeper-clipped token buyback-and-burn.
@@ -443,6 +455,23 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
                 _teamSplits[poolId].push(splits[i]);
             }
             if (sumBps != BPS_DENOMINATOR) revert PourErrors.InvalidSplitBps();
+        }
+
+        if (cfg.vaultMode == VaultMode.POUR_SPLIT) {
+            if (cfg.dividendRewardAsset != address(0)) revert PourErrors.AssetNotRewardEnabled();
+            if (splits.length != 2) revert PourErrors.InvalidSplitBps();
+            if (splits[0].account == address(0) || splits[1].account == address(0)) {
+                revert PourErrors.ZeroAddress();
+            }
+            if (
+                splits[0].bps != POUR_SPLIT_MARKETING_BPS || splits[1].bps != POUR_SPLIT_TREASURY_BPS
+                    || uint256(POUR_SPLIT_BURN_BPS) + POUR_SPLIT_DIVIDEND_BPS + splits[0].bps + splits[1].bps
+                        != BPS_DENOMINATOR
+            ) {
+                revert PourErrors.InvalidSplitBps();
+            }
+            _teamSplits[poolId].push(splits[0]);
+            _teamSplits[poolId].push(splits[1]);
         }
 
         PoolConfig memory storedCfg = cfg;
@@ -1230,7 +1259,7 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
             }
         } else if (mode == VaultMode.BUYBACK_BURN) {
             tokenBuybackPending[cfg.token][quoteAsset] += creatorFee;
-        } else {
+        } else if (mode == VaultMode.TEAM_CTO_SPLIT) {
             SplitRecipient[] storage splits = _teamSplits[poolId];
             uint256 len = splits.length;
             uint256 distributed;
@@ -1244,6 +1273,25 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
             uint256 remainder = creatorFee - distributed;
             if (remainder > 0) {
                 teamClaimable[splits[0].account][quoteAsset] += remainder;
+            }
+        } else if (mode == VaultMode.POUR_SPLIT) {
+            SplitRecipient[] storage splits = _teamSplits[poolId];
+            uint256 dividendCut = (creatorFee * POUR_SPLIT_DIVIDEND_BPS) / BPS_DENOMINATOR;
+            uint256 marketingCut = (creatorFee * splits[0].bps) / BPS_DENOMINATOR;
+            uint256 treasuryCut = (creatorFee * splits[1].bps) / BPS_DENOMINATOR;
+            uint256 burnCut = creatorFee - dividendCut - marketingCut - treasuryCut;
+
+            if (burnCut > 0) {
+                _accruePourBuyback(quoteAsset, burnCut);
+            }
+            if (dividendCut > 0) {
+                _accrueDividend(cfg.token, quoteAsset, dividendCut);
+            }
+            if (marketingCut > 0) {
+                teamClaimable[splits[0].account][quoteAsset] += marketingCut;
+            }
+            if (treasuryCut > 0) {
+                teamClaimable[splits[1].account][quoteAsset] += treasuryCut;
             }
         }
     }

@@ -10,7 +10,8 @@ enum VaultMode {
     X_HANDLE_SOCIAL,
     COMBO_50_50,
     BUYBACK_BURN,
-    TEAM_CTO_SPLIT
+    TEAM_CTO_SPLIT,
+    POUR_SPLIT
 }
 
 /// @notice Per-asset configuration stored in `AssetRegistry` for direct launch quotes and dividend rewards.
@@ -45,11 +46,11 @@ struct PairRoute {
     uint24 v3FeeTier;
 }
 
-/// @notice Recipient allocation entry used when `VaultMode.TEAM_CTO_SPLIT` is active.
+/// @notice Recipient allocation entry used when `VaultMode.TEAM_CTO_SPLIT` or `VaultMode.POUR_SPLIT` is active.
 struct SplitRecipient {
     /// @notice Beneficiary wallet receiving a share of creator fees.
     address account;
-    /// @notice Share of creator fees in basis points (all entries must sum to `10_000`).
+    /// @notice Share of creator fees in basis points (`10_000` sum for `TEAM_CTO_SPLIT`; `1_500` each for `POUR_SPLIT`).
     uint16 bps;
 }
 
@@ -67,11 +68,11 @@ struct LaunchParams {
     bool antiSniperEnabled;
     /// @notice Creator fee routing mode for the pool.
     VaultMode vaultMode;
-    /// @notice Hard-asset reward token (required for `HARD_ASSET_DIVIDEND` and `COMBO_50_50`).
+    /// @notice Hard-asset reward token (required for `HARD_ASSET_DIVIDEND`, `COMBO_50_50`, and `POUR_SPLIT` where it must be `address(0)` for native `HYPE`).
     address dividendRewardAsset;
     /// @notice `keccak256` hash of the normalized X handle (required for `X_HANDLE_SOCIAL` and `COMBO_50_50`).
     bytes32 xHandleHash;
-    /// @notice Team or CTO fee split entries (required for `TEAM_CTO_SPLIT`, length 1..5, sum == `10_000`).
+    /// @notice Fee split entries (length 1..5 summing to `10_000` for `TEAM_CTO_SPLIT`; length 2 `[marketing, treasury]` at `1_500` bps each for `POUR_SPLIT`).
     SplitRecipient[] teamSplits;
     /// @notice Optional verified Montra origin token address for a CTO launch.
     address ctoOriginAddress;
