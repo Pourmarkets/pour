@@ -1199,6 +1199,13 @@ contract LaunchFactoryTest is Test {
         vm.expectRevert(PourErrors.ZeroAddress.selector);
         factory.launch(p);
 
+        // 4b) Identical marketing and treasury wallets revert InvalidSplitBps.
+        p.teamSplits[0] = SplitRecipient({account: marketing, bps: 1500});
+        p.teamSplits[1] = SplitRecipient({account: marketing, bps: 1500});
+        vm.prank(creator);
+        vm.expectRevert(PourErrors.InvalidSplitBps.selector);
+        factory.launch(p);
+
         // 5) Wrong bps revert InvalidSplitBps.
         p = _baseHypeParams(salt);
         p.vaultMode = VaultMode.POUR_SPLIT;

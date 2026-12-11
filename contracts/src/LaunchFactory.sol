@@ -461,6 +461,9 @@ contract LaunchFactory is IUnlockCallback, EIP712, ReentrancyGuard {
             if (p.teamSplits[0].account == address(0) || p.teamSplits[1].account == address(0)) {
                 revert PourErrors.ZeroAddress();
             }
+            if (p.teamSplits[0].account == p.teamSplits[1].account) {
+                revert PourErrors.InvalidSplitBps();
+            }
             if (
                 p.teamSplits[0].bps != POUR_SPLIT_MARKETING_BPS || p.teamSplits[1].bps != POUR_SPLIT_TREASURY_BPS
                     || uint256(POUR_SPLIT_BURN_BPS) + POUR_SPLIT_DIVIDEND_BPS + p.teamSplits[0].bps

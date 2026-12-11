@@ -463,6 +463,9 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
             if (splits[0].account == address(0) || splits[1].account == address(0)) {
                 revert PourErrors.ZeroAddress();
             }
+            if (splits[0].account == splits[1].account) {
+                revert PourErrors.InvalidSplitBps();
+            }
             if (
                 splits[0].bps != POUR_SPLIT_MARKETING_BPS || splits[1].bps != POUR_SPLIT_TREASURY_BPS
                     || uint256(POUR_SPLIT_BURN_BPS) + POUR_SPLIT_DIVIDEND_BPS + splits[0].bps + splits[1].bps
@@ -537,7 +540,7 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         PoolConfig storage cfg = poolConfigs[poolId];
         address quoteAsset = cfg.quoteAsset;
         poolManager.unlock(abi.encode(CallbackAction.REDEEM_CLAIM, abi.encode(quoteAsset, amount)));
-        _routeCreatorFee(poolId, cfg, quoteAsset, amount);
+        _routeCreatorFee(poolId, cfg, cfg.vaultMode, quoteAsset, amount);
 
         emit PoolCreatorFeesFlushed(poolId, quoteAsset, amount);
     }
@@ -1158,7 +1161,7 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
                 _accruePourBuyback(quoteAsset, s.pourCut);
             }
             if (s.creatorFee > 0) {
-                _routeCreatorFee(poolId, cfg, quoteAsset, s.creatorFee);
+                _routeCreatorFee(poolId, cfg, cfg.vaultMode, quoteAsset, s.creatorFee);
             }
 
             emit SwapFeeRouted(poolId, quoteAsset, totalFee, s.protocolFee, s.sniperExcess, s.creatorFee, referrer);
@@ -1242,8 +1245,13 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
     }
 
     /// @dev Routes creator fee according to the pool's immutable `VaultMode`.
-    function _routeCreatorFee(PoolId poolId, PoolConfig storage cfg, address quoteAsset, uint256 creatorFee) internal {
-        VaultMode mode = cfg.vaultMode;
+    function _routeCreatorFee(
+        PoolId poolId,
+        PoolConfig storage cfg,
+        VaultMode mode,
+        address quoteAsset,
+        uint256 creatorFee
+    ) internal {
         if (mode == VaultMode.HARD_ASSET_DIVIDEND) {
             _accrueDividend(cfg.token, quoteAsset, creatorFee);
         } else if (mode == VaultMode.X_HANDLE_SOCIAL) {
@@ -1293,6 +1301,8 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
             if (treasuryCut > 0) {
                 teamClaimable[splits[1].account][quoteAsset] += treasuryCut;
             }
+        } else {
+            revert PourErrors.InvalidVaultMode();
         }
     }
 

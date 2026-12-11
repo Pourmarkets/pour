@@ -111,6 +111,9 @@ library PourErrors {
     /// @notice Thrown when team/CTO split recipients are empty, exceed 5 entries, or do not sum to 10,000 bps.
     error InvalidSplitBps();
 
+    /// @notice Thrown when a pool references an unsupported vault routing mode.
+    error InvalidVaultMode();
+
     /*//////////////////////////////////////////////////////////////
                            DAILY ARENA
     //////////////////////////////////////////////////////////////*/
