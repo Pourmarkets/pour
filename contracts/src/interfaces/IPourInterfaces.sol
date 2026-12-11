@@ -217,9 +217,9 @@ interface IDailyArena {
     function setHookOnce(address hook) external;
 }
 
-/// @title IProtoBuybackVault
+/// @title IPourBuybackVault
 /// @notice Accumulator that routes protocol revenue into perpetual buyback-and-burn of the protocol token.
-interface IProtoBuybackVault {
+interface IPourBuybackVault {
     /// @notice Accrues `amount` of `asset` (`address(0)` for native `HYPE`) toward protocol buybacks.
     function accrueFee(address asset, uint256 amount) external payable;
 
@@ -227,17 +227,17 @@ interface IProtoBuybackVault {
     function setHookOnce(address hook) external;
 
     /// @notice One-time wiring setter configuring the protocol token and its Uniswap V4 pool identifier.
-    function setProtoPoolOnce(address protoToken, bytes32 poolId) external;
+    function setPourPoolOnce(address pourToken, bytes32 poolId) external;
 }
 
-/// @title IProtoBuybackRouter
+/// @title IPourBuybackRouter
 /// @notice Minimal swap router interface executing clipped `HYPE` buyback-and-burns to the canonical burn address.
-interface IProtoBuybackRouter {
-    /// @notice Swaps `msg.value` native `HYPE` through `poolId` for `protoToken`, delivering output to the burn address.
-    function buyExactHypeToDead(bytes32 poolId, address protoToken, uint256 minProtoOut)
+interface IPourBuybackRouter {
+    /// @notice Swaps `msg.value` native `HYPE` through `poolId` for `pourToken`, delivering output to the burn address.
+    function buyExactHypeToDead(bytes32 poolId, address pourToken, uint256 minPourOut)
         external
         payable
-        returns (uint256 protoOut);
+        returns (uint256 pourOut);
 }
 
 /// @title ILaunchHook
@@ -258,11 +258,11 @@ interface ILaunchHook {
     /// @notice Accrues `amount` of `quoteAsset` to buy back and burn `token`.
     function accrueTokenBuyback(address token, address quoteAsset, uint256 amount) external payable;
 
-    /// @notice Executes a fee-exempt native `HYPE -> protoToken` buyback-and-burn directly to `DEAD_ADDRESS`.
-    function executeProtoBuybackBurn(bytes32 poolId, address protoToken, uint256 minProtoOut)
+    /// @notice Executes a fee-exempt native `HYPE -> pourToken` buyback-and-burn directly to `DEAD_ADDRESS`.
+    function executePourBuybackBurn(bytes32 poolId, address pourToken, uint256 minPourOut)
         external
         payable
-        returns (uint256 protoOut);
+        returns (uint256 pourOut);
 
     /// @notice One-time wiring setter authorizing the canonical `LaunchFactory`.
     function setLaunchFactoryOnce(address factory) external;

@@ -10,7 +10,7 @@ const POOL_MGR = ELYSIUM_ADDRESSES.PoolManager;
 const SOCIAL = getAddress('0x4000000000000000000000000000000000000004');
 const DIV_VAULT = getAddress('0x3000000000000000000000000000000000000003');
 const ARENA = getAddress('0x6000000000000000000000000000000000000006');
-const PROTO_VAULT = getAddress('0x7000000000000000000000000000000000000007');
+const POUR_VAULT = getAddress('0x7000000000000000000000000000000000000007');
 
 const TOKEN = getAddress('0x999999999999999999999999999999999999901d');
 const CREATOR = getAddress('0x8888888888888888888888888888888888888888');
@@ -332,7 +332,7 @@ describe('IndexerStore determinism, idempotency, and reorg rollback', () => {
       quoteUsdPrices: QUOTE_PRICES,
     });
 
-    // Block 101 adds claim + threshold crossing + epoch finalization rollover + dividend + proto burn
+    // Block 101 adds claim + threshold crossing + epoch finalization rollover + dividend + pour burn
     const tNextEpoch = nextEpoch * 86_400 + 950;
     await store.applyBatch({
       chainId: 99901,
@@ -435,17 +435,17 @@ describe('IndexerStore determinism, idempotency, and reorg rollback', () => {
         },
         {
           id: `${txHash(2)}:6`,
-          kind: 'ProtoBuybackBurned',
+          kind: 'PourBuybackBurned',
           blockNumber: 101n,
           blockTimestamp: tNextEpoch,
           txHash: txHash(2),
           logIndex: 6,
-          address: PROTO_VAULT,
+          address: POUR_VAULT,
           args: {
-            protoToken: TOKEN,
+            pourToken: TOKEN,
             poolId: POOL_ID,
             hypeSpent: 100n,
-            protoBurned: 7_777n,
+            pourBurned: 7_777n,
           },
         },
         {

@@ -26,7 +26,7 @@ import {
     IDailyArena,
     IHardAssetDividendVault,
     ILaunchHook,
-    IProtoBuybackVault,
+    IPourBuybackVault,
     IReferralVault,
     ISocialFeeVault,
     PoolConfig,
@@ -53,7 +53,7 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
     uint16 public constant ARENA_BPS = 6;
 
     /// @notice Portion of `PROTOCOL_FEE_BPS` routed to `$POUR` protocol buyback-and-burn (`35%` of protocol fee).
-    uint16 public constant PROTO_BUYBACK_BPS = 14;
+    uint16 public constant POUR_BUYBACK_BPS = 14;
 
     /// @notice Portion of `PROTOCOL_FEE_BPS` routed to the protocol treasury (`25%` of protocol fee).
     uint16 public constant TREASURY_BPS = 10;
@@ -91,7 +91,7 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         uint256 treasuryCut;
         uint256 actualRefCut;
         uint256 arenaTotal;
-        uint256 protoCut;
+        uint256 pourCut;
     }
 
     /// @notice Canonical Uniswap V4 `PoolManager`.
@@ -113,7 +113,7 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
     IDailyArena public immutable dailyArena;
 
     /// @notice Perpetual `$POUR` protocol buyback-and-burn accumulator.
-    IProtoBuybackVault public immutable protoBuybackVault;
+    IPourBuybackVault public immutable pourBuybackVault;
 
     /// @notice Immutable protocol treasury wallet receiving pull-claimable treasury fees.
     address public immutable treasury;
@@ -167,7 +167,7 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
     mapping(PoolId poolId => uint256) public pendingPoolCreatorFees;
 
     /// @notice Deferred ERC-6909 protocol buyback fee balance per quote asset awaiting isolated flush.
-    mapping(address quoteAsset => uint256) public pendingProtoFees;
+    mapping(address quoteAsset => uint256) public pendingPourFees;
 
     /// @notice Deferred ERC-6909 treasury fee balance per quote asset awaiting isolated flush.
     mapping(address quoteAsset => uint256) public pendingTreasuryFees;
@@ -241,7 +241,7 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
     event PoolCreatorFeesFlushed(PoolId indexed poolId, address indexed quoteAsset, uint256 amount);
 
     /// @notice Emitted when deferred protocol buyback and treasury fees for `quoteAsset` are redeemed and routed.
-    event ProtocolFeesFlushed(address indexed quoteAsset, uint256 protoAmount, uint256 treasuryAmount);
+    event ProtocolFeesFlushed(address indexed quoteAsset, uint256 pourAmount, uint256 treasuryAmount);
 
     /// @notice Emitted when deferred native `HYPE` arena pot funds for `epoch` are redeemed and credited.
     event ArenaPotFlushed(uint256 indexed epoch, uint256 amount);
@@ -290,7 +290,7 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
     /// @param socialFeeVault_ Canonical `SocialFeeVault`.
     /// @param dividendVault_ Canonical `HardAssetDividendVault`.
     /// @param dailyArena_ Canonical `DailyArena`.
-    /// @param protoBuybackVault_ Canonical `ProtoBuybackVault`.
+    /// @param pourBuybackVault_ Canonical `PourBuybackVault`.
     /// @param treasury_ Immutable protocol treasury address.
     /// @param governance_ Initial governance address.
     /// @param keeper_ Initial keeper address.
@@ -302,7 +302,7 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         address socialFeeVault_,
         address dividendVault_,
         address dailyArena_,
-        address protoBuybackVault_,
+        address pourBuybackVault_,
         address treasury_,
         address governance_,
         address keeper_,
@@ -311,7 +311,7 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         if (
             poolManager_ == address(0) || assetRegistry_ == address(0) || referralVault_ == address(0)
                 || socialFeeVault_ == address(0) || dividendVault_ == address(0) || dailyArena_ == address(0)
-                || protoBuybackVault_ == address(0) || treasury_ == address(0) || governance_ == address(0)
+                || pourBuybackVault_ == address(0) || treasury_ == address(0) || governance_ == address(0)
                 || keeper_ == address(0) || deployer_ == address(0)
         ) {
             revert PourErrors.ZeroAddress();
@@ -325,7 +325,7 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         socialFeeVault = ISocialFeeVault(socialFeeVault_);
         dividendVault = IHardAssetDividendVault(dividendVault_);
         dailyArena = IDailyArena(dailyArena_);
-        protoBuybackVault = IProtoBuybackVault(protoBuybackVault_);
+        pourBuybackVault = IPourBuybackVault(pourBuybackVault_);
         treasury = treasury_;
         deployer = deployer_;
         governance = governance_;
@@ -516,12 +516,12 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
     /// @notice Permissionlessly redeems and routes all deferred ERC-6909 protocol and treasury fees for `quoteAsset`.
     /// @param quoteAsset Quote currency (`address(0)` for native `HYPE`).
     function flushProtocolFees(address quoteAsset) external nonReentrant {
-        uint256 protoAmt = pendingProtoFees[quoteAsset];
+        uint256 pourAmt = pendingPourFees[quoteAsset];
         uint256 treasuryAmt = pendingTreasuryFees[quoteAsset];
-        uint256 total = protoAmt + treasuryAmt;
+        uint256 total = pourAmt + treasuryAmt;
         if (total == 0) revert PourErrors.NothingToClaim();
 
-        pendingProtoFees[quoteAsset] = 0;
+        pendingPourFees[quoteAsset] = 0;
         pendingTreasuryFees[quoteAsset] = 0;
 
         poolManager.unlock(abi.encode(CallbackAction.REDEEM_CLAIM, abi.encode(quoteAsset, total)));
@@ -529,11 +529,11 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         if (treasuryAmt > 0) {
             teamClaimable[treasury][quoteAsset] += treasuryAmt;
         }
-        if (protoAmt > 0) {
-            _accrueProtoBuyback(quoteAsset, protoAmt);
+        if (pourAmt > 0) {
+            _accruePourBuyback(quoteAsset, pourAmt);
         }
 
-        emit ProtocolFeesFlushed(quoteAsset, protoAmt, treasuryAmt);
+        emit ProtocolFeesFlushed(quoteAsset, pourAmt, treasuryAmt);
     }
 
     /// @notice Permissionlessly redeems and credits deferred native `HYPE` arena pot funds for `epoch`.
@@ -689,36 +689,36 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
     }
 
     /// @inheritdoc ILaunchHook
-    function executeProtoBuybackBurn(bytes32 poolId, address protoToken, uint256 minProtoOut)
+    function executePourBuybackBurn(bytes32 poolId, address pourToken, uint256 minPourOut)
         external
         payable
         override
         nonReentrant
-        returns (uint256 protoOut)
+        returns (uint256 pourOut)
     {
-        if (msg.sender != address(protoBuybackVault)) revert PourErrors.Unauthorized();
+        if (msg.sender != address(pourBuybackVault)) revert PourErrors.Unauthorized();
         if (msg.value == 0) revert PourErrors.ZeroAmount();
-        if (minProtoOut == 0) revert PourErrors.SlippageExceeded();
+        if (minPourOut == 0) revert PourErrors.SlippageExceeded();
 
         PoolId id = PoolId.wrap(poolId);
         if (!poolAuthorized[id]) revert PourErrors.PoolNotAuthorized();
 
         PoolConfig storage cfg = poolConfigs[id];
-        if (cfg.token != protoToken || cfg.quoteAsset != address(0)) revert PourErrors.PoolNotAuthorized();
+        if (cfg.token != pourToken || cfg.quoteAsset != address(0)) revert PourErrors.PoolNotAuthorized();
 
-        uint256 deadBefore = IERC20(protoToken).balanceOf(DEAD_ADDRESS);
+        uint256 deadBefore = IERC20(pourToken).balanceOf(DEAD_ADDRESS);
         PoolKey memory key = poolKeys[id];
 
         bytes memory res = poolManager.unlock(
             abi.encode(
-                CallbackAction.TOKEN_BUYBACK, abi.encode(key, !cfg.tokenIsCurrency0, msg.value, address(0), protoToken)
+                CallbackAction.TOKEN_BUYBACK, abi.encode(key, !cfg.tokenIsCurrency0, msg.value, address(0), pourToken)
             )
         );
         (uint256 quoteSpent,) = abi.decode(res, (uint256, uint256));
         if (quoteSpent != msg.value) revert PourErrors.InsufficientLiquidity();
 
-        protoOut = IERC20(protoToken).balanceOf(DEAD_ADDRESS) - deadBefore;
-        if (protoOut < minProtoOut) revert PourErrors.SlippageExceeded();
+        pourOut = IERC20(pourToken).balanceOf(DEAD_ADDRESS) - deadBefore;
+        if (pourOut < minPourOut) revert PourErrors.SlippageExceeded();
     }
 
     /// @notice Pull-claims the caller's accrued team/CTO split or protocol treasury fees in `asset`.
@@ -1125,8 +1125,8 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
                     cfg.token, tx.origin, referrer, buyQuoteVolume, s.protocolFee, s.arenaTotal, isCtoDayOne
                 );
             }
-            if (s.protoCut > 0) {
-                _accrueProtoBuyback(quoteAsset, s.protoCut);
+            if (s.pourCut > 0) {
+                _accruePourBuyback(quoteAsset, s.pourCut);
             }
             if (s.creatorFee > 0) {
                 _routeCreatorFee(poolId, cfg, quoteAsset, s.creatorFee);
@@ -1155,8 +1155,8 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         if (s.actualRefCut > 0) {
             pendingReferralFees[referrer][quoteAsset] += s.actualRefCut;
         }
-        if (s.protoCut > 0) {
-            pendingProtoFees[quoteAsset] += s.protoCut;
+        if (s.pourCut > 0) {
+            pendingPourFees[quoteAsset] += s.pourCut;
         }
         if (s.creatorFee > 0) {
             pendingPoolCreatorFees[poolId] += s.creatorFee;
@@ -1183,31 +1183,31 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         s.treasuryCut = (s.protocolFee * TREASURY_BPS) / PROTOCOL_FEE_BPS;
         uint256 refShare = (s.protocolFee * REFERRAL_BPS) / PROTOCOL_FEE_BPS;
         uint256 arenaShare = (s.protocolFee * ARENA_BPS) / PROTOCOL_FEE_BPS;
-        s.protoCut = s.protocolFee - s.treasuryCut - refShare - arenaShare;
+        s.pourCut = s.protocolFee - s.treasuryCut - refShare - arenaShare;
 
         if (referrer != address(0)) {
             s.actualRefCut = refShare;
         } else if (isNativeHype) {
             uint256 unrefArena = refShare / 2;
             s.arenaTotal += unrefArena;
-            s.protoCut += refShare - unrefArena;
+            s.pourCut += refShare - unrefArena;
         } else {
-            s.protoCut += refShare;
+            s.pourCut += refShare;
         }
 
         if (isNativeHype) {
             s.arenaTotal += arenaShare;
         } else {
-            s.protoCut += arenaShare;
+            s.pourCut += arenaShare;
         }
 
         if (s.sniperExcess > 0) {
             if (isNativeHype) {
                 uint256 sniperArena = s.sniperExcess / 2;
                 s.arenaTotal += sniperArena;
-                s.protoCut += s.sniperExcess - sniperArena;
+                s.pourCut += s.sniperExcess - sniperArena;
             } else {
-                s.protoCut += s.sniperExcess;
+                s.pourCut += s.sniperExcess;
             }
         }
     }
@@ -1259,14 +1259,14 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         }
     }
 
-    /// @dev Accrues protocol buyback revenue into `ProtoBuybackVault`.
-    function _accrueProtoBuyback(address quoteAsset, uint256 amount) internal {
+    /// @dev Accrues protocol buyback revenue into `PourBuybackVault`.
+    function _accruePourBuyback(address quoteAsset, uint256 amount) internal {
         if (quoteAsset == address(0)) {
-            protoBuybackVault.accrueFee{value: amount}(address(0), amount);
+            pourBuybackVault.accrueFee{value: amount}(address(0), amount);
         } else {
-            IERC20(quoteAsset).forceApprove(address(protoBuybackVault), amount);
-            protoBuybackVault.accrueFee(quoteAsset, amount);
-            IERC20(quoteAsset).forceApprove(address(protoBuybackVault), 0);
+            IERC20(quoteAsset).forceApprove(address(pourBuybackVault), amount);
+            pourBuybackVault.accrueFee(quoteAsset, amount);
+            IERC20(quoteAsset).forceApprove(address(pourBuybackVault), 0);
         }
     }
 

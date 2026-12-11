@@ -2,10 +2,10 @@ import { ELYSIUM_ADDRESSES, sanitizeErrorMessage } from '@pour/shared';
 import { type Address, type Hex, getAddress, zeroAddress } from 'viem';
 import { type QuoteAssetClipConfig, applySlippageBps } from './dividendLoop.js';
 
-export interface ProtoBuybackOnChainState {
+export interface PourBuybackOnChainState {
   readonly configLocked: boolean;
-  readonly protoToken: Address;
-  readonly protoPoolId: Hex;
+  readonly pourToken: Address;
+  readonly pourPoolId: Hex;
   readonly pendingHype: bigint;
   readonly maxClipHype: bigint;
   readonly cooldownSeconds: number;
@@ -14,11 +14,11 @@ export interface ProtoBuybackOnChainState {
 }
 
 export interface BuybackLoopGateway {
-  getVaultState(): Promise<ProtoBuybackOnChainState>;
+  getVaultState(): Promise<PourBuybackOnChainState>;
   getPendingErc20State(asset: Address): Promise<{ readonly pending: bigint; readonly lastConvertAt: number }>;
   getQuoteAssetConfig(asset: Address): Promise<QuoteAssetClipConfig | null>;
   quoteErc20ToHypeOut(asset: Address, clipAmount: bigint): Promise<bigint>;
-  quoteHypeToProtoOut(protoToken: Address, clipAmount: bigint): Promise<bigint>;
+  quoteHypeToPourOut(pourToken: Address, clipAmount: bigint): Promise<bigint>;
   sendConvertErc20ToHype(params: {
     readonly asset: Address;
     readonly clipAmount: bigint;
@@ -27,7 +27,7 @@ export interface BuybackLoopGateway {
   }): Promise<Hex>;
   sendExecuteBuybackBurn(params: {
     readonly clipAmount: bigint;
-    readonly minProtoOut: bigint;
+    readonly minPourOut: bigint;
     readonly deadline: bigint;
   }): Promise<Hex>;
 }
@@ -65,7 +65,7 @@ export async function runBuybackLoop(options: BuybackLoopOptions): Promise<reado
   const nowSeconds = (options.now ?? (() => Math.floor(Date.now() / 1000)))();
   const reports: BuybackActionReport[] = [];
 
-  let vaultState: ProtoBuybackOnChainState;
+  let vaultState: PourBuybackOnChainState;
   try {
     vaultState = await options.gateway.getVaultState();
   } catch (error: unknown) {
@@ -89,7 +89,7 @@ export async function runBuybackLoop(options: BuybackLoopOptions): Promise<reado
     try {
       const { pending, lastConvertAt } = await options.gateway.getPendingErc20State(asset);
 
-      // Matches ProtoBuybackVault.sol: WHYPE 1:1 unwraps bypass AssetRegistry clip/cooldown gates
+      // Matches PourBuybackVault.sol: WHYPE 1:1 unwraps bypass AssetRegistry clip/cooldown gates
       if (asset === whypeAddr) {
         if (pending <= 0n) {
           reports.push({ kind: 'convert_erc20', asset, status: 'skipped_below_threshold', clipAmount: pending });
@@ -170,22 +170,22 @@ export async function runBuybackLoop(options: BuybackLoopOptions): Promise<reado
   }
 
   // Phase B: Post-TGE clipped native HYPE -> $POUR buyback and burn to 0xdead
-  const protoToken = getAddress(vaultState.protoToken);
-  if (!vaultState.configLocked || protoToken === zeroAddress) {
-    reports.push({ kind: 'burn_pour', asset: protoToken, status: 'skipped_pre_tge' });
+  const pourToken = getAddress(vaultState.pourToken);
+  if (!vaultState.configLocked || pourToken === zeroAddress) {
+    reports.push({ kind: 'burn_pour', asset: pourToken, status: 'skipped_pre_tge' });
     return reports;
   }
 
   try {
     if (vaultState.maxClipHype <= 0n) {
-      reports.push({ kind: 'burn_pour', asset: protoToken, status: 'skipped_invalid_clip_config' });
+      reports.push({ kind: 'burn_pour', asset: pourToken, status: 'skipped_invalid_clip_config' });
       return reports;
     }
 
     if (vaultState.pendingHype <= 0n || vaultState.pendingHype < options.minBurnHypeWei) {
       reports.push({
         kind: 'burn_pour',
-        asset: protoToken,
+        asset: pourToken,
         status: 'skipped_below_threshold',
         clipAmount: vaultState.pendingHype,
       });
@@ -199,7 +199,7 @@ export async function runBuybackLoop(options: BuybackLoopOptions): Promise<reado
     ) {
       reports.push({
         kind: 'burn_pour',
-        asset: protoToken,
+        asset: pourToken,
         status: 'skipped_cooldown',
         clipAmount: vaultState.pendingHype,
       });
@@ -208,37 +208,37 @@ export async function runBuybackLoop(options: BuybackLoopOptions): Promise<reado
 
     const clipAmount =
       vaultState.pendingHype > vaultState.maxClipHype ? vaultState.maxClipHype : vaultState.pendingHype;
-    const expectedProto = await options.gateway.quoteHypeToProtoOut(protoToken, clipAmount);
-    const minProtoOut = applySlippageBps(expectedProto, options.slippageBps);
+    const expectedPour = await options.gateway.quoteHypeToPourOut(pourToken, clipAmount);
+    const minPourOut = applySlippageBps(expectedPour, options.slippageBps);
 
-    if (minProtoOut <= 0n) {
-      reports.push({ kind: 'burn_pour', asset: protoToken, status: 'skipped_zero_min_out', clipAmount });
+    if (minPourOut <= 0n) {
+      reports.push({ kind: 'burn_pour', asset: pourToken, status: 'skipped_zero_min_out', clipAmount });
       return reports;
     }
 
     if (options.dryRun) {
-      reports.push({ kind: 'burn_pour', asset: protoToken, status: 'dry_run', clipAmount, minOut: minProtoOut });
+      reports.push({ kind: 'burn_pour', asset: pourToken, status: 'dry_run', clipAmount, minOut: minPourOut });
       return reports;
     }
 
     const deadline = BigInt(nowSeconds + options.txDeadlineSeconds);
     const txHash = await options.gateway.sendExecuteBuybackBurn({
       clipAmount,
-      minProtoOut,
+      minPourOut,
       deadline,
     });
     reports.push({
       kind: 'burn_pour',
-      asset: protoToken,
+      asset: pourToken,
       status: 'executed',
       clipAmount,
-      minOut: minProtoOut,
+      minOut: minPourOut,
       txHash,
     });
   } catch (error: unknown) {
     reports.push({
       kind: 'burn_pour',
-      asset: protoToken,
+      asset: pourToken,
       status: 'failed',
       error: error instanceof Error ? error.message : String(error),
     });

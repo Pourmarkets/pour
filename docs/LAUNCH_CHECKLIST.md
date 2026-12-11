@@ -10,7 +10,7 @@ Complete operational checklist for deploying, verifying, and launching **POUR** 
 - Provision a dedicated **keyed RPC endpoint** (`ELYSIUM_TESTNET_RPC_URL` / `RPC_URL`) for `contracts`, `services/indexer`, `services/api`, and `services/keeper`.
 - Configure dedicated operational keys (never reuse deployment EOAs across roles in production):
   - `DEPLOYER_PRIVATE_KEY` (broadcasts `DeployPour.s.sol` and runs one-time immutable wiring)
-  - `POUR_KEEPER` (EOA funded with `HYPE` for dividend clips, `ProtoBuybackVault` burns, and Daily Arena finalization)
+  - `POUR_KEEPER` (EOA funded with `HYPE` for dividend clips, `PourBuybackVault` burns, and Daily Arena finalization)
   - `POUR_OAUTH_ATTESTOR` (offline/KMS or isolated API signer whose public address matches `SocialFeeVault.oauthAttestor`)
   - `POUR_SALT_SIGNER` (signer matching `LaunchFactory.saltSigner` for pre-mined `0x...901d` CREATE2 salt reservations)
 - Confirm Testnet external dependencies (`POUR_POOL_MANAGER`, `POUR_SWAP_ROUTER_02`, `POUR_WHYPE`, `POUR_MONTRA_REGISTRY`) all have deployed bytecode on `99801`.
@@ -52,7 +52,7 @@ Complete operational checklist for deploying, verifying, and launching **POUR** 
    ```
 4. **Governance Safe Post-Deploy Queue:** When `deployer != POUR_GOVERNANCE`, execute the two calldata payloads emitted by `DeployPour` from the Governance Safe:
    - **Tx 1:** `AssetRegistry.setAssetConfigsBatch(assets, configs)` — seeds all 15 canonical Tier 1–3 Elysium assets (`HYPE`, `USDC`, `kHYPE`, `UBTC`, `wNVDAx`, `EQSPCX`, `wSPYx`, `EQTSLA`, `wQQQx`, `EQAAPL`, `EQAMZN`, `EQGOOG`, `EQMETA`, `EQMSFT`, `EQMU`).
-   - **Tx 2:** `ProtoBuybackVault.setBuybackRouter(zapRouter)`.
+   - **Tx 2:** `PourBuybackVault.setBuybackRouter(zapRouter)`.
 5. Configure live Uniswap V3 TWAP/swap routes on `AssetRegistry.setPairRoute(quote, reward, twapPool, v3FeeTier)` for each active dividend route.
 6. If any off-exchange filler routes (`HardAssetFiller`) are activated, configure `HardAssetFiller.setRateBounds(quote, hardAsset, minRateE18, maxRateE18)` from Governance Safe before keeper rate updates or inventory funding.
 
@@ -70,7 +70,7 @@ All contract verifications on Elysium Blockscout MUST use the exact compiler pro
 | Optimizer | `enabled = true`, `runs = 200` |
 | IR Pipeline | `via_ir = true` |
 
-Verify every deployed contract (`MontraRegistryAdapter`, `AssetRegistry`, `MemeToken`, `ReferralVault`, `SocialFeeVault`, `HardAssetFiller`, `HardAssetDividendVault`, `DailyArena`, `ProtoBuybackVault`, `LaunchHook`, `LaunchFactory`, `ZapRouter`, `PourLens`):
+Verify every deployed contract (`MontraRegistryAdapter`, `AssetRegistry`, `MemeToken`, `ReferralVault`, `SocialFeeVault`, `HardAssetFiller`, `HardAssetDividendVault`, `DailyArena`, `PourBuybackVault`, `LaunchHook`, `LaunchFactory`, `ZapRouter`, `PourLens`):
 
 ```bash
 forge verify-contract \

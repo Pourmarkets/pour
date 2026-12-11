@@ -218,7 +218,7 @@ export function createOnChainQuoteProvider(options: OnChainQuoterOptions): Keepe
       quoteV3Pair(quoteAsset, rewardAsset, clipAmount),
     quoteTokenBuybackOut: ({ token, clipAmount }) => quoteV4PoolBuy(token, clipAmount),
     quoteErc20ToHypeOut: (asset, clipAmount) => quoteV3Pair(asset, zeroAddress, clipAmount),
-    quoteHypeToProtoOut: (protoToken, clipAmount) => quoteV4PoolBuy(protoToken, clipAmount),
+    quoteHypeToPourOut: (pourToken, clipAmount) => quoteV4PoolBuy(pourToken, clipAmount),
   };
 }
 

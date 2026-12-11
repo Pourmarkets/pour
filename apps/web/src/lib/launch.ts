@@ -101,7 +101,7 @@ export interface LaunchFeeBreakdown {
   readonly totalFeeBps: number;
   readonly protocolBps: number;
   readonly creatorBps: number;
-  readonly protoBuybackBps: number;
+  readonly pourBuybackBps: number;
   readonly referralBps: number;
   readonly treasuryBps: number;
   readonly arenaBps: number;
@@ -125,7 +125,7 @@ export function computeLaunchFeeBreakdown(
     totalFeeBps: Number(safeBase),
     protocolBps: Number(splits.protocolFee),
     creatorBps: Number(splits.creatorFee),
-    protoBuybackBps: Number(splits.protoCut),
+    pourBuybackBps: Number(splits.pourCut),
     referralBps: Number(splits.actualRefCut),
     treasuryBps: Number(splits.treasuryCut),
     arenaBps: Number(splits.arenaTotal),

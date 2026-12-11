@@ -21,7 +21,7 @@ function prodEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
     ASSET_REGISTRY_ADDRESS: ADDR_B,
     DIVIDEND_VAULT_ADDRESS: ADDR_C,
     DAILY_ARENA_ADDRESS: ADDR_D,
-    PROTO_BUYBACK_VAULT_ADDRESS: ADDR_E,
+    POUR_BUYBACK_VAULT_ADDRESS: ADDR_E,
     ...overrides,
   };
 }
@@ -156,8 +156,8 @@ describe('loadKeeperConfig', () => {
           callOrder.push('buyback');
           return {
             configLocked: false,
-            protoToken: zeroAddress,
-            protoPoolId: `0x${'00'.repeat(32)}` as const,
+            pourToken: zeroAddress,
+            pourPoolId: `0x${'00'.repeat(32)}` as const,
             pendingHype: 0n,
             maxClipHype: 0n,
             cooldownSeconds: 0,
@@ -168,7 +168,7 @@ describe('loadKeeperConfig', () => {
         getPendingErc20State: vi.fn(async () => ({ pending: 0n, lastConvertAt: 0 })),
         getQuoteAssetConfig: vi.fn(async () => null),
         quoteErc20ToHypeOut: vi.fn(async () => 0n),
-        quoteHypeToProtoOut: vi.fn(async () => 0n),
+        quoteHypeToPourOut: vi.fn(async () => 0n),
         sendConvertErc20ToHype: vi.fn(),
         sendExecuteBuybackBurn: vi.fn(),
       },

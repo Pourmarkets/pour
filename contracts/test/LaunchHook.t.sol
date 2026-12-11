@@ -23,7 +23,7 @@ import {HardAssetDividendVault} from "../src/HardAssetDividendVault.sol";
 import {HardAssetFiller} from "../src/HardAssetFiller.sol";
 import {LaunchHook} from "../src/LaunchHook.sol";
 import {MemeToken} from "../src/MemeToken.sol";
-import {ProtoBuybackVault} from "../src/ProtoBuybackVault.sol";
+import {PourBuybackVault} from "../src/PourBuybackVault.sol";
 import {ReferralVault} from "../src/ReferralVault.sol";
 import {SocialFeeVault} from "../src/SocialFeeVault.sol";
 import {AssetConfig, PoolConfig, SplitRecipient, VaultMode} from "../src/interfaces/IPourInterfaces.sol";
@@ -338,7 +338,7 @@ contract LaunchHookTest is Test {
     HardAssetFiller internal filler;
     HardAssetDividendVault internal dividendVault;
     DailyArena internal dailyArena;
-    ProtoBuybackVault internal protoBuybackVault;
+    PourBuybackVault internal pourBuybackVault;
     MemeToken internal memeImpl;
     LaunchHook internal hook;
     MockLaunchFactory internal factory;
@@ -369,7 +369,7 @@ contract LaunchHookTest is Test {
             governance, keeper, address(registry), address(v3Router), address(whype), address(filler)
         );
         dailyArena = new DailyArena();
-        protoBuybackVault = new ProtoBuybackVault(
+        pourBuybackVault = new PourBuybackVault(
             governance, keeper, address(registry), address(v3Router), address(whype), 50 ether, 300
         );
         memeImpl = new MemeToken();
@@ -385,7 +385,7 @@ contract LaunchHookTest is Test {
                 address(socialFeeVault),
                 address(dividendVault),
                 address(dailyArena),
-                address(protoBuybackVault),
+                address(pourBuybackVault),
                 treasury,
                 governance,
                 keeper,
@@ -475,7 +475,7 @@ contract LaunchHookTest is Test {
         if (hook.pendingPoolCreatorFees(poolId) > 0) {
             hook.flushPoolCreatorFees(poolId);
         }
-        if (hook.pendingProtoFees(quoteAsset) > 0 || hook.pendingTreasuryFees(quoteAsset) > 0) {
+        if (hook.pendingPourFees(quoteAsset) > 0 || hook.pendingTreasuryFees(quoteAsset) > 0) {
             hook.flushProtocolFees(quoteAsset);
         }
         if (quoteAsset == address(0) && hook.pendingArenaPot(epoch) > 0) {
@@ -488,7 +488,7 @@ contract LaunchHookTest is Test {
 
     function _assertZeroPending(PoolId poolId, address quoteAsset, address ref, uint256 epoch) internal view {
         assertEq(hook.pendingPoolCreatorFees(poolId), 0);
-        assertEq(hook.pendingProtoFees(quoteAsset), 0);
+        assertEq(hook.pendingPourFees(quoteAsset), 0);
         assertEq(hook.pendingTreasuryFees(quoteAsset), 0);
         if (quoteAsset == address(0)) {
             assertEq(hook.pendingArenaPot(epoch), 0);
@@ -609,11 +609,11 @@ contract LaunchHookTest is Test {
         _flushAllPending(key.toId(), address(0), referrer, epoch);
         _assertZeroPending(key.toId(), address(0), referrer, epoch);
 
-        // Exact 200 bps = 0.20 HYPE: 0.04 protocol (0.01 treasury, 0.01 ref, 0.006 arena, 0.014 proto) + 0.16 dividend.
+        // Exact 200 bps = 0.20 HYPE: 0.04 protocol (0.01 treasury, 0.01 ref, 0.006 arena, 0.014 pour) + 0.16 dividend.
         assertEq(hook.teamClaimable(treasury, address(0)), 0.01 ether);
         assertEq(referralVault.claimable(referrer, address(0)), 0.01 ether);
         assertEq(dailyArena.epochPot(epoch), 0.006 ether);
-        assertEq(protoBuybackVault.pendingHype(), 0.014 ether);
+        assertEq(pourBuybackVault.pendingHype(), 0.014 ether);
         (,,,, uint256 divPending,,,,,) = dividendVault.tokenStates(token);
         assertEq(divPending, 0.16 ether);
 
@@ -624,7 +624,7 @@ contract LaunchHookTest is Test {
         uint256 refBefore = referralVault.claimable(referrer, address(0));
         uint256 treasuryBefore = hook.teamClaimable(treasury, address(0));
         uint256 arenaBefore = dailyArena.epochPot(epoch);
-        uint256 protoBefore = protoBuybackVault.pendingHype();
+        uint256 pourBefore = pourBuybackVault.pendingHype();
 
         vm.startPrank(trader, trader);
         IERC20(token).approve(address(swapRouter), type(uint256).max);
@@ -647,7 +647,7 @@ contract LaunchHookTest is Test {
         (,,,, divPending,,,,,) = dividendVault.tokenStates(token);
         uint256 totalSellInFee = (hook.teamClaimable(treasury, address(0)) - treasuryBefore)
             + (referralVault.claimable(referrer, address(0)) - refBefore) + (dailyArena.epochPot(epoch) - arenaBefore)
-            + (protoBuybackVault.pendingHype() - protoBefore) + (divPending - divBefore);
+            + (pourBuybackVault.pendingHype() - pourBefore) + (divPending - divBefore);
         uint256 grossSellInHype = netHypeOut + totalSellInFee;
         assertEq(totalSellInFee, FullMath.mulDivRoundingUp(grossSellInHype, 200, 10_000));
         assertEq(divPending - divBefore, totalSellInFee - ((totalSellInFee * 40) / 200));
@@ -659,7 +659,7 @@ contract LaunchHookTest is Test {
         refBefore = referralVault.claimable(referrer, address(0));
         treasuryBefore = hook.teamClaimable(treasury, address(0));
         arenaBefore = dailyArena.epochPot(epoch);
-        protoBefore = protoBuybackVault.pendingHype();
+        pourBefore = pourBuybackVault.pendingHype();
 
         vm.prank(trader, trader);
         BalanceDelta buyOutDelta = swapRouter.swap{value: 20 ether}(
@@ -678,7 +678,7 @@ contract LaunchHookTest is Test {
         (,,,, divPending,,,,,) = dividendVault.tokenStates(token);
         uint256 totalBuyOutFee = (hook.teamClaimable(treasury, address(0)) - treasuryBefore)
             + (referralVault.claimable(referrer, address(0)) - refBefore) + (dailyArena.epochPot(epoch) - arenaBefore)
-            + (protoBuybackVault.pendingHype() - protoBefore) + (divPending - divBefore);
+            + (pourBuybackVault.pendingHype() - pourBefore) + (divPending - divBefore);
         uint256 netPoolHype = grossBuyOutHype - totalBuyOutFee;
         assertEq(totalBuyOutFee, FullMath.mulDivRoundingUp(netPoolHype, 200, 9800));
         assertEq(divPending - divBefore, totalBuyOutFee - ((totalBuyOutFee * 40) / 200));
@@ -690,7 +690,7 @@ contract LaunchHookTest is Test {
         refBefore = referralVault.claimable(referrer, address(0));
         treasuryBefore = hook.teamClaimable(treasury, address(0));
         arenaBefore = dailyArena.epochPot(epoch);
-        protoBefore = protoBuybackVault.pendingHype();
+        pourBefore = pourBuybackVault.pendingHype();
 
         vm.prank(trader, trader);
         BalanceDelta sellOutDelta = swapRouter.swap(
@@ -709,7 +709,7 @@ contract LaunchHookTest is Test {
         uint256 expectedSellOutFee = FullMath.mulDivRoundingUp(exactHypeOut, 200, 9800);
         uint256 actualSellOutFee = (hook.teamClaimable(treasury, address(0)) - treasuryBefore)
             + (referralVault.claimable(referrer, address(0)) - refBefore) + (dailyArena.epochPot(epoch) - arenaBefore)
-            + (protoBuybackVault.pendingHype() - protoBefore) + (divPending - divBefore);
+            + (pourBuybackVault.pendingHype() - pourBefore) + (divPending - divBefore);
         assertEq(actualSellOutFee, expectedSellOutFee);
     }
 
@@ -793,7 +793,7 @@ contract LaunchHookTest is Test {
 
         uint256 treasuryBefore = hook.teamClaimable(treasury, quote);
         uint256 refBefore = referralVault.claimable(referrer, quote);
-        uint256 protoBefore = protoBuybackVault.pendingErc20(quote);
+        uint256 pourBefore = pourBuybackVault.pendingErc20(quote);
         uint256 buybackBefore = hook.tokenBuybackPending(token, quote);
 
         // 1) Exact-In Buy: 100 quote in -> meme out.
@@ -812,10 +812,10 @@ contract LaunchHookTest is Test {
         assertGt(bought, 0);
         _flushAllPending(key.toId(), quote, referrer, dailyArena.currentEpoch());
         assertEq(IERC20(token).balanceOf(address(hook)), 0);
-        // 200 bps of 100 = 2 quote: 0.1 treasury, 0.1 ref, 0.2 proto (14+6 bps non-HYPE), 1.6 token buyback.
+        // 200 bps of 100 = 2 quote: 0.1 treasury, 0.1 ref, 0.2 pour (14+6 bps non-HYPE), 1.6 token buyback.
         assertEq(hook.teamClaimable(treasury, quote) - treasuryBefore, 0.1 ether);
         assertEq(referralVault.claimable(referrer, quote) - refBefore, 0.1 ether);
-        assertEq(protoBuybackVault.pendingErc20(quote) - protoBefore, 0.2 ether);
+        assertEq(pourBuybackVault.pendingErc20(quote) - pourBefore, 0.2 ether);
         assertEq(hook.tokenBuybackPending(token, quote) - buybackBefore, 1.6 ether);
 
         // 2) Exact-In Sell: sell 1/4 bought tokens for quote.
@@ -881,11 +881,11 @@ contract LaunchHookTest is Test {
         _flushAllPending(key.toId(), address(0), address(0), epoch);
 
         // Protocol fee = 0.04 HYPE: treasury = 0.01 (10 bps), ref = 0 (unreferred 10 bps split 5+5),
-        // arena = 0.006 + 0.005 = 0.011 (11 bps), proto = 0.014 + 0.005 = 0.019 (19 bps).
+        // arena = 0.006 + 0.005 = 0.011 (11 bps), pour = 0.014 + 0.005 = 0.019 (19 bps).
         assertEq(referralVault.totalUnclaimed(address(0)), 0);
         assertEq(hook.teamClaimable(treasury, address(0)), 0.01 ether);
         assertEq(dailyArena.epochPot(epoch), 0.011 ether);
-        assertEq(protoBuybackVault.pendingHype(), 0.019 ether);
+        assertEq(pourBuybackVault.pendingHype(), 0.019 ether);
 
         // Second swap with arbitrary non-address 32-byte hookData succeeds instantaneously (no ERC-6909 deferral).
         vm.prank(trader, trader);
@@ -898,7 +898,7 @@ contract LaunchHookTest is Test {
         );
         _assertZeroPending(key.toId(), address(0), address(0), epoch);
         assertEq(dailyArena.epochPot(epoch), 0.022 ether);
-        assertEq(protoBuybackVault.pendingHype(), 0.038 ether);
+        assertEq(pourBuybackVault.pendingHype(), 0.038 ether);
     }
 
     function test_valid_referrer_hookdata_credits_instant_10bps_and_blocks_self_referral() public {
@@ -921,9 +921,9 @@ contract LaunchHookTest is Test {
         assertEq(referralVault.claimable(referrer, address(0)), 0.01 ether);
         assertEq(dailyArena.epochRefFees(epoch, referrer), 0.04 ether);
 
-        // Self-referral (matching tx.origin == trader) is silently blocked -> 0 credited to trader, split to arena+proto.
+        // Self-referral (matching tx.origin == trader) is silently blocked -> 0 credited to trader, split to arena+pour.
         uint256 arenaBefore = dailyArena.epochPot(epoch);
-        uint256 protoBefore = protoBuybackVault.pendingHype();
+        uint256 pourBefore = pourBuybackVault.pendingHype();
         vm.prank(trader, trader);
         swapRouter.swap{value: 10 ether}(
             key,
@@ -934,7 +934,7 @@ contract LaunchHookTest is Test {
         );
         assertEq(referralVault.claimable(trader, address(0)), 0);
         assertEq(dailyArena.epochPot(epoch) - arenaBefore, 0.011 ether);
-        assertEq(protoBuybackVault.pendingHype() - protoBefore, 0.019 ether);
+        assertEq(pourBuybackVault.pendingHype() - pourBefore, 0.019 ether);
 
         // Self-referral matching swap sender (router) is also blocked.
         vm.prank(trader, trader);
@@ -971,13 +971,13 @@ contract LaunchHookTest is Test {
         (,,,, uint256 divPending,,,,,) = dividendVault.tokenStates(token);
         assertEq(divPending, 0.016 ether);
         assertEq(dailyArena.epochPot(epoch), 0.0011 ether);
-        assertEq(protoBuybackVault.pendingHype(), 0.0019 ether);
+        assertEq(pourBuybackVault.pendingHype(), 0.0019 ether);
 
         // t = 0 without bypass: 99% fee = 9.9 HYPE on 10 HYPE buy (exceeds PoolManager 1 HYPE balance -> ERC-6909!).
-        // Base = 0.2 HYPE (0.04 protocol + 0.16 creator); Sniper excess = 9.7 HYPE -> 4.85 arena + 4.85 proto, 0 to dev!
+        // Base = 0.2 HYPE (0.04 protocol + 0.16 creator); Sniper excess = 9.7 HYPE -> 4.85 arena + 4.85 pour, 0 to dev!
         uint256 divBefore = divPending;
         uint256 arenaBefore = dailyArena.epochPot(epoch);
-        uint256 protoBefore = protoBuybackVault.pendingHype();
+        uint256 pourBefore = pourBuybackVault.pendingHype();
         uint256 treasuryBefore = hook.teamClaimable(treasury, address(0));
 
         vm.prank(trader, trader);
@@ -995,7 +995,7 @@ contract LaunchHookTest is Test {
         assertEq(divPending - divBefore, 0.16 ether);
         assertEq(hook.teamClaimable(treasury, address(0)) - treasuryBefore, 0.01 ether);
         assertEq(dailyArena.epochPot(epoch) - arenaBefore, 0.011 ether + 4.85 ether);
-        assertEq(protoBuybackVault.pendingHype() - protoBefore, 0.019 ether + 4.85 ether);
+        assertEq(pourBuybackVault.pendingHype() - pourBefore, 0.019 ether + 4.85 ether);
 
         // Exact-Out Buy at t = 0 must ALSO pay 99% sniper tax (cannot bypass anti-sniper via exact-out).
         uint256 tinyOut = uint256(int256(sniperBuy.amount1())) / 2;
@@ -1019,7 +1019,7 @@ contract LaunchHookTest is Test {
         (,,,, divPending,,,,,) = dividendVault.tokenStates(token);
         divBefore = divPending;
         arenaBefore = dailyArena.epochPot(epoch);
-        protoBefore = protoBuybackVault.pendingHype();
+        pourBefore = pourBuybackVault.pendingHype();
 
         vm.prank(trader, trader);
         swapRouter.swap{value: 10 ether}(
@@ -1031,16 +1031,16 @@ contract LaunchHookTest is Test {
         );
         _flushAllPending(key.toId(), address(0), address(0), epoch);
         (,,,, divPending,,,,,) = dividendVault.tokenStates(token);
-        // Total fee = 5.05 HYPE; base = 0.20 (creator 0.16); excess = 4.85 -> 2.425 arena + 2.425 proto.
+        // Total fee = 5.05 HYPE; base = 0.20 (creator 0.16); excess = 4.85 -> 2.425 arena + 2.425 pour.
         assertEq(divPending - divBefore, 0.16 ether);
         assertEq(dailyArena.epochPot(epoch) - arenaBefore, 0.011 ether + 2.425 ether);
-        assertEq(protoBuybackVault.pendingHype() - protoBefore, 0.019 ether + 2.425 ether);
+        assertEq(pourBuybackVault.pendingHype() - pourBefore, 0.019 ether + 2.425 ether);
 
         // Sells during sniper window pay strictly base 200 bps (never sniper tax).
         uint256 sellAmt = IERC20(token).balanceOf(trader) / 4;
         divBefore = divPending;
         arenaBefore = dailyArena.epochPot(epoch);
-        protoBefore = protoBuybackVault.pendingHype();
+        pourBefore = pourBuybackVault.pendingHype();
         treasuryBefore = hook.teamClaimable(treasury, address(0));
         vm.startPrank(trader, trader);
         IERC20(token).approve(address(swapRouter), type(uint256).max);
@@ -1054,7 +1054,7 @@ contract LaunchHookTest is Test {
         vm.stopPrank();
         (,,,, divPending,,,,,) = dividendVault.tokenStates(token);
         uint256 sellFee = (hook.teamClaimable(treasury, address(0)) - treasuryBefore)
-            + (dailyArena.epochPot(epoch) - arenaBefore) + (protoBuybackVault.pendingHype() - protoBefore)
+            + (dailyArena.epochPot(epoch) - arenaBefore) + (pourBuybackVault.pendingHype() - pourBefore)
             + (divPending - divBefore);
         uint256 sellGross = uint256(int256(sellDuringSniper.amount0())) + sellFee;
         assertEq(sellFee, FullMath.mulDivRoundingUp(sellGross, 200, 10_000));
@@ -1063,7 +1063,7 @@ contract LaunchHookTest is Test {
         vm.warp(launchTs + 900);
         divBefore = divPending;
         arenaBefore = dailyArena.epochPot(epoch);
-        protoBefore = protoBuybackVault.pendingHype();
+        pourBefore = pourBuybackVault.pendingHype();
         vm.prank(trader, trader);
         swapRouter.swap{value: 10 ether}(
             key,
@@ -1075,7 +1075,7 @@ contract LaunchHookTest is Test {
         (,,,, divPending,,,,,) = dividendVault.tokenStates(token);
         assertEq(divPending - divBefore, 0.16 ether);
         assertEq(dailyArena.epochPot(epoch) - arenaBefore, 0.011 ether);
-        assertEq(protoBuybackVault.pendingHype() - protoBefore, 0.019 ether);
+        assertEq(pourBuybackVault.pendingHype() - pourBefore, 0.019 ether);
     }
 
     function test_creator_can_lower_and_lock_fee_never_raise() public {
@@ -1240,7 +1240,7 @@ contract LaunchHookTest is Test {
 
         // Execute valid clip (5 ether HYPE -> burns tokenD directly to DEAD_ADDRESS with ZERO self-tax!).
         uint256 treasuryBeforeBurn = hook.teamClaimable(treasury, address(0));
-        uint256 protoBeforeBurn = protoBuybackVault.pendingHype();
+        uint256 pourBeforeBurn = pourBuybackVault.pendingHype();
         uint256 deadBefore = IERC20(tokenD).balanceOf(hook.DEAD_ADDRESS());
 
         vm.prank(keeper);
@@ -1253,7 +1253,7 @@ contract LaunchHookTest is Test {
         assertEq(hook.tokenBuybackPending(tokenD, address(0)), 10.32 ether);
         // Zero fees charged on internal buyback burn!
         assertEq(hook.teamClaimable(treasury, address(0)), treasuryBeforeBurn);
-        assertEq(protoBuybackVault.pendingHype(), protoBeforeBurn);
+        assertEq(pourBuybackVault.pendingHype(), pourBeforeBurn);
 
         // Immediate second clip blocked by 300s cooldown; succeeds after 300s.
         vm.prank(keeper);
@@ -1628,7 +1628,7 @@ contract LaunchHookTest is Test {
         assertEq(hook.pendingPoolCreatorFees(hypeKey.toId()), 0.016 ether);
         assertEq(hook.pendingTreasuryFees(address(0)), 0.001 ether);
         assertEq(hook.pendingArenaPot(epoch), 0.0011 ether);
-        assertEq(hook.pendingProtoFees(address(0)), 0.0019 ether);
+        assertEq(hook.pendingPourFees(address(0)), 0.0019 ether);
 
         // 2) Launch a pool with a pausable ERC-20 quote, defer its fees, then PAUSE the token!
         PausableQuoteERC20 badQuote = new PausableQuoteERC20();
@@ -1684,7 +1684,7 @@ contract LaunchHookTest is Test {
         _assertZeroPending(hypeKey.toId(), address(0), address(0), epoch);
         assertEq(hook.teamClaimable(treasury, address(0)), 0.001 ether);
         assertEq(dailyArena.epochPot(epoch), 0.0011 ether);
-        assertEq(protoBuybackVault.pendingHype(), 0.0019 ether);
+        assertEq(pourBuybackVault.pendingHype(), 0.0019 ether);
     }
 
     function test_token0_ordering_buyback_burn_and_register_pool_hardening() public {
@@ -1909,7 +1909,7 @@ contract LaunchHookTest is Test {
         );
 
         uint256 ubtcCreatorBefore = hook.pendingPoolCreatorFees(ubtcKey.toId());
-        uint256 ubtcProtoBefore = hook.pendingProtoFees(address(ubtc));
+        uint256 ubtcPourBefore = hook.pendingPourFees(address(ubtc));
         uint256 ubtcTreasuryBefore = hook.pendingTreasuryFees(address(ubtc));
         swapRouter.swap(
             ubtcKey,
@@ -1921,14 +1921,14 @@ contract LaunchHookTest is Test {
         vm.stopPrank();
 
         uint256 ubtcFeeCaptured = (hook.pendingPoolCreatorFees(ubtcKey.toId()) - ubtcCreatorBefore)
-            + (hook.pendingProtoFees(address(ubtc)) - ubtcProtoBefore)
+            + (hook.pendingPourFees(address(ubtc)) - ubtcPourBefore)
             + (hook.pendingTreasuryFees(address(ubtc)) - ubtcTreasuryBefore);
         assertEq(ubtcFeeCaptured, 1);
     }
 
     function _totalNativeFeesRecorded(PoolId poolId, address token, uint256 epoch) internal view returns (uint256) {
-        return hook.pendingProtoFees(address(0)) + hook.pendingArenaPot(epoch) + hook.pendingPoolCreatorFees(poolId)
-            + hook.pendingTreasuryFees(address(0)) + protoBuybackVault.pendingHype() + dailyArena.epochPot(epoch)
+        return hook.pendingPourFees(address(0)) + hook.pendingArenaPot(epoch) + hook.pendingPoolCreatorFees(poolId)
+            + hook.pendingTreasuryFees(address(0)) + pourBuybackVault.pendingHype() + dailyArena.epochPot(epoch)
             + hook.tokenBuybackPending(token, address(0)) + hook.teamClaimable(treasury, address(0));
     }
 }

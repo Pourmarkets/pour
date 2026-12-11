@@ -1391,12 +1391,12 @@ function collectAffectedScopes(events: readonly DecodedPourEvent[]): {
   readonly handles: Set<Hex>;
   readonly epochs: Set<string>;
   readonly tokens: Set<Address>;
-  readonly hadProtoBurn: boolean;
+  readonly hadPourBurn: boolean;
 } {
   const handles = new Set<Hex>();
   const epochs = new Set<string>();
   const tokenSet = new Set<Address>();
-  let hadProtoBurn = false;
+  let hadPourBurn = false;
 
   for (const event of events) {
     switch (event.kind) {
@@ -1431,15 +1431,15 @@ function collectAffectedScopes(events: readonly DecodedPourEvent[]): {
           epochs.add(BigInt(Math.floor(event.blockTimestamp / Number(EPOCH_DURATION))).toString());
         }
         break;
-      case 'ProtoBuybackBurned':
-        hadProtoBurn = true;
+      case 'PourBuybackBurned':
+        hadPourBurn = true;
         break;
       default:
         break;
     }
   }
 
-  return { handles, epochs, tokens: tokenSet, hadProtoBurn };
+  return { handles, epochs, tokens: tokenSet, hadPourBurn };
 }
 
 /** Deterministic in-memory reference `IndexerStore` sharing identical event/rollback reducers with Postgres. */
@@ -1609,8 +1609,8 @@ export class InMemoryIndexerStore implements IndexerStore {
 
     let burnDelta = 0n;
     for (const event of newEvents) {
-      if (event.kind === 'ProtoBuybackBurned') {
-        burnDelta += event.args.protoBurned;
+      if (event.kind === 'PourBuybackBurned') {
+        burnDelta += event.args.pourBurned;
       }
     }
 
@@ -1671,7 +1671,7 @@ export class InMemoryIndexerStore implements IndexerStore {
       }
     }
 
-    const { handles, epochs, tokens: scopeTokens, hadProtoBurn } = collectAffectedScopes(deletedEvents);
+    const { handles, epochs, tokens: scopeTokens, hadPourBurn } = collectAffectedScopes(deletedEvents);
     for (const deletedEvent of deletedEvents) {
       if (
         deletedEvent.kind === 'PoolFeeLowered' ||
@@ -1819,11 +1819,11 @@ export class InMemoryIndexerStore implements IndexerStore {
     }
 
     let totalPourBurned = this.state?.totalPourBurned ?? 0n;
-    if (hadProtoBurn) {
+    if (hadPourBurn) {
       totalPourBurned = 0n;
       for (const entry of this.events.values()) {
-        if (entry.event.kind === 'ProtoBuybackBurned') {
-          totalPourBurned += entry.event.args.protoBurned;
+        if (entry.event.kind === 'PourBuybackBurned') {
+          totalPourBurned += entry.event.args.pourBurned;
         }
       }
     }
@@ -2243,8 +2243,8 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
         }
 
         for (const ev of newEvents) {
-          if (ev.kind === 'ProtoBuybackBurned') {
-            burnDelta += ev.args.protoBurned;
+          if (ev.kind === 'PourBuybackBurned') {
+            burnDelta += ev.args.pourBurned;
           }
         }
         totalLaunches = tokensByAddress.size;
@@ -2377,7 +2377,7 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
         }
       }
 
-      const { handles, epochs, hadProtoBurn } = collectAffectedScopes(deletedEvents);
+      const { handles, epochs, hadPourBurn } = collectAffectedScopes(deletedEvents);
 
       if (handles.size > 0) {
         const handleList = [...handles];
@@ -2495,16 +2495,16 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
         }
 
         let totalPourBurned = stateRow.totalPourBurned;
-        if (hadProtoBurn) {
+        if (hadPourBurn) {
           const burnRows = await tx
             .select()
             .from(indexedEvents)
-            .where(eq(indexedEvents.kind, 'ProtoBuybackBurned'));
+            .where(eq(indexedEvents.kind, 'PourBuybackBurned'));
           let sum = 0n;
           for (const br of burnRows) {
             const ev = deserializeEvent(br.payloadJson);
-            if (ev.kind === 'ProtoBuybackBurned') {
-              sum += ev.args.protoBurned;
+            if (ev.kind === 'PourBuybackBurned') {
+              sum += ev.args.pourBurned;
             }
           }
           totalPourBurned = sum.toString();

@@ -8,7 +8,7 @@ import {
   ARENA_BPS,
   CHALLENGE_WINDOW,
   EPOCH_DURATION,
-  PROTO_BUYBACK_BPS,
+  POUR_BUYBACK_BPS,
   PROTOCOL_FEE_BPS,
   REF_ANTI_WASH_CAP_BPS,
   REFERRAL_BPS,
@@ -91,7 +91,7 @@ describe('Solidity <-> TypeScript cryptographic & constant parity', () => {
     expect(hookSrc).toContain(`uint16 public constant PROTOCOL_FEE_BPS = ${PROTOCOL_FEE_BPS};`);
     expect(hookSrc).toContain(`uint16 public constant REFERRAL_BPS = ${REFERRAL_BPS};`);
     expect(hookSrc).toContain(`uint16 public constant ARENA_BPS = ${ARENA_BPS};`);
-    expect(hookSrc).toContain(`uint16 public constant PROTO_BUYBACK_BPS = ${PROTO_BUYBACK_BPS};`);
+    expect(hookSrc).toContain(`uint16 public constant POUR_BUYBACK_BPS = ${POUR_BUYBACK_BPS};`);
     expect(hookSrc).toContain(`uint16 public constant TREASURY_BPS = ${TREASURY_BPS};`);
 
     const arenaSrc = readSoliditySource('DailyArena.sol');

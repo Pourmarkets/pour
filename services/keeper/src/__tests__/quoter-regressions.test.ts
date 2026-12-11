@@ -86,8 +86,8 @@ describe('Keeper audit regressions (quoter, reward cooldown, WHYPE fast-path, de
       gateway: {
         getVaultState: vi.fn(async () => ({
           configLocked: false,
-          protoToken: zeroAddress,
-          protoPoolId: `0x${'00'.repeat(32)}` as Hex,
+          pourToken: zeroAddress,
+          pourPoolId: `0x${'00'.repeat(32)}` as Hex,
           pendingHype: 0n,
           maxClipHype: 0n,
           cooldownSeconds: 0,
@@ -97,7 +97,7 @@ describe('Keeper audit regressions (quoter, reward cooldown, WHYPE fast-path, de
         getPendingErc20State: vi.fn(async () => ({ pending: parseEther('4'), lastConvertAt: 1_700_000_000 })),
         getQuoteAssetConfig: vi.fn(async () => null),
         quoteErc20ToHypeOut: vi.fn(async () => 0n),
-        quoteHypeToProtoOut: vi.fn(async () => 0n),
+        quoteHypeToPourOut: vi.fn(async () => 0n),
         sendConvertErc20ToHype: sendConvert,
         sendExecuteBuybackBurn: vi.fn(async () => TX_HASH),
       },

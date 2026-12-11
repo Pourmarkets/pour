@@ -11,7 +11,7 @@ import {HardAssetFiller} from "../src/HardAssetFiller.sol";
 import {LaunchFactory} from "../src/LaunchFactory.sol";
 import {LaunchHook} from "../src/LaunchHook.sol";
 import {MemeToken} from "../src/MemeToken.sol";
-import {ProtoBuybackVault} from "../src/ProtoBuybackVault.sol";
+import {PourBuybackVault} from "../src/PourBuybackVault.sol";
 import {ReferralVault} from "../src/ReferralVault.sol";
 import {SocialFeeVault} from "../src/SocialFeeVault.sol";
 import {ZapRouter} from "../src/ZapRouter.sol";
@@ -62,8 +62,8 @@ contract DeployPour is Script {
     address public constant ELYSIUM_EQMSFT = 0x05a297057bC92CeA0259D87901a65284E2E32026;
     address public constant ELYSIUM_EQMU = 0x85854E22a602FFF395240d0739D42E51f542018a;
 
-    uint128 public constant DEFAULT_PROTO_MAX_CLIP_HYPE = 50 ether;
-    uint32 public constant DEFAULT_PROTO_COOLDOWN = 300;
+    uint128 public constant DEFAULT_POUR_BUYBACK_MAX_CLIP_HYPE = 50 ether;
+    uint32 public constant DEFAULT_POUR_BUYBACK_COOLDOWN = 300;
 
     /// @notice Resolved external dependencies and protocol role addresses for a single deployment run.
     struct DeployConfig {
@@ -77,8 +77,8 @@ contract DeployPour is Script {
         address swapRouter02;
         address whype;
         address montraRegistry;
-        uint128 protoMaxClipHype;
-        uint32 protoCooldownSeconds;
+        uint128 pourBuybackMaxClipHype;
+        uint32 pourBuybackCooldownSeconds;
     }
 
     /// @notice Deployed POUR protocol contract addresses returned by `run()`.
@@ -91,7 +91,7 @@ contract DeployPour is Script {
         address hardAssetFiller;
         address hardAssetDividendVault;
         address dailyArena;
-        address protoBuybackVault;
+        address pourBuybackVault;
         address launchHook;
         address launchFactory;
         address zapRouter;
@@ -128,14 +128,14 @@ contract DeployPour is Script {
             cfg.governance, cfg.keeper, address(registry), cfg.swapRouter02, cfg.whype, address(filler)
         );
         DailyArena dailyArena = new DailyArena();
-        ProtoBuybackVault protoBuybackVault = new ProtoBuybackVault(
+        PourBuybackVault pourBuybackVault = new PourBuybackVault(
             cfg.governance,
             cfg.keeper,
             address(registry),
             cfg.swapRouter02,
             cfg.whype,
-            cfg.protoMaxClipHype,
-            cfg.protoCooldownSeconds
+            cfg.pourBuybackMaxClipHype,
+            cfg.pourBuybackCooldownSeconds
         );
 
         // 2. Mine exact 0x20CC CREATE2 salt and deploy LaunchHook via Arachnid Deterministic Deployer.
@@ -146,7 +146,7 @@ contract DeployPour is Script {
             address(socialFeeVault),
             address(dividendVault),
             address(dailyArena),
-            address(protoBuybackVault)
+            address(pourBuybackVault)
         );
 
         // 3. Deploy ZapRouter and LaunchFactory.
@@ -170,20 +170,12 @@ contract DeployPour is Script {
         socialFeeVault.setHookOnce(address(hook));
         dividendVault.setFactoryAndHookOnce(address(factory), address(hook));
         dailyArena.setHookOnce(address(hook));
-        protoBuybackVault.setHookOnce(address(hook));
+        pourBuybackVault.setHookOnce(address(hook));
         filler.setDividendVaultOnce(address(dividendVault));
 
         // 5. Post-deploy wiring assertions guaranteeing zero unwired dependencies.
         _verifyWiring(
-            factory,
-            hook,
-            referralVault,
-            socialFeeVault,
-            dividendVault,
-            dailyArena,
-            protoBuybackVault,
-            filler,
-            zapRouter
+            factory, hook, referralVault, socialFeeVault, dividendVault, dailyArena, pourBuybackVault, filler, zapRouter
         );
 
         // 6. Deploy stateless read-only PourLens view aggregator bound to all canonical core contracts.
@@ -196,11 +188,11 @@ contract DeployPour is Script {
             address(socialFeeVault),
             address(referralVault),
             address(dailyArena),
-            address(protoBuybackVault)
+            address(pourBuybackVault)
         );
 
         // 7. Seed AssetRegistry configs (mainnet/local canonical presets; native HYPE only on testnet 99801).
-        _seedOrLogGovernanceSetup(cfg, registry, filler, protoBuybackVault, address(zapRouter));
+        _seedOrLogGovernanceSetup(cfg, registry, filler, pourBuybackVault, address(zapRouter));
 
         vm.stopBroadcast();
 
@@ -213,7 +205,7 @@ contract DeployPour is Script {
             hardAssetFiller: address(filler),
             hardAssetDividendVault: address(dividendVault),
             dailyArena: address(dailyArena),
-            protoBuybackVault: address(protoBuybackVault),
+            pourBuybackVault: address(pourBuybackVault),
             launchHook: address(hook),
             launchFactory: address(factory),
             zapRouter: address(zapRouter),
@@ -225,8 +217,10 @@ contract DeployPour is Script {
 
     function _loadAndValidateConfig(address deployer) internal returns (DeployConfig memory cfg) {
         cfg.deployer = deployer;
-        cfg.protoMaxClipHype = uint128(vm.envOr("POUR_PROTO_MAX_CLIP_HYPE", uint256(DEFAULT_PROTO_MAX_CLIP_HYPE)));
-        cfg.protoCooldownSeconds = uint32(vm.envOr("POUR_PROTO_COOLDOWN", uint256(DEFAULT_PROTO_COOLDOWN)));
+        cfg.pourBuybackMaxClipHype =
+            uint128(vm.envOr("POUR_BUYBACK_MAX_CLIP_HYPE", uint256(DEFAULT_POUR_BUYBACK_MAX_CLIP_HYPE)));
+        cfg.pourBuybackCooldownSeconds =
+            uint32(vm.envOr("POUR_BUYBACK_COOLDOWN", uint256(DEFAULT_POUR_BUYBACK_COOLDOWN)));
         cfg.saltSigner = vm.envOr("POUR_SALT_SIGNER", address(0));
 
         if (block.chainid == ELYSIUM_MAINNET_CHAIN_ID) {
@@ -325,7 +319,7 @@ contract DeployPour is Script {
         address socialFeeVault,
         address dividendVault,
         address dailyArena,
-        address protoBuybackVault
+        address pourBuybackVault
     ) internal returns (LaunchHook hook) {
         bytes memory creationCode = abi.encodePacked(
             type(LaunchHook).creationCode,
@@ -336,7 +330,7 @@ contract DeployPour is Script {
                 socialFeeVault,
                 dividendVault,
                 dailyArena,
-                protoBuybackVault,
+                pourBuybackVault,
                 cfg.treasury,
                 cfg.governance,
                 cfg.keeper,
@@ -377,7 +371,7 @@ contract DeployPour is Script {
         SocialFeeVault socialFeeVault,
         HardAssetDividendVault dividendVault,
         DailyArena dailyArena,
-        ProtoBuybackVault protoBuybackVault,
+        PourBuybackVault pourBuybackVault,
         HardAssetFiller filler,
         ZapRouter zapRouter
     ) internal view {
@@ -390,7 +384,7 @@ contract DeployPour is Script {
             "DIVIDEND_VAULT_UNWIRED"
         );
         require(dailyArena.launchHook() == address(hook), "ARENA_HOOK_UNWIRED");
-        require(protoBuybackVault.launchHook() == address(hook), "PROTO_BUYBACK_HOOK_UNWIRED");
+        require(pourBuybackVault.launchHook() == address(hook), "POUR_BUYBACK_HOOK_UNWIRED");
         require(filler.dividendVault() == address(dividendVault), "FILLER_VAULT_UNWIRED");
     }
 
@@ -398,7 +392,7 @@ contract DeployPour is Script {
         DeployConfig memory cfg,
         AssetRegistry registry,
         HardAssetFiller filler,
-        ProtoBuybackVault protoBuybackVault,
+        PourBuybackVault pourBuybackVault,
         address zapRouter
     ) internal {
         (address[] memory assets, AssetConfig[] memory configs) = block.chainid == ELYSIUM_MAINNET_CHAIN_ID
@@ -408,17 +402,17 @@ contract DeployPour is Script {
 
         if (cfg.deployer == cfg.governance) {
             registry.setAssetConfigsBatch(assets, configs);
-            protoBuybackVault.setBuybackRouter(zapRouter);
+            pourBuybackVault.setBuybackRouter(zapRouter);
             require(registry.configuredAssets().length == assets.length, "ASSET_SEED_MISMATCH");
-            require(protoBuybackVault.buybackRouter() == zapRouter, "BUYBACK_ROUTER_UNWIRED");
+            require(pourBuybackVault.buybackRouter() == zapRouter, "BUYBACK_ROUTER_UNWIRED");
             console2.log("Seeded AssetRegistry entries directly:", assets.length);
         } else {
             bytes memory seedCalldata = abi.encodeCall(AssetRegistry.setAssetConfigsBatch, (assets, configs));
-            bytes memory routerCalldata = abi.encodeCall(ProtoBuybackVault.setBuybackRouter, (zapRouter));
+            bytes memory routerCalldata = abi.encodeCall(PourBuybackVault.setBuybackRouter, (zapRouter));
             console2.log("Governance is external Safe; submit these 2 transactions from Governance Safe:");
             console2.log("  Tx 1 target (AssetRegistry):", address(registry));
             console2.logBytes(seedCalldata);
-            console2.log("  Tx 2 target (ProtoBuybackVault):", address(protoBuybackVault));
+            console2.log("  Tx 2 target (PourBuybackVault):", address(pourBuybackVault));
             console2.logBytes(routerCalldata);
         }
 
@@ -561,7 +555,7 @@ contract DeployPour is Script {
         console2.log("HardAssetFiller:        ", d.hardAssetFiller);
         console2.log("HardAssetDividendVault: ", d.hardAssetDividendVault);
         console2.log("DailyArena:             ", d.dailyArena);
-        console2.log("ProtoBuybackVault:      ", d.protoBuybackVault);
+        console2.log("PourBuybackVault:       ", d.pourBuybackVault);
         console2.log("LaunchHook:             ", d.launchHook);
         console2.log("LaunchFactory:          ", d.launchFactory);
         console2.log("ZapRouter:              ", d.zapRouter);

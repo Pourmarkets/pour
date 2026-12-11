@@ -103,7 +103,7 @@ const RawKeeperEnvSchema = z.object({
   DIVIDEND_VAULT_ADDRESS: AddressSchema.optional(),
   HARD_ASSET_FILLER_ADDRESS: AddressSchema.default(zeroAddress),
   DAILY_ARENA_ADDRESS: AddressSchema.default(zeroAddress),
-  PROTO_BUYBACK_VAULT_ADDRESS: AddressSchema.default(zeroAddress),
+  POUR_BUYBACK_VAULT_ADDRESS: AddressSchema.default(zeroAddress),
   ZAP_ROUTER_ADDRESS: AddressSchema.default(zeroAddress),
 });
 
@@ -113,7 +113,7 @@ export interface KeeperContractAddresses {
   readonly dividendVault: Address;
   readonly hardAssetFiller: Address;
   readonly dailyArena: Address;
-  readonly protoBuybackVault: Address;
+  readonly pourBuybackVault: Address;
   readonly zapRouter: Address;
 }
 
@@ -193,7 +193,7 @@ export function loadKeeperConfig(env: NodeJS.ProcessEnv = process.env): KeeperCo
     ),
     hardAssetFiller: getAddress(parsed.HARD_ASSET_FILLER_ADDRESS),
     dailyArena: getAddress(parsed.DAILY_ARENA_ADDRESS),
-    protoBuybackVault: getAddress(parsed.PROTO_BUYBACK_VAULT_ADDRESS),
+    pourBuybackVault: getAddress(parsed.POUR_BUYBACK_VAULT_ADDRESS),
     zapRouter: getAddress(parsed.ZAP_ROUTER_ADDRESS),
   };
 
@@ -203,7 +203,7 @@ export function loadKeeperConfig(env: NodeJS.ProcessEnv = process.env): KeeperCo
       ['ASSET_REGISTRY_ADDRESS', contracts.assetRegistry],
       ['HARD_ASSET_DIVIDEND_VAULT_ADDRESS', contracts.dividendVault],
       ['DAILY_ARENA_ADDRESS', contracts.dailyArena],
-      ['PROTO_BUYBACK_VAULT_ADDRESS', contracts.protoBuybackVault],
+      ['POUR_BUYBACK_VAULT_ADDRESS', contracts.pourBuybackVault],
     ];
     for (const [name, addr] of required) {
       if (addr === zeroAddress) {

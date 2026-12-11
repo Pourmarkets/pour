@@ -7,7 +7,7 @@ import {
   MIN_UNIQUE_BUYERS_TOKEN,
   MIN_UNIQUE_USERS_REFERRER,
   PROTOCOL_FEE_BPS,
-  PROTO_BUYBACK_BPS,
+  POUR_BUYBACK_BPS,
   REFERRAL_BPS,
   REF_ANTI_WASH_CAP_BPS,
   SNIPER_DECAY_DURATION,
@@ -24,7 +24,7 @@ import {
 describe('POUR protocol economics & DailyArena math', () => {
   it('verifies exact protocol fee sub-splits and -EV dual-dipping bound (95% < 100%)', () => {
     expect(PROTOCOL_FEE_BPS).toBe(40n);
-    expect(REFERRAL_BPS + ARENA_BPS + PROTO_BUYBACK_BPS + TREASURY_BPS).toBe(PROTOCOL_FEE_BPS);
+    expect(REFERRAL_BPS + ARENA_BPS + POUR_BUYBACK_BPS + TREASURY_BPS).toBe(PROTOCOL_FEE_BPS);
     expect(SNIPER_START_FEE_BPS).toBe(9_900n);
     expect(SNIPER_DECAY_DURATION).toBe(900n);
     expect(MIN_BUYER_THRESHOLD).toBe(250_000_000_000_000_000n);
@@ -133,7 +133,7 @@ describe('POUR protocol economics & DailyArena math', () => {
         split.treasuryCut +
         split.actualRefCut +
         split.arenaTotal +
-        split.protoCut +
+        split.pourCut +
         split.creatorFee;
       expect(sum).toBe(c.totalFee);
       expect(split.protocolFee + split.creatorFee + split.sniperExcess).toBe(c.totalFee);
@@ -158,11 +158,11 @@ describe('POUR protocol economics & DailyArena math', () => {
     expect(exactWithRef.creatorFee).toBe(16_000_000_000_000_000n); // 160 bps
     expect(exactWithRef.actualRefCut).toBe(1_000_000_000_000_000n); // 10 bps
     expect(exactWithRef.arenaTotal).toBe(600_000_000_000_000n); // 6 bps
-    expect(exactWithRef.protoCut).toBe(1_400_000_000_000_000n); // 14 bps
+    expect(exactWithRef.pourCut).toBe(1_400_000_000_000_000n); // 14 bps
     expect(exactWithRef.treasuryCut).toBe(1_000_000_000_000_000n); // 10 bps
     expect(exactWithRef.sniperExcess).toBe(0n);
 
-    // Unreferred native HYPE splits the 10 bps referral share 50/50 between arena & proto
+    // Unreferred native HYPE splits the 10 bps referral share 50/50 between arena & pour
     const exactNoRef = computeFeeSplits({
       totalFee: 20_000_000_000_000_000n,
       effectiveFeeBps: 200n,
@@ -172,7 +172,7 @@ describe('POUR protocol economics & DailyArena math', () => {
     });
     expect(exactNoRef.actualRefCut).toBe(0n);
     expect(exactNoRef.arenaTotal).toBe(1_100_000_000_000_000n); // 6 + 5 bps
-    expect(exactNoRef.protoCut).toBe(1_900_000_000_000_000n); // 14 + 5 bps
+    expect(exactNoRef.pourCut).toBe(1_900_000_000_000_000n); // 14 + 5 bps
   });
 
   it('computes DailyArena token & referrer scores with strict minimum buyer gates and 1.2x CTO boost', () => {

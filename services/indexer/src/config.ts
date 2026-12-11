@@ -66,12 +66,12 @@ const RawEnvSchema = z.object({
   SOCIAL_FEE_VAULT_ADDRESS: AddressSchema,
   REFERRAL_VAULT_ADDRESS: AddressSchema,
   DAILY_ARENA_ADDRESS: AddressSchema,
-  PROTO_BUYBACK_VAULT_ADDRESS: AddressSchema,
+  POUR_BUYBACK_VAULT_ADDRESS: AddressSchema,
   POOL_MANAGER_ADDRESS: AddressSchema.default(ELYSIUM_ADDRESSES.PoolManager),
   ZAP_ROUTER_ADDRESS: AddressSchema.optional(),
   ASSET_REGISTRY_ADDRESS: AddressSchema.optional(),
   HARD_ASSET_FILLER_ADDRESS: AddressSchema.optional(),
-  PROTO_TOKEN_ADDRESS: AddressSchema.optional(),
+  POUR_TOKEN_ADDRESS: AddressSchema.optional(),
 });
 
 export interface IndexerContractsConfig {
@@ -81,12 +81,12 @@ export interface IndexerContractsConfig {
   readonly socialFeeVault: Address;
   readonly referralVault: Address;
   readonly dailyArena: Address;
-  readonly protoBuybackVault: Address;
+  readonly pourBuybackVault: Address;
   readonly poolManager: Address;
   readonly zapRouter: Address | null;
   readonly assetRegistry: Address | null;
   readonly hardAssetFiller: Address | null;
-  readonly protoToken: Address | null;
+  readonly pourToken: Address | null;
 }
 
 export interface IndexerConfig {
@@ -148,12 +148,12 @@ export function loadIndexerConfig(env: NodeJS.ProcessEnv = process.env): Indexer
     socialFeeVault: getAddress(parsed.SOCIAL_FEE_VAULT_ADDRESS),
     referralVault: getAddress(parsed.REFERRAL_VAULT_ADDRESS),
     dailyArena: getAddress(parsed.DAILY_ARENA_ADDRESS),
-    protoBuybackVault: getAddress(parsed.PROTO_BUYBACK_VAULT_ADDRESS),
+    pourBuybackVault: getAddress(parsed.POUR_BUYBACK_VAULT_ADDRESS),
     poolManager: getAddress(parsed.POOL_MANAGER_ADDRESS),
     zapRouter: parsed.ZAP_ROUTER_ADDRESS ? getAddress(parsed.ZAP_ROUTER_ADDRESS) : null,
     assetRegistry: parsed.ASSET_REGISTRY_ADDRESS ? getAddress(parsed.ASSET_REGISTRY_ADDRESS) : null,
     hardAssetFiller: parsed.HARD_ASSET_FILLER_ADDRESS ? getAddress(parsed.HARD_ASSET_FILLER_ADDRESS) : null,
-    protoToken: parsed.PROTO_TOKEN_ADDRESS ? getAddress(parsed.PROTO_TOKEN_ADDRESS) : null,
+    pourToken: parsed.POUR_TOKEN_ADDRESS ? getAddress(parsed.POUR_TOKEN_ADDRESS) : null,
   };
 
   if (parsed.NODE_ENV === 'production') {
@@ -164,7 +164,7 @@ export function loadIndexerConfig(env: NodeJS.ProcessEnv = process.env): Indexer
       ['SOCIAL_FEE_VAULT_ADDRESS', contracts.socialFeeVault],
       ['REFERRAL_VAULT_ADDRESS', contracts.referralVault],
       ['DAILY_ARENA_ADDRESS', contracts.dailyArena],
-      ['PROTO_BUYBACK_VAULT_ADDRESS', contracts.protoBuybackVault],
+      ['POUR_BUYBACK_VAULT_ADDRESS', contracts.pourBuybackVault],
       ['POOL_MANAGER_ADDRESS', contracts.poolManager],
     ];
     for (const [name, addr] of requiredCore) {

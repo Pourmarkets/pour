@@ -13,7 +13,7 @@ export interface TokenBuybackCandidate {
 }
 
 export interface HookLoopGateway {
-  getPendingProtocolFees(quoteAsset: Address): Promise<{ readonly proto: bigint; readonly treasury: bigint }>;
+  getPendingProtocolFees(quoteAsset: Address): Promise<{ readonly pour: bigint; readonly treasury: bigint }>;
   getPendingArenaPot(epoch: bigint): Promise<bigint>;
   getPendingPoolCreatorFees(poolId: Hex): Promise<bigint>;
   getPendingReferralFees(referrer: Address, quoteAsset: Address): Promise<bigint>;
@@ -72,8 +72,8 @@ export async function runHookLoop(options: HookLoopOptions): Promise<readonly Ho
   for (const rawAsset of options.quoteAssets) {
     const asset = getAddress(rawAsset);
     try {
-      const { proto, treasury } = await options.gateway.getPendingProtocolFees(asset);
-      const total = proto + treasury;
+      const { pour, treasury } = await options.gateway.getPendingProtocolFees(asset);
+      const total = pour + treasury;
       if (total < options.minFlushWei || total <= 0n) {
         reports.push({ kind: 'flush_protocol', target: asset, status: 'skipped', amount: total, reason: 'below_threshold' });
         continue;

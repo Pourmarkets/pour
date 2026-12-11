@@ -5,7 +5,7 @@ import {
   LAUNCH_FACTORY_ABI,
   LAUNCH_HOOK_ABI,
   POOL_MANAGER_ABI,
-  PROTO_BUYBACK_VAULT_ABI,
+  POUR_BUYBACK_VAULT_ABI,
   REFERRAL_VAULT_ABI,
   SOCIAL_FEE_VAULT_ABI,
 } from '@pour/shared';
@@ -29,7 +29,7 @@ const CONTRACTS: DecoderContracts = {
   socialFeeVault: getAddress('0x4000000000000000000000000000000000000004'),
   referralVault: getAddress('0x5000000000000000000000000000000000000005'),
   dailyArena: getAddress('0x6000000000000000000000000000000000000006'),
-  protoBuybackVault: getAddress('0x7000000000000000000000000000000000000007'),
+  pourBuybackVault: getAddress('0x7000000000000000000000000000000000000007'),
   poolManager: getAddress('0xE2e105d3F7209A9DA11f83cCf3E7398a753823F1'),
 };
 
@@ -105,7 +105,7 @@ describe('decodePourLog', () => {
     }
   });
 
-  it('decodes PoolManager Swap, DividendVault, SocialFeeVault, ReferralVault, DailyArena, and ProtoBuybackVault logs', () => {
+  it('decodes PoolManager Swap, DividendVault, SocialFeeVault, ReferralVault, DailyArena, and PourBuybackVault logs', () => {
     const swapTopics = encodeEventTopics({
       abi: POOL_MANAGER_ABI,
       eventName: 'Swap',
@@ -171,14 +171,14 @@ describe('decodePourLog', () => {
       expect(arena.args.isCtoDayOne).toBe(true);
     }
 
-    const protoTopics = encodeEventTopics({
-      abi: PROTO_BUYBACK_VAULT_ABI,
-      eventName: 'ProtoBuybackBurned',
-      args: { protoToken: TOKEN, poolId: POOL_ID },
+    const pourTopics = encodeEventTopics({
+      abi: POUR_BUYBACK_VAULT_ABI,
+      eventName: 'PourBuybackBurned',
+      args: { pourToken: TOKEN, poolId: POOL_ID },
     });
-    const protoData = encodeAbiParameters(parseAbiParameters('uint256 hypeSpent, uint256 protoBurned'), [1000n, 50000n]);
-    const proto = decodePourLog(makeLog(CONTRACTS.protoBuybackVault, protoTopics, protoData, 8), CONTRACTS, 1_700_000_100);
-    expect(proto?.kind).toBe('ProtoBuybackBurned');
+    const pourData = encodeAbiParameters(parseAbiParameters('uint256 hypeSpent, uint256 pourBurned'), [1000n, 50000n]);
+    const pour = decodePourLog(makeLog(CONTRACTS.pourBuybackVault, pourTopics, pourData, 8), CONTRACTS, 1_700_000_100);
+    expect(pour?.kind).toBe('PourBuybackBurned');
   });
 
   it('cleanly ignores foreign addresses, unknown event topics, and removed logs without throwing', () => {

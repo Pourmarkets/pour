@@ -14,13 +14,13 @@ import {Currency, CurrencyLibrary} from "@uniswap/v4-core/src/types/Currency.sol
 import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {LaunchHook} from "./LaunchHook.sol";
-import {IProtoBuybackRouter, ISwapRouter02, IWHYPE} from "./interfaces/IPourInterfaces.sol";
+import {IPourBuybackRouter, ISwapRouter02, IWHYPE} from "./interfaces/IPourInterfaces.sol";
 import {PourErrors} from "./libraries/PourErrors.sol";
 
 /// @title ZapRouter
 /// @notice Stateless 1-click native `HYPE` swap router for authorized POUR Uniswap V4 pools.
 /// @dev Strictly non-custodial: omits any administrative, owner, withdraw, or sweep functions.
-contract ZapRouter is IUnlockCallback, IProtoBuybackRouter, ReentrancyGuard {
+contract ZapRouter is IUnlockCallback, IPourBuybackRouter, ReentrancyGuard {
     using SafeERC20 for IERC20;
     using PoolIdLibrary for PoolKey;
     using CurrencyLibrary for Currency;
@@ -67,7 +67,7 @@ contract ZapRouter is IUnlockCallback, IProtoBuybackRouter, ReentrancyGuard {
     );
 
     /// @notice Emitted whenever a protocol token buyback-and-burn delivers verified output to `DEAD_ADDRESS`.
-    event ProtoBuybackExecuted(PoolId indexed poolId, address indexed protoToken, uint256 hypeIn, uint256 protoOut);
+    event PourBuybackExecuted(PoolId indexed poolId, address indexed pourToken, uint256 hypeIn, uint256 pourOut);
 
     /// @notice Deploys the stateless `ZapRouter` with verified contract dependencies.
     /// @param poolManager_ Deployed Uniswap V4 `PoolManager` contract.
@@ -200,33 +200,33 @@ contract ZapRouter is IUnlockCallback, IProtoBuybackRouter, ReentrancyGuard {
         _sendNative(msg.sender, amountOut);
     }
 
-    /// @inheritdoc IProtoBuybackRouter
-    function buyExactHypeToDead(bytes32 poolId, address protoToken, uint256 minProtoOut)
+    /// @inheritdoc IPourBuybackRouter
+    function buyExactHypeToDead(bytes32 poolId, address pourToken, uint256 minPourOut)
         external
         payable
         override
         nonReentrant
-        returns (uint256 protoOut)
+        returns (uint256 pourOut)
     {
         if (msg.value == 0) revert PourErrors.ZeroAmount();
-        if (minProtoOut == 0) revert PourErrors.SlippageExceeded();
+        if (minPourOut == 0) revert PourErrors.SlippageExceeded();
 
         PoolId id = PoolId.wrap(poolId);
         if (!launchHook.poolAuthorized(id)) revert PourErrors.PoolNotAuthorized();
 
         (address token, address quoteAsset,,,,,,, bool tokenIsCurrency0,,,) = launchHook.poolConfigs(id);
-        if (token != protoToken || quoteAsset != address(0)) revert PourErrors.PoolNotAuthorized();
+        if (token != pourToken || quoteAsset != address(0)) revert PourErrors.PoolNotAuthorized();
 
         (Currency currency0, Currency currency1, uint24 fee, int24 tickSpacing, IHooks hooks) = launchHook.poolKeys(id);
         PoolKey memory key =
             PoolKey({currency0: currency0, currency1: currency1, fee: fee, tickSpacing: tickSpacing, hooks: hooks});
 
-        uint256 deadBefore = IERC20(protoToken).balanceOf(DEAD_ADDRESS);
-        _executeV4Swap(key, !tokenIsCurrency0, msg.value, address(0), protoToken, DEAD_ADDRESS, "");
-        protoOut = IERC20(protoToken).balanceOf(DEAD_ADDRESS) - deadBefore;
-        if (protoOut < minProtoOut) revert PourErrors.SlippageExceeded();
+        uint256 deadBefore = IERC20(pourToken).balanceOf(DEAD_ADDRESS);
+        _executeV4Swap(key, !tokenIsCurrency0, msg.value, address(0), pourToken, DEAD_ADDRESS, "");
+        pourOut = IERC20(pourToken).balanceOf(DEAD_ADDRESS) - deadBefore;
+        if (pourOut < minPourOut) revert PourErrors.SlippageExceeded();
 
-        emit ProtoBuybackExecuted(id, protoToken, msg.value, protoOut);
+        emit PourBuybackExecuted(id, pourToken, msg.value, pourOut);
     }
 
     /// @inheritdoc IUnlockCallback

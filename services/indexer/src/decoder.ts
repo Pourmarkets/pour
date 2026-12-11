@@ -4,7 +4,7 @@ import {
   LAUNCH_FACTORY_ABI,
   LAUNCH_HOOK_ABI,
   POOL_MANAGER_ABI,
-  PROTO_BUYBACK_VAULT_ABI,
+  POUR_BUYBACK_VAULT_ABI,
   REFERRAL_VAULT_ABI,
   SOCIAL_FEE_VAULT_ABI,
   ZAP_ROUTER_ABI,
@@ -18,7 +18,7 @@ export interface DecoderContracts {
   readonly socialFeeVault: Address;
   readonly referralVault: Address;
   readonly dailyArena: Address;
-  readonly protoBuybackVault: Address;
+  readonly pourBuybackVault: Address;
   readonly poolManager: Address;
   readonly zapRouter?: Address | null;
 }
@@ -344,7 +344,7 @@ export type DecodedPourEvent = EventEnvelope &
         };
       }
     | {
-        readonly kind: 'ProtoFeeAccrued';
+        readonly kind: 'PourFeeAccrued';
         readonly args: {
           readonly asset: Address;
           readonly sender: Address;
@@ -352,7 +352,7 @@ export type DecodedPourEvent = EventEnvelope &
         };
       }
     | {
-        readonly kind: 'ProtoErc20Converted';
+        readonly kind: 'PourErc20Converted';
         readonly args: {
           readonly asset: Address;
           readonly clipAmount: bigint;
@@ -360,12 +360,12 @@ export type DecodedPourEvent = EventEnvelope &
         };
       }
     | {
-        readonly kind: 'ProtoBuybackBurned';
+        readonly kind: 'PourBuybackBurned';
         readonly args: {
-          readonly protoToken: Address;
+          readonly pourToken: Address;
           readonly poolId: Hex;
           readonly hypeSpent: bigint;
-          readonly protoBurned: bigint;
+          readonly pourBurned: bigint;
         };
       }
   );
@@ -379,7 +379,7 @@ type ContractRole =
   | 'socialFeeVault'
   | 'referralVault'
   | 'dailyArena'
-  | 'protoBuybackVault';
+  | 'pourBuybackVault';
 
 function resolveRole(address: Address, contracts: DecoderContracts): ContractRole | null {
   const normalized = getAddress(address);
@@ -391,7 +391,7 @@ function resolveRole(address: Address, contracts: DecoderContracts): ContractRol
   if (normalized === getAddress(contracts.socialFeeVault)) return 'socialFeeVault';
   if (normalized === getAddress(contracts.referralVault)) return 'referralVault';
   if (normalized === getAddress(contracts.dailyArena)) return 'dailyArena';
-  if (normalized === getAddress(contracts.protoBuybackVault)) return 'protoBuybackVault';
+  if (normalized === getAddress(contracts.pourBuybackVault)) return 'pourBuybackVault';
   return null;
 }
 
@@ -405,7 +405,7 @@ export function getWatchedAddresses(contracts: DecoderContracts): Address[] {
     getAddress(contracts.socialFeeVault),
     getAddress(contracts.referralVault),
     getAddress(contracts.dailyArena),
-    getAddress(contracts.protoBuybackVault),
+    getAddress(contracts.pourBuybackVault),
   ]);
   if (contracts.zapRouter) {
     unique.add(getAddress(contracts.zapRouter));
@@ -896,14 +896,14 @@ export function decodePourLog(
       }
     }
 
-    case 'protoBuybackVault': {
-      const d = tryDecode(PROTO_BUYBACK_VAULT_ABI, log);
+    case 'pourBuybackVault': {
+      const d = tryDecode(POUR_BUYBACK_VAULT_ABI, log);
       if (!d) return null;
       switch (d.eventName) {
         case 'FeeAccrued':
           return {
             ...envelope,
-            kind: 'ProtoFeeAccrued',
+            kind: 'PourFeeAccrued',
             args: {
               asset: getAddress(d.args.asset as Address),
               sender: getAddress(d.args.sender as Address),
@@ -913,22 +913,22 @@ export function decodePourLog(
         case 'Erc20ConvertedToHype':
           return {
             ...envelope,
-            kind: 'ProtoErc20Converted',
+            kind: 'PourErc20Converted',
             args: {
               asset: getAddress(d.args.asset as Address),
               clipAmount: d.args.clipAmount as bigint,
               hypeReceived: d.args.hypeReceived as bigint,
             },
           };
-        case 'ProtoBuybackBurned':
+        case 'PourBuybackBurned':
           return {
             ...envelope,
-            kind: 'ProtoBuybackBurned',
+            kind: 'PourBuybackBurned',
             args: {
-              protoToken: getAddress(d.args.protoToken as Address),
+              pourToken: getAddress(d.args.pourToken as Address),
               poolId: (d.args.poolId as Hex).toLowerCase() as Hex,
               hypeSpent: d.args.hypeSpent as bigint,
-              protoBurned: d.args.protoBurned as bigint,
+              pourBurned: d.args.pourBurned as bigint,
             },
           };
         default:

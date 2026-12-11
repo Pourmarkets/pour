@@ -20,7 +20,7 @@ import {HardAssetFiller} from "../src/HardAssetFiller.sol";
 import {LaunchFactory} from "../src/LaunchFactory.sol";
 import {LaunchHook} from "../src/LaunchHook.sol";
 import {MemeToken} from "../src/MemeToken.sol";
-import {ProtoBuybackVault} from "../src/ProtoBuybackVault.sol";
+import {PourBuybackVault} from "../src/PourBuybackVault.sol";
 import {ReferralVault} from "../src/ReferralVault.sol";
 import {SocialFeeVault} from "../src/SocialFeeVault.sol";
 import {ZapRouter} from "../src/ZapRouter.sol";
@@ -213,7 +213,7 @@ contract ZapRouterTest is Test {
     HardAssetFiller internal filler;
     HardAssetDividendVault internal dividendVault;
     DailyArena internal dailyArena;
-    ProtoBuybackVault internal protoBuybackVault;
+    PourBuybackVault internal pourBuybackVault;
     MemeToken internal memeImpl;
     LaunchHook internal hook;
     LaunchFactory internal factory;
@@ -248,7 +248,7 @@ contract ZapRouterTest is Test {
             governance, keeper, address(registry), address(v3Router), address(whype), address(filler)
         );
         dailyArena = new DailyArena();
-        protoBuybackVault = new ProtoBuybackVault(
+        pourBuybackVault = new PourBuybackVault(
             governance, keeper, address(registry), address(v3Router), address(whype), 50 ether, 300
         );
         memeImpl = new MemeToken();
@@ -267,7 +267,7 @@ contract ZapRouterTest is Test {
                 address(socialFeeVault),
                 address(dividendVault),
                 address(dailyArena),
-                address(protoBuybackVault),
+                address(pourBuybackVault),
                 treasury,
                 governance,
                 keeper,
@@ -307,7 +307,7 @@ contract ZapRouterTest is Test {
         socialFeeVault.setHookOnce(address(hook));
         dividendVault.setFactoryAndHookOnce(address(factory), address(hook));
         dailyArena.setHookOnce(address(hook));
-        protoBuybackVault.setHookOnce(address(hook));
+        pourBuybackVault.setHookOnce(address(hook));
         filler.setDividendVaultOnce(address(dividendVault));
 
         vm.startPrank(governance);
@@ -478,12 +478,12 @@ contract ZapRouterTest is Test {
         assertEq(referralVault.claimable(referrer, address(0)), expectedBuyRef);
 
         // DailyArena recorded trader as unique buyer, referrer stats, protocol fee (40 bps), and 6 bps pot.
-        uint256 expectedBuyProtoFee = (buyIn * 40) / 10_000;
+        uint256 expectedBuyProtocolFee = (buyIn * 40) / 10_000;
         uint256 expectedBuyPot = (buyIn * 6) / 10_000;
         assertEq(dailyArena.epochTokenUniqueBuyers(epoch, token), 1);
-        assertEq(dailyArena.epochTokenFees(epoch, token), expectedBuyProtoFee);
+        assertEq(dailyArena.epochTokenFees(epoch, token), expectedBuyProtocolFee);
         assertEq(dailyArena.epochRefUniqueUsers(epoch, referrer), 1);
-        assertEq(dailyArena.epochRefFees(epoch, referrer), expectedBuyProtoFee);
+        assertEq(dailyArena.epochRefFees(epoch, referrer), expectedBuyProtocolFee);
         assertEq(dailyArena.epochPot(epoch), expectedBuyPot);
 
         // Sell half of meme tokens back to native HYPE via ZapRouter with referrer.
@@ -666,30 +666,30 @@ contract ZapRouterTest is Test {
     }
 
     /*//////////////////////////////////////////////////////////////
-      REQUIRED TEST 4: REAL PROTOBUYBACKVAULT -> ZAPROUTER -> DEAD
+      REQUIRED TEST 4: REAL POURBUYBACKVAULT -> ZAPROUTER -> DEAD
     //////////////////////////////////////////////////////////////*/
 
-    function test_proto_buyback_vault_executes_real_v4_buyback_burn_via_zap_router() public {
+    function test_pour_buyback_vault_executes_real_v4_buyback_burn_via_zap_router() public {
         // Launch $POUR on a native HYPE pool via LaunchFactory.
         (bytes32 salt,) = _mineClientSalt(creator, 100);
         (address pourToken, PoolKey memory pourKey, PoolId pourPoolId) = _launchPool(address(0), "POUR", "POUR", salt);
 
-        // Wire ZapRouter into ProtoBuybackVault and permanently lock the $POUR pool.
+        // Wire ZapRouter into PourBuybackVault and permanently lock the $POUR pool.
         vm.startPrank(governance);
-        protoBuybackVault.setBuybackRouter(address(zapRouter));
-        protoBuybackVault.setProtoPoolOnce(pourToken, PoolId.unwrap(pourPoolId));
+        pourBuybackVault.setBuybackRouter(address(zapRouter));
+        pourBuybackVault.setPourPoolOnce(pourToken, PoolId.unwrap(pourPoolId));
         vm.stopPrank();
 
-        // Execute a real swap first so PoolManager holds native HYPE and fees flow into ProtoBuybackVault.
+        // Execute a real swap first so PoolManager holds native HYPE and fees flow into PourBuybackVault.
         vm.prank(trader, trader);
         zapRouter.buyExactHype{value: 10 ether}(pourKey, 1, address(0), 0, block.timestamp + 60);
 
-        // Also accrue 15 HYPE of protocol revenue into ProtoBuybackVault.
-        protoBuybackVault.accrueFee{value: 15 ether}(address(0), 15 ether);
-        uint256 pendingBefore = protoBuybackVault.pendingHype();
+        // Also accrue 15 HYPE of protocol revenue into PourBuybackVault.
+        pourBuybackVault.accrueFee{value: 15 ether}(address(0), 15 ether);
+        uint256 pendingBefore = pourBuybackVault.pendingHype();
         assertGt(pendingBefore, 15 ether);
 
-        // Execute real ProtoBuybackVault -> LaunchHook.executeProtoBuybackBurn -> PoolManager -> DEAD_ADDRESS
+        // Execute real PourBuybackVault -> LaunchHook.executePourBuybackBurn -> PoolManager -> DEAD_ADDRESS
         // at 0% swap fee and with ZERO DailyArena buyer/fee pollution.
         uint256 epoch = dailyArena.currentEpoch();
         uint256 arenaFeesBefore = dailyArena.epochTokenFees(epoch, pourToken);
@@ -700,27 +700,27 @@ contract ZapRouterTest is Test {
         uint256 clip = 10 ether;
 
         vm.prank(keeper, keeper);
-        protoBuybackVault.executeBuybackBurn(clip, 1, block.timestamp + 60);
+        pourBuybackVault.executeBuybackBurn(clip, 1, block.timestamp + 60);
 
         uint256 burned = IERC20(pourToken).balanceOf(DEAD_ADDRESS) - deadBefore;
         assertGt(burned, 0);
-        assertEq(protoBuybackVault.totalProtoBurned(), burned);
-        assertEq(protoBuybackVault.totalHypeSpent(), clip);
+        assertEq(pourBuybackVault.totalPourBurned(), burned);
+        assertEq(pourBuybackVault.totalHypeSpent(), clip);
         assertEq(address(zapRouter).balance, 0);
         assertEq(IERC20(pourToken).balanceOf(address(zapRouter)), 0);
 
         // Strictly 0% swap fee: 100% of clip went into the pool with zero recycled fees and zero arena/treasury pollution.
-        assertEq(protoBuybackVault.pendingHype(), pendingBefore - clip);
-        assertEq(address(protoBuybackVault).balance, protoBuybackVault.pendingHype());
+        assertEq(pourBuybackVault.pendingHype(), pendingBefore - clip);
+        assertEq(address(pourBuybackVault).balance, pourBuybackVault.pendingHype());
         assertEq(dailyArena.epochTokenFees(epoch, pourToken), arenaFeesBefore);
         assertEq(dailyArena.epochTokenUniqueBuyers(epoch, pourToken), arenaBuyersBefore);
         assertEq(dailyArena.epochPot(epoch), arenaPotBefore);
         assertEq(hook.teamClaimable(treasury, address(0)), treasuryBefore);
 
-        // Unauthorized direct calls to LaunchHook.executeProtoBuybackBurn revert.
+        // Unauthorized direct calls to LaunchHook.executePourBuybackBurn revert.
         vm.prank(stranger);
         vm.expectRevert(PourErrors.Unauthorized.selector);
-        hook.executeProtoBuybackBurn{value: 1 ether}(PoolId.unwrap(pourPoolId), pourToken, 1);
+        hook.executePourBuybackBurn{value: 1 ether}(PoolId.unwrap(pourPoolId), pourToken, 1);
 
         // Direct ZapRouter.buyExactHypeToDead fallback also burns directly to DEAD_ADDRESS cleanly.
         uint256 deadBeforeZap = IERC20(pourToken).balanceOf(DEAD_ADDRESS);
@@ -729,7 +729,7 @@ contract ZapRouterTest is Test {
         assertEq(IERC20(pourToken).balanceOf(DEAD_ADDRESS) - deadBeforeZap, zapOut);
         assertGt(zapOut, 0);
 
-        // Guard checks on direct buyExactHypeToDead calls: non-HYPE pool and wrong protoToken revert PoolNotAuthorized.
+        // Guard checks on direct buyExactHypeToDead calls: non-HYPE pool and wrong pourToken revert PoolNotAuthorized.
         (bytes32 eqSalt,) = _mineClientSalt(creator, uint256(salt) + 1);
         (address eqToken,, PoolId eqPoolId) = _launchPool(address(eqspcx), "Eq Token", "EQT", eqSalt);
 
