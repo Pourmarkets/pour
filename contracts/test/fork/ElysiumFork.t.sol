@@ -2,6 +2,7 @@
 pragma solidity 0.8.28;
 
 import {Test} from "forge-std/Test.sol";
+import {console2} from "forge-std/console2.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
@@ -87,6 +88,11 @@ contract ElysiumForkTest is Test {
     address internal constant EQMSFT = 0x05a297057bC92CeA0259D87901a65284E2E32026;
     address internal constant EQMU = 0x85854E22a602FFF395240d0739D42E51f542018a;
     address internal constant XAUT0 = 0x0e1DD4b12DA3372D89fC69131c45916249bd17aa;
+    address internal constant UETH = 0x7A66A75fe41Bc26867C17fe1bc7D1C076EBd4eCd;
+    address internal constant EQNVDA = 0x5CeFf5C7316067b81B537a9aE011d6882f0A558A;
+    address internal constant EQANT = 0x529F5B123D6782f0A09f59587Bc87D86aDC65652;
+    address internal constant EQSPY = 0xacC8303c19a7D686339304405E0519fC14f90b87;
+    address internal constant EQQQQ = 0x6c4a8a4712c8dEB7d14b97A35c6e96d2e83aE1b7;
 
     address internal governance = makeAddr("forkGovernance");
     address internal keeper = makeAddr("forkKeeper");
@@ -134,6 +140,11 @@ contract ElysiumForkTest is Test {
         assertGt(EQMSFT.code.length, 0, "EQMSFT missing bytecode");
         assertGt(EQMU.code.length, 0, "EQMU missing bytecode");
         assertGt(XAUT0.code.length, 0, "XAUt0 missing bytecode");
+        assertGt(UETH.code.length, 0, "UETH missing bytecode");
+        assertGt(EQNVDA.code.length, 0, "EQNVDA missing bytecode");
+        assertGt(EQANT.code.length, 0, "EQANT missing bytecode");
+        assertGt(EQSPY.code.length, 0, "EQSPY missing bytecode");
+        assertGt(EQQQQ.code.length, 0, "EQQQQ missing bytecode");
 
         assertEq(IERC20Metadata(WHYPE).decimals(), 18);
         assertEq(IERC20Metadata(KNTQ).decimals(), 18);
@@ -152,6 +163,11 @@ contract ElysiumForkTest is Test {
         assertEq(IERC20Metadata(EQMSFT).decimals(), 8);
         assertEq(IERC20Metadata(EQMU).decimals(), 8);
         assertEq(IERC20Metadata(XAUT0).decimals(), 6);
+        assertEq(IERC20Metadata(UETH).decimals(), 18);
+        assertEq(IERC20Metadata(EQNVDA).decimals(), 8);
+        assertEq(IERC20Metadata(EQANT).decimals(), 8);
+        assertEq(IERC20Metadata(EQSPY).decimals(), 8);
+        assertEq(IERC20Metadata(EQQQQ).decimals(), 8);
     }
 
     function test_montraProtocolRegistryLiveSelectorsAndAdapterRequirement() public view {
@@ -600,6 +616,188 @@ contract ElysiumForkTest is Test {
         vm.prank(trader);
         s.dividendVault.claim(token);
         assertEq(IERC20(XAUT0).balanceOf(trader) - traderGoldBefore, claimableGold, "trader must receive real XAUt0");
+    }
+
+    struct RewardAssetCheck {
+        address asset;
+        uint8 expectedDecimals;
+        int24 v4TickSpacing;
+        address v4Hook;
+        bytes32 expectedV4PoolId;
+        uint256 fillerInventory;
+        uint256 ratePerHypeE18;
+    }
+
+    function test_fiveNewTier3HardAssetsDecimalsV4PoolStateAndRewardConversionOnLiveElysiumFork() public {
+        ForkStack memory s = _deployForkStack();
+
+        RewardAssetCheck[5] memory checks = [
+            RewardAssetCheck({
+                asset: UETH,
+                expectedDecimals: 18,
+                v4TickSpacing: 10,
+                v4Hook: 0x92D6C4edA4cf5aA1e1D41A997b45D853F26CFDE3,
+                expectedV4PoolId: 0xb265a59bfb53b9e6813bff1264eb6c1d98b57ed8e48b10b3458bdf4511f3e576,
+                fillerInventory: 2 ether,
+                ratePerHypeE18: 0.02 ether
+            }),
+            RewardAssetCheck({
+                asset: EQNVDA,
+                expectedDecimals: 8,
+                v4TickSpacing: 50,
+                v4Hook: 0x005a4e0Cbf74C3f02f112143B3d04f175833bDe3,
+                expectedV4PoolId: 0xf07e9062c064d8631f8e2eb89a5070b0775e13a4ad859f6692c77ccecc1fb082,
+                fillerInventory: 100e8,
+                ratePerHypeE18: 2e7
+            }),
+            RewardAssetCheck({
+                asset: EQANT,
+                expectedDecimals: 8,
+                v4TickSpacing: 50,
+                v4Hook: 0x2Ee5c05815C88f837864E7831B3AdF9680fD3dE3,
+                expectedV4PoolId: 0xca649062a508eee68b5ddd7719ddbcb331cf74013c29e4ada5b0dcef43dc0228,
+                fillerInventory: 100e8,
+                ratePerHypeE18: 2e7
+            }),
+            RewardAssetCheck({
+                asset: EQSPY,
+                expectedDecimals: 8,
+                v4TickSpacing: 50,
+                v4Hook: 0xE02b5cB1176030D9b1d449276d78a88A34957dE3,
+                expectedV4PoolId: 0x27576f28e206d5d4df94ad64acf57fdaeea5e4353b35766f0b73bc54c7220517,
+                fillerInventory: 50e8,
+                ratePerHypeE18: 5e6
+            }),
+            RewardAssetCheck({
+                asset: EQQQQ,
+                expectedDecimals: 8,
+                v4TickSpacing: 50,
+                v4Hook: 0xa8ADD739ae797D29f9D099638C899D1Ea4E93DE3,
+                expectedV4PoolId: 0x4231a7abbd74ac27469c60e639b3e3487bf735c2f25af51ca5f0ca7d55a0c150,
+                fillerInventory: 50e8,
+                ratePerHypeE18: 5e6
+            })
+        ];
+
+        vm.deal(creator, 50 ether);
+        vm.deal(trader, 50 ether);
+
+        for (uint256 i; i < checks.length; ++i) {
+            _verifyTier3RewardAsset(s, checks[i], i);
+        }
+    }
+
+    function _verifyTier3RewardAsset(ForkStack memory s, RewardAssetCheck memory c, uint256 i) internal {
+        uint24 dynamicFeeFlag = 0x800000;
+
+        // 1. Verify live ERC-20 bytecode and exact on-chain decimals.
+        assertGt(c.asset.code.length, 0, "reward asset missing bytecode");
+        uint8 dec = IERC20Metadata(c.asset).decimals();
+        assertEq(dec, c.expectedDecimals, "reward asset decimals mismatch");
+
+        // 2. Verify live Uniswap V4 PoolKey (dynamic fee 0x800000 + hook) matches PoolId and holds active liquidity.
+        PoolKey memory v4Key = PoolKey({
+            currency0: Currency.wrap(c.asset < USDC ? c.asset : USDC),
+            currency1: Currency.wrap(c.asset < USDC ? USDC : c.asset),
+            fee: dynamicFeeFlag,
+            tickSpacing: c.v4TickSpacing,
+            hooks: IHooks(c.v4Hook)
+        });
+        assertEq(PoolId.unwrap(v4Key.toId()), c.expectedV4PoolId, "V4 PoolKey hash mismatch");
+        bytes32 stateSlot = keccak256(abi.encode(c.expectedV4PoolId, uint256(6)));
+        uint160 sqrtPriceX96 = uint160(uint256(IPoolManager(POOL_MANAGER).extsload(stateSlot)));
+        uint128 v4Liq = uint128(uint256(IPoolManager(POOL_MANAGER).extsload(bytes32(uint256(stateSlot) + 3))));
+        assertGt(sqrtPriceX96, 0, "V4 pool uninitialized");
+        assertGt(v4Liq, 0, "V4 pool liquidity zero");
+
+        // 3. Seed AssetRegistry (reward-only, v3FeeTier=0 since live liquidity is V4 hooked dynamic-fee, not V3).
+        vm.startPrank(governance);
+        s.registry
+            .setAssetConfig(
+                c.asset,
+                AssetConfig({
+                    directQuoteEnabled: false,
+                    dividendRewardEnabled: true,
+                    startTick: 0,
+                    lpRangeTicks: 0,
+                    maxImpactBps: 300,
+                    cooldownSeconds: 300,
+                    minConvertAmount: c.expectedDecimals == 18 ? 0.01 ether : 1e6,
+                    maxClipQuote: c.expectedDecimals == 18 ? 10 ether : 100e8,
+                    twapPool: address(0),
+                    v3FeeTier: 0
+                })
+            );
+        s.filler.setRateBounds(address(0), c.asset, c.ratePerHypeE18 / 2, c.ratePerHypeE18 * 2);
+        vm.stopPrank();
+
+        vm.prank(keeper);
+        s.filler.setRate(address(0), c.asset, c.ratePerHypeE18, 3600, 50);
+        deal(c.asset, address(s.filler), c.fillerInventory);
+
+        // 4. Launch a 0x...901d token paying this reward asset and run 1 real buy + conversion + claim.
+        (bytes32 userSalt,) = _mineClientSalt(address(s.memeImpl), address(s.factory), creator, (i + 1) * 500_000);
+        string memory sym = IERC20Metadata(c.asset).symbol();
+        string memory tokenName = string.concat("HardAsset ", sym);
+        string memory tokenSymbol = string.concat("HA", vm.toString(i));
+        vm.prank(creator);
+        (address token, bytes32 rawPoolId) = s.factory
+            .launch(
+                LaunchParams({
+                    name: tokenName,
+                    symbol: tokenSymbol,
+                    quoteAsset: address(0),
+                    totalFeeBps: 200,
+                    antiSniperEnabled: false,
+                    vaultMode: VaultMode.HARD_ASSET_DIVIDEND,
+                    dividendRewardAsset: c.asset,
+                    xHandleHash: bytes32(0),
+                    teamSplits: new SplitRecipient[](0),
+                    ctoOriginAddress: address(0),
+                    userSalt: userSalt,
+                    saltSig: "",
+                    saltDeadline: 0,
+                    devBuyQuote: 0,
+                    minDevTokensOut: 0
+                })
+            );
+        PoolId poolId = PoolId.wrap(rawPoolId);
+        (Currency c0, Currency c1, uint24 fee, int24 tickSpacing, IHooks hooks_) = s.hook.poolKeys(poolId);
+        PoolKey memory key = PoolKey({currency0: c0, currency1: c1, fee: fee, tickSpacing: tickSpacing, hooks: hooks_});
+
+        vm.prank(trader, trader);
+        uint256 memeOut = s.zapRouter.buyExactHype{value: 4 ether}(key, 1, address(0), 0, block.timestamp + 60);
+        assertGt(memeOut, 0, "Zap buy failed");
+
+        if (s.hook.pendingPoolCreatorFees(poolId) > 0) {
+            s.hook.flushPoolCreatorFees(poolId);
+        }
+        (,,,, uint256 pendingQuote,,,,,) = s.dividendVault.tokenStates(token);
+        assertGt(pendingQuote, 0, "pendingQuote zero");
+
+        // Confirm SwapRouter02 (V3) path reverts because no active V3 route exists (live pools are V4 dynamic-fee).
+        vm.prank(keeper);
+        vm.expectRevert(PourErrors.InsufficientLiquidity.selector);
+        s.dividendVault.convertAndDistribute(token, pendingQuote, 1, block.timestamp + 60, false);
+
+        // Execute live reward conversion via HardAssetFiller and verify holder claim.
+        uint256 vaultBalBefore = IERC20(c.asset).balanceOf(address(s.dividendVault));
+        vm.prank(keeper);
+        s.dividendVault.convertAndDistribute(token, pendingQuote, 1, block.timestamp + 60, true);
+        uint256 vaultBalAfter = IERC20(c.asset).balanceOf(address(s.dividendVault));
+        uint256 received = vaultBalAfter - vaultBalBefore;
+        assertGt(received, 0, "filler conversion delivered zero reward");
+
+        skip(6 hours + 1);
+        uint256 claimable = s.dividendVault.pendingReward(token, trader);
+        assertGt(claimable, 0, "holder pendingReward zero");
+
+        uint256 traderBefore = IERC20(c.asset).balanceOf(trader);
+        vm.prank(trader);
+        s.dividendVault.claim(token);
+        uint256 traderAfter = IERC20(c.asset).balanceOf(trader);
+        assertEq(traderAfter - traderBefore, claimable, "claimed reward mismatch");
+        console2.log(sym, dec, received, claimable);
     }
 
     function _deployForkStack() internal returns (ForkStack memory s) {

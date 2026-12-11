@@ -55,7 +55,7 @@ Every token locks its creator fee route immutably at launch across one of six no
 
 | Mode | Vault | Creator Fee Routing | Claim / Settlement |
 | :--- | :--- | :--- | :--- |
-| **0** | **Hard-Asset Dividends** | Converts swap fees into any of 17 on-chain assets (10 direct quotes: `HYPE`, `KNTQ`, `USDC`, `kHYPE`, `UBTC`, `wNVDAx`, `EQSPCX`, `wSPYx`, `EQTSLA`, `wQQQx`; plus 6 dividend equities: `EQAAPL`, `EQAMZN`, `EQGOOG`, `EQMETA`, `EQMSFT`, `EQMU`; plus Tether Gold `XAUt0` via `HardAssetFiller`) | Linearly streamed pro-rata `O(1)` pull claims (`HardAssetDividendVault`) |
+| **0** | **Hard-Asset Dividends** | Converts swap fees into any of 22 on-chain assets (10 direct quotes: `HYPE`, `KNTQ`, `USDC`, `kHYPE`, `UBTC`, `wNVDAx`, `EQSPCX`, `wSPYx`, `EQTSLA`, `wQQQx`; plus 12 dividend rewards: `XAUt0` Gold, `UETH`, `EQANT`, `EQNVDA`, `EQSPY`, `EQQQQ`, `EQAAPL`, `EQAMZN`, `EQGOOG`, `EQMETA`, `EQMSFT`, `EQMU`) | Linearly streamed pro-rata `O(1)` pull claims (`HardAssetDividendVault`) |
 | **1** | **X Creator Vault** | Escrows creator fees to any `@handle` on X | Self-custodial wallet binding via EIP-712 attestation; 60-day unclaimed burn fallback |
 | **2** | **50/50 Combo** | Splits creator fees `50%` to holder hard-asset dividends and `50%` to an X `@handle` | Both pull-claim vaults settle independently |
 | **3** | **Buyback & Burn** | Uses `100%` of creator fees to buy the token from its own V4 pool and burn to `0x...dEaD` | Permissionless fee-exempt execution on `LaunchHook` |
@@ -94,7 +94,7 @@ Every token locks its creator fee route immutably at launch across one of six no
 | `ReferralVault.sol` | Same-block `25%` protocol fee kickback pull vault |
 | `DailyArena.sol` | Trustless 24h UTC leaderboard, 15-minute challenge window, and anti-wash payout caps |
 | `PourBuybackVault.sol` | Automated `$POUR` buyback-and-burn treasury vault |
-| `AssetRegistry.sol` | Governance registry for the 17 canonical Elysium assets (10 direct quotes, 17 dividend rewards including `XAUt0` Gold) and V3 emergency TWAP routes |
+| `AssetRegistry.sol` | Governance registry for the 22 canonical Elysium assets (10 direct quotes, 22 dividend rewards including `XAUt0` Gold, `UETH`, and `EQANT`) and V3 emergency TWAP routes |
 | `adapters/MontraRegistryAdapter.sol` | Trustless on-chain verification of Montra origin tokens for CTO migrations |
 | `periphery/PourLens.sol` | Stateless single-RPC view aggregator for markets, dividends, portfolios, X vaults, and Arena state |
 

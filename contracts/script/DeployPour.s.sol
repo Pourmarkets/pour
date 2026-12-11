@@ -63,6 +63,11 @@ contract DeployPour is Script {
     address public constant ELYSIUM_EQMSFT = 0x05a297057bC92CeA0259D87901a65284E2E32026;
     address public constant ELYSIUM_EQMU = 0x85854E22a602FFF395240d0739D42E51f542018a;
     address public constant ELYSIUM_XAUT0 = 0x0e1DD4b12DA3372D89fC69131c45916249bd17aa;
+    address public constant ELYSIUM_UETH = 0x7A66A75fe41Bc26867C17fe1bc7D1C076EBd4eCd;
+    address public constant ELYSIUM_EQNVDA = 0x5CeFf5C7316067b81B537a9aE011d6882f0A558A;
+    address public constant ELYSIUM_EQANT = 0x529F5B123D6782f0A09f59587Bc87D86aDC65652;
+    address public constant ELYSIUM_EQSPY = 0xacC8303c19a7D686339304405E0519fC14f90b87;
+    address public constant ELYSIUM_EQQQQ = 0x6c4a8a4712c8dEB7d14b97A35c6e96d2e83aE1b7;
 
     // Governance safety collars for HardAssetFiller Gold (XAUt0, 6 dec) conversions.
     // HYPE (18 dec) -> XAUt0 (6 dec): 0.0005 to 0.5 oz per HYPE.
@@ -475,8 +480,8 @@ contract DeployPour is Script {
         pure
         returns (address[] memory assets, AssetConfig[] memory configs)
     {
-        assets = new address[](17);
-        configs = new AssetConfig[](17);
+        assets = new address[](22);
+        configs = new AssetConfig[](22);
 
         // Tier 1: Core liquid quote & dividend assets (WHYPE is internal wrap only; native HYPE address(0) is canonical).
         // Opening FDV formula for 1e27 (1B 18-dec) supply: FDV_quote = 10^(27 - decimals) * 1.0001^(-startTick).
@@ -533,6 +538,23 @@ contract DeployPour is Script {
         // Hard-asset precious metals settled via Treasury-funded HardAssetFiller (`v3FeeTier = 0`).
         assets[16] = ELYSIUM_XAUT0; // XAUt0 (6 dec Tether Gold)
         configs[16] = _rewardOnlyCfg(1e3, 2e6, 0);
+
+        // Extended Tier-3 dividend rewards whose live Elysium liquidity sits on Uniswap V4 dynamic-fee hooked pools / Ramses V3.
+        // `v3FeeTier = 0` routes conversions through `HardAssetFiller` until V3 liquidity or V4 vault routing is configured.
+        assets[17] = ELYSIUM_UETH; // UETH (18 dec Unit Ethereum)
+        configs[17] = _rewardOnlyCfg(0.01 ether, 10 ether, 0);
+
+        assets[18] = ELYSIUM_EQNVDA; // EQNVDA (8 dec EQX Tokenized NVIDIA)
+        configs[18] = _rewardOnlyCfg(1e6, 100e8, 0);
+
+        assets[19] = ELYSIUM_EQANT; // EQANT (8 dec EQX Tokenized ANT)
+        configs[19] = _rewardOnlyCfg(1e6, 100e8, 0);
+
+        assets[20] = ELYSIUM_EQSPY; // EQSPY (8 dec EQX Tokenized S&P 500 ETF)
+        configs[20] = _rewardOnlyCfg(1e6, 100e8, 0);
+
+        assets[21] = ELYSIUM_EQQQQ; // EQQQQ (8 dec EQX Tokenized Nasdaq-100 ETF)
+        configs[21] = _rewardOnlyCfg(1e6, 100e8, 0);
     }
 
     function _quoteAndRewardCfg(

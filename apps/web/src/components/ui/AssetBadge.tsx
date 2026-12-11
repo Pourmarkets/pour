@@ -51,6 +51,11 @@ const ADDRESS_OVERRIDES: Record<string, AssetMeta> = {
   [ELYSIUM_ADDRESSES.EQMSFT.toLowerCase()]: { symbol: 'EQMSFT', label: 'Microsoft', tone: 'emerald' },
   [ELYSIUM_ADDRESSES.EQMU.toLowerCase()]: { symbol: 'EQMU', label: 'Micron', tone: 'cto' },
   [ELYSIUM_ADDRESSES.XAUT0.toLowerCase()]: { symbol: 'XAUt0', label: 'Gold', tone: 'gold' },
+  [ELYSIUM_ADDRESSES.UETH.toLowerCase()]: { symbol: 'UETH', label: 'ETH', tone: 'emerald' },
+  [ELYSIUM_ADDRESSES.EQNVDA.toLowerCase()]: { symbol: 'EQNVDA', label: 'EQX NVIDIA', tone: 'emerald' },
+  [ELYSIUM_ADDRESSES.EQANT.toLowerCase()]: { symbol: 'EQANT', label: 'EQANT', tone: 'spacex' },
+  [ELYSIUM_ADDRESSES.EQSPY.toLowerCase()]: { symbol: 'EQSPY', label: 'EQX S&P 500', tone: 'spacex' },
+  [ELYSIUM_ADDRESSES.EQQQQ.toLowerCase()]: { symbol: 'EQQQQ', label: 'EQX Nasdaq-100', tone: 'cto' },
 };
 
 function inferCatalogTone(symbol: string, category: string): AssetTone {
