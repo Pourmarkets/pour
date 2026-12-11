@@ -30,6 +30,9 @@ export interface VanitySaltCardProps {
 }
 
 function randomStartNonce(): bigint {
+  if (typeof process !== 'undefined' && process.env?.NODE_ENV === 'test') {
+    return 0n;
+  }
   if (typeof globalThis !== 'undefined' && globalThis.crypto?.getRandomValues) {
     const buf = new Uint32Array(2);
     globalThis.crypto.getRandomValues(buf);
