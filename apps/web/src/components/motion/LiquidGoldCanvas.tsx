@@ -79,7 +79,13 @@ export function LiquidGoldCanvas({ className = '', variant = 'hero' }: LiquidGol
 
   useEffect(() => {
     const container = containerRef.current;
-    if (!container || typeof window === 'undefined') return;
+    if (
+      !container ||
+      typeof window === 'undefined' ||
+      (typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent))
+    ) {
+      return;
+    }
 
     const reducedMotion =
       typeof window.matchMedia === 'function' &&

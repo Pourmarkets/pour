@@ -330,6 +330,12 @@ export function VaultModeSelector({
               {xValidation.error}
             </p>
           )}
+
+          {xValidation.valid && xValidation.hash && (
+            <p className="mt-2 truncate font-mono text-[10px] text-ink-muted">
+              On-chain hash: <span className="text-ink-secondary">{xValidation.hash}</span>
+            </p>
+          )}
         </div>
       )}
 
