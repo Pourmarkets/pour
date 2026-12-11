@@ -314,4 +314,31 @@ contract AssetRegistryTest is Test {
         assertEq(twapPool, address(0x4002));
         assertEq(feeTier, 3000);
     }
+
+    function test_native_hype_pair_route_merges_twap_pool_and_fee_tier_independently() public {
+        AssetConfig memory rewardCfg = _validRewardOnlyConfig();
+        vm.prank(GOVERNANCE);
+        registry.setAssetConfig(GOLD_TOKEN, rewardCfg);
+
+        // Custom twapPool with v3FeeTier == 0 must fall back to rewardCfg.v3FeeTier.
+        vm.prank(GOVERNANCE);
+        registry.setPairRoute(NATIVE_HYPE, GOLD_TOKEN, address(0x5001), 0);
+        (address twapPool, uint24 feeTier) = registry.getPairRoute(NATIVE_HYPE, GOLD_TOKEN);
+        assertEq(twapPool, address(0x5001));
+        assertEq(feeTier, rewardCfg.v3FeeTier);
+
+        // Custom v3FeeTier with twapPool == address(0) must fall back to rewardCfg.twapPool.
+        vm.prank(GOVERNANCE);
+        registry.setPairRoute(NATIVE_HYPE, GOLD_TOKEN, address(0), 500);
+        (twapPool, feeTier) = registry.getPairRoute(NATIVE_HYPE, GOLD_TOKEN);
+        assertEq(twapPool, rewardCfg.twapPool);
+        assertEq(feeTier, 500);
+
+        // Non-HYPE quote asset with partial route must NOT fall back to rewardCfg defaults.
+        vm.prank(GOVERNANCE);
+        registry.setPairRoute(W_NVDAX, GOLD_TOKEN, address(0x5002), 0);
+        (twapPool, feeTier) = registry.getPairRoute(W_NVDAX, GOLD_TOKEN);
+        assertEq(twapPool, address(0x5002));
+        assertEq(feeTier, 0);
+    }
 }

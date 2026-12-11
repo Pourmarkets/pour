@@ -32,6 +32,28 @@ contract MockHardAssetERC20 is ERC20 {
     }
 }
 
+contract MockFeeOnTransferDividendERC20 is ERC20 {
+    uint16 public immutable feeBps;
+
+    constructor(uint16 feeBps_) ERC20("Fee Quote", "FQT") {
+        feeBps = feeBps_;
+    }
+
+    function mint(address to, uint256 amount) external {
+        _mint(to, amount);
+    }
+
+    function _update(address from, address to, uint256 value) internal override {
+        if (from != address(0) && to != address(0)) {
+            uint256 fee = (value * feeBps) / 10_000;
+            super._update(from, address(0), fee);
+            super._update(from, to, value - fee);
+            return;
+        }
+        super._update(from, to, value);
+    }
+}
+
 contract MockWHYPE is ERC20, IWHYPE {
     constructor() ERC20("Wrapped HYPE", "WHYPE") {}
 
@@ -405,6 +427,12 @@ contract HardAssetDividendVaultTest is Test {
         vm.prank(keeper);
         vault.convertAndDistribute(address(token), 10 ether, 97 ether, block.timestamp + 60, false);
 
+        // Immediately at t = 0 post-conversion, zero reward is claimable (linear stream prevents flash-loan sniping).
+        assertEq(vault.pendingReward(address(token), alice), 0);
+        assertEq(vault.pendingReward(address(token), bob), 0);
+
+        skip(vault.REWARD_STREAM_DURATION());
+
         assertEq(vault.pendingReward(address(token), poolManager), 0);
         assertEq(vault.pendingReward(address(token), alice), 60 ether);
         assertEq(vault.pendingReward(address(token), bob), 40 ether);
@@ -471,8 +499,9 @@ contract HardAssetDividendVaultTest is Test {
         router.setNextAmountOut(100 ether, true);
         vm.prank(keeper);
         vault.convertAndDistribute(address(token), 10 ether, 95 ether, block.timestamp + 60, false);
+        skip(vault.REWARD_STREAM_DURATION());
 
-        // Late buyer Bob enters after distribution (receives 50% from Alice).
+        // Late buyer Bob enters after distribution stream completes (receives 50% from Alice).
         vm.prank(alice);
         token.transfer(bob, 50_000_000 ether);
 
@@ -487,12 +516,13 @@ contract HardAssetDividendVaultTest is Test {
         vault.claim(address(token));
         assertEq(wNVDAx.balanceOf(alice), 100 ether);
 
-        // Round 2: Alice and Bob hold 50/50 -> next 100 wNVDAx splits 50/50.
+        // Round 2: Alice and Bob hold 50/50 -> next 100 wNVDAx splits 50/50 across the 6h stream.
         skip(300);
         _accrueNative(address(token), 10 ether);
         router.setNextAmountOut(100 ether, true);
         vm.prank(keeper);
         vault.convertAndDistribute(address(token), 10 ether, 95 ether, vm.getBlockTimestamp() + 60, false);
+        skip(vault.REWARD_STREAM_DURATION());
 
         assertEq(vault.pendingReward(address(token), alice), 50 ether);
         assertEq(vault.pendingReward(address(token), bob), 50 ether);
@@ -565,11 +595,13 @@ contract HardAssetDividendVaultTest is Test {
         vm.expectRevert(PourErrors.CooldownActive.selector);
         vault.convertAndDistribute(address(token), 20 ether, 48 ether, vm.getBlockTimestamp() + 60, false);
 
-        // Once cooldown expires, next clip succeeds.
+        // Once cooldown expires, next clip succeeds and carries unstreamed remainder into the new 6h stream.
         skip(1);
         vm.prank(keeper);
         vault.convertAndDistribute(address(token), 20 ether, 48 ether, vm.getBlockTimestamp() + 60, false);
-        assertEq(vault.pendingReward(address(token), alice), 100 ether);
+        skip(vault.REWARD_STREAM_DURATION());
+        assertLe(vault.pendingReward(address(token), alice), 100 ether);
+        assertApproxEqAbs(vault.pendingReward(address(token), alice), 100 ether, 1);
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -643,22 +675,30 @@ contract HardAssetDividendVaultTest is Test {
         vm.prank(keeper);
         vault.convertAndDistribute(address(goldToken), 10 ether, expectedGold, block.timestamp + 60, true);
 
-        // Verify Treasury received exact native HYPE proceeds and Alice claims exact 6-dec Gold.
+        // Verify Treasury received exact native HYPE proceeds.
         assertEq(treasury.balance - treasuryHypeBefore, 10 ether);
-        vm.prank(alice);
-        vault.claim(address(goldToken));
-        assertEq(xaut0.balanceOf(alice), expectedGold);
 
-        // Convert 200 USDC (6-dec) into 18-dec Silver via filler.
+        // Convert 200 USDC (6-dec) into 18-dec Silver via filler before advancing the 6h dividend stream.
         uint256 expectedSilver = FullMath.mulDiv(200e6, 3e28 * (10_000 - 150), 1e18 * 10_000);
         vm.prank(keeper);
         vault.convertAndDistribute(address(silverToken), 200e6, expectedSilver, block.timestamp + 60, true);
 
         assertEq(usdc.balanceOf(treasury), 200e6);
         assertEq(usdc.allowance(address(vault), address(filler)), 0);
+
+        // Advance full 6h linear stream so Alice claims exact 6-dec Gold and Bob claims exact 18-dec Silver.
+        skip(vault.REWARD_STREAM_DURATION());
+        vm.prank(alice);
+        vault.claim(address(goldToken));
+        assertEq(xaut0.balanceOf(alice), expectedGold);
+
         vm.prank(bob);
         vault.claim(address(silverToken));
         assertEq(slvr.balanceOf(bob), expectedSilver);
+
+        // Refresh rate after the 6h warp before verifying collar tightening and staleness checks.
+        vm.prank(keeper);
+        filler.setRate(address(0), address(xaut0), 1e4, 600, 250);
 
         // Tightening governance bounds immediately invalidates an active rate outside the new collar.
         _accrueNative(address(goldToken), 5 ether);
@@ -835,6 +875,7 @@ contract HardAssetDividendVaultTest is Test {
         router.setNextAmountOut(revMinOut, true);
         vm.prank(stranger);
         vault.emergencyConvertWithTwap(address(revToken));
+        skip(vault.REWARD_STREAM_DURATION());
         assertEq(vault.pendingReward(address(revToken), bob), revMinOut);
     }
 
@@ -863,6 +904,8 @@ contract HardAssetDividendVaultTest is Test {
         vm.prank(keeper);
         vault.convertAndDistribute(address(nvdaToken), 5 ether, 70 ether, block.timestamp + 60, false);
         assertEq(router.swapCount(), 1);
+
+        skip(vault.REWARD_STREAM_DURATION());
 
         uint256 aliceHypeBefore = alice.balance;
         address[] memory batch = new address[](3);
@@ -919,6 +962,8 @@ contract HardAssetDividendVaultTest is Test {
         vm.prank(keeper);
         vault.convertAndDistribute(address(spcxDivToken), 2 ether, 2e8, block.timestamp + 60, false);
 
+        skip(vault.REWARD_STREAM_DURATION());
+
         vm.startPrank(alice);
         vault.claim(address(usdcDivToken));
         vault.claim(address(ubtcDivToken));
@@ -965,6 +1010,7 @@ contract HardAssetDividendVaultTest is Test {
         router.setNextAmountOut(997, true);
         vm.prank(keeper);
         vault.convertAndDistribute(address(tokenA), 1 ether, 997, block.timestamp + 60, false);
+        skip(vault.REWARD_STREAM_DURATION());
 
         // Alice splits 1,000,000 tokens each across 999 sybil wallets (retaining 1,000,000 tokens herself).
         address[] memory sybils = new address[](999);
@@ -992,6 +1038,7 @@ contract HardAssetDividendVaultTest is Test {
         router.setNextAmountOut(997, true);
         vm.prank(keeper);
         vault.convertAndDistribute(address(tokenA), 1 ether, 997, vm.getBlockTimestamp() + 60, false);
+        skip(vault.REWARD_STREAM_DURATION());
 
         // Every sybil + Alice attempts to claim everything owed.
         if (vault.pendingReward(address(tokenA), alice) > 0) {
@@ -1066,6 +1113,7 @@ contract HardAssetDividendVaultTest is Test {
         vm.prank(stranger);
         vault.emergencyConvertWithTwap(address(token));
 
+        skip(vault.REWARD_STREAM_DURATION());
         vm.prank(alice);
         vault.claim(address(token));
         assertEq(eqspcx.balanceOf(alice), 5e8 + twapMinOut);
@@ -1085,6 +1133,7 @@ contract HardAssetDividendVaultTest is Test {
         _accrueNative(address(hypeToken), 10 ether);
         vm.prank(keeper);
         vault.convertAndDistribute(address(hypeToken), 10 ether, 10 ether, block.timestamp + 60, false);
+        skip(vault.REWARD_STREAM_DURATION());
 
         attacker.attack();
 
@@ -1115,6 +1164,7 @@ contract HardAssetDividendVaultTest is Test {
         router.setNextAmountOut(15 ether, true);
         vm.prank(keeper);
         vault.convertAndDistribute(address(token), 500e6, 14 ether, block.timestamp + 60, false);
+        skip(vault.REWARD_STREAM_DURATION());
 
         uint256 aliceBefore = alice.balance;
         vm.prank(alice);
@@ -1180,6 +1230,7 @@ contract HardAssetDividendVaultTest is Test {
         vm.prank(keeper);
         vault.convertAndDistribute(address(hypeQuoteToken), 10 ether, 95 ether, block.timestamp + 60, false);
         assertEq(whype.balanceOf(address(vault)), 0);
+        skip(vault.REWARD_STREAM_DURATION());
         assertEq(vault.pendingReward(address(hypeQuoteToken), alice), 100 ether);
 
         // Case B: ERC-20 USDC quote -> partial fill consuming 200 of 250 USDC must revert without stranding USDC.
@@ -1195,7 +1246,7 @@ contract HardAssetDividendVaultTest is Test {
         router.setPartialFill(200e6, 5e8);
         vm.prank(keeper);
         vm.expectRevert(PourErrors.InsufficientLiquidity.selector);
-        vault.convertAndDistribute(address(usdcQuoteToken), 250e6, 5e8, block.timestamp + 60, false);
+        vault.convertAndDistribute(address(usdcQuoteToken), 250e6, 5e8, vm.getBlockTimestamp() + 60, false);
 
         (,,,, uint256 usdcPending,,,,,) = vault.tokenStates(address(usdcQuoteToken));
         assertEq(usdc.balanceOf(address(vault)), vaultUsdcBefore);
@@ -1205,10 +1256,119 @@ contract HardAssetDividendVaultTest is Test {
         // Full fill succeeds cleanly and consumes the exact 250 USDC clip.
         router.setNextAmountOut(5e8, true);
         vm.prank(keeper);
-        vault.convertAndDistribute(address(usdcQuoteToken), 250e6, 5e8, block.timestamp + 60, false);
+        vault.convertAndDistribute(address(usdcQuoteToken), 250e6, 5e8, vm.getBlockTimestamp() + 60, false);
         (,,,, uint256 usdcPendingAfter,,,,,) = vault.tokenStates(address(usdcQuoteToken));
         assertEq(usdcPendingAfter, 250e6);
         assertEq(usdc.balanceOf(address(vault)), vaultUsdcBefore - 250e6);
+        skip(vault.REWARD_STREAM_DURATION());
         assertEq(vault.pendingReward(address(usdcQuoteToken), bob), 5e8);
+    }
+
+    /*//////////////////////////////////////////////////////////////
+      12. [H-01] FLASH-LOAN / MEV DIVIDEND SNIPING & LINEAR STREAMING
+    //////////////////////////////////////////////////////////////*/
+
+    function test_atomic_single_block_flash_loan_dividend_snipe_captures_zero_and_linear_stream_carries_remainder()
+        public
+    {
+        // Configure TWAP pool for emergency conversion.
+        MockV3TwapPool twapPool = new MockV3TwapPool(address(whype), address(wNVDAx));
+        int24 meanTick = 23_027;
+        twapPool.setTickCumulatives(0, int56(meanTick) * int56(uint56(vault.EMERGENCY_TWAP_SECONDS())));
+
+        vm.prank(governance);
+        registry.setPairRoute(address(0), address(wNVDAx), address(twapPool), 3000);
+
+        MemeToken token = _deployAndRegisterToken("Anti Flash", "AFLASH", address(0), address(wNVDAx));
+
+        // Genuine long-term holder Alice holds 10M tokens (100% of eligible supply).
+        vm.prank(poolManager);
+        token.transfer(alice, 10_000_000 ether);
+
+        // 10 HYPE of dividend fees stall for 24h until emergencyConvertWithTwap is open to anyone.
+        _accrueNative(address(token), 10 ether);
+        skip(vault.EMERGENCY_STALL_WINDOW());
+
+        uint160 sqrtPriceX96 = TickMath.getSqrtPriceAtTick(meanTick);
+        uint256 ratioX192 = uint256(sqrtPriceX96) * uint256(sqrtPriceX96);
+        uint256 expectedOut = FullMath.mulDiv(10 ether, ratioX192, uint256(1) << 192);
+        uint256 clipReward = FullMath.mulDiv(expectedOut, 10_000 - 300, 10_000);
+        router.setNextAmountOut(clipReward, true);
+
+        // === ATOMIC SINGLE-BLOCK FLASH-LOAN ATTACK ===
+        // 1. Attacker flash-buys 90M tokens from poolManager (90% of eligible supply) in block T.
+        address attacker = makeAddr("flashAttacker");
+        vm.prank(poolManager);
+        token.transfer(attacker, 90_000_000 ether);
+
+        // 2. Attacker triggers permissionless emergencyConvertWithTwap in the exact same block T.
+        vm.prank(attacker);
+        vault.emergencyConvertWithTwap(address(token));
+
+        // 3. Attacker attempts to claim immediately in block T -> strictly 0 reward, reverts NothingToClaim!
+        assertEq(vault.pendingReward(address(token), attacker), 0);
+        vm.prank(attacker);
+        vm.expectRevert(PourErrors.NothingToClaim.selector);
+        vault.claim(address(token));
+
+        // 4. Attacker sells/returns all 90M tokens back to poolManager in the same block T to repay flash loan.
+        vm.prank(attacker);
+        token.transfer(poolManager, 90_000_000 ether);
+
+        // 5. After half the 6h stream, Alice has linearly accrued ~50% while attacker still has 0.
+        skip(vault.REWARD_STREAM_DURATION() / 2);
+        assertEq(vault.pendingReward(address(token), attacker), 0);
+        assertApproxEqAbs(vault.pendingReward(address(token), alice), clipReward / 2, 1e12);
+
+        // 6. Overlapping second clip arrives mid-stream: leftover unstreamed reward MUST roll into the new 6h stream.
+        _accrueNative(address(token), 5 ether);
+        uint256 clip2Reward = 50 ether;
+        router.setNextAmountOut(clip2Reward, true);
+        vm.prank(keeper);
+        vault.convertAndDistribute(address(token), 5 ether, clip2Reward, vm.getBlockTimestamp() + 60, false);
+
+        // Advance full 6h from second clip: Alice captures ~100% of both clips (within <= 1 wei floor rounding);
+        // attacker captures strictly 0.
+        skip(vault.REWARD_STREAM_DURATION());
+        assertEq(vault.pendingReward(address(token), attacker), 0);
+        uint256 aliceOwed = vault.pendingReward(address(token), alice);
+        assertLe(aliceOwed, clipReward + clip2Reward);
+        assertApproxEqAbs(aliceOwed, clipReward + clip2Reward, 1);
+
+        vm.prank(alice);
+        vault.claim(address(token));
+        assertEq(wNVDAx.balanceOf(alice), aliceOwed);
+    }
+
+    function test_fee_on_transfer_erc20_accrueQuote_credits_actual_received_balance() public {
+        MockFeeOnTransferDividendERC20 fot = new MockFeeOnTransferDividendERC20(400); // 4% fee
+        vm.prank(governance);
+        registry.setAssetConfig(
+            address(fot),
+            AssetConfig({
+                directQuoteEnabled: true,
+                dividendRewardEnabled: true,
+                startTick: -200_000,
+                lpRangeTicks: 200_000,
+                maxImpactBps: 300,
+                cooldownSeconds: 300,
+                minConvertAmount: 100e18,
+                maxClipQuote: 1000e18,
+                twapPool: address(0),
+                v3FeeTier: 3000
+            })
+        );
+
+        MemeToken token = _deployAndRegisterToken("FOT Quote", "FOTQ", address(fot), address(wNVDAx));
+        fot.mint(launchHook, 500e18);
+
+        vm.startPrank(launchHook);
+        fot.approve(address(vault), 500e18);
+        vault.accrueQuote(address(token), 500e18);
+        vm.stopPrank();
+
+        (,,,, uint256 pendingQuote,,,,,) = vault.tokenStates(address(token));
+        assertEq(pendingQuote, 480e18);
+        assertEq(fot.balanceOf(address(vault)), 480e18);
     }
 }

@@ -23,6 +23,28 @@ contract MockQuoteERC20 is ERC20 {
     }
 }
 
+contract MockFeeOnTransferReferralERC20 is ERC20 {
+    uint16 public immutable feeBps;
+
+    constructor(uint16 feeBps_) ERC20("Fee Token", "FEE") {
+        feeBps = feeBps_;
+    }
+
+    function mint(address to, uint256 amount) external {
+        _mint(to, amount);
+    }
+
+    function _update(address from, address to, uint256 value) internal override {
+        if (from != address(0) && to != address(0)) {
+            uint256 fee = (value * feeBps) / 10_000;
+            super._update(from, address(0), fee);
+            super._update(from, to, value - fee);
+            return;
+        }
+        super._update(from, to, value);
+    }
+}
+
 contract ReentrantReferralReceiver {
     ReferralVault public immutable vault;
     address public targetAsset;
@@ -446,5 +468,21 @@ contract ReferralVaultTest is Test {
         assertEq(vault.totalUnclaimed(address(usdc)), 0);
         assertEq(address(vault).balance, 0);
         assertEq(usdc.balanceOf(address(vault)), 0);
+    }
+
+    function test_fee_on_transfer_erc20_credits_actual_received_balance() public {
+        _wireHook();
+
+        MockFeeOnTransferReferralERC20 fot = new MockFeeOnTransferReferralERC20(200); // 2% fee
+        fot.mint(HOOK, 1000e18);
+
+        vm.startPrank(HOOK);
+        fot.approve(address(vault), 1000e18);
+        vault.credit(ALICE, address(fot), 1000e18);
+        vm.stopPrank();
+
+        assertEq(vault.claimable(ALICE, address(fot)), 980e18);
+        assertEq(vault.totalUnclaimed(address(fot)), 980e18);
+        assertEq(fot.balanceOf(address(vault)), 980e18);
     }
 }

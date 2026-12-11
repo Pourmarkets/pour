@@ -466,6 +466,7 @@ contract ElysiumForkTest is Test {
         s.socialFeeVault.setHookOnce(address(s.hook));
         s.dividendVault.setFactoryAndHookOnce(address(s.factory), address(s.hook));
         s.dailyArena.setHookOnce(address(s.hook));
+        s.protoBuybackVault.setHookOnce(address(s.hook));
         s.filler.setDividendVaultOnce(address(s.dividendVault));
 
         vm.startPrank(governance);

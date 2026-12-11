@@ -552,6 +552,14 @@ contract PourLensTest is Test {
         assertFalse(ovAfterBuy.dividend.emergencyReady);
 
         vm.warp(uint256(ovAfterBuy.dividend.firstPendingSince) + dividendVault.EMERGENCY_STALL_WINDOW());
+        // With twapPool == address(0) on a cross-asset dividend pair, emergencyReady MUST remain false.
+        PourLens.TokenOverview memory ovNoTwap = lens.getTokenOverview(divToken);
+        assertFalse(ovNoTwap.dividend.emergencyReady);
+
+        // Once governance configures a TWAP pool (with v3FeeTier == 0 falling back to rewardCfg.v3FeeTier),
+        // emergencyReady flips true.
+        vm.prank(governance);
+        registry.setPairRoute(address(0), address(rewardAsset), makeAddr("rewardTwapPool"), 0);
         PourLens.TokenOverview memory ovStalled = lens.getTokenOverview(divToken);
         assertTrue(ovStalled.dividend.emergencyReady);
 
@@ -679,10 +687,11 @@ contract PourLensTest is Test {
             hook.flushReferralFees(referrer, address(0));
         }
 
-        // Convert native HYPE dividends 1:1 so trader has non-zero pendingDividend.
+        // Convert native HYPE dividends 1:1 and advance across the linear stream so trader has claimable dividends.
         (,,,, uint256 pendingQuote,,,,,) = dividendVault.tokenStates(divToken);
         vm.prank(keeper);
         dividendVault.convertAndDistribute(divToken, pendingQuote, pendingQuote, vm.getBlockTimestamp() + 60, false);
+        vm.warp(vm.getBlockTimestamp() + dividendVault.REWARD_STREAM_DURATION());
 
         LensRevertingToken badToken = new LensRevertingToken();
         LensEmptyFallbackToken emptyFallbackToken = new LensEmptyFallbackToken();
@@ -945,5 +954,89 @@ contract PourLensTest is Test {
         assertTrue(cfgs[0].dividendRewardEnabled);
         assertFalse(cfgs[1].directQuoteEnabled);
         assertTrue(cfgs[1].dividendRewardEnabled);
+    }
+
+    function test_emergencyReady_respects_cooldown_and_minConvertAmount() public {
+        // Same-asset native HYPE dividend pool needs no TWAP pool, isolating cooldown and minConvertAmount checks.
+        (address hypeDivToken, bytes32 hypeDivPoolId) = _launchHypePool(
+            "Hype Div",
+            "HDIV",
+            200,
+            false,
+            VaultMode.HARD_ASSET_DIVIDEND,
+            address(0),
+            bytes32(0),
+            new SplitRecipient[](0),
+            address(0),
+            200_000,
+            0
+        );
+
+        // Accrue > 2x minConvertAmount (0.05 ether) so a partial clip still leaves pendingQuote >= minConvertAmount.
+        _buyHype(hypeDivToken, trader, 10 ether, address(0));
+        if (hook.pendingPoolCreatorFees(PoolId.wrap(hypeDivPoolId)) > 0) {
+            hook.flushPoolCreatorFees(PoolId.wrap(hypeDivPoolId));
+        }
+
+        PourLens.TokenOverview memory ov = lens.getTokenOverview(hypeDivToken);
+        assertFalse(ov.dividend.emergencyReady);
+
+        // After 24h stall, same-asset pool is emergencyReady immediately.
+        vm.warp(uint256(ov.dividend.firstPendingSince) + dividendVault.EMERGENCY_STALL_WINDOW());
+        assertTrue(lens.getTokenOverview(hypeDivToken).dividend.emergencyReady);
+
+        // Execute a keeper conversion of 0.05 ether (leaving 0.11 ether >= minConvertAmount, but starting 300s cooldown).
+        // Even if firstPendingSince was NOT reset (e.g. emergency clip), cooldown blocks emergencyReady.
+        vm.prank(keeper);
+        dividendVault.convertAndDistribute(hypeDivToken, 0.05 ether, 0.05 ether, vm.getBlockTimestamp() + 60, false);
+        assertFalse(lens.getTokenOverview(hypeDivToken).dividend.emergencyReady);
+
+        // After 24h again, trigger permissionless emergencyConvertWithTwap on first clip by capping maxClipQuote to 0.05 ether.
+        vm.prank(governance);
+        registry.setAssetConfig(
+            address(0),
+            AssetConfig({
+                directQuoteEnabled: true,
+                dividendRewardEnabled: true,
+                startTick: 60_000,
+                lpRangeTicks: 60_000,
+                maxImpactBps: 300,
+                cooldownSeconds: 300,
+                minConvertAmount: 0.05 ether,
+                maxClipQuote: 0.05 ether,
+                twapPool: address(0),
+                v3FeeTier: 3000
+            })
+        );
+        vm.warp(vm.getBlockTimestamp() + dividendVault.EMERGENCY_STALL_WINDOW());
+        assertTrue(lens.getTokenOverview(hypeDivToken).dividend.emergencyReady);
+
+        // Emergency clip consumes 0.05 ether, leaving 0.06 ether (>= minConvertAmount) with firstPendingSince unchanged,
+        // yet emergencyReady MUST be false while 300s cooldown is active.
+        dividendVault.emergencyConvertWithTwap(hypeDivToken);
+        assertFalse(lens.getTokenOverview(hypeDivToken).dividend.emergencyReady);
+
+        // Once 300s cooldown elapses, emergencyReady flips back to true.
+        vm.warp(vm.getBlockTimestamp() + 300);
+        assertTrue(lens.getTokenOverview(hypeDivToken).dividend.emergencyReady);
+
+        // Raising minConvertAmount above remaining pendingQuote makes emergencyReady false.
+        vm.prank(governance);
+        registry.setAssetConfig(
+            address(0),
+            AssetConfig({
+                directQuoteEnabled: true,
+                dividendRewardEnabled: true,
+                startTick: 60_000,
+                lpRangeTicks: 60_000,
+                maxImpactBps: 300,
+                cooldownSeconds: 300,
+                minConvertAmount: 1 ether,
+                maxClipQuote: 10 ether,
+                twapPool: address(0),
+                v3FeeTier: 3000
+            })
+        );
+        assertFalse(lens.getTokenOverview(hypeDivToken).dividend.emergencyReady);
     }
 }
