@@ -15,6 +15,7 @@ import type { ApiConfig } from '../config.js';
 import { ApiError } from '../errors.js';
 import {
   IMAGE_UPLOAD_SIGNATURE_TTL_SECONDS,
+  MAX_TOKEN_IMAGE_BYTES,
   validateImageBuffer,
   verifyImageUploadSignature,
 } from '../images.js';
@@ -173,9 +174,11 @@ export function registerTokenRoutes(app: FastifyInstance, deps: TokenRouteDeps):
     async (request, reply) => {
       const addr = parseTokenAddressParam(request.params.addr);
       const rawBuffer = extractBinaryBody(request.body);
-      const validated = validateImageBuffer(rawBuffer);
+      if (rawBuffer.length > MAX_TOKEN_IMAGE_BYTES) {
+        throw new ApiError(413, 'PAYLOAD_TOO_LARGE', `Image payload exceeds ${MAX_TOKEN_IMAGE_BYTES} byte limit`);
+      }
 
-      // Validate auth headers and timestamp freshness before querying the database
+      // Validate auth headers and timestamp freshness before parsing/hashing image bytes or querying DB
       const rawSignature = request.headers['x-pour-signature'];
       const rawTimestamp = request.headers['x-pour-timestamp'];
       if (typeof rawSignature !== 'string' || rawSignature.trim().length === 0) {
@@ -192,6 +195,8 @@ export function registerTokenRoutes(app: FastifyInstance, deps: TokenRouteDeps):
       if (Math.abs(nowSeconds - uploadTimestamp) > IMAGE_UPLOAD_SIGNATURE_TTL_SECONDS) {
         throw new ApiError(401, 'STALE_UPLOAD_SIGNATURE', 'Image upload signature timestamp is expired');
       }
+
+      const validated = validateImageBuffer(rawBuffer);
 
       const meta = await deps.repo.getTokenImageAuthMeta(addr);
       if (!meta) {
@@ -217,13 +222,20 @@ export function registerTokenRoutes(app: FastifyInstance, deps: TokenRouteDeps):
         );
       }
 
-      await deps.repo.putTokenImage(addr, {
+      const saved = await deps.repo.putTokenImage(addr, {
         mimeType: validated.mimeType,
         sha256: validated.sha256,
         byteSize: validated.byteSize,
         data: validated.data,
         updatedAt: uploadTimestamp,
       });
+      if (!saved) {
+        throw new ApiError(
+          409,
+          'STALE_UPLOAD_TIMESTAMP',
+          'Image upload timestamp must be strictly newer than the existing image',
+        );
+      }
 
       const versionTag = validated.sha256.slice(0, 12);
       return reply.code(200).send({

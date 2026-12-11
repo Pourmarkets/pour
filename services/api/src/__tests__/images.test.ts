@@ -26,16 +26,24 @@ const VALID_PNG = Buffer.from(
   'base64',
 );
 
-// Minimal valid JPEG header + EOI (20 bytes)
+// Minimal valid JPEG with APP0 + SOF0 (1x1) + EOI
 const VALID_JPEG = Buffer.from([
-  0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01,
-  0x00, 0x01, 0x00, 0x00, 0xff, 0xd9,
+  0xff, 0xd8, // SOI
+  0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, // APP0
+  0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00, // SOF0: 1x1
+  0xff, 0xd9, // EOI
 ]);
 
-// Minimal valid WebP RIFF/WEBP/VP8 header (20 bytes)
+// Minimal valid WebP RIFF/WEBP/VP8 keyframe (1x1, 30 bytes)
 const VALID_WEBP = Buffer.from([
-  0x52, 0x49, 0x46, 0x46, 0x0c, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20,
-  0x00, 0x00, 0x00, 0x00,
+  0x52, 0x49, 0x46, 0x46, 0x16, 0x00, 0x00, 0x00, // RIFF + size 22
+  0x57, 0x45, 0x42, 0x50, // WEBP
+  0x56, 0x50, 0x38, 0x20, // VP8
+  0x0a, 0x00, 0x00, 0x00, // chunk size 10
+  0x00, 0x00, 0x00, // frame tag (keyframe)
+  0x9d, 0x01, 0x2a, // VP8 start code
+  0x01, 0x00, // width = 1
+  0x01, 0x00, // height = 1
 ]);
 
 describe('Magic-byte image guard & EIP-191 creator upload auth', () => {
@@ -47,6 +55,49 @@ describe('Magic-byte image guard & EIP-191 creator upload auth', () => {
 
     expect(validateImageBuffer(VALID_JPEG).mimeType).toBe('image/jpeg');
     expect(validateImageBuffer(VALID_WEBP).mimeType).toBe('image/webp');
+  });
+
+  it('blocks decompression bombs (> 2048x2048) across PNG, JPEG, and WebP VP8/VP8L/VP8X', () => {
+    // PNG with 2049x1 dimensions
+    const bigPng = Buffer.from(VALID_PNG);
+    bigPng.writeUInt32BE(2049, 16);
+    expect(() => validateImageBuffer(bigPng)).toThrowError(/2048x2048/);
+
+    // JPEG SOF0 with 2049x10 dimensions
+    const bigJpeg = Buffer.from(VALID_JPEG);
+    bigJpeg.writeUInt16BE(10, 25); // height
+    bigJpeg.writeUInt16BE(2049, 27); // width
+    expect(() => validateImageBuffer(bigJpeg)).toThrowError(/2048x2048/);
+
+    // WebP VP8 with 4096x4096 dimensions
+    const bigVp8 = Buffer.from(VALID_WEBP);
+    bigVp8.writeUInt16LE(4096, 26);
+    bigVp8.writeUInt16LE(4096, 28);
+    expect(() => validateImageBuffer(bigVp8)).toThrowError(/2048x2048/);
+
+    // WebP VP8L with 2049x1 dimensions: (width-1)=2048, (height-1)=0
+    const bigVp8l = Buffer.from([
+      0x52, 0x49, 0x46, 0x46, 0x11, 0x00, 0x00, 0x00,
+      0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x4c,
+      0x05, 0x00, 0x00, 0x00, 0x2f,
+      0x00, 0x08, 0x00, 0x00, // bits = 2048 -> width = 2049, height = 1
+    ]);
+    expect(() => validateImageBuffer(bigVp8l)).toThrowError(/2048x2048/);
+
+    // WebP VP8X with 3000x3000 dimensions
+    const bigVp8x = Buffer.alloc(30);
+    bigVp8x.write('RIFF', 0, 'ascii');
+    bigVp8x.writeUInt32LE(22, 4);
+    bigVp8x.write('WEBPVP8X', 8, 'ascii');
+    bigVp8x.writeUInt32LE(10, 16);
+    const dimMinus1 = 2999;
+    bigVp8x[24] = dimMinus1 & 0xff;
+    bigVp8x[25] = (dimMinus1 >> 8) & 0xff;
+    bigVp8x[26] = (dimMinus1 >> 16) & 0xff;
+    bigVp8x[27] = dimMinus1 & 0xff;
+    bigVp8x[28] = (dimMinus1 >> 8) & 0xff;
+    bigVp8x[29] = (dimMinus1 >> 16) & 0xff;
+    expect(() => validateImageBuffer(bigVp8x)).toThrowError(/2048x2048/);
   });
 
   it('rejects empty buffers (400) and > 2 MB payloads (413)', () => {
@@ -387,6 +438,15 @@ describe('PUT/GET /v1/tokens/:addr/image HTTP routes', () => {
       payload: VALID_PNG,
     });
     expect(expiredRes.statusCode).toBe(401);
+
+    // Auth header check runs BEFORE image parsing/hashing (invalid bytes without signature -> 401, not 415)
+    const unauthInvalidBytes = await app.inject({
+      method: 'PUT',
+      url: `/v1/tokens/${TOKEN_ADDR}/image`,
+      headers: { 'content-type': 'image/png' },
+      payload: Buffer.from('not-an-image'),
+    });
+    expect(unauthInvalidBytes.statusCode).toBe(401);
 
     await app.close();
   });

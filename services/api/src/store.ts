@@ -202,7 +202,7 @@ export interface PourApiRepository {
   getTokenCandles(address: Address, query: TokenCandlesQuery): Promise<TokenCandlesResult | null>;
   getTokenImageAuthMeta(address: Address): Promise<TokenImageAuthMeta | null>;
   getTokenImage(address: Address): Promise<StoredTokenImage | null>;
-  putTokenImage(address: Address, image: StoredTokenImage): Promise<void>;
+  putTokenImage(address: Address, image: StoredTokenImage): Promise<boolean>;
   getArenaLeaderboard(epoch?: number): Promise<ArenaLeaderboard>;
   listUnclaimedXVaults(query: UnclaimedXVaultsQuery): Promise<CursorPageResult<UnclaimedXVault>>;
   getReservedSaltForCreator(creator: Address, nowSeconds: number): Promise<ReservedSaltRecord | null>;
@@ -1046,10 +1046,10 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
     };
   }
 
-  async putTokenImage(address: Address, image: StoredTokenImage): Promise<void> {
+  async putTokenImage(address: Address, image: StoredTokenImage): Promise<boolean> {
     const normalized = getAddress(address);
-    await this.db.transaction(async (tx) => {
-      await tx
+    return this.db.transaction(async (tx) => {
+      const upserted = await tx
         .insert(tokenImages)
         .values({
           tokenAddress: normalized,
@@ -1068,8 +1068,14 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
             data: image.data,
             updatedAt: image.updatedAt,
           },
-        });
+          where: lt(tokenImages.updatedAt, image.updatedAt),
+        })
+        .returning({ tokenAddress: tokenImages.tokenAddress });
+      if (upserted.length === 0) {
+        return false;
+      }
       await tx.update(tokens).set({ hasImage: true }).where(eq(tokens.address, normalized));
+      return true;
     });
   }
 
@@ -1650,13 +1656,18 @@ export class InMemoryApiRepository implements PourApiRepository {
     return this.imagesByToken.get(getAddress(address)) ?? null;
   }
 
-  async putTokenImage(address: Address, image: StoredTokenImage): Promise<void> {
+  async putTokenImage(address: Address, image: StoredTokenImage): Promise<boolean> {
     const normalized = getAddress(address);
+    const existing = this.imagesByToken.get(normalized);
+    if (existing && existing.updatedAt >= image.updatedAt) {
+      return false;
+    }
     this.imagesByToken.set(normalized, image);
     const row = this.tokensMap.get(normalized);
     if (row) {
       row.hasImage = true;
     }
+    return true;
   }
 
   async getArenaLeaderboard(epoch?: number): Promise<ArenaLeaderboard> {
