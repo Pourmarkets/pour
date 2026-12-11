@@ -81,6 +81,7 @@ import {
   computeLaunchFeeBreakdown,
   createSaltPreview,
   isPreviewBullionAsset,
+  validatePourSplitWallets,
   validateTeamSplits,
   validateTokenImageBuffer,
 } from '@/lib/launch';
@@ -142,6 +143,8 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
   );
   const [xHandle, setXHandle] = useState('');
   const [teamSplits, setTeamSplits] = useState<readonly TeamSplitRowInput[]>(DEFAULT_TEAM_SPLITS);
+  const [pourMarketingWallet, setPourMarketingWallet] = useState('');
+  const [pourTreasuryWallet, setPourTreasuryWallet] = useState('');
   const [devBuyInput, setDevBuyInput] = useState('');
   const [vanitySalt, setVanitySalt] = useState<SelectedVanitySalt | null>(null);
 
@@ -467,6 +470,13 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
         return;
       }
       normalizedSplits = splitCheck.normalizedSplits;
+    } else if (vaultMode === 5) {
+      const pourCheck = validatePourSplitWallets(pourMarketingWallet, pourTreasuryWallet);
+      if (!pourCheck.valid) {
+        setFormError(pourCheck.error ?? 'Invalid POUR Split wallets.');
+        return;
+      }
+      normalizedSplits = pourCheck.normalizedSplits;
     }
 
     if (!vanitySalt) {
@@ -862,6 +872,10 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                     onXHandleChange={setXHandle}
                     teamSplits={teamSplits}
                     onTeamSplitsChange={setTeamSplits}
+                    pourMarketingWallet={pourMarketingWallet}
+                    onPourMarketingWalletChange={setPourMarketingWallet}
+                    pourTreasuryWallet={pourTreasuryWallet}
+                    onPourTreasuryWalletChange={setPourTreasuryWallet}
                     contractsConfigured={contractsReady}
                   />
 
@@ -1197,6 +1211,12 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                 )}
                 {vaultMode === 3 && <AssetBadge tag="buyback" size="sm" label="Buyback & Burn" />}
                 {vaultMode === 4 && <AssetBadge tag="team" size="sm" label="Team Split" />}
+                {vaultMode === 5 && (
+                  <>
+                    <AssetBadge tag="buyback" size="sm" label="POUR Split 50/20/15/15" />
+                    <AssetBadge address={zeroAddress} size="sm" />
+                  </>
+                )}
                 {ctoOriginAddress && <AssetBadge tag="cto" size="sm" />}
               </div>
 
@@ -1230,7 +1250,9 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                           ? `50% ${rewardMeta.symbol} / 50% X`
                           : vaultMode === 3
                             ? 'Buyback & Burn'
-                            : 'Team Split'}
+                            : vaultMode === 4
+                              ? 'Team Split'
+                              : '50% Burn · 20% HYPE · 15/15'}
                   </dd>
                 </div>
               </dl>

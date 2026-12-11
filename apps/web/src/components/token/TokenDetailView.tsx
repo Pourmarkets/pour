@@ -139,6 +139,7 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
   const isXClaimable = token.vaultMode === 1 || token.vaultMode === 2;
   const isModeDBuyback = token.vaultMode === 3;
   const isTeamVault = token.vaultMode === 4;
+  const isPourSplit = token.vaultMode === 5;
   const hasRewardAsset = token.dividendRewardAsset.toLowerCase() !== zeroAddress;
 
   return (
@@ -184,6 +185,11 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
                     <AssetBadge tag="buyback" size="sm" label="Buyback & Burn" />
                   ) : isTeamVault ? (
                     <AssetBadge tag="team" size="sm" label="Team Split" />
+                  ) : isPourSplit ? (
+                    <>
+                      <AssetBadge tag="buyback" size="sm" label="POUR Split 50/20/15/15" />
+                      <AssetBadge address={zeroAddress} size="sm" />
+                    </>
                   ) : (
                     hasRewardAsset && <AssetBadge address={token.dividendRewardAsset} size="sm" />
                   )}

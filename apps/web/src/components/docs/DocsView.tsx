@@ -11,6 +11,7 @@ import {
   Gift,
   Layers,
   Lock,
+  PieChart,
   Rocket,
   ShieldCheck,
   Sparkles,
@@ -30,7 +31,7 @@ interface DocSectionLink {
 const DOC_SECTIONS: readonly DocSectionLink[] = [
   { id: 'overview', label: 'Overview' },
   { id: 'launching', label: 'Launching a Token' },
-  { id: 'vaults', label: 'The 5 Fee Vaults' },
+  { id: 'vaults', label: 'The 6 Fee Vaults' },
   { id: 'trading', label: 'Trading & Referrals' },
   { id: 'arena', label: 'Daily Buyback Arena' },
   { id: 'x-claims', label: 'X Creator Claims' },
@@ -68,6 +69,12 @@ const VAULT_CARDS = [
     name: 'Team / CTO Split',
     summary:
       'Divide creator fees across 1 to 5 wallet addresses totaling 100%. Ideal for community takeovers, multisigs, and contributor teams.',
+  },
+  {
+    icon: PieChart,
+    name: 'POUR Split (50/20/15/15)',
+    summary:
+      'Routes 50% of creator fees to POUR buyback-and-burn, 20% to holder HYPE dividends, 15% to an immutable marketing wallet, and 15% to an immutable treasury wallet.',
   },
 ] as const;
 
@@ -256,7 +263,7 @@ export function DocsView() {
               <li className="rounded-xl border border-hairline bg-[var(--pour-surface-secondary)]/60 p-4">
                 <p className="font-semibold text-ink">2. Economics, Fee Vault &amp; Protections</p>
                 <p className="mt-1 text-xs leading-relaxed">
-                  Choose one of the five fee vaults and pick a swap fee between 1% and 5%. Optional
+                  Choose one of the six fee vaults and pick a swap fee between 1% and 5%. Optional
                   extras include the <strong>Anti-Sniper Shield</strong> (starts at 99% on buys and
                   decays linearly over 15 minutes so bots cannot front-run your pool) and an{' '}
                   <strong>optional first buy</strong> capped strictly at 10% of supply inside your
@@ -276,9 +283,9 @@ export function DocsView() {
             </div>
           </section>
 
-          {/* 3. The 5 Fee Vaults */}
+          {/* 3. The 6 Fee Vaults */}
           <section id="vaults" className="card-porcelain scroll-mt-24 space-y-4 rounded-2xl p-6 sm:p-8">
-            <h2 className="font-serif-editorial text-3xl text-ink">The 5 Fee Vaults</h2>
+            <h2 className="font-serif-editorial text-3xl text-ink">The 6 Fee Vaults</h2>
             <p className="text-sm leading-relaxed text-ink-secondary">
               Every swap on a POUR pool pays a fixed 0.40% protocol fee, and the entire remainder of
               your chosen swap fee routes automatically into the vault you pick at launch:

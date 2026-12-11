@@ -1,4 +1,12 @@
-import { ELYSIUM_ADDRESSES, hasVanitySuffix, hashXHandle } from '@pour/shared';
+import {
+  ELYSIUM_ADDRESSES,
+  POUR_SPLIT_BURN_BPS,
+  POUR_SPLIT_DIVIDEND_BPS,
+  POUR_SPLIT_MARKETING_BPS,
+  POUR_SPLIT_TREASURY_BPS,
+  hasVanitySuffix,
+  hashXHandle,
+} from '@pour/shared';
 import { getAddress, keccak256, parseEther, encodeAbiParameters, zeroAddress, zeroHash } from 'viem';
 import { describe, expect, it } from 'vitest';
 import { aggregateCandles } from '@/lib/candles';
@@ -7,6 +15,7 @@ import {
   buildLaunchContractArgs,
   computeLaunchFeeBreakdown,
   createSaltPreview,
+  validatePourSplitWallets,
   validateTeamSplits,
   validateTokenImageBuffer,
 } from '@/lib/launch';
@@ -286,6 +295,50 @@ describe('Launch wizard validation, fee splits, image auth & salt preview helper
     expect(burnBuilt.params.dividendRewardAsset).toBe(zeroAddress);
     expect(burnBuilt.params.xHandleHash).toBe(zeroHash);
     expect(burnBuilt.params.ctoOriginAddress).toBe(zeroAddress);
+
+    const marketing = getAddress('0x1111111111111111111111111111111111111111');
+    const treasury = getAddress('0x2222222222222222222222222222222222222222');
+    expect(validatePourSplitWallets(zeroAddress, treasury).valid).toBe(false);
+    expect(validatePourSplitWallets(marketing, 'bad').valid).toBe(false);
+    const pourCheck = validatePourSplitWallets(marketing, treasury);
+    expect(pourCheck.valid).toBe(true);
+    expect(pourCheck.totalBps).toBe(
+      Number(
+        POUR_SPLIT_BURN_BPS +
+          POUR_SPLIT_DIVIDEND_BPS +
+          POUR_SPLIT_MARKETING_BPS +
+          POUR_SPLIT_TREASURY_BPS,
+      ),
+    );
+    expect(pourCheck.normalizedSplits).toEqual([
+      { account: marketing, bps: Number(POUR_SPLIT_MARKETING_BPS) },
+      { account: treasury, bps: Number(POUR_SPLIT_TREASURY_BPS) },
+    ]);
+
+    const pourBuilt = buildLaunchContractArgs({
+      name: 'POUR',
+      symbol: 'POUR',
+      quoteAsset: zeroAddress,
+      totalFeeBps: 200,
+      antiSniperEnabled: true,
+      vaultMode: 5,
+      dividendRewardAsset: ELYSIUM_ADDRESSES.EQSPCX,
+      xHandle: '@ignored',
+      teamSplits: pourCheck.normalizedSplits,
+      ctoOriginAddress: null,
+      userSalt,
+      saltSig: '0x',
+      saltDeadline: 0n,
+      devBuyQuoteWei: 0n,
+      minDevTokensOut: 0n,
+    });
+    expect(pourBuilt.params.vaultMode).toBe(5);
+    expect(pourBuilt.params.dividendRewardAsset).toBe(zeroAddress);
+    expect(pourBuilt.params.xHandleHash).toBe(zeroHash);
+    expect(pourBuilt.params.teamSplits).toEqual([
+      { account: marketing, bps: 1500 },
+      { account: treasury, bps: 1500 },
+    ]);
   });
 });
 

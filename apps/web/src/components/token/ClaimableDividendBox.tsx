@@ -38,7 +38,7 @@ export function ClaimableDividendBox({ token, className = '' }: ClaimableDividen
   const dividendVaultAddress = webConfig.contracts.dividendVault;
   const contractsReady = webConfig.contractsConfigured && dividendVaultAddress !== zeroAddress;
   const onConfiguredChain = chainId === webConfig.chainId;
-  const supportsDividends = token.vaultMode === 0 || token.vaultMode === 2;
+  const supportsDividends = token.vaultMode === 0 || token.vaultMode === 2 || token.vaultMode === 5;
 
   const { data: pendingData, refetch } = useReadContract({
     address: dividendVaultAddress,

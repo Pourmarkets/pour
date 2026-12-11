@@ -1,7 +1,9 @@
 'use client';
 
 import {
+  BPS_DENOMINATOR,
   ELYSIUM_ADDRESSES,
+  computePourCreatorSplit,
   normalizeXHandle,
 } from '@pour/shared';
 import {
@@ -9,6 +11,7 @@ import {
   Coins,
   Flame,
   Layers,
+  PieChart,
   Plus,
   ShieldCheck,
   Trash2,
@@ -24,6 +27,7 @@ import {
   MAX_TEAM_SPLITS,
   type TeamSplitRowInput,
   type VaultModeId,
+  validatePourSplitWallets,
   validateTeamSplits,
 } from '@/lib/launch';
 
@@ -85,7 +89,15 @@ const VAULT_MODES: readonly {
     subtitle: 'Split fees across 1–5 wallets (totals 100%).',
     icon: Users,
   },
+  {
+    id: 5,
+    title: 'POUR Split (50/20/15/15)',
+    subtitle: '50% POUR burn, 20% HYPE dividends, 15% marketing, 15% treasury.',
+    icon: PieChart,
+  },
 ] as const;
+
+const POUR_SPLIT_PREVIEW = computePourCreatorSplit(BPS_DENOMINATOR);
 
 export interface VaultModeSelectorProps {
   readonly vaultMode: VaultModeId;
@@ -97,11 +109,15 @@ export interface VaultModeSelectorProps {
   readonly onXHandleChange: (raw: string) => void;
   readonly teamSplits: readonly TeamSplitRowInput[];
   readonly onTeamSplitsChange: (rows: readonly TeamSplitRowInput[]) => void;
+  readonly pourMarketingWallet?: string;
+  readonly onPourMarketingWalletChange?: (value: string) => void;
+  readonly pourTreasuryWallet?: string;
+  readonly onPourTreasuryWalletChange?: (value: string) => void;
   readonly contractsConfigured: boolean;
   readonly className?: string;
 }
 
-/** Clean 5-mode fee routing selector with plain-English copy and theme-adaptive surfaces. */
+/** Clean 6-mode fee routing selector with plain-English copy and theme-adaptive surfaces. */
 export function VaultModeSelector({
   vaultMode,
   onVaultModeChange,
@@ -112,6 +128,10 @@ export function VaultModeSelector({
   onXHandleChange,
   teamSplits,
   onTeamSplitsChange,
+  pourMarketingWallet = '',
+  onPourMarketingWalletChange,
+  pourTreasuryWallet = '',
+  onPourTreasuryWalletChange,
   contractsConfigured,
   className = '',
 }: VaultModeSelectorProps) {
@@ -121,6 +141,7 @@ export function VaultModeSelector({
   const usesDividends = vaultMode === 0 || vaultMode === 2;
   const usesXEscrow = vaultMode === 1 || vaultMode === 2;
   const usesTeamSplits = vaultMode === 4;
+  const usesPourSplit = vaultMode === 5;
 
   const filteredAssets = useMemo(() => {
     const whypeLower = ELYSIUM_ADDRESSES.WHYPE.toLowerCase();
@@ -177,6 +198,10 @@ export function VaultModeSelector({
   }, [xHandle]);
 
   const splitValidation = useMemo(() => validateTeamSplits(teamSplits), [teamSplits]);
+  const pourSplitValidation = useMemo(
+    () => validatePourSplitWallets(pourMarketingWallet, pourTreasuryWallet),
+    [pourMarketingWallet, pourTreasuryWallet],
+  );
 
   function handleAddRecipient(): void {
     if (teamSplits.length >= MAX_TEAM_SPLITS) return;
@@ -517,6 +542,103 @@ export function VaultModeSelector({
               Split evenly
             </button>
           </div>
+        </div>
+      </EditorialCollapse>
+
+      {/* POUR Split (50/20/15/15) Preview & Immutable Wallets */}
+      <EditorialCollapse open={usesPourSplit}>
+        <div className="rounded-xl border border-hairline bg-[var(--pour-surface-secondary)]/55 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-xs font-semibold text-ink">POUR Creator Fee Split</p>
+              <p className="text-[11px] text-ink-secondary">
+                Fixed on-chain split across burn, HYPE dividends, marketing, and treasury.
+              </p>
+            </div>
+            <span className="rounded-md bg-emerald-500/10 px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-[var(--pour-positive)]">
+              {formatBpsAsPercent(pourSplitValidation.totalBps)}% / 100%
+            </span>
+          </div>
+
+          <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+            <div className="rounded-xl border border-hairline bg-[var(--pour-surface)] p-2.5">
+              <p className="font-mono text-sm font-bold tabular-nums text-ink">
+                {formatBpsAsPercent(Number(POUR_SPLIT_PREVIEW.burnCut))}%
+              </p>
+              <p className="mt-0.5 text-[11px] font-medium text-ink">POUR Burn</p>
+              <p className="text-[10px] text-ink-muted">PourBuybackVault</p>
+            </div>
+            <div className="rounded-xl border border-hairline bg-[var(--pour-surface)] p-2.5">
+              <p className="font-mono text-sm font-bold tabular-nums text-ink">
+                {formatBpsAsPercent(Number(POUR_SPLIT_PREVIEW.dividendCut))}%
+              </p>
+              <p className="mt-0.5 text-[11px] font-medium text-ink">HYPE Dividends</p>
+              <p className="text-[10px] text-ink-muted">Holder pull claims</p>
+            </div>
+            <div className="rounded-xl border border-hairline bg-[var(--pour-surface)] p-2.5">
+              <p className="font-mono text-sm font-bold tabular-nums text-ink">
+                {formatBpsAsPercent(Number(POUR_SPLIT_PREVIEW.marketingCut))}%
+              </p>
+              <p className="mt-0.5 text-[11px] font-medium text-ink">Marketing</p>
+              <p className="text-[10px] text-ink-muted">Locked at launch</p>
+            </div>
+            <div className="rounded-xl border border-hairline bg-[var(--pour-surface)] p-2.5">
+              <p className="font-mono text-sm font-bold tabular-nums text-ink">
+                {formatBpsAsPercent(Number(POUR_SPLIT_PREVIEW.treasuryCut))}%
+              </p>
+              <p className="mt-0.5 text-[11px] font-medium text-ink">Treasury</p>
+              <p className="text-[10px] text-ink-muted">Locked at launch</p>
+            </div>
+          </div>
+
+          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="rounded-xl border border-hairline bg-[var(--pour-surface)] p-3">
+              <label
+                htmlFor="pour-split-marketing-wallet"
+                className="block text-[11px] font-medium text-ink-secondary"
+              >
+                Marketing wallet ({formatBpsAsPercent(Number(POUR_SPLIT_PREVIEW.marketingCut))}%)
+              </label>
+              <input
+                id="pour-split-marketing-wallet"
+                aria-label="Marketing wallet address"
+                type="text"
+                value={pourMarketingWallet}
+                onChange={(event) => onPourMarketingWalletChange?.(event.target.value)}
+                placeholder="0x..."
+                className="input-porcelain mt-1 w-full rounded-lg px-2.5 py-1.5 font-mono text-xs placeholder:text-ink-muted"
+              />
+            </div>
+
+            <div className="rounded-xl border border-hairline bg-[var(--pour-surface)] p-3">
+              <label
+                htmlFor="pour-split-treasury-wallet"
+                className="block text-[11px] font-medium text-ink-secondary"
+              >
+                Treasury wallet ({formatBpsAsPercent(Number(POUR_SPLIT_PREVIEW.treasuryCut))}%)
+              </label>
+              <input
+                id="pour-split-treasury-wallet"
+                aria-label="Treasury wallet address"
+                type="text"
+                value={pourTreasuryWallet}
+                onChange={(event) => onPourTreasuryWalletChange?.(event.target.value)}
+                placeholder="0x..."
+                className="input-porcelain mt-1 w-full rounded-lg px-2.5 py-1.5 font-mono text-xs placeholder:text-ink-muted"
+              />
+            </div>
+          </div>
+
+          <p className="mt-2.5 text-[11px] text-ink-secondary">
+            Both wallets lock on-chain at launch and cannot be changed afterward. Protocol fee stays fixed at 0.40%.
+          </p>
+
+          {(pourMarketingWallet.trim().length > 0 || pourTreasuryWallet.trim().length > 0) &&
+            pourSplitValidation.error && (
+              <p role="alert" className="mt-2 text-xs font-medium text-[var(--pour-negative)]">
+                {pourSplitValidation.error}
+              </p>
+            )}
         </div>
       </EditorialCollapse>
     </div>

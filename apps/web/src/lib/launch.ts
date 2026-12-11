@@ -6,6 +6,10 @@ import {
   DEFAULT_VANITY_SUFFIX,
   ELYSIUM_ADDRESSES,
   HARD_ASSET_CATALOG,
+  POUR_SPLIT_BURN_BPS,
+  POUR_SPLIT_DIVIDEND_BPS,
+  POUR_SPLIT_MARKETING_BPS,
+  POUR_SPLIT_TREASURY_BPS,
   PROTOCOL_FEE_BPS,
   computeFeeSplits,
   hashXHandle,
@@ -25,7 +29,7 @@ export const EXPLORER_BASE = 'https://explorer.elysium.kinetiq.xyz';
 export const MAX_TOKEN_IMAGE_BYTES = 2 * 1024 * 1024;
 export const MAX_TEAM_SPLITS = 5;
 
-export type VaultModeId = 0 | 1 | 2 | 3 | 4;
+export type VaultModeId = 0 | 1 | 2 | 3 | 4 | 5;
 export type LaunchFeeTier = 100 | 200 | 300 | 500;
 export type AllowedImageMimeType = 'image/png' | 'image/jpeg' | 'image/webp';
 
@@ -229,6 +233,67 @@ export function validateTeamSplits(
     totalBps,
     error: null,
     normalizedSplits,
+  };
+}
+
+/** Validates the two immutable Marketing (15%) and Treasury (15%) wallets for `VaultMode.POUR_SPLIT` (50/20/15/15). */
+export function validatePourSplitWallets(
+  marketingWallet: string,
+  treasuryWallet: string,
+): TeamSplitValidationResult {
+  const fixedTotalBps = Number(
+    POUR_SPLIT_BURN_BPS +
+      POUR_SPLIT_DIVIDEND_BPS +
+      POUR_SPLIT_MARKETING_BPS +
+      POUR_SPLIT_TREASURY_BPS,
+  );
+  const rawMarketing = marketingWallet.trim();
+  const rawTreasury = treasuryWallet.trim();
+
+  if (!isAddress(rawMarketing)) {
+    return {
+      valid: false,
+      totalBps: fixedTotalBps,
+      error: 'Marketing wallet needs a valid 0x address.',
+      normalizedSplits: [],
+    };
+  }
+  const marketing = getAddress(rawMarketing);
+  if (marketing === zeroAddress) {
+    return {
+      valid: false,
+      totalBps: fixedTotalBps,
+      error: 'Marketing wallet cannot be the zero address.',
+      normalizedSplits: [],
+    };
+  }
+
+  if (!isAddress(rawTreasury)) {
+    return {
+      valid: false,
+      totalBps: fixedTotalBps,
+      error: 'Treasury wallet needs a valid 0x address.',
+      normalizedSplits: [],
+    };
+  }
+  const treasury = getAddress(rawTreasury);
+  if (treasury === zeroAddress) {
+    return {
+      valid: false,
+      totalBps: fixedTotalBps,
+      error: 'Treasury wallet cannot be the zero address.',
+      normalizedSplits: [],
+    };
+  }
+
+  return {
+    valid: fixedTotalBps === Number(BPS_DENOMINATOR),
+    totalBps: fixedTotalBps,
+    error: null,
+    normalizedSplits: [
+      { account: marketing, bps: Number(POUR_SPLIT_MARKETING_BPS) },
+      { account: treasury, bps: Number(POUR_SPLIT_TREASURY_BPS) },
+    ],
   };
 }
 
@@ -490,11 +555,16 @@ export function buildLaunchContractArgs(input: BuildLaunchArgsInput): BuiltLaunc
   }
 
   const quoteAsset = getAddress(input.quoteAsset);
-  const usesDividends = input.vaultMode === 0 || input.vaultMode === 2;
+  const usesDividends = input.vaultMode === 0 || input.vaultMode === 2 || input.vaultMode === 5;
   const usesXEscrow = input.vaultMode === 1 || input.vaultMode === 2;
-  const usesTeamSplits = input.vaultMode === 4;
+  const usesTeamSplits = input.vaultMode === 4 || input.vaultMode === 5;
 
-  const dividendRewardAsset = usesDividends ? getAddress(input.dividendRewardAsset) : zeroAddress;
+  const dividendRewardAsset =
+    input.vaultMode === 5
+      ? zeroAddress
+      : usesDividends
+        ? getAddress(input.dividendRewardAsset)
+        : zeroAddress;
   if (
     usesDividends &&
     input.contractsConfigured !== false &&
@@ -508,6 +578,21 @@ export function buildLaunchContractArgs(input: BuildLaunchArgsInput): BuiltLaunc
       (quoteAsset === getAddress(ELYSIUM_ADDRESSES.WHYPE) && dividendRewardAsset === zeroAddress))
   ) {
     throw new RangeError('Wrapped HYPE cannot pair with native HYPE as dividend asset');
+  }
+
+  if (input.vaultMode === 5) {
+    const [marketing, treasury] = input.teamSplits;
+    if (
+      input.teamSplits.length !== 2 ||
+      !marketing ||
+      !treasury ||
+      marketing.account === zeroAddress ||
+      treasury.account === zeroAddress ||
+      marketing.bps !== Number(POUR_SPLIT_MARKETING_BPS) ||
+      treasury.bps !== Number(POUR_SPLIT_TREASURY_BPS)
+    ) {
+      throw new RangeError('POUR Split requires valid Marketing (15%) and Treasury (15%) wallets');
+    }
   }
 
   const xHandleHash = usesXEscrow ? hashXHandle(input.xHandle) : zeroHash;
