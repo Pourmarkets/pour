@@ -355,11 +355,7 @@ contract LaunchHookRouteHarness is LaunchHook {
     {}
 
     function exposedRouteCreatorFee(PoolId poolId, uint8 rawMode, address quoteAsset, uint256 creatorFee) external {
-        VaultMode badMode;
-        assembly {
-            badMode := rawMode
-        }
-        _routeCreatorFee(poolId, poolConfigs[poolId], badMode, quoteAsset, creatorFee);
+        _routeCreatorFee(poolId, poolConfigs[poolId], rawMode, quoteAsset, creatorFee);
     }
 }
 
@@ -2174,19 +2170,34 @@ contract LaunchHookTest is Test {
     }
 
     function test_routeCreatorFee_revertsInvalidVaultMode() public {
-        LaunchHookRouteHarness harness = new LaunchHookRouteHarness(
-            address(poolManager),
-            address(registry),
-            address(referralVault),
-            address(socialFeeVault),
-            address(dividendVault),
-            address(dailyArena),
-            address(pourBuybackVault),
-            treasury,
-            governance,
-            keeper,
-            address(this)
+        bytes memory creationCode = abi.encodePacked(
+            type(LaunchHookRouteHarness).creationCode,
+            abi.encode(
+                address(poolManager),
+                address(registry),
+                address(referralVault),
+                address(socialFeeVault),
+                address(dividendVault),
+                address(dailyArena),
+                address(pourBuybackVault),
+                treasury,
+                governance,
+                keeper,
+                address(this)
+            )
         );
+        bytes32 initCodeHash = keccak256(creationCode);
+        bytes32 salt;
+        address predicted;
+        for (uint256 i; i < 200_000; ++i) {
+            salt = bytes32(i);
+            predicted = hookDeployer.predict(salt, initCodeHash);
+            if ((uint160(predicted) & Hooks.ALL_HOOK_MASK) == HOOK_FLAGS) {
+                break;
+            }
+        }
+        require((uint160(predicted) & Hooks.ALL_HOOK_MASK) == HOOK_FLAGS, "HARNESS_SALT_NOT_FOUND");
+        LaunchHookRouteHarness harness = LaunchHookRouteHarness(payable(hookDeployer.deploy(salt, creationCode)));
         PoolId poolId = PoolId.wrap(bytes32(uint256(1)));
         vm.expectRevert(PourErrors.InvalidVaultMode.selector);
         harness.exposedRouteCreatorFee(poolId, 6, address(0), 1 ether);
