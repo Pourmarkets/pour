@@ -1,11 +1,11 @@
-import { execSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
 const EXCLUDED_PREFIXES = ['contracts/lib/'];
 const EXCLUDED_FILES = new Set(['pnpm-lock.yaml', '.gitignore']);
 
 const FORBIDDEN_PATTERNS = [
-  new RegExp(`${['Co', 'Authored', 'By'].join('-')}:\\s*`, 'i'),
+  new RegExp(`${['Co', 'Authored', 'By'].join('-')}\\b`, 'i'),
   new RegExp(`-----BEGIN [A-Z ]*${['PRI', 'VATE'].join('')} ${['K', 'EY'].join('')}-----`),
   new RegExp(
     `(?:^|[\\s'"\`])(?:\\/${['Us', 'ers'].join('')}\\/|\\/${['ho', 'me'].join('')}\\/|[A-Za-z]:\\\\${['Us', 'ers'].join('')}\\\\)`,
@@ -33,6 +33,71 @@ const FORBIDDEN_PATTERNS = [
   ),
 ];
 
+function resolveCommitRange() {
+  const envRange = process.env.OPSEC_COMMIT_RANGE?.trim();
+  if (envRange) {
+    return envRange;
+  }
+
+  try {
+    const upstream = execFileSync('git', ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    if (upstream.length > 0) {
+      return '@{u}..HEAD';
+    }
+  } catch {
+    // Fall back to origin/main when no upstream branch is configured.
+  }
+
+  try {
+    execFileSync('git', ['rev-parse', '--verify', 'origin/main'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    return 'origin/main..HEAD';
+  } catch {
+    return null;
+  }
+}
+
+function scanCommitMessages() {
+  const range = resolveCommitRange();
+  if (!range) {
+    return { checked: 0, violations: [] };
+  }
+
+  let output = '';
+  try {
+    output = execFileSync('git', ['log', '--format=%h%x1f%B%x1e', range], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+  } catch {
+    return { checked: 0, violations: [] };
+  }
+
+  const records = output
+    .split('\x1e')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+
+  const violations = [];
+  for (const record of records) {
+    const sep = record.indexOf('\x1f');
+    const hash = sep === -1 ? 'unknown' : record.slice(0, sep);
+    const body = sep === -1 ? record : record.slice(sep + 1);
+    for (const pattern of FORBIDDEN_PATTERNS) {
+      if (pattern.test(body)) {
+        violations.push({ commit: hash, pattern: pattern.source });
+      }
+    }
+  }
+
+  return { checked: records.length, violations };
+}
+
 const files = execSync('git ls-files', { encoding: 'utf8' })
   .trim()
   .split(/\r?\n/)
@@ -58,9 +123,12 @@ for (const file of files) {
   }
 }
 
+const commitResult = scanCommitMessages();
+violations.push(...commitResult.violations);
+
 if (violations.length > 0) {
   console.error('OPSEC lint failed:', violations);
   process.exit(1);
 }
 
-console.log(`OPSEC lint passed (${files.length} files checked).`);
+console.log(`OPSEC lint passed (${files.length} files, ${commitResult.checked} commits checked).`);

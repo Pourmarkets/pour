@@ -26,11 +26,7 @@ out/
 # Local ops & private notes
 scripts/ops/
 .agents/
-.superpowers/
-docs/superpowers/
 AGENTS.md
-CLAUDE.md
-GEMINI.md
 
 # OS & editor files
 .DS_Store
