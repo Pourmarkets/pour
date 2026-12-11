@@ -232,7 +232,12 @@ contract DeployPour is Script {
                 cfg.montraRegistry = configuredMontra;
             } else {
                 address montraDir = vm.envOr("POUR_MONTRA_DIRECTORY", ELYSIUM_MONTRA_DIRECTORY);
-                cfg.montraRegistry = address(new MontraRegistryAdapter(montraDir));
+                MontraRegistryAdapter adapter = new MontraRegistryAdapter(montraDir);
+                address liveLens = adapter.resolveLens();
+                if (liveLens == address(0) || liveLens.code.length == 0) {
+                    revert PourErrors.InvalidMontraOrigin();
+                }
+                cfg.montraRegistry = address(adapter);
             }
 
             // Enforce >= 2-of-3 Safe multisig threshold and owner count on both Governance and Treasury on Mainnet (99901).
