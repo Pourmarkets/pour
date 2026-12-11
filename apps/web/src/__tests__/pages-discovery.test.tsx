@@ -101,95 +101,97 @@ afterEach(() => {
 });
 
 describe('Home Discovery page (/)', () => {
-  it('renders Hero headline, canonical stats KPIs, and switches HeroLiveCard tabs cleanly', async () => {
+  it('renders editorial Hero headline, live metrics, and Trending Now strip with zero data: URIs', async () => {
     const { container } = renderWithProviders(<HomePage />);
 
     expect(
       screen.getByRole('heading', {
-        name: /Pour Memes Into Real Gold, Silver & SpaceX\. Fees Claimable by Any X Handle\./i,
+        name: /Launch tokens backed by real assets/i,
       }),
     ).toBeInTheDocument();
 
-    expect(screen.getByRole('link', { name: /Launch Token — 0 HYPE/i })).toHaveAttribute('href', '/launch');
-    expect(screen.getByRole('link', { name: /Montra CTO Migrate/i })).toHaveAttribute('href', '/cto');
+    expect(screen.getByRole('link', { name: /Launch a token/i })).toHaveAttribute('href', '/launch');
+    expect(screen.getByRole('link', { name: /Migrate from Montra/i })).toHaveAttribute('href', '/cto');
 
-    const hero = screen.getByRole('region', { name: 'Protocol overview' });
-    expect(within(hero).getByText('Total Launches')).toBeInTheDocument();
+    const hero = screen.getByRole('region', { name: 'POUR Markets overview' });
+    expect(within(hero).getByText('Daily Buyback Pot')).toBeInTheDocument();
     expect(within(hero).getByText('24h Volume')).toBeInTheDocument();
-    expect(within(hero).getByText('$POUR Burned')).toBeInTheDocument();
-    expect(within(hero).getByText('1,420,500 POUR')).toBeInTheDocument();
+    expect(within(hero).getByText('Hard Assets Paid')).toBeInTheDocument();
+    expect(within(hero).getByText('$4,625.00')).toBeInTheDocument();
 
-    // Daily Buyback War tab is active initially
-    const warTab = screen.getByRole('tab', { name: /Daily Buyback War/i });
-    const xTab = screen.getByRole('tab', { name: /Top Unclaimed X/i });
-    expect(warTab).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByText('$4,625.00')).toBeInTheDocument();
-
-    // Switch to Top Unclaimed X tab
-    fireEvent.click(xTab);
-    expect(xTab).toHaveAttribute('aria-selected', 'true');
-    await waitFor(() => {
-      expect(screen.getByText('@pourmarkets')).toBeInTheDocument();
-      expect(screen.getByText('$3,700.00')).toBeInTheDocument();
-    });
+    expect(screen.getByText('Trending Now')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Daily Leaderboard/i })).toHaveAttribute('href', '/arena');
 
     // Zero data: URIs anywhere in rendered output
     expect(container.innerHTML).not.toMatch(/data:image/i);
     expect(container.innerHTML).not.toContain('data:');
   });
 
-  it('filters across asset categories, searches by ticker/name, changes sort order, and avoids nested interactive elements', async () => {
+  it('filters across asset categories, searches by ticker/name, toggles Grid/Table view, changes sort order, and avoids nested interactive elements', async () => {
     const { container } = renderWithProviders(<HomePage />);
 
     await waitFor(() => {
-      expect(screen.getByText('Aurelia Bullion')).toBeInTheDocument();
+      const grid = screen.getByTestId('token-directory-grid');
+      expect(within(grid).getByText('Aurelia Bullion')).toBeInTheDocument();
     });
 
     // Ensure no nested <a> or <button> inside <a>
     expect(container.querySelector('a a')).toBeNull();
     expect(container.querySelector('a button')).toBeNull();
 
+    // Toggle to Table view and back to Grid view
+    fireEvent.click(screen.getByRole('button', { name: 'Table view' }));
+    expect(screen.getByRole('table')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Grid view' }));
+    expect(screen.getByTestId('token-directory-grid')).toBeInTheDocument();
+
     // Filter by SpaceX
     fireEvent.click(screen.getByRole('button', { name: 'SpaceX' }));
     await waitFor(() => {
-      expect(screen.getByText('Orbital Foundry')).toBeInTheDocument();
-      expect(screen.queryByText('Aurelia Bullion')).not.toBeInTheDocument();
+      const grid = screen.getByTestId('token-directory-grid');
+      expect(within(grid).getByText('Orbital Foundry')).toBeInTheDocument();
+      expect(within(grid).queryByText('Aurelia Bullion')).not.toBeInTheDocument();
     });
 
     // Filter by Montra CTO
     fireEvent.click(screen.getByRole('button', { name: 'Montra CTO' }));
     await waitFor(() => {
-      expect(screen.getByText('Jensen Compute')).toBeInTheDocument();
-      expect(screen.getByText('Kinetiq Mint')).toBeInTheDocument();
-      expect(screen.queryByText('Orbital Foundry')).not.toBeInTheDocument();
+      const grid = screen.getByTestId('token-directory-grid');
+      expect(within(grid).getByText('Jensen Compute')).toBeInTheDocument();
+      expect(within(grid).getByText('Kinetiq Mint')).toBeInTheDocument();
+      expect(within(grid).queryByText('Orbital Foundry')).not.toBeInTheDocument();
     });
 
-    // Filter by X-Claimable
-    fireEvent.click(screen.getByRole('button', { name: 'X-Claimable' }));
+    // Filter by X Vaults
+    fireEvent.click(screen.getByRole('button', { name: 'X Vaults' }));
     await waitFor(() => {
-      expect(screen.getByText('Orbital Foundry')).toBeInTheDocument();
-      expect(screen.getByText('Bullion Reserve')).toBeInTheDocument();
+      const grid = screen.getByTestId('token-directory-grid');
+      expect(within(grid).getByText('Orbital Foundry')).toBeInTheDocument();
+      expect(within(grid).getByText('Bullion Reserve')).toBeInTheDocument();
     });
 
     // Filter by Gold
     fireEvent.click(screen.getByRole('button', { name: 'Gold' }));
     await waitFor(() => {
-      expect(screen.getByText('Aurelia Bullion')).toBeInTheDocument();
-      expect(screen.getByText('Bullion Reserve')).toBeInTheDocument();
-      expect(screen.queryByText('Silver Crucible')).not.toBeInTheDocument();
+      const grid = screen.getByTestId('token-directory-grid');
+      expect(within(grid).getByText('Aurelia Bullion')).toBeInTheDocument();
+      expect(within(grid).getByText('Bullion Reserve')).toBeInTheDocument();
+      expect(within(grid).queryByText('Silver Crucible')).not.toBeInTheDocument();
     });
 
-    // Reset back to All Launches and search by ticker/name
-    fireEvent.click(screen.getByRole('button', { name: 'All Launches' }));
+    // Reset back to All and search by ticker/name
+    fireEvent.click(screen.getByRole('button', { name: 'All' }));
     await waitFor(() => {
-      expect(screen.getByText('Silver Crucible')).toBeInTheDocument();
+      const grid = screen.getByTestId('token-directory-grid');
+      expect(within(grid).getByText('Silver Crucible')).toBeInTheDocument();
     });
 
     const searchInput = screen.getByRole('searchbox');
     fireEvent.change(searchInput, { target: { value: 'SLVRX' } });
     await waitFor(() => {
-      expect(screen.getByText('Silver Crucible')).toBeInTheDocument();
-      expect(screen.queryByText('Aurelia Bullion')).not.toBeInTheDocument();
+      const grid = screen.getByTestId('token-directory-grid');
+      expect(within(grid).getByText('Silver Crucible')).toBeInTheDocument();
+      expect(within(grid).queryByText('Aurelia Bullion')).not.toBeInTheDocument();
     });
 
     // Clear search and test sort order change (newest puts Bullion Reserve first)
@@ -206,11 +208,12 @@ describe('Home Discovery page (/)', () => {
     // Empty state + Reset Filters
     fireEvent.change(searchInput, { target: { value: 'DOES_NOT_EXIST_XYZ' } });
     await waitFor(() => {
-      expect(screen.getByText(/No launches match these filters/i)).toBeInTheDocument();
+      expect(screen.getByText(/No markets match your filter/i)).toBeInTheDocument();
     });
     fireEvent.click(screen.getByRole('button', { name: /Reset Filters/i }));
     await waitFor(() => {
-      expect(screen.getByText('Aurelia Bullion')).toBeInTheDocument();
+      const grid = screen.getByTestId('token-directory-grid');
+      expect(within(grid).getByText('Aurelia Bullion')).toBeInTheDocument();
     });
   });
 

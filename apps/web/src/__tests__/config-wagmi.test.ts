@@ -5,13 +5,13 @@ import { deriveWsUrl, getWebConfig, isContractsConfigured } from '@/lib/config';
 import { createWagmiConfig } from '@/lib/wagmi';
 
 describe('getWebConfig and contract helpers', () => {
-  it('defaults safely to mainnet, https://pour.sh, null API/WS, and zeroAddress contracts', () => {
+  it('defaults safely to mainnet, https://pourmarkets.xyz, null API/WS, and zeroAddress contracts', () => {
     const cfg = getWebConfig({});
 
     expect(cfg.chainId).toBe(99901);
     expect(cfg.chain.id).toBe(ELYSIUM_MAINNET.id);
     expect(cfg.rpcUrl).toBe(ELYSIUM_MAINNET.rpcUrls.default.http[0]);
-    expect(cfg.siteUrl).toBe('https://pour.sh');
+    expect(cfg.siteUrl).toBe('https://pourmarkets.xyz');
     expect(cfg.apiUrl).toBeNull();
     expect(cfg.wsUrl).toBeNull();
     expect(cfg.contractsConfigured).toBe(false);
@@ -28,19 +28,19 @@ describe('getWebConfig and contract helpers', () => {
   });
 
   it('derives ws/wss URLs automatically from NEXT_PUBLIC_API_URL when NEXT_PUBLIC_WS_URL is omitted', () => {
-    expect(deriveWsUrl('https://api.pour.sh')).toBe('wss://api.pour.sh/ws');
+    expect(deriveWsUrl('https://api.pourmarkets.xyz')).toBe('wss://api.pourmarkets.xyz/ws');
     expect(deriveWsUrl('http://localhost:4000/')).toBe('ws://localhost:4000/ws');
-    expect(deriveWsUrl('https://pour.sh/api/')).toBe('wss://pour.sh/api/ws');
+    expect(deriveWsUrl('https://pourmarkets.xyz/api/')).toBe('wss://pourmarkets.xyz/api/ws');
 
-    const prod = getWebConfig({ NEXT_PUBLIC_API_URL: 'https://api.pour.sh/' });
-    expect(prod.apiUrl).toBe('https://api.pour.sh');
-    expect(prod.wsUrl).toBe('wss://api.pour.sh/ws');
+    const prod = getWebConfig({ NEXT_PUBLIC_API_URL: 'https://api.pourmarkets.xyz/' });
+    expect(prod.apiUrl).toBe('https://api.pourmarkets.xyz');
+    expect(prod.wsUrl).toBe('wss://api.pourmarkets.xyz/ws');
 
     const customWs = getWebConfig({
-      NEXT_PUBLIC_API_URL: 'https://api.pour.sh',
-      NEXT_PUBLIC_WS_URL: 'wss://stream.pour.sh/ws',
+      NEXT_PUBLIC_API_URL: 'https://api.pourmarkets.xyz',
+      NEXT_PUBLIC_WS_URL: 'wss://stream.pourmarkets.xyz/ws',
     });
-    expect(customWs.wsUrl).toBe('wss://stream.pour.sh/ws');
+    expect(customWs.wsUrl).toBe('wss://stream.pourmarkets.xyz/ws');
   });
 
   it('supports testnet 99801, checksums valid contract addresses, and reports isContractsConfigured', () => {
