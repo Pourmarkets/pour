@@ -40,22 +40,18 @@ import {
 
 export const PREVIEW_NOW_SECONDS = 1_765_382_400;
 export const PREVIEW_EPOCH = Math.floor(PREVIEW_NOW_SECONDS / Number(EPOCH_DURATION));
-export const PREVIEW_GOLD_ADDRESS = getAddress('0x9000000000000000000000000000000000000001');
-export const PREVIEW_SILVER_ADDRESS = getAddress('0x9000000000000000000000000000000000000002');
 
-const GOLD_FILTER_SET = new Set<string>([
-  PREVIEW_GOLD_ADDRESS,
-  ...HARD_ASSET_CATALOG.filter((a) => a.category === 'metal' && /gold|xaut|gld/i.test(a.symbol)).map((a) =>
+const GOLD_FILTER_SET = new Set<string>(
+  HARD_ASSET_CATALOG.filter((a) => a.category === 'metal' && /gold|xaut|gld/i.test(a.symbol)).map((a) =>
     getAddress(a.address),
   ),
-]);
+);
 
-const SILVER_FILTER_SET = new Set<string>([
-  PREVIEW_SILVER_ADDRESS,
-  ...HARD_ASSET_CATALOG.filter((a) => a.category === 'metal' && /silver|slv/i.test(a.symbol)).map((a) =>
+const SILVER_FILTER_SET = new Set<string>(
+  HARD_ASSET_CATALOG.filter((a) => a.category === 'metal' && /silver|slv/i.test(a.symbol)).map((a) =>
     getAddress(a.address),
   ),
-]);
+);
 
 function vanityTokenAddress(index: number): Address {
   return getAddress(`0x${index.toString(16).padStart(36, '0')}901d`);
@@ -82,7 +78,7 @@ const RAW_PREVIEW_TOKENS: readonly TokenSummary[] = [
     creator: CREATOR_A,
     quoteAsset: zeroAddress,
     vaultMode: 0,
-    dividendRewardAsset: PREVIEW_GOLD_ADDRESS,
+    dividendRewardAsset: ELYSIUM_ADDRESSES.XAUT0,
     xHandleHash: zeroHash,
     xHandle: null,
     isCto: false,
@@ -151,7 +147,7 @@ const RAW_PREVIEW_TOKENS: readonly TokenSummary[] = [
     creator: CREATOR_A,
     quoteAsset: ELYSIUM_ADDRESSES.USDC,
     vaultMode: 0,
-    dividendRewardAsset: PREVIEW_SILVER_ADDRESS,
+    dividendRewardAsset: ELYSIUM_ADDRESSES.KNTQ,
     xHandleHash: zeroHash,
     xHandle: null,
     isCto: false,
@@ -220,7 +216,7 @@ const RAW_PREVIEW_TOKENS: readonly TokenSummary[] = [
     creator: CREATOR_A,
     quoteAsset: zeroAddress,
     vaultMode: 1,
-    dividendRewardAsset: PREVIEW_GOLD_ADDRESS,
+    dividendRewardAsset: ELYSIUM_ADDRESSES.XAUT0,
     xHandleHash: hashXHandle('elysium_gold'),
     xHandle: 'elysium_gold',
     isCto: false,
@@ -338,6 +334,12 @@ for (const [idx, token] of PREVIEW_TOKENS.entries()) {
     };
   });
 
+  const rewardDecimals =
+    HARD_ASSET_CATALOG.find(
+      (a) => a.address.toLowerCase() === token.dividendRewardAsset.toLowerCase(),
+    )?.decimals ?? 18;
+  const rewardScale = 10n ** BigInt(Math.max(0, rewardDecimals - 2));
+
   const recentConversions: TokenDividendItem[] = [0, 1].map((offset) => ({
     id: `conv-${idx}-${offset}`,
     blockNumber: 12_480_420 - offset * 180,
@@ -345,9 +347,9 @@ for (const [idx, token] of PREVIEW_TOKENS.entries()) {
     quoteAsset: token.quoteAsset,
     rewardAsset: token.dividendRewardAsset,
     quoteSpent: (BigInt(12 + offset * 6) * 10n ** 18n).toString(),
-    rewardReceived: (BigInt(85 + offset * 30) * 10n ** 16n).toString(),
+    rewardReceived: (BigInt(85 + offset * 30) * rewardScale).toString(),
     amountUsd: String((12 + offset * 6) * 25),
-    viaFiller: token.dividendRewardAsset === PREVIEW_GOLD_ADDRESS || token.dividendRewardAsset === PREVIEW_SILVER_ADDRESS,
+    viaFiller: token.dividendRewardAsset === ELYSIUM_ADDRESSES.XAUT0,
     isEmergency: false,
     txHash: makeBytes32(2000 + idx * 10 + offset),
   }));

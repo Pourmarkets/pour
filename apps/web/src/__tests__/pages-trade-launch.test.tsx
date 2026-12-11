@@ -207,7 +207,7 @@ describe('VaultModeSelector', () => {
       'aria-pressed',
       'true',
     );
-    expect(screen.getByRole('button', { name: /Tokenized Gold Bullion/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Tether Gold \(XAUt0\)/i })).toBeInTheDocument();
 
     // Mode 1: X Creator Vault
     fireEvent.click(screen.getByRole('button', { name: /X Creator Vault/i }));
@@ -412,7 +412,7 @@ describe('ZapTradePanel', () => {
 
 describe('ClaimableDividendBox', () => {
   it('displays disconnected prompt and connected claimable hard-asset dividend balance with 1-click Claim CTA', () => {
-    const goldToken = PREVIEW_TOKENS[0]!; // vaultMode 0, PREVIEW_GOLD_ADDRESS
+    const goldToken = PREVIEW_TOKENS[0]!; // vaultMode 0, ELYSIUM_ADDRESSES.XAUT0
     const { rerender } = renderWithProviders(<ClaimableDividendBox token={goldToken} />);
 
     expect(screen.getByText(/Your Claimable Hard-Asset Dividends/i)).toBeInTheDocument();
@@ -420,7 +420,7 @@ describe('ClaimableDividendBox', () => {
 
     wagmiMock.isConnected = true;
     wagmiMock.address = '0x8888000000000000000000000000000000000001';
-    wagmiMock.readContractData = 25n * 10n ** 17n; // 2.5 GOLD
+    wagmiMock.readContractData = 25n * 10n ** 5n; // 2.5 XAUt0 (6 dec)
 
     rerender(
       <Providers>
@@ -428,7 +428,7 @@ describe('ClaimableDividendBox', () => {
       </Providers>,
     );
 
-    expect(screen.getByText('2.5 GOLD')).toBeInTheDocument();
+    expect(screen.getByText('2.5 XAUt0')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Claim Dividends/i })).toBeInTheDocument();
   });
 });

@@ -50,9 +50,7 @@ const ADDRESS_OVERRIDES: Record<string, AssetMeta> = {
   [ELYSIUM_ADDRESSES.EQMETA.toLowerCase()]: { symbol: 'EQMETA', label: 'Meta', tone: 'spacex' },
   [ELYSIUM_ADDRESSES.EQMSFT.toLowerCase()]: { symbol: 'EQMSFT', label: 'Microsoft', tone: 'emerald' },
   [ELYSIUM_ADDRESSES.EQMU.toLowerCase()]: { symbol: 'EQMU', label: 'Micron', tone: 'cto' },
-  // Deterministic preview bullion sentinel addresses used before live contracts deploy
-  '0x9000000000000000000000000000000000000001': { symbol: 'GOLD', label: 'Gold', tone: 'gold' },
-  '0x9000000000000000000000000000000000000002': { symbol: 'SILVER', label: 'Silver', tone: 'silver' },
+  [ELYSIUM_ADDRESSES.XAUT0.toLowerCase()]: { symbol: 'XAUt0', label: 'Gold', tone: 'gold' },
 };
 
 function inferCatalogTone(symbol: string, category: string): AssetTone {

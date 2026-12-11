@@ -23,8 +23,6 @@ import { pourQueryKeys, prependLaunchedTokenToCache } from '@/hooks/useLiveStrea
 import { buildLaunchContractArgs, type TeamSplitRowInput, type VaultModeId } from '@/lib/launch';
 import { deriveHypeUsdPrice, getAssetDecimals } from '@/lib/pool';
 import {
-  PREVIEW_GOLD_ADDRESS,
-  PREVIEW_SILVER_ADDRESS,
   PREVIEW_TOKENS,
   getPreviewArenaLeaderboard,
   getPreviewStats,
@@ -327,11 +325,11 @@ describe('Whole-branch audit regressions', () => {
     });
   });
 
-  describe('[C4] Preview GOLD/SILVER sentinel blocking on live contracts', () => {
-    it('filters out preview GOLD and SILVER sentinels in VaultModeSelector when contractsConfigured is true', () => {
+  describe('[C4] Live Gold (XAUt0) dividend option without preview sentinels', () => {
+    it('exposes live Tether Gold (XAUt0) as a normal option in VaultModeSelector with zero Preview badge', () => {
       function Harness({ configured }: { readonly configured: boolean }) {
         const [mode, setMode] = useState<VaultModeId>(0);
-        const [reward, setReward] = useState<Address>(ELYSIUM_ADDRESSES.EQSPCX);
+        const [reward, setReward] = useState<Address>(ELYSIUM_ADDRESSES.XAUT0);
         const [xHandle, setXHandle] = useState('');
         const [splits, setSplits] = useState<readonly TeamSplitRowInput[]>([
           { account: '0x1111111111111111111111111111111111111111', bps: '10000' },
@@ -353,61 +351,40 @@ describe('Whole-branch audit regressions', () => {
       }
 
       const { rerender } = render(<Harness configured={false} />);
-      expect(screen.getByRole('button', { name: /Tokenized Gold Bullion/i })).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: /Tokenized Silver Bullion/i })).toBeInTheDocument();
-
-      rerender(<Harness configured={true} />);
+      expect(screen.getByRole('button', { name: /Tether Gold \(XAUt0\)/i })).toBeInTheDocument();
       expect(screen.queryByRole('button', { name: /Tokenized Gold Bullion/i })).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: /Tokenized Silver Bullion/i })).not.toBeInTheDocument();
+      expect(screen.queryByText('Preview')).not.toBeInTheDocument();
+
+      rerender(<Harness configured={true} />);
+      expect(screen.getByRole('button', { name: /Tether Gold \(XAUt0\)/i })).toBeInTheDocument();
       expect(screen.getByRole('button', { name: /SpaceX Pre-IPO/i })).toBeInTheDocument();
     });
 
-    it('rejects preview GOLD/SILVER sentinels in buildLaunchContractArgs for live launches', () => {
+    it('accepts live XAUt0 Gold in buildLaunchContractArgs for live launches', () => {
       const userSalt = `0x${'ab'.repeat(32)}` as const;
-      expect(() =>
-        buildLaunchContractArgs({
-          name: 'Gold Sentinel',
-          symbol: 'GSNT',
-          quoteAsset: zeroAddress,
-          totalFeeBps: 200,
-          antiSniperEnabled: true,
-          vaultMode: 0,
-          dividendRewardAsset: PREVIEW_GOLD_ADDRESS,
-          xHandle: '',
-          teamSplits: [],
-          ctoOriginAddress: null,
-          userSalt,
-          saltSig: '0x',
-          saltDeadline: 0n,
-          devBuyQuoteWei: parseEther('0.1'),
-          minDevTokensOut: 1n,
-          contractsConfigured: true,
-        }),
-      ).toThrow(/preview/i);
-
-      expect(() =>
-        buildLaunchContractArgs({
-          name: 'Silver Sentinel',
-          symbol: 'SSNT',
-          quoteAsset: zeroAddress,
-          totalFeeBps: 200,
-          antiSniperEnabled: true,
-          vaultMode: 2,
-          dividendRewardAsset: PREVIEW_SILVER_ADDRESS,
-          xHandle: 'pourmarkets',
-          teamSplits: [],
-          ctoOriginAddress: null,
-          userSalt,
-          saltSig: '0x',
-          saltDeadline: 0n,
-          devBuyQuoteWei: 0n,
-          minDevTokensOut: 0n,
-          contractsConfigured: true,
-        }),
-      ).toThrow(/preview/i);
+      const built = buildLaunchContractArgs({
+        name: 'Gold Live',
+        symbol: 'GLDL',
+        quoteAsset: zeroAddress,
+        totalFeeBps: 200,
+        antiSniperEnabled: true,
+        vaultMode: 0,
+        dividendRewardAsset: ELYSIUM_ADDRESSES.XAUT0,
+        xHandle: '',
+        teamSplits: [],
+        ctoOriginAddress: null,
+        userSalt,
+        saltSig: '0x',
+        saltDeadline: 0n,
+        devBuyQuoteWei: parseEther('0.1'),
+        minDevTokensOut: 1n,
+        contractsConfigured: true,
+      });
+      expect(built.params.dividendRewardAsset).toBe(ELYSIUM_ADDRESSES.XAUT0);
     });
 
-    it('defaults LaunchForm dividendRewardAsset to an on-chain asset when contracts are configured and blocks preview bullion if injected', async () => {
+    it('defaults LaunchForm dividendRewardAsset to live XAUt0 Gold when contracts are configured', async () => {
       await withConfiguredEnv(async () => {
         wagmiMock.isConnected = true;
         wagmiMock.address = getAddress('0x8888000000000000000000000000000000000001');
@@ -418,9 +395,9 @@ describe('Whole-branch audit regressions', () => {
         // Move to Step 2 (Economics & Vault) and expand Vanity address panel
         fireEvent.click(screen.getByRole('button', { name: /Economics & Vault/i }));
 
-        const spacexBtn = await screen.findByRole('button', { name: /SpaceX Pre-IPO/i });
+        const goldBtn = await screen.findByRole('button', { name: /Tether Gold \(XAUt0\)/i });
         expect(screen.queryByRole('button', { name: /Tokenized Gold Bullion/i })).not.toBeInTheDocument();
-        expect(spacexBtn).toHaveAttribute('aria-pressed', 'true');
+        expect(goldBtn).toHaveAttribute('aria-pressed', 'true');
 
         fireEvent.click(screen.getByRole('button', { name: /Vanity address \(0x\.\.\.901d\)/i }));
         await waitFor(() => {
@@ -428,52 +405,6 @@ describe('Whole-branch audit regressions', () => {
             /^0x[0-9a-f]{36}901d$/,
           );
         });
-      });
-    });
-
-    it('blocks LaunchForm submission if a preview bullion sentinel was selected before contracts became configured', async () => {
-      wagmiMock.isConnected = true;
-      wagmiMock.address = getAddress('0x8888000000000000000000000000000000000001');
-      wagmiMock.readContractData = getAddress('0x3333000000000000000000000000000000000001');
-
-      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-      const { rerender } = render(
-        <Providers queryClient={queryClient}>
-          <LaunchForm />
-        </Providers>,
-      );
-
-      // Fill Step 1 identity, then move to Step 2 where dividendRewardAsset defaults to PREVIEW_GOLD_ADDRESS
-      fireEvent.change(screen.getByLabelText(/^Name$/i), {
-        target: { value: 'Preview Sentinel Test' },
-      });
-      fireEvent.change(screen.getByLabelText(/^Ticker$/i), {
-        target: { value: 'PREV' },
-      });
-      fireEvent.click(screen.getByRole('button', { name: /Continue to Economics/i }));
-
-      await waitFor(() => {
-        expect(screen.getByRole('button', { name: /Tokenized Gold Bullion/i })).toHaveAttribute(
-          'aria-pressed',
-          'true',
-        );
-      });
-
-      await withConfiguredEnv(async () => {
-        rerender(
-          <Providers queryClient={queryClient}>
-            <LaunchForm />
-          </Providers>,
-        );
-
-        fireEvent.click(await screen.findByRole('button', { name: /Launch Token · 0 HYPE/i }));
-
-        await waitFor(() => {
-          expect(screen.getByRole('alert')).toHaveTextContent(
-            /Preview GOLD\/SILVER placeholders are unavailable on live contracts/i,
-          );
-        });
-        expect(wagmiMock.writeContractAsync).not.toHaveBeenCalled();
       });
     });
   });

@@ -113,7 +113,7 @@ export interface VaultModeSelectorProps {
   readonly onPourMarketingWalletChange?: (value: string) => void;
   readonly pourTreasuryWallet?: string;
   readonly onPourTreasuryWalletChange?: (value: string) => void;
-  readonly contractsConfigured: boolean;
+  readonly contractsConfigured?: boolean;
   readonly className?: string;
 }
 
@@ -132,7 +132,6 @@ export function VaultModeSelector({
   onPourMarketingWalletChange,
   pourTreasuryWallet = '',
   onPourTreasuryWalletChange,
-  contractsConfigured,
   className = '',
 }: VaultModeSelectorProps) {
   const [assetCategory, setAssetCategory] = useState<AssetFilterCategory>('all');
@@ -147,9 +146,6 @@ export function VaultModeSelector({
     const whypeLower = ELYSIUM_ADDRESSES.WHYPE.toLowerCase();
     const isNativeQuote = quoteAsset.toLowerCase() === zeroAddress;
     return HARD_ASSET_LAUNCH_OPTIONS.filter((asset) => {
-      if (contractsConfigured && asset.isPreviewBullion) {
-        return false;
-      }
       if (isNativeQuote && asset.address.toLowerCase() === whypeLower) {
         return false;
       }
@@ -160,22 +156,14 @@ export function VaultModeSelector({
       }
       return asset.category === 'crypto' || asset.category === 'native';
     });
-  }, [assetCategory, contractsConfigured, quoteAsset]);
+  }, [assetCategory, quoteAsset]);
 
-  const categoryButtons = (
-    contractsConfigured
-      ? ([
-          ['all', 'All'],
-          ['equity', 'Equities & SpaceX'],
-          ['crypto', 'HYPE & Crypto'],
-        ] as const)
-      : ([
-          ['all', 'All'],
-          ['metal', 'Gold & Silver'],
-          ['equity', 'Equities & SpaceX'],
-          ['crypto', 'HYPE & Crypto'],
-        ] as const)
-  );
+  const categoryButtons = [
+    ['all', 'All'],
+    ['metal', 'Gold'],
+    ['equity', 'Equities & SpaceX'],
+    ['crypto', 'HYPE & Crypto'],
+  ] as const;
 
   const xValidation = useMemo(() => {
     if (xHandle.trim().length === 0) {
@@ -348,11 +336,6 @@ export function VaultModeSelector({
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
                         <AssetBadge address={asset.address} size="sm" />
-                        {asset.isPreviewBullion && (
-                          <span className="rounded bg-[var(--pour-surface-secondary)] px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
-                            Preview
-                          </span>
-                        )}
                       </div>
                       <p className="mt-1 truncate text-[11px] text-ink-secondary">{asset.name}</p>
                     </div>

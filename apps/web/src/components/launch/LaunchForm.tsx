@@ -80,12 +80,10 @@ import {
   computeImageSha256Hex,
   computeLaunchFeeBreakdown,
   createSaltPreview,
-  isPreviewBullionAsset,
   validatePourSplitWallets,
   validateTeamSplits,
   validateTokenImageBuffer,
 } from '@/lib/launch';
-import { PREVIEW_GOLD_ADDRESS } from '@/lib/previewData';
 import { formatWalletError } from '@/lib/walletError';
 
 interface PreparedTokenIcon {
@@ -138,9 +136,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
   const [totalFeeBps, setTotalFeeBps] = useState<LaunchFeeTier>(200);
   const [antiSniperEnabled, setAntiSniperEnabled] = useState(true);
   const [vaultMode, setVaultMode] = useState<VaultModeId>(0);
-  const [dividendRewardAsset, setDividendRewardAsset] = useState<Address>(
-    contractsReady ? ELYSIUM_ADDRESSES.EQSPCX : PREVIEW_GOLD_ADDRESS,
-  );
+  const [dividendRewardAsset, setDividendRewardAsset] = useState<Address>(ELYSIUM_ADDRESSES.XAUT0);
   const [xHandle, setXHandle] = useState('');
   const [teamSplits, setTeamSplits] = useState<readonly TeamSplitRowInput[]>(DEFAULT_TEAM_SPLITS);
   const [pourMarketingWallet, setPourMarketingWallet] = useState('');
@@ -487,13 +483,6 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     if (!contractsReady) {
       setFormError(
         'Preview mode — live launches open once POUR contracts deploy on Elysium.',
-      );
-      return;
-    }
-    const usesDividends = vaultMode === 0 || vaultMode === 2;
-    if (usesDividends && isPreviewBullionAsset(dividendRewardAsset)) {
-      setFormError(
-        'Preview GOLD/SILVER placeholders are unavailable on live contracts; choose a live hard asset like EQSPCX or kHYPE.',
       );
       return;
     }
