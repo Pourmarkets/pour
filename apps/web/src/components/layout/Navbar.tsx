@@ -1,10 +1,12 @@
 'use client';
 
-import { Menu, Wallet, X } from 'lucide-react';
+import { motion } from 'framer-motion';
+import { Menu, Moon, Plus, Sun, Wallet, X } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useId, useState } from 'react';
 import { useAccount, useChainId } from 'wagmi';
+import { useTheme } from '@/components/ThemeProvider';
 import { PourLogo } from '@/components/brand/PourLogo';
 import { WalletModal } from '@/components/layout/WalletModal';
 import { useMounted } from '@/hooks/useMounted';
@@ -17,9 +19,11 @@ interface NavItem {
 
 const NAV_ITEMS: readonly NavItem[] = [
   { href: '/', label: 'Explore' },
-  { href: '/arena', label: 'Daily War' },
-  { href: '/claim', label: 'Claim X Fees' },
-  { href: '/cto', label: 'Montra CTO' },
+  { href: '/launch', label: 'Launch' },
+  { href: '/portfolio', label: 'Portfolio' },
+  { href: '/arena', label: 'Arena' },
+  { href: '/claim', label: 'Claim X' },
+  { href: '/cto', label: 'CTO' },
 ];
 
 function isRouteActive(pathname: string, href: string): boolean {
@@ -33,11 +37,12 @@ export interface NavbarProps {
   readonly className?: string;
 }
 
-/** Sticky Pure Porcelain navigation bar with route highlights, Launch CTA, wallet pill, and 390px mobile drawer. */
+/** Compact 58px editorial navigation bar with Framer Motion active indicator, theme toggle, Launch CTA, and wallet modal. */
 export function Navbar({ className = '' }: NavbarProps) {
   const pathname = usePathname() ?? '/';
   const drawerId = useId();
   const mounted = useMounted();
+  const { theme, toggleTheme } = useTheme();
   const { address, isConnected } = useAccount();
   const chainId = useChainId();
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -49,53 +54,74 @@ export function Navbar({ className = '' }: NavbarProps) {
   return (
     <>
       <header
-        className={`sticky top-0 z-40 w-full border-b border-[#EAE2D6] bg-white/95 backdrop-blur-md ${className}`.trim()}
+        className={`sticky top-0 z-40 w-full border-b border-hairline bg-[var(--pour-surface)]/92 backdrop-blur-md transition-colors ${className}`.trim()}
       >
-        <div className="mx-auto flex h-16 w-full max-w-7xl items-center justify-between gap-2 px-4 sm:gap-4 sm:px-6 lg:px-8">
-          <Link href="/" aria-label="POUR Home" className="shrink-0 rounded-xl">
-            <PourLogo />
-          </Link>
+        <div className="mx-auto flex h-[58px] w-full max-w-[1360px] items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
+          <div className="flex items-center gap-6">
+            <Link href="/" aria-label="POUR Home" className="shrink-0 rounded-lg">
+              <PourLogo size={32} />
+            </Link>
 
-          <nav aria-label="Primary" className="hidden items-center gap-1 md:flex">
-            {NAV_ITEMS.map((item) => {
-              const active = isRouteActive(pathname, item.href);
-              return (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  aria-current={active ? 'page' : undefined}
-                  className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-semibold whitespace-nowrap transition-colors ${
-                    active
-                      ? 'border border-[#EAE2D6] bg-[#F4EFE6] text-[#141210]'
-                      : 'border border-transparent text-[#6B655D] hover:bg-[#FAF7F2] hover:text-[#141210]'
-                  }`}
-                >
-                  {active && (
-                    <span className="h-1.5 w-1.5 rounded-full bg-[#F59E0B]" aria-hidden="true" />
-                  )}
-                  <span>{item.label}</span>
-                </Link>
-              );
-            })}
-          </nav>
+            <nav aria-label="Primary" className="hidden items-center gap-0.5 md:flex">
+              {NAV_ITEMS.map((item) => {
+                const active = isRouteActive(pathname, item.href);
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    aria-current={active ? 'page' : undefined}
+                    className={`relative inline-flex items-center rounded-lg px-3 py-1.5 text-[13px] font-medium whitespace-nowrap transition-colors ${
+                      active
+                        ? 'text-ink'
+                        : 'text-ink-secondary hover:text-ink'
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="pour-nav-active-pill"
+                        transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+                        className="absolute inset-0 -z-10 rounded-lg border border-hairline bg-[var(--pour-surface-secondary)]"
+                      />
+                    )}
+                    <span>{item.label}</span>
+                  </Link>
+                );
+              })}
+            </nav>
+          </div>
 
           <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+              title={theme === 'dark' ? 'Light mode' : 'Dark mode'}
+              className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-hairline bg-[var(--pour-surface)] text-ink-secondary transition-colors hover:border-[var(--pour-border-strong)] hover:text-ink"
+            >
+              {mounted && theme === 'dark' ? (
+                <Sun className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <Moon className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+            </button>
+
             <Link
               href="/launch"
-              className="btn-molten hidden items-center rounded-xl px-4 py-2 text-sm whitespace-nowrap sm:inline-flex"
+              className="btn-molten hidden items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-[13px] whitespace-nowrap sm:inline-flex"
             >
-              Launch — 0 HYPE
+              <Plus className="h-3.5 w-3.5 stroke-[2.5]" aria-hidden="true" />
+              <span>Launch</span>
             </Link>
 
             {showConnected && address ? (
               <button
                 type="button"
                 onClick={() => setWalletOpen(true)}
-                className="btn-porcelain inline-flex shrink-0 cursor-pointer items-center gap-2 rounded-xl px-3 py-2 font-mono text-xs tabular-nums whitespace-nowrap sm:px-3.5 sm:text-sm"
+                className="btn-porcelain inline-flex h-8 shrink-0 cursor-pointer items-center gap-2 rounded-lg px-3 font-mono text-xs tabular-nums whitespace-nowrap"
               >
                 <span
-                  className={`h-2 w-2 shrink-0 rounded-full ${
-                    onSupportedChain ? 'bg-[#059669]' : 'bg-[#F59E0B]'
+                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                    onSupportedChain ? 'bg-[var(--pour-positive)]' : 'bg-[var(--pour-accent)]'
                   }`}
                   aria-hidden="true"
                 />
@@ -105,10 +131,10 @@ export function Navbar({ className = '' }: NavbarProps) {
               <button
                 type="button"
                 onClick={() => setWalletOpen(true)}
-                className="btn-porcelain inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold whitespace-nowrap sm:px-4 sm:text-sm"
+                className="btn-editorial-primary inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-3.5 text-xs whitespace-nowrap"
               >
-                <Wallet className="h-3.5 w-3.5 shrink-0 text-[#B45309]" aria-hidden="true" />
-                <span>Connect Wallet</span>
+                <Wallet className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>Connect</span>
               </button>
             )}
 
@@ -118,7 +144,7 @@ export function Navbar({ className = '' }: NavbarProps) {
               aria-controls={drawerId}
               aria-label={mobileOpen ? 'Close menu' : 'Open menu'}
               onClick={() => setMobileOpen((prev) => !prev)}
-              className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-[#EAE2D6] bg-white text-[#141210] transition-colors hover:bg-[#FAF7F2] md:hidden"
+              className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-hairline bg-[var(--pour-surface)] text-ink transition-colors hover:bg-[var(--pour-surface-secondary)] md:hidden"
             >
               {mobileOpen ? (
                 <X className="h-4 w-4" aria-hidden="true" />
@@ -132,9 +158,9 @@ export function Navbar({ className = '' }: NavbarProps) {
         {mobileOpen && (
           <div
             id={drawerId}
-            className="border-t border-[#EAE2D6] bg-[#FAF7F2] px-4 py-3 md:hidden"
+            className="border-t border-hairline bg-[var(--pour-canvas)] px-4 py-3 md:hidden"
           >
-            <nav aria-label="Mobile navigation" className="flex flex-col gap-1.5">
+            <nav aria-label="Mobile navigation" className="flex flex-col gap-1">
               {NAV_ITEMS.map((item) => {
                 const active = isRouteActive(pathname, item.href);
                 return (
@@ -143,15 +169,18 @@ export function Navbar({ className = '' }: NavbarProps) {
                     href={item.href}
                     aria-current={active ? 'page' : undefined}
                     onClick={() => setMobileOpen(false)}
-                    className={`flex items-center justify-between rounded-xl px-3.5 py-2.5 text-sm font-semibold transition-colors ${
+                    className={`flex items-center justify-between rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
                       active
-                        ? 'border border-[#EAE2D6] bg-white text-[#141210]'
-                        : 'text-[#6B655D] hover:bg-white/70 hover:text-[#141210]'
+                        ? 'border border-hairline bg-[var(--pour-surface)] text-ink'
+                        : 'text-ink-secondary hover:bg-[var(--pour-surface)]/70 hover:text-ink'
                     }`}
                   >
                     <span>{item.label}</span>
                     {active && (
-                      <span className="h-2 w-2 rounded-full bg-[#F59E0B]" aria-hidden="true" />
+                      <span
+                        className="h-1.5 w-1.5 rounded-full bg-[var(--pour-accent)]"
+                        aria-hidden="true"
+                      />
                     )}
                   </Link>
                 );
@@ -160,9 +189,10 @@ export function Navbar({ className = '' }: NavbarProps) {
               <Link
                 href="/launch"
                 onClick={() => setMobileOpen(false)}
-                className="btn-molten mt-1.5 flex items-center justify-center rounded-xl px-4 py-2.5 text-sm"
+                className="btn-molten mt-2 flex items-center justify-center gap-1.5 rounded-lg px-4 py-2.5 text-sm"
               >
-                Launch — 0 HYPE
+                <Plus className="h-4 w-4 stroke-[2.5]" aria-hidden="true" />
+                <span>Launch Token · 0 HYPE</span>
               </Link>
             </nav>
           </div>

@@ -1,13 +1,21 @@
 'use client';
 
-import { useInfiniteQuery } from '@tanstack/react-query';
-import { ArrowDownUp, Search, X } from 'lucide-react';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { motion } from 'framer-motion';
+import { ArrowDownUp, ArrowUpRight, LayoutGrid, List, Search, X } from 'lucide-react';
+import Link from 'next/link';
 import { useEffect, useState } from 'react';
+import { zeroAddress } from 'viem';
 import { GoldenGooseMark } from '@/components/brand/GoldenGooseMark';
 import { TokenCard } from '@/components/home/TokenCard';
+import { SparklineSvg } from '@/components/motion/MotionPrimitives';
+import { AssetBadge } from '@/components/ui/AssetBadge';
+import { TokenAvatar } from '@/components/ui/TokenAvatar';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { fetchTokens } from '@/lib/api';
-import type { TokenFilter, TokenSort } from '@/lib/schemas';
+import { formatBps, formatCompactUsd, formatUsd } from '@/lib/format';
+import { getPreviewTokens } from '@/lib/previewData';
+import type { TokenFilter, TokenSort, TokenSummary } from '@/lib/schemas';
 
 const PAGE_LIMIT = 12;
 const SEARCH_DEBOUNCE_MS = 200;
@@ -18,14 +26,14 @@ interface FilterPill {
 }
 
 const FILTER_PILLS: readonly FilterPill[] = [
-  { id: 'all', label: 'All Launches' },
+  { id: 'all', label: 'All' },
   { id: 'gold', label: 'Gold' },
   { id: 'silver', label: 'Silver' },
   { id: 'spacex', label: 'SpaceX' },
   { id: 'nvda', label: 'NVIDIA' },
   { id: 'tsla', label: 'Tesla' },
   { id: 'khype', label: 'kHYPE' },
-  { id: 'x-claimable', label: 'X-Claimable' },
+  { id: 'x-claimable', label: 'X Vaults' },
   { id: 'cto', label: 'Montra CTO' },
 ];
 
@@ -37,19 +45,42 @@ interface SortOption {
 const SORT_OPTIONS: readonly SortOption[] = [
   { id: 'trending', label: 'Trending' },
   { id: 'volume24h', label: '24h Volume' },
-  { id: 'newest', label: 'Newest' },
   { id: 'marketCap', label: 'Market Cap' },
-  { id: 'dividends', label: 'Hard Assets Paid' },
+  { id: 'newest', label: 'Newest' },
+  { id: 'dividends', label: 'Dividends Paid' },
 ];
 
 export interface TokenDirectoryProps {
   readonly className?: string;
 }
 
-/** Searchable, sortable, 9-filter token discovery grid backed by cursor-paginated `useInfiniteQuery`. */
+function renderVaultPill(token: TokenSummary) {
+  if (token.vaultMode === 3) {
+    return <AssetBadge tag="buyback" size="sm" label="Buyback & Burn" />;
+  }
+  if (token.vaultMode === 4) {
+    return <AssetBadge tag="team" size="sm" label="Team Split" />;
+  }
+  if (token.vaultMode === 1) {
+    return (
+      <AssetBadge
+        tag="x-claimable"
+        size="sm"
+        label={token.xHandle ? `@${token.xHandle}` : 'X Vault'}
+      />
+    );
+  }
+  if (token.dividendRewardAsset.toLowerCase() !== zeroAddress) {
+    return <AssetBadge address={token.dividendRewardAsset} size="sm" />;
+  }
+  return <span className="text-xs text-ink-muted">—</span>;
+}
+
+/** Trending 5-across editorial strip + Pro Table / 4-column Grid markets board with animated filter pills. */
 export function TokenDirectory({ className = '' }: TokenDirectoryProps) {
   const [filter, setFilter] = useState<TokenFilter>('all');
   const [sort, setSort] = useState<TokenSort>('trending');
+  const [viewMode, setViewMode] = useState<'table' | 'grid'>('grid');
   const [searchInput, setSearchInput] = useState('');
   const [debouncedQ, setDebouncedQ] = useState('');
 
@@ -63,6 +94,15 @@ export function TokenDirectory({ className = '' }: TokenDirectoryProps) {
       clearTimeout(timer);
     };
   }, [searchInput, debouncedQ]);
+
+  const { data: trendingResult } = useQuery({
+    queryKey: pourQueryKeys.tokens({ filter: 'all', sort: 'trending', limit: 5 }),
+    queryFn: () => fetchTokens({ filter: 'all', sort: 'trending', limit: 5 }),
+    placeholderData: () => ({
+      data: getPreviewTokens({ filter: 'all', sort: 'trending', limit: 5 }),
+      isPreview: true,
+    }),
+  });
 
   const activeQuery = {
     filter,
@@ -92,6 +132,7 @@ export function TokenDirectory({ className = '' }: TokenDirectoryProps) {
       lastPage.data.hasMore ? (lastPage.data.nextCursor ?? undefined) : undefined,
   });
 
+  const trendingTokens = trendingResult?.data.items.slice(0, 5) ?? [];
   const tokens = data?.pages.flatMap((page) => page.data.items) ?? [];
 
   function handleResetFilters(): void {
@@ -103,178 +144,362 @@ export function TokenDirectory({ className = '' }: TokenDirectoryProps) {
 
   return (
     <section
+      id="markets"
       aria-label="Token discovery directory"
-      className={`min-w-0 space-y-5 ${className}`.trim()}
+      className={`min-w-0 space-y-6 ${className}`.trim()}
     >
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <h2 className="font-display text-2xl font-extrabold tracking-tight text-[#141210]">
-            Discover Launches
-          </h2>
-          <p className="mt-1 text-sm text-[#6B655D]">
-            Filter by hard-asset dividend vault, creator X escrow, or verified Montra CTOs.
-          </p>
-        </div>
+      {/* Trending 5-across editorial strip (immediately visible above the fold) */}
+      {trendingTokens.length > 0 && (
+        <div className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xs font-semibold tracking-wider text-ink-muted uppercase">
+              Trending Now
+            </h2>
+            <Link
+              href="/arena"
+              className="inline-flex items-center gap-1 text-xs font-medium text-ink-secondary transition-colors hover:text-ink"
+            >
+              <span>Daily Leaderboard</span>
+              <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </Link>
+          </div>
 
-        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
-          <div className="relative min-w-0 sm:w-72">
-            <Search
-              className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#6B655D]"
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              value={searchInput}
-              onChange={(event) => setSearchInput(event.target.value)}
-              placeholder="Search name, $SYMBOL, @handle..."
-              aria-label="Search tokens by name, symbol, X handle, or address"
-              className="w-full rounded-xl border border-[#EAE2D6] bg-white py-2 pr-8 pl-9 text-sm text-[#141210] placeholder:text-[#6B655D]/70 shadow-2xs transition-colors focus:border-[#F59E0B] focus:outline-none"
-            />
-            {searchInput.length > 0 && (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            {trendingTokens.map((item, idx) => {
+              const positive = item.volume24hUsd >= item.marketCapUsd * 0.08;
+              return (
+                <Link
+                  key={item.address}
+                  href={`/token/${item.address}`}
+                  className="card-porcelain-interactive group flex flex-col justify-between gap-2.5 rounded-xl p-3.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <TokenAvatar
+                        symbol={item.symbol}
+                        name={item.name}
+                        imageUrl={item.imageUrl}
+                        size={32}
+                      />
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-semibold text-ink transition-colors group-hover:text-[var(--pour-accent)]">
+                          {item.name}
+                        </p>
+                        <p className="font-mono text-[11px] text-ink-muted">${item.symbol}</p>
+                      </div>
+                    </div>
+                    <span className="font-mono text-[10px] font-semibold text-ink-muted">
+                      #{idx + 1}
+                    </span>
+                  </div>
+
+                  <div className="flex items-end justify-between gap-2">
+                    <div>
+                      <p className="font-mono text-sm font-bold tabular-nums text-ink">
+                        {formatCompactUsd(item.marketCapUsd)}
+                      </p>
+                      <p className="font-mono text-[10px] tabular-nums text-ink-secondary">
+                        Vol {formatCompactUsd(item.volume24hUsd)}
+                      </p>
+                    </div>
+                    <SparklineSvg seed={item.address} positive={positive} width={66} height={24} />
+                  </div>
+                </Link>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Main Markets Controls */}
+      <div className="space-y-4">
+        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+          <div className="flex items-baseline gap-3">
+            <h2 className="font-serif-editorial text-3xl text-ink">Markets</h2>
+            <span className="font-mono text-xs text-ink-muted tabular-nums">
+              {tokens.length} listed
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative min-w-0 flex-1 sm:w-72 sm:flex-none">
+              <Search
+                className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={searchInput}
+                onChange={(event) => setSearchInput(event.target.value)}
+                placeholder="Search name, ticker, or 0x..."
+                aria-label="Search tokens by name, symbol, X handle, or address"
+                className="h-9 w-full rounded-lg border border-hairline bg-[var(--pour-surface)] py-1.5 pr-8 pl-8 text-xs text-ink placeholder:text-ink-muted transition-colors focus:border-[var(--pour-accent)] focus:outline-none"
+              />
+              {searchInput.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchInput('');
+                    setDebouncedQ('');
+                  }}
+                  aria-label="Clear search"
+                  className="absolute top-1/2 right-2 inline-flex h-5 w-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-ink-muted hover:text-ink"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+
+            <div className="relative inline-flex shrink-0 items-center">
+              <ArrowDownUp
+                className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-ink-muted"
+                aria-hidden="true"
+              />
+              <select
+                value={sort}
+                onChange={(event) => setSort(event.target.value as TokenSort)}
+                aria-label="Sort tokens"
+                className="h-9 cursor-pointer appearance-none rounded-lg border border-hairline bg-[var(--pour-surface)] pr-7 pl-8 text-xs font-medium text-ink transition-colors hover:border-[var(--pour-border-strong)] focus:border-[var(--pour-accent)] focus:outline-none"
+              >
+                {SORT_OPTIONS.map((option) => (
+                  <option key={option.id} value={option.id}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div
+              role="group"
+              aria-label="Toggle market view mode"
+              className="inline-flex h-9 items-center rounded-lg border border-hairline bg-[var(--pour-surface)] p-0.5"
+            >
               <button
                 type="button"
-                onClick={() => {
-                  setSearchInput('');
-                  setDebouncedQ('');
-                }}
-                aria-label="Clear search"
-                className="absolute top-1/2 right-2 inline-flex h-6 w-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-lg text-[#6B655D] hover:bg-[#FAF7F2] hover:text-[#141210]"
+                aria-pressed={viewMode === 'grid'}
+                onClick={() => setViewMode('grid')}
+                aria-label="Grid view"
+                className={`inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md transition-colors ${
+                  viewMode === 'grid'
+                    ? 'bg-[var(--pour-surface-secondary)] text-ink'
+                    : 'text-ink-muted hover:text-ink'
+                }`}
               >
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
-            )}
-          </div>
-
-          <div className="relative inline-flex shrink-0 items-center">
-            <ArrowDownUp
-              className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-[#6B655D]"
-              aria-hidden="true"
-            />
-            <select
-              value={sort}
-              onChange={(event) => setSort(event.target.value as TokenSort)}
-              aria-label="Sort tokens"
-              className="w-full cursor-pointer appearance-none rounded-xl border border-[#EAE2D6] bg-white py-2 pr-8 pl-8 text-sm font-semibold text-[#141210] shadow-2xs transition-colors hover:border-[#D9CEBC] focus:border-[#F59E0B] focus:outline-none sm:w-auto"
-            >
-              {SORT_OPTIONS.map((option) => (
-                <option key={option.id} value={option.id}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-      </div>
-
-      <div
-        role="group"
-        aria-label="Filter launches by hard asset or vault mode"
-        className="-mx-4 flex items-center gap-2 overflow-x-auto px-4 pb-1 sm:mx-0 sm:px-0"
-      >
-        {FILTER_PILLS.map((pill) => {
-          const active = filter === pill.id;
-          return (
-            <button
-              key={pill.id}
-              type="button"
-              aria-pressed={active}
-              onClick={() => setFilter(pill.id)}
-              className={`shrink-0 cursor-pointer rounded-full border px-3.5 py-1.5 text-xs font-bold whitespace-nowrap transition-all ${
-                active
-                  ? 'border-[#141210] bg-[#141210] text-white shadow-xs'
-                  : 'border-[#EAE2D6] bg-white text-[#6B655D] hover:border-[#D9CEBC] hover:bg-[#FAF7F2] hover:text-[#141210]'
-              }`}
-            >
-              {pill.label}
-            </button>
-          );
-        })}
-      </div>
-
-      {isPending ? (
-        <div
-          aria-label="Loading launches"
-          className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3"
-        >
-          {Array.from({ length: 6 }, (_, index) => (
-            <div
-              key={index}
-              className="card-porcelain h-64 animate-pulse rounded-2xl p-5"
-            >
-              <div className="flex items-center gap-3">
-                <div className="h-11 w-11 rounded-2xl bg-[#F4EFE6]" />
-                <div className="space-y-2">
-                  <div className="h-4 w-32 rounded-md bg-[#F4EFE6]" />
-                  <div className="h-3 w-16 rounded-md bg-[#F4EFE6]" />
-                </div>
-              </div>
-              <div className="mt-6 h-24 rounded-xl bg-[#FAF7F2]" />
-              <div className="mt-4 h-3 w-28 rounded-md bg-[#F4EFE6]" />
+              <button
+                type="button"
+                aria-pressed={viewMode === 'table'}
+                onClick={() => setViewMode('table')}
+                aria-label="Table view"
+                className={`inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md transition-colors ${
+                  viewMode === 'table'
+                    ? 'bg-[var(--pour-surface-secondary)] text-ink'
+                    : 'text-ink-muted hover:text-ink'
+                }`}
+              >
+                <List className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
             </div>
-          ))}
+          </div>
         </div>
-      ) : isError ? (
-        <div className="card-porcelain rounded-3xl p-8 text-center">
-          <p className="font-display text-base font-bold text-[#141210]">
-            Unable to load token launches
-          </p>
-          <p className="mt-1 text-sm text-[#6B655D]">
-            {error instanceof Error ? error.message : 'Please check your connection and retry.'}
-          </p>
-          <button
-            type="button"
-            onClick={() => {
-              void refetch();
-            }}
-            className="btn-porcelain mt-4 inline-flex cursor-pointer items-center rounded-xl px-4 py-2 text-sm"
+
+        {/* Animated Filter Bar */}
+        <div
+          role="group"
+          aria-label="Filter launches by hard asset or vault mode"
+          className="-mx-4 flex items-center gap-1.5 overflow-x-auto px-4 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:mx-0 sm:px-0"
+        >
+          {FILTER_PILLS.map((pill) => {
+            const active = filter === pill.id;
+            return (
+              <button
+                key={pill.id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setFilter(pill.id)}
+                className={`relative shrink-0 cursor-pointer rounded-full px-3.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                  active ? 'text-[var(--pour-canvas)]' : 'text-ink-secondary hover:text-ink'
+                }`}
+              >
+                {active ? (
+                  <motion.span
+                    layoutId="pour-market-filter-pill"
+                    transition={{ type: 'spring', stiffness: 450, damping: 35 }}
+                    className="absolute inset-0 -z-10 rounded-full bg-[var(--pour-ink)]"
+                  />
+                ) : (
+                  <span className="absolute inset-0 -z-10 rounded-full border border-hairline bg-[var(--pour-surface)]" />
+                )}
+                <span>{pill.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Directory Body */}
+        {isPending ? (
+          <div
+            aria-label="Loading launches"
+            className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
           >
-            Retry
-          </button>
-        </div>
-      ) : tokens.length === 0 ? (
-        <div className="card-porcelain flex flex-col items-center rounded-3xl px-6 py-12 text-center">
-          <GoldenGooseMark size={64} title="No matching launches" />
-          <h3 className="mt-4 font-display text-lg font-extrabold text-[#141210]">
-            No launches match these filters
-          </h3>
-          <p className="mt-1 max-w-md text-sm text-[#6B655D]">
-            Try clearing your search query or switching back to all hard-asset dividend vaults.
-          </p>
-          <button
-            type="button"
-            onClick={handleResetFilters}
-            className="btn-molten mt-5 inline-flex cursor-pointer items-center rounded-xl px-5 py-2.5 text-sm"
-          >
-            Reset Filters
-          </button>
-        </div>
-      ) : (
-        <>
+            {Array.from({ length: 8 }, (_, index) => (
+              <div key={index} className="card-porcelain h-48 animate-pulse rounded-2xl p-4">
+                <div className="flex items-center gap-2.5">
+                  <div className="h-10 w-10 rounded-xl bg-[var(--pour-surface-secondary)]" />
+                  <div className="space-y-2">
+                    <div className="h-3.5 w-28 rounded bg-[var(--pour-surface-secondary)]" />
+                    <div className="h-3 w-14 rounded bg-[var(--pour-surface-secondary)]" />
+                  </div>
+                </div>
+                <div className="mt-5 h-14 rounded-lg bg-[var(--pour-surface-secondary)]" />
+                <div className="mt-4 h-3 w-24 rounded bg-[var(--pour-surface-secondary)]" />
+              </div>
+            ))}
+          </div>
+        ) : isError ? (
+          <div className="card-porcelain rounded-2xl p-8 text-center">
+            <p className="text-sm font-semibold text-ink">Unable to load markets</p>
+            <p className="mt-1 text-xs text-ink-secondary">
+              {error instanceof Error ? error.message : 'Check your connection and retry.'}
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                void refetch();
+              }}
+              className="btn-porcelain mt-4 inline-flex cursor-pointer items-center rounded-lg px-4 py-2 text-xs"
+            >
+              Retry
+            </button>
+          </div>
+        ) : tokens.length === 0 ? (
+          <div className="card-porcelain flex flex-col items-center rounded-2xl px-6 py-12 text-center">
+            <GoldenGooseMark size={56} title="No matching launches" />
+            <h3 className="mt-4 font-serif-editorial text-2xl text-ink">
+              No markets match your filter
+            </h3>
+            <p className="mt-1 max-w-sm text-xs text-ink-secondary">
+              Clear your search or switch back to all Elysium markets.
+            </p>
+            <button
+              type="button"
+              onClick={handleResetFilters}
+              className="btn-editorial-primary mt-5 inline-flex cursor-pointer items-center rounded-lg px-4 py-2 text-xs"
+            >
+              Reset Filters
+            </button>
+          </div>
+        ) : viewMode === 'table' ? (
+          <div className="card-porcelain overflow-hidden rounded-2xl">
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[760px] text-left text-xs">
+                <thead className="border-b border-hairline bg-[var(--pour-surface-secondary)] text-[11px] font-medium text-ink-muted uppercase">
+                  <tr>
+                    <th className="px-4 py-3">Token</th>
+                    <th className="px-4 py-3 text-right">Price</th>
+                    <th className="px-4 py-3 text-right">Market Cap</th>
+                    <th className="px-4 py-3 text-right">24h Vol</th>
+                    <th className="px-4 py-3 text-right">Dividends Paid</th>
+                    <th className="px-4 py-3">Vault</th>
+                    <th className="px-4 py-3 text-right">Trend</th>
+                    <th className="px-4 py-3 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--pour-border)]">
+                  {tokens.map((token) => {
+                    const positive = token.volume24hUsd >= token.marketCapUsd * 0.08;
+                    return (
+                      <tr
+                        key={token.address}
+                        className="transition-colors hover:bg-[var(--pour-surface-secondary)]/55"
+                      >
+                        <td className="px-4 py-3">
+                          <Link
+                            href={`/token/${token.address}`}
+                            className="group flex items-center gap-2.5"
+                          >
+                            <TokenAvatar
+                              symbol={token.symbol}
+                              name={token.name}
+                              imageUrl={token.imageUrl}
+                              size={32}
+                            />
+                            <div className="min-w-0">
+                              <p className="truncate font-semibold text-ink group-hover:text-[var(--pour-accent)]">
+                                {token.name}
+                              </p>
+                              <p className="font-mono text-[11px] text-ink-muted">
+                                ${token.symbol} · {formatBps(token.totalFeeBps)}
+                              </p>
+                            </div>
+                          </Link>
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono font-medium tabular-nums text-ink">
+                          {formatUsd(token.priceUsd)}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono font-semibold tabular-nums text-ink">
+                          {formatCompactUsd(token.marketCapUsd)}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono tabular-nums text-ink-secondary">
+                          {formatCompactUsd(token.volume24hUsd)}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono font-medium tabular-nums text-[var(--pour-positive)]">
+                          {formatUsd(token.totalDividendsUsd)}
+                        </td>
+                        <td className="px-4 py-3">{renderVaultPill(token)}</td>
+                        <td className="px-4 py-3">
+                          <div className="flex justify-end">
+                            <SparklineSvg
+                              seed={token.address}
+                              positive={positive}
+                              width={76}
+                              height={24}
+                            />
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <Link
+                            href={`/token/${token.address}`}
+                            className="btn-porcelain inline-flex items-center gap-1 rounded-lg px-3 py-1 text-xs font-medium"
+                          >
+                            <span>Trade</span>
+                            <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                          </Link>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ) : (
           <div
             data-testid="token-directory-grid"
-            className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3"
+            className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
           >
             {tokens.map((token) => (
               <TokenCard key={token.address} token={token} />
             ))}
           </div>
+        )}
 
-          {hasNextPage && (
-            <div className="flex justify-center pt-2">
-              <button
-                type="button"
-                disabled={isFetchingNextPage}
-                onClick={() => {
-                  void fetchNextPage();
-                }}
-                className="btn-porcelain inline-flex cursor-pointer items-center rounded-2xl px-6 py-2.5 text-sm font-bold disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                {isFetchingNextPage ? 'Loading more...' : 'Load More'}
-              </button>
-            </div>
-          )}
-        </>
-      )}
+        {hasNextPage && (
+          <div className="flex justify-center pt-2">
+            <button
+              type="button"
+              disabled={isFetchingNextPage}
+              onClick={() => {
+                void fetchNextPage();
+              }}
+              className="btn-porcelain inline-flex cursor-pointer items-center rounded-xl px-5 py-2 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {isFetchingNextPage ? 'Loading more...' : 'Load More Markets'}
+            </button>
+          </div>
+        )}
+      </div>
     </section>
   );
 }

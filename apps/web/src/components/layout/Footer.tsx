@@ -4,9 +4,10 @@ import { PourLogo } from '@/components/brand/PourLogo';
 
 const PROTOCOL_LINKS = [
   { href: '/', label: 'Explore' },
-  { href: '/arena', label: 'Daily War' },
-  { href: '/claim', label: 'Claim X Fees' },
   { href: '/launch', label: 'Launch' },
+  { href: '/portfolio', label: 'Portfolio' },
+  { href: '/arena', label: 'Daily Arena' },
+  { href: '/claim', label: 'Claim X Vaults' },
   { href: '/cto', label: 'Montra CTO' },
 ] as const;
 
@@ -19,39 +20,41 @@ export interface FooterProps {
   readonly className?: string;
 }
 
-/** Warm porcelain footer with brand mark, Elysium 99901 pill, protocol navigation, and non-custodial notice. */
+/** Restrained editorial footer for pourmarkets.xyz on Kinetiq Elysium (99901). */
 export function Footer({ className = '' }: FooterProps) {
   return (
-    <footer className={`w-full border-t border-[#EAE2D6] bg-white text-[#6B655D] ${className}`.trim()}>
-      <div className="mx-auto w-full max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
+    <footer
+      className={`w-full border-t border-hairline bg-[var(--pour-surface)] text-ink-secondary ${className}`.trim()}
+    >
+      <div className="mx-auto w-full max-w-[1360px] px-4 py-10 sm:px-6 lg:px-8">
         <div className="grid grid-cols-1 gap-8 md:grid-cols-12">
-          <div className="space-y-4 md:col-span-6">
-            <Link href="/" className="inline-flex rounded-xl">
-              <PourLogo />
+          <div className="space-y-3.5 md:col-span-6">
+            <Link href="/" className="inline-flex rounded-lg">
+              <PourLogo size={30} />
             </Link>
 
-            <p className="max-w-md text-sm leading-relaxed text-[#6B655D]">
-              Direct-to-Pool Uniswap V4 launchpad pouring Gold, Silver, and SpaceX dividends with
-              X-claimable creator vaults on Kinetiq Elysium.
+            <p className="max-w-md text-sm leading-relaxed text-ink-secondary">
+              Hard-asset token markets on Kinetiq Elysium. Zero launch fee, permanently locked
+              Uniswap V4 pools, and on-chain X creator fee escrow.
             </p>
 
-            <div className="inline-flex items-center gap-2 rounded-full border border-[#EAE2D6] bg-[#FAF7F2] px-3 py-1.5 text-xs font-semibold text-[#6B655D]">
-              <span className="h-2 w-2 rounded-full bg-[#059669]" aria-hidden="true" />
+            <div className="inline-flex items-center gap-2 rounded-full border border-hairline bg-[var(--pour-surface-secondary)] px-3 py-1 text-xs font-medium text-ink-secondary">
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--pour-positive)]" aria-hidden="true" />
               <span>Kinetiq Elysium</span>
-              <span className="font-mono tabular-nums text-[#141210]">99901</span>
+              <span className="font-mono tabular-nums text-ink">99901</span>
             </div>
           </div>
 
           <div className="space-y-3 md:col-span-3">
-            <h3 className="font-display text-xs font-bold tracking-wider text-[#141210] uppercase">
-              Protocol
+            <h3 className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
+              Markets
             </h3>
             <ul className="space-y-2 text-sm">
               {PROTOCOL_LINKS.map((item) => (
                 <li key={item.href}>
                   <Link
                     href={item.href}
-                    className="inline-flex items-center text-[#6B655D] transition-colors hover:text-[#141210]"
+                    className="inline-flex items-center text-ink-secondary transition-colors hover:text-ink"
                   >
                     {item.label}
                   </Link>
@@ -61,8 +64,8 @@ export function Footer({ className = '' }: FooterProps) {
           </div>
 
           <div className="space-y-3 md:col-span-3">
-            <h3 className="font-display text-xs font-bold tracking-wider text-[#141210] uppercase">
-              Resources
+            <h3 className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
+              Protocol
             </h3>
             <ul className="space-y-2 text-sm">
               {RESOURCE_LINKS.map((item) => (
@@ -71,10 +74,10 @@ export function Footer({ className = '' }: FooterProps) {
                     href={item.href}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 text-[#6B655D] transition-colors hover:text-[#141210]"
+                    className="inline-flex items-center gap-1.5 text-ink-secondary transition-colors hover:text-ink"
                   >
                     <span>{item.label}</span>
-                    <ExternalLink className="h-3.5 w-3.5 shrink-0 opacity-70" aria-hidden="true" />
+                    <ExternalLink className="h-3.5 w-3.5 shrink-0 opacity-60" aria-hidden="true" />
                   </a>
                 </li>
               ))}
@@ -82,14 +85,12 @@ export function Footer({ className = '' }: FooterProps) {
           </div>
         </div>
 
-        <div className="mt-8 flex flex-col gap-2 border-t border-[#EAE2D6] pt-6 text-xs leading-relaxed text-[#6B655D] sm:flex-row sm:items-center sm:justify-between">
+        <div className="mt-8 flex flex-col gap-2 border-t border-hairline pt-5 text-xs leading-relaxed text-ink-muted sm:flex-row sm:items-center sm:justify-between">
           <p>
-            Non-custodial on-chain protocol. Launches, hard-asset conversions, and X fee claims
-            execute directly via smart contracts on Kinetiq Elysium — always verify token
-            addresses before swapping.
+            Non-custodial on-chain protocol. Always verify token contract addresses before trading.
           </p>
-          <span className="shrink-0 font-mono text-[11px] font-semibold text-[#141210]">
-            pour.sh
+          <span className="shrink-0 font-mono text-[11px] font-medium text-ink">
+            pourmarkets.xyz
           </span>
         </div>
       </div>
