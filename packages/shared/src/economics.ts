@@ -8,6 +8,11 @@ export const ARENA_BPS = 6n;
 export const POUR_BUYBACK_BPS = 14n;
 export const TREASURY_BPS = 10n;
 
+export const POUR_SPLIT_BURN_BPS = 5_000n;
+export const POUR_SPLIT_DIVIDEND_BPS = 2_000n;
+export const POUR_SPLIT_MARKETING_BPS = 1_500n;
+export const POUR_SPLIT_TREASURY_BPS = 1_500n;
+
 export const SNIPER_START_FEE_BPS = 9_900n;
 export const SNIPER_DECAY_DURATION = 900n;
 export const CTO_BOOST_DURATION = 86_400n;
@@ -53,6 +58,13 @@ export interface FeeSplits {
   readonly actualRefCut: bigint;
   readonly arenaTotal: bigint;
   readonly pourCut: bigint;
+}
+
+export interface PourCreatorSplit {
+  readonly burnCut: bigint;
+  readonly dividendCut: bigint;
+  readonly marketingCut: bigint;
+  readonly treasuryCut: bigint;
 }
 
 export interface TokenScoreInput {
@@ -187,6 +199,25 @@ export function computeFeeSplits(input: FeeSplitsInput): FeeSplits {
     actualRefCut,
     arenaTotal,
     pourCut,
+  };
+}
+
+/** Matches `LaunchHook._routeCreatorFee` (`VaultMode.POUR_SPLIT`) 50/20/15/15 split with rounding dust to `burnCut`. */
+export function computePourCreatorSplit(creatorFee: bigint): PourCreatorSplit {
+  if (creatorFee < 0n) {
+    throw new RangeError('creatorFee must be non-negative');
+  }
+
+  const dividendCut = (creatorFee * POUR_SPLIT_DIVIDEND_BPS) / BPS_DENOMINATOR;
+  const marketingCut = (creatorFee * POUR_SPLIT_MARKETING_BPS) / BPS_DENOMINATOR;
+  const treasuryCut = (creatorFee * POUR_SPLIT_TREASURY_BPS) / BPS_DENOMINATOR;
+  const burnCut = creatorFee - dividendCut - marketingCut - treasuryCut;
+
+  return {
+    burnCut,
+    dividendCut,
+    marketingCut,
+    treasuryCut,
   };
 }
 

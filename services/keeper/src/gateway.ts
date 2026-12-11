@@ -677,7 +677,7 @@ export class PostgresKeeperTargetsProvider<TQueryResult extends PgQueryResultHKT
       const quoteAddr = getAddress(row.quoteAsset);
       quoteSet.add(quoteAddr);
       poolIds.push(row.poolId.toLowerCase() as Hex);
-      if (row.vaultMode === 0 || row.vaultMode === 2) {
+      if (row.vaultMode === 0 || row.vaultMode === 2 || row.vaultMode === 5) {
         dividendTokens.push(tokenAddr);
       }
       if (row.vaultMode === 3 || quoteAddr === zeroAddress) {

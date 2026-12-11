@@ -89,6 +89,8 @@ describe('POUR canonical Zod API & KPI schemas', () => {
       imageUrl: `/v1/tokens/${tokenAddr}/image`,
     };
     expect(TokenSummarySchema.parse(tokenSummary)).toEqual(tokenSummary);
+    expect(TokenSummarySchema.parse({ ...tokenSummary, vaultMode: 5 }).vaultMode).toBe(5);
+    expect(() => TokenSummarySchema.parse({ ...tokenSummary, vaultMode: 6 })).toThrow();
 
     // Reject inline base64 images inside SSR/list summary payloads (including leading whitespace bypasses)
     expect(() =>

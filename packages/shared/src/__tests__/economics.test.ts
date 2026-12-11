@@ -8,6 +8,10 @@ import {
   MIN_UNIQUE_USERS_REFERRER,
   PROTOCOL_FEE_BPS,
   POUR_BUYBACK_BPS,
+  POUR_SPLIT_BURN_BPS,
+  POUR_SPLIT_DIVIDEND_BPS,
+  POUR_SPLIT_MARKETING_BPS,
+  POUR_SPLIT_TREASURY_BPS,
   REFERRAL_BPS,
   REF_ANTI_WASH_CAP_BPS,
   SNIPER_DECAY_DURATION,
@@ -16,6 +20,7 @@ import {
   computeArenaPayouts,
   computeEffectiveFeeBps,
   computeFeeSplits,
+  computePourCreatorSplit,
   computeReferrerScore,
   computeTokenScore,
   isqrt,
@@ -297,5 +302,44 @@ describe('POUR protocol economics & DailyArena math', () => {
         timestamp: 1_700_000_100n,
       }),
     ).toThrow(RangeError);
+  });
+
+  it('computes VaultMode.POUR_SPLIT 50/20/15/15 creator split with exact wei conservation and rounding dust to burnCut', () => {
+    expect(POUR_SPLIT_BURN_BPS).toBe(5_000n);
+    expect(POUR_SPLIT_DIVIDEND_BPS).toBe(2_000n);
+    expect(POUR_SPLIT_MARKETING_BPS).toBe(1_500n);
+    expect(POUR_SPLIT_TREASURY_BPS).toBe(1_500n);
+    expect(
+      POUR_SPLIT_BURN_BPS + POUR_SPLIT_DIVIDEND_BPS + POUR_SPLIT_MARKETING_BPS + POUR_SPLIT_TREASURY_BPS,
+    ).toBe(BPS_DENOMINATOR);
+
+    // Clean divisible creator fee (0.16 HYPE from a 10 HYPE swap at 200 bps)
+    const exact = computePourCreatorSplit(160_000_000_000_000_000n);
+    expect(exact).toEqual({
+      burnCut: 80_000_000_000_000_000n,
+      dividendCut: 32_000_000_000_000_000n,
+      marketingCut: 24_000_000_000_000_000n,
+      treasuryCut: 24_000_000_000_000_000n,
+    });
+
+    // Odd-wei creator fee (16_003 wei): floor(50%) = 8_001, +2 wei rounding remainder goes to burnCut
+    const odd = computePourCreatorSplit(16_003n);
+    expect(odd).toEqual({
+      burnCut: 8_003n,
+      dividendCut: 3_200n,
+      marketingCut: 2_400n,
+      treasuryCut: 2_400n,
+    });
+    expect(odd.burnCut + odd.dividendCut + odd.marketingCut + odd.treasuryCut).toBe(16_003n);
+
+    // Wei conservation across boundary and arbitrary odd values
+    const samples = [0n, 1n, 3n, 7n, 9_999n, 10_001n, 16_001n, 999_999_999_999_999_999n];
+    for (const amount of samples) {
+      const s = computePourCreatorSplit(amount);
+      expect(s.burnCut + s.dividendCut + s.marketingCut + s.treasuryCut).toBe(amount);
+      expect(s.burnCut).toBeGreaterThanOrEqual((amount * POUR_SPLIT_BURN_BPS) / BPS_DENOMINATOR);
+    }
+
+    expect(() => computePourCreatorSplit(-1n)).toThrow(RangeError);
   });
 });
