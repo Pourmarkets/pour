@@ -11,6 +11,7 @@
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
-    "lint:opsec": "node scripts/lint-opsec.mjs"
+    "lint:opsec": "node scripts/lint-opsec.mjs",
+    "check:commit-tz": "node scripts/check-commit-tz.mjs"
   }
 }
