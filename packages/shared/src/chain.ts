@@ -28,6 +28,7 @@ export const ELYSIUM_ADDRESSES = {
   EQMETA: '0x6a62E27ea23a933990e3B444cC23809314E9991B',
   EQMSFT: '0x05a297057bC92CeA0259D87901a65284E2E32026',
   EQMU: '0x85854E22a602FFF395240d0739D42E51f542018a',
+  XAUT0: '0x0e1DD4b12DA3372D89fC69131c45916249bd17aa',
 } as const satisfies Record<string, Address>;
 
 export const ELYSIUM_MAINNET: Chain = defineChain({
@@ -191,6 +192,17 @@ export const HARD_ASSET_CATALOG: readonly HardAssetMetadata[] = [
     directQuoteDefault: true,
     dividendDefault: true,
     accentColor: '#7C3AED',
+  },
+  {
+    symbol: 'XAUt0',
+    name: 'Tether Gold',
+    address: ELYSIUM_ADDRESSES.XAUT0,
+    decimals: 6,
+    category: 'metal',
+    tier: 3,
+    directQuoteDefault: false,
+    dividendDefault: true,
+    accentColor: '#D97706',
   },
   {
     symbol: 'EQAAPL',

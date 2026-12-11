@@ -86,6 +86,7 @@ contract ElysiumForkTest is Test {
     address internal constant EQMETA = 0x6a62E27ea23a933990e3B444cC23809314E9991B;
     address internal constant EQMSFT = 0x05a297057bC92CeA0259D87901a65284E2E32026;
     address internal constant EQMU = 0x85854E22a602FFF395240d0739D42E51f542018a;
+    address internal constant XAUT0 = 0x0e1DD4b12DA3372D89fC69131c45916249bd17aa;
 
     address internal governance = makeAddr("forkGovernance");
     address internal keeper = makeAddr("forkKeeper");
@@ -132,6 +133,7 @@ contract ElysiumForkTest is Test {
         assertGt(EQMETA.code.length, 0, "EQMETA missing bytecode");
         assertGt(EQMSFT.code.length, 0, "EQMSFT missing bytecode");
         assertGt(EQMU.code.length, 0, "EQMU missing bytecode");
+        assertGt(XAUT0.code.length, 0, "XAUt0 missing bytecode");
 
         assertEq(IERC20Metadata(WHYPE).decimals(), 18);
         assertEq(IERC20Metadata(KNTQ).decimals(), 18);
@@ -149,6 +151,7 @@ contract ElysiumForkTest is Test {
         assertEq(IERC20Metadata(EQMETA).decimals(), 8);
         assertEq(IERC20Metadata(EQMSFT).decimals(), 8);
         assertEq(IERC20Metadata(EQMU).decimals(), 8);
+        assertEq(IERC20Metadata(XAUT0).decimals(), 6);
     }
 
     function test_montraProtocolRegistryLiveSelectorsAndAdapterRequirement() public view {
@@ -499,6 +502,104 @@ contract ElysiumForkTest is Test {
         assertEq(address(s.zapRouter).balance, 0, "ZapRouter must hold 0 stranded HYPE");
         assertEq(IERC20(KNTQ).balanceOf(address(s.zapRouter)), 0, "ZapRouter must hold 0 stranded KNTQ");
         assertEq(IERC20(token).balanceOf(address(s.zapRouter)), 0, "ZapRouter must hold 0 stranded MemeToken");
+    }
+
+    function test_goldXaut0DividendVaultAndHardAssetFillerOnLiveElysiumFork() public {
+        ForkStack memory s = _deployForkStack();
+
+        vm.startPrank(governance);
+        s.registry
+            .setAssetConfig(
+                XAUT0,
+                AssetConfig({
+                    directQuoteEnabled: false,
+                    dividendRewardEnabled: true,
+                    startTick: 0,
+                    lpRangeTicks: 0,
+                    maxImpactBps: 300,
+                    cooldownSeconds: 300,
+                    minConvertAmount: 1e3,
+                    maxClipQuote: 2e6,
+                    twapPool: address(0),
+                    v3FeeTier: 0
+                })
+            );
+        s.filler.setRateBounds(address(0), XAUT0, 500, 500_000);
+        vm.stopPrank();
+
+        // Out-of-bounds keeper rate must revert; bounded rate succeeds.
+        vm.startPrank(keeper);
+        vm.expectRevert(PourErrors.InvalidImpactCap.selector);
+        s.filler.setRate(address(0), XAUT0, 1_000_000, 3600, 50);
+        s.filler.setRate(address(0), XAUT0, 10_000, 3600, 50);
+        vm.stopPrank();
+
+        // Fund HardAssetFiller with real XAUt0 storage balance on the live Elysium fork.
+        deal(XAUT0, address(s.filler), 10e6);
+        assertEq(IERC20(XAUT0).balanceOf(address(s.filler)), 10e6, "XAUt0 filler inventory mismatch");
+
+        vm.deal(creator, 10 ether);
+        vm.deal(trader, 10 ether);
+
+        (bytes32 userSalt, address predictedToken) =
+            _mineClientSalt(address(s.memeImpl), address(s.factory), creator, 1);
+        LaunchParams memory params = LaunchParams({
+            name: "Aurelia Gold",
+            symbol: "AGOLD",
+            quoteAsset: address(0),
+            totalFeeBps: 200,
+            antiSniperEnabled: false,
+            vaultMode: VaultMode.HARD_ASSET_DIVIDEND,
+            dividendRewardAsset: XAUT0,
+            xHandleHash: bytes32(0),
+            teamSplits: new SplitRecipient[](0),
+            ctoOriginAddress: address(0),
+            userSalt: userSalt,
+            saltSig: "",
+            saltDeadline: 0,
+            devBuyQuote: 0,
+            minDevTokensOut: 0
+        });
+
+        vm.prank(creator);
+        (address token, bytes32 rawPoolId) = s.factory.launch(params);
+        PoolId poolId = PoolId.wrap(rawPoolId);
+        assertEq(token, predictedToken, "XAUt0 dividend vanity token mismatch");
+
+        (Currency c0, Currency c1, uint24 fee, int24 tickSpacing, IHooks hooks_) = s.hook.poolKeys(poolId);
+        PoolKey memory key = PoolKey({currency0: c0, currency1: c1, fee: fee, tickSpacing: tickSpacing, hooks: hooks_});
+
+        vm.prank(trader, trader);
+        uint256 memeOut = s.zapRouter.buyExactHype{value: 5 ether}(key, 1, address(0), 0, block.timestamp + 60);
+        assertGt(memeOut, 0, "Zap buy on XAUt0 dividend token must succeed");
+
+        if (s.hook.pendingPoolCreatorFees(poolId) > 0) {
+            s.hook.flushPoolCreatorFees(poolId);
+        }
+        (address quoteAsset, address rewardAsset,,, uint256 pendingQuote,,,,, bool registered) =
+            s.dividendVault.tokenStates(token);
+        assertTrue(registered, "token must be registered in dividendVault");
+        assertEq(quoteAsset, address(0), "quoteAsset must be HYPE");
+        assertEq(rewardAsset, XAUT0, "rewardAsset must be XAUt0");
+        assertGt(pendingQuote, 0, "dividendVault must hold pending HYPE fees");
+
+        uint256 treasuryHypeBefore = treasury.balance;
+        uint256 vaultGoldBefore = IERC20(XAUT0).balanceOf(address(s.dividendVault));
+        vm.prank(keeper);
+        s.dividendVault.convertAndDistribute(token, pendingQuote, 1, block.timestamp + 60, true);
+        uint256 xautReceived = IERC20(XAUT0).balanceOf(address(s.dividendVault)) - vaultGoldBefore;
+        assertGt(xautReceived, 0, "HardAssetFiller must deliver XAUt0");
+        assertEq(treasury.balance - treasuryHypeBefore, pendingQuote, "Treasury must receive HYPE quote proceeds");
+
+        // Warp past the 6h dividend linear stream so the holder claims full XAUt0 payout.
+        vm.warp(block.timestamp + 6 hours + 1);
+        uint256 claimableGold = s.dividendVault.pendingReward(token, trader);
+        assertGt(claimableGold, 0, "trader must have claimable XAUt0 dividends");
+
+        uint256 traderGoldBefore = IERC20(XAUT0).balanceOf(trader);
+        vm.prank(trader);
+        s.dividendVault.claim(token);
+        assertEq(IERC20(XAUT0).balanceOf(trader) - traderGoldBefore, claimableGold, "trader must receive real XAUt0");
     }
 
     function _deployForkStack() internal returns (ForkStack memory s) {

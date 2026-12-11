@@ -15,7 +15,7 @@ import { CopyAddress } from '@/components/ui/CopyAddress';
 import { FreshnessPill } from '@/components/ui/FreshnessPill';
 import { TokenAvatar } from '@/components/ui/TokenAvatar';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
-import { PREVIEW_GOLD_ADDRESS, PREVIEW_SILVER_ADDRESS, getPreviewStats } from '@/lib/previewData';
+import { getPreviewStats } from '@/lib/previewData';
 
 const navigationMock = vi.hoisted(() => ({
   pathname: '/',
@@ -127,15 +127,10 @@ describe('AssetBadge and resolveAssetMeta', () => {
       label: 'kHYPE',
       tone: 'emerald',
     });
-    expect(resolveAssetMeta(PREVIEW_GOLD_ADDRESS)).toEqual({
-      symbol: 'GOLD',
+    expect(resolveAssetMeta(ELYSIUM_ADDRESSES.XAUT0)).toEqual({
+      symbol: 'XAUt0',
       label: 'Gold',
       tone: 'gold',
-    });
-    expect(resolveAssetMeta(PREVIEW_SILVER_ADDRESS)).toEqual({
-      symbol: 'SILVER',
-      label: 'Silver',
-      tone: 'silver',
     });
   });
 

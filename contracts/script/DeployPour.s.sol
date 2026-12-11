@@ -62,6 +62,15 @@ contract DeployPour is Script {
     address public constant ELYSIUM_EQMETA = 0x6a62E27ea23a933990e3B444cC23809314E9991B;
     address public constant ELYSIUM_EQMSFT = 0x05a297057bC92CeA0259D87901a65284E2E32026;
     address public constant ELYSIUM_EQMU = 0x85854E22a602FFF395240d0739D42E51f542018a;
+    address public constant ELYSIUM_XAUT0 = 0x0e1DD4b12DA3372D89fC69131c45916249bd17aa;
+
+    // Governance safety collars for HardAssetFiller Gold (XAUt0, 6 dec) conversions.
+    // HYPE (18 dec) -> XAUt0 (6 dec): 0.0005 to 0.5 oz per HYPE.
+    uint256 public constant XAUT0_HYPE_MIN_RATE_E18 = 500;
+    uint256 public constant XAUT0_HYPE_MAX_RATE_E18 = 500_000;
+    // USDC (6 dec) -> XAUt0 (6 dec): $10,000/oz down to $1,000/oz.
+    uint256 public constant XAUT0_USDC_MIN_RATE_E18 = 1e14;
+    uint256 public constant XAUT0_USDC_MAX_RATE_E18 = 1e15;
 
     uint128 public constant DEFAULT_POUR_BUYBACK_MAX_CLIP_HYPE = 50 ether;
     uint32 public constant DEFAULT_POUR_BUYBACK_COOLDOWN = 300;
@@ -396,25 +405,43 @@ contract DeployPour is Script {
         PourBuybackVault pourBuybackVault,
         address zapRouter
     ) internal {
-        (address[] memory assets, AssetConfig[] memory configs) = block.chainid == ELYSIUM_MAINNET_CHAIN_ID
-            || block.chainid == LOCAL_ANVIL_CHAIN_ID
-            ? _canonicalElysiumAssetConfigs()
-            : _testnetAssetConfigs();
+        bool seedMainnetAssets =
+            block.chainid == ELYSIUM_MAINNET_CHAIN_ID || block.chainid == LOCAL_ANVIL_CHAIN_ID;
+        (address[] memory assets, AssetConfig[] memory configs) =
+            seedMainnetAssets ? _canonicalElysiumAssetConfigs() : _testnetAssetConfigs();
 
         if (cfg.deployer == cfg.governance) {
             registry.setAssetConfigsBatch(assets, configs);
             pourBuybackVault.setBuybackRouter(zapRouter);
+            if (seedMainnetAssets) {
+                filler.setRateBounds(address(0), ELYSIUM_XAUT0, XAUT0_HYPE_MIN_RATE_E18, XAUT0_HYPE_MAX_RATE_E18);
+                filler.setRateBounds(ELYSIUM_USDC, ELYSIUM_XAUT0, XAUT0_USDC_MIN_RATE_E18, XAUT0_USDC_MAX_RATE_E18);
+            }
             require(registry.configuredAssets().length == assets.length, "ASSET_SEED_MISMATCH");
             require(pourBuybackVault.buybackRouter() == zapRouter, "BUYBACK_ROUTER_UNWIRED");
             console2.log("Seeded AssetRegistry entries directly:", assets.length);
         } else {
             bytes memory seedCalldata = abi.encodeCall(AssetRegistry.setAssetConfigsBatch, (assets, configs));
             bytes memory routerCalldata = abi.encodeCall(PourBuybackVault.setBuybackRouter, (zapRouter));
-            console2.log("Governance is external Safe; submit these 2 transactions from Governance Safe:");
+            console2.log("Governance is external Safe; submit these transactions from Governance Safe:");
             console2.log("  Tx 1 target (AssetRegistry):", address(registry));
             console2.logBytes(seedCalldata);
             console2.log("  Tx 2 target (PourBuybackVault):", address(pourBuybackVault));
             console2.logBytes(routerCalldata);
+            if (seedMainnetAssets) {
+                bytes memory hypeGoldBounds = abi.encodeCall(
+                    HardAssetFiller.setRateBounds,
+                    (address(0), ELYSIUM_XAUT0, XAUT0_HYPE_MIN_RATE_E18, XAUT0_HYPE_MAX_RATE_E18)
+                );
+                bytes memory usdcGoldBounds = abi.encodeCall(
+                    HardAssetFiller.setRateBounds,
+                    (ELYSIUM_USDC, ELYSIUM_XAUT0, XAUT0_USDC_MIN_RATE_E18, XAUT0_USDC_MAX_RATE_E18)
+                );
+                console2.log("  Tx 3 target (HardAssetFiller HYPE->XAUt0 bounds):", address(filler));
+                console2.logBytes(hypeGoldBounds);
+                console2.log("  Tx 4 target (HardAssetFiller USDC->XAUt0 bounds):", address(filler));
+                console2.logBytes(usdcGoldBounds);
+            }
         }
 
         if (block.chainid == ELYSIUM_TESTNET_CHAIN_ID) {
@@ -428,9 +455,9 @@ contract DeployPour is Script {
             "for each active Uniswap V3 TWAP pool."
         );
         console2.log(
-            "  2. Call HardAssetFiller.setRateBounds(quote, hardAsset, minRateE18, maxRateE18) on",
+            "  2. Fund HardAssetFiller with XAUt0 inventory and publish keeper setRate() on",
             address(filler),
-            "for Gold/Silver hard assets before keeper setRate() and inventory funding."
+            "(Silver SLVon 0xa201...F9d2 stays gated until its first HyperEVM bridge deploys L2 bytecode)."
         );
     }
 
@@ -448,8 +475,8 @@ contract DeployPour is Script {
         pure
         returns (address[] memory assets, AssetConfig[] memory configs)
     {
-        assets = new address[](16);
-        configs = new AssetConfig[](16);
+        assets = new address[](17);
+        configs = new AssetConfig[](17);
 
         // Tier 1: Core liquid quote & dividend assets (WHYPE is internal wrap only; native HYPE address(0) is canonical).
         // Opening FDV formula for 1e27 (1B 18-dec) supply: FDV_quote = 10^(27 - decimals) * 1.0001^(-startTick).
@@ -502,6 +529,10 @@ contract DeployPour is Script {
 
         assets[15] = ELYSIUM_EQMU;
         configs[15] = _rewardOnlyCfg(1e6, 100e8, 3000);
+
+        // Hard-asset precious metals settled via Treasury-funded HardAssetFiller (`v3FeeTier = 0`).
+        assets[16] = ELYSIUM_XAUT0; // XAUt0 (6 dec Tether Gold)
+        configs[16] = _rewardOnlyCfg(1e3, 2e6, 0);
     }
 
     function _quoteAndRewardCfg(

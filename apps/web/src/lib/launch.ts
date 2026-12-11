@@ -23,7 +23,6 @@ import {
   zeroAddress,
   zeroHash,
 } from 'viem';
-import { PREVIEW_GOLD_ADDRESS, PREVIEW_SILVER_ADDRESS } from './previewData';
 
 export const EXPLORER_BASE = 'https://explorer.elysium.kinetiq.xyz';
 export const MAX_TOKEN_IMAGE_BYTES = 2 * 1024 * 1024;
@@ -54,52 +53,22 @@ export interface HardAssetOption {
   readonly decimals: number;
   readonly category: 'native' | 'crypto' | 'metal' | 'preipo' | 'equity';
   readonly accentColor: `#${string}`;
-  readonly isPreviewBullion: boolean;
 }
 
-export const HARD_ASSET_LAUNCH_OPTIONS: readonly HardAssetOption[] = [
-  {
-    symbol: 'GOLD',
-    name: 'Tokenized Gold Bullion',
-    address: PREVIEW_GOLD_ADDRESS,
-    decimals: 18,
-    category: 'metal',
-    accentColor: '#D97706',
-    isPreviewBullion: true,
-  },
-  {
-    symbol: 'SILVER',
-    name: 'Tokenized Silver Bullion',
-    address: PREVIEW_SILVER_ADDRESS,
-    decimals: 18,
-    category: 'metal',
-    accentColor: '#64748B',
-    isPreviewBullion: true,
-  },
-  ...HARD_ASSET_CATALOG.filter((asset) => asset.dividendDefault).map((asset) => ({
-    symbol: asset.symbol,
-    name: asset.name,
-    address: getAddress(asset.address),
-    decimals: asset.decimals,
-    category: asset.category,
-    accentColor: asset.accentColor,
-    isPreviewBullion: false,
-  })),
-];
+export const HARD_ASSET_LAUNCH_OPTIONS: readonly HardAssetOption[] = HARD_ASSET_CATALOG.filter(
+  (asset) => asset.dividendDefault,
+).map((asset) => ({
+  symbol: asset.symbol,
+  name: asset.name,
+  address: getAddress(asset.address),
+  decimals: asset.decimals,
+  category: asset.category,
+  accentColor: asset.accentColor,
+}));
 
 export const DIRECT_QUOTE_OPTIONS = HARD_ASSET_CATALOG.filter(
   (asset) => asset.directQuoteDefault,
 );
-
-const PREVIEW_BULLION_ADDRESS_SET = new Set<string>([
-  PREVIEW_GOLD_ADDRESS.toLowerCase(),
-  PREVIEW_SILVER_ADDRESS.toLowerCase(),
-]);
-
-/** Returns true when `assetAddress` is a preview-only GOLD/SILVER sentinel (`0x9000...0001`/`0x9000...0002`). */
-export function isPreviewBullionAsset(assetAddress: string): boolean {
-  return PREVIEW_BULLION_ADDRESS_SET.has(assetAddress.trim().toLowerCase());
-}
 
 export interface LaunchFeeBreakdown {
   readonly totalFeeBps: number;
@@ -565,13 +534,6 @@ export function buildLaunchContractArgs(input: BuildLaunchArgsInput): BuiltLaunc
       : usesDividends
         ? getAddress(input.dividendRewardAsset)
         : zeroAddress;
-  if (
-    usesDividends &&
-    input.contractsConfigured !== false &&
-    isPreviewBullionAsset(dividendRewardAsset)
-  ) {
-    throw new RangeError('Preview GOLD/SILVER sentinels are not supported on live contracts');
-  }
   if (
     usesDividends &&
     ((quoteAsset === zeroAddress && dividendRewardAsset === getAddress(ELYSIUM_ADDRESSES.WHYPE)) ||
