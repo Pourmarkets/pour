@@ -303,6 +303,30 @@ describe('Launch wizard validation, fee splits, image auth & salt preview helper
     const treasury = getAddress('0x2222222222222222222222222222222222222222');
     expect(validatePourSplitWallets(zeroAddress, treasury).valid).toBe(false);
     expect(validatePourSplitWallets(marketing, 'bad').valid).toBe(false);
+    expect(validatePourSplitWallets(marketing, marketing).valid).toBe(false);
+    expect(validatePourSplitWallets(marketing, marketing.toLowerCase()).valid).toBe(false);
+    expect(() =>
+      buildLaunchContractArgs({
+        name: 'POUR',
+        symbol: 'POUR',
+        quoteAsset: zeroAddress,
+        totalFeeBps: 200,
+        antiSniperEnabled: true,
+        vaultMode: 5,
+        dividendRewardAsset: zeroAddress,
+        xHandle: '',
+        teamSplits: [
+          { account: marketing, bps: Number(POUR_SPLIT_MARKETING_BPS) },
+          { account: marketing, bps: Number(POUR_SPLIT_TREASURY_BPS) },
+        ],
+        ctoOriginAddress: null,
+        userSalt,
+        saltSig: '0x',
+        saltDeadline: 0n,
+        devBuyQuoteWei: 0n,
+        minDevTokensOut: 0n,
+      }),
+    ).toThrow(/distinct/i);
     const pourCheck = validatePourSplitWallets(marketing, treasury);
     expect(pourCheck.valid).toBe(true);
     expect(pourCheck.totalBps).toBe(

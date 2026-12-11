@@ -577,6 +577,11 @@ function matchesPreviewFilter(token: TokenSummary, filter: TokenFilter): boolean
         token.dividendRewardAsset === ELYSIUM_ADDRESSES.KHYPE ||
         token.quoteAsset === ELYSIUM_ADDRESSES.KHYPE
       );
+    case 'kntq':
+      return (
+        token.dividendRewardAsset === ELYSIUM_ADDRESSES.KNTQ ||
+        token.quoteAsset === ELYSIUM_ADDRESSES.KNTQ
+      );
     case 'x-claimable':
       return token.vaultMode === 1 || token.vaultMode === 2;
     case 'cto':

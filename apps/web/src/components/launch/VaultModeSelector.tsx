@@ -113,7 +113,6 @@ export interface VaultModeSelectorProps {
   readonly onPourMarketingWalletChange?: (value: string) => void;
   readonly pourTreasuryWallet?: string;
   readonly onPourTreasuryWalletChange?: (value: string) => void;
-  readonly contractsConfigured?: boolean;
   readonly className?: string;
 }
 

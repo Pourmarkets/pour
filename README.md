@@ -62,6 +62,8 @@ Every token locks its creator fee route immutably at launch across one of six no
 | **4** | **Team / CTO Split** | Splits creator fees across 1–5 wallets totaling `100%` | Direct pull claims anytime via `LaunchHook.claimTeamFees` |
 | **5** | **POUR Split (50/20/15/15)** | Routes `50%` to `$POUR` buyback-and-burn (`PourBuybackVault`), `20%` to `HYPE` holder dividends (`HardAssetDividendVault`), `15%` marketing wallet, `15%` treasury wallet | Immutable wallets pull via `LaunchHook.claimTeamFees`; dividends stream on-chain |
 
+> **Filler Conversion Scope:** Reward-only assets routed through `HardAssetFiller` (`XAUt0`, `UETH`, `EQNVDA`, `EQANT`, `EQSPY`, `EQQQQ`) currently convert only from `HYPE` and `USDC` pools.
+
 ## Fee Economics & Fairness
 
 | Parameter | Configuration |

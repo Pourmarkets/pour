@@ -1,3 +1,4 @@
 #!/bin/sh
 set -e
 node scripts/check-commit-tz.mjs
+node scripts/lint-opsec.mjs

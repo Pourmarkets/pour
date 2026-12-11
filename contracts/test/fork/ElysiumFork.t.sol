@@ -631,6 +631,8 @@ contract ElysiumForkTest is Test {
         uint256 fillerInventory;
         uint256 minRateE18;
         uint256 maxRateE18;
+        uint256 usdcMinRateE18;
+        uint256 usdcMaxRateE18;
     }
 
     function test_fiveNewTier3HardAssetsDecimalsV4PoolStateAndRewardConversionOnLiveElysiumFork() public {
@@ -649,7 +651,9 @@ contract ElysiumForkTest is Test {
                 expectedV4PoolId: 0xb265a59bfb53b9e6813bff1264eb6c1d98b57ed8e48b10b3458bdf4511f3e576,
                 fillerInventory: 2 ether,
                 minRateE18: deploy.UETH_HYPE_MIN_RATE_E18(),
-                maxRateE18: deploy.UETH_HYPE_MAX_RATE_E18()
+                maxRateE18: deploy.UETH_HYPE_MAX_RATE_E18(),
+                usdcMinRateE18: deploy.UETH_USDC_MIN_RATE_E18(),
+                usdcMaxRateE18: deploy.UETH_USDC_MAX_RATE_E18()
             }),
             RewardAssetCheck({
                 asset: EQNVDA,
@@ -659,7 +663,9 @@ contract ElysiumForkTest is Test {
                 expectedV4PoolId: 0xf07e9062c064d8631f8e2eb89a5070b0775e13a4ad859f6692c77ccecc1fb082,
                 fillerInventory: 100e8,
                 minRateE18: deploy.EQNVDA_HYPE_MIN_RATE_E18(),
-                maxRateE18: deploy.EQNVDA_HYPE_MAX_RATE_E18()
+                maxRateE18: deploy.EQNVDA_HYPE_MAX_RATE_E18(),
+                usdcMinRateE18: deploy.EQNVDA_USDC_MIN_RATE_E18(),
+                usdcMaxRateE18: deploy.EQNVDA_USDC_MAX_RATE_E18()
             }),
             RewardAssetCheck({
                 asset: EQANT,
@@ -669,7 +675,9 @@ contract ElysiumForkTest is Test {
                 expectedV4PoolId: 0xca649062a508eee68b5ddd7719ddbcb331cf74013c29e4ada5b0dcef43dc0228,
                 fillerInventory: 100e8,
                 minRateE18: deploy.EQANT_HYPE_MIN_RATE_E18(),
-                maxRateE18: deploy.EQANT_HYPE_MAX_RATE_E18()
+                maxRateE18: deploy.EQANT_HYPE_MAX_RATE_E18(),
+                usdcMinRateE18: deploy.EQANT_USDC_MIN_RATE_E18(),
+                usdcMaxRateE18: deploy.EQANT_USDC_MAX_RATE_E18()
             }),
             RewardAssetCheck({
                 asset: EQSPY,
@@ -679,7 +687,9 @@ contract ElysiumForkTest is Test {
                 expectedV4PoolId: 0x27576f28e206d5d4df94ad64acf57fdaeea5e4353b35766f0b73bc54c7220517,
                 fillerInventory: 50e8,
                 minRateE18: deploy.EQSPY_HYPE_MIN_RATE_E18(),
-                maxRateE18: deploy.EQSPY_HYPE_MAX_RATE_E18()
+                maxRateE18: deploy.EQSPY_HYPE_MAX_RATE_E18(),
+                usdcMinRateE18: deploy.EQSPY_USDC_MIN_RATE_E18(),
+                usdcMaxRateE18: deploy.EQSPY_USDC_MAX_RATE_E18()
             }),
             RewardAssetCheck({
                 asset: EQQQQ,
@@ -689,7 +699,9 @@ contract ElysiumForkTest is Test {
                 expectedV4PoolId: 0x4231a7abbd74ac27469c60e639b3e3487bf735c2f25af51ca5f0ca7d55a0c150,
                 fillerInventory: 50e8,
                 minRateE18: deploy.EQQQQ_HYPE_MIN_RATE_E18(),
-                maxRateE18: deploy.EQQQQ_HYPE_MAX_RATE_E18()
+                maxRateE18: deploy.EQQQQ_HYPE_MAX_RATE_E18(),
+                usdcMinRateE18: deploy.EQQQQ_USDC_MIN_RATE_E18(),
+                usdcMaxRateE18: deploy.EQQQQ_USDC_MAX_RATE_E18()
             })
         ];
 
@@ -726,14 +738,17 @@ contract ElysiumForkTest is Test {
         assertGt(sqrtPriceX96, 0, "V4 pool uninitialized");
         assertGt(v4Liq, 0, "V4 pool liquidity zero");
 
-        // Derive live spot HYPE -> asset rate from live V4 HYPE/USDC and ASSET/USDC sqrtPriceX96 values.
-        uint256 spotRateE18 = FullMath.mulDiv(
-            1e18, uint256(sqrtPriceHypeX96) * uint256(sqrtPriceHypeX96), uint256(sqrtPriceX96) * uint256(sqrtPriceX96)
-        );
-        assertGe(spotRateE18, c.minRateE18, "live spot rate below DeployPour min bound");
-        assertLe(spotRateE18, c.maxRateE18, "live spot rate above DeployPour max bound");
+        // Derive live spot HYPE -> asset and USDC -> asset rates from live V4 sqrtPriceX96 values.
+        uint256 assetPriceSq = uint256(sqrtPriceX96) * uint256(sqrtPriceX96);
+        uint256 spotRateE18 = FullMath.mulDiv(1e18, uint256(sqrtPriceHypeX96) * uint256(sqrtPriceHypeX96), assetPriceSq);
+        assertGe(spotRateE18, c.minRateE18, "live spot HYPE rate below DeployPour min bound");
+        assertLe(spotRateE18, c.maxRateE18, "live spot HYPE rate above DeployPour max bound");
 
-        // 3. Seed AssetRegistry and HardAssetFiller using DeployPour canonical rate bounds.
+        uint256 spotUsdcRateE18 = FullMath.mulDiv(1e18, uint256(1) << 192, assetPriceSq);
+        assertGe(spotUsdcRateE18, c.usdcMinRateE18, "live spot USDC rate below DeployPour min bound");
+        assertLe(spotUsdcRateE18, c.usdcMaxRateE18, "live spot USDC rate above DeployPour max bound");
+
+        // 3. Seed AssetRegistry and HardAssetFiller using DeployPour canonical HYPE and USDC rate bounds.
         vm.startPrank(governance);
         s.registry
             .setAssetConfig(
@@ -752,12 +767,16 @@ contract ElysiumForkTest is Test {
                 })
             );
         s.filler.setRateBounds(address(0), c.asset, c.minRateE18, c.maxRateE18);
+        s.filler.setRateBounds(USDC, c.asset, c.usdcMinRateE18, c.usdcMaxRateE18);
         vm.stopPrank();
 
         vm.startPrank(keeper);
         vm.expectRevert(PourErrors.InvalidImpactCap.selector);
         s.filler.setRate(address(0), c.asset, c.maxRateE18 + 1, 3600, 50);
         s.filler.setRate(address(0), c.asset, spotRateE18, 3600, 50);
+        vm.expectRevert(PourErrors.InvalidImpactCap.selector);
+        s.filler.setRate(USDC, c.asset, c.usdcMaxRateE18 + 1, 3600, 50);
+        s.filler.setRate(USDC, c.asset, spotUsdcRateE18, 3600, 50);
         vm.stopPrank();
         deal(c.asset, address(s.filler), c.fillerInventory);
 

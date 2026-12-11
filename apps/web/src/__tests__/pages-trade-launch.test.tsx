@@ -195,7 +195,6 @@ describe('VaultModeSelector', () => {
           onPourMarketingWalletChange={setMarketingWallet}
           pourTreasuryWallet={treasuryWallet}
           onPourTreasuryWalletChange={setTreasuryWallet}
-          contractsConfigured={false}
         />
       );
     }

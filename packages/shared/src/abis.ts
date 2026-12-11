@@ -217,7 +217,6 @@ export const HARD_ASSET_DIVIDEND_VAULT_ABI = [
   {"type":"event","name":"FactoryAndHookSet","inputs":[{"name":"factory","type":"address","indexed":true},{"name":"hook","type":"address","indexed":true}],"anonymous":false},
   {"type":"event","name":"GovernanceTransferStarted","inputs":[{"name":"currentGovernance","type":"address","indexed":true},{"name":"pendingGovernance","type":"address","indexed":true}],"anonymous":false},
   {"type":"event","name":"GovernanceTransferred","inputs":[{"name":"previousGovernance","type":"address","indexed":true},{"name":"newGovernance","type":"address","indexed":true}],"anonymous":false},
-  {"type":"event","name":"HookSet","inputs":[{"name":"hook","type":"address","indexed":true}],"anonymous":false},
   {"type":"event","name":"KeeperUpdated","inputs":[{"name":"previousKeeper","type":"address","indexed":true},{"name":"newKeeper","type":"address","indexed":true}],"anonymous":false},
   {"type":"event","name":"QuoteAccrued","inputs":[{"name":"token","type":"address","indexed":true},{"name":"quoteAsset","type":"address","indexed":true},{"name":"amount","type":"uint256","indexed":false},{"name":"pendingQuote","type":"uint256","indexed":false}],"anonymous":false},
   {"type":"event","name":"TokenRegistered","inputs":[{"name":"token","type":"address","indexed":true},{"name":"quoteAsset","type":"address","indexed":true},{"name":"rewardAsset","type":"address","indexed":true}],"anonymous":false},

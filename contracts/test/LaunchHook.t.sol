@@ -324,6 +324,41 @@ contract MockLaunchFactory {
     }
 }
 
+/// @dev Minimal harness exposing `_routeCreatorFee` so out-of-range enum fallback can be asserted directly.
+contract LaunchHookRouteHarness is LaunchHook {
+    constructor(
+        address poolManager_,
+        address registry_,
+        address referralVault_,
+        address socialFeeVault_,
+        address dividendVault_,
+        address dailyArena_,
+        address pourBuybackVault_,
+        address treasury_,
+        address governance_,
+        address keeper_,
+        address deployer_
+    )
+        LaunchHook(
+            poolManager_,
+            registry_,
+            referralVault_,
+            socialFeeVault_,
+            dividendVault_,
+            dailyArena_,
+            pourBuybackVault_,
+            treasury_,
+            governance_,
+            keeper_,
+            deployer_
+        )
+    {}
+
+    function exposedRouteCreatorFee(PoolId poolId, uint8 rawMode, address quoteAsset, uint256 creatorFee) external {
+        _routeCreatorFee(poolId, poolConfigs[poolId], rawMode, quoteAsset, creatorFee);
+    }
+}
+
 contract LaunchHookTest is Test {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
@@ -2097,6 +2132,13 @@ contract LaunchHookTest is Test {
         vm.expectRevert(PourErrors.ZeroAddress.selector);
         factory.registerOnly(key, cfg, zeroTrs);
 
+        // Identical marketing and treasury wallets revert InvalidSplitBps.
+        SplitRecipient[] memory dupWallets = new SplitRecipient[](2);
+        dupWallets[0] = SplitRecipient({account: marketing, bps: 1500});
+        dupWallets[1] = SplitRecipient({account: marketing, bps: 1500});
+        vm.expectRevert(PourErrors.InvalidSplitBps.selector);
+        factory.registerOnly(key, cfg, dupWallets);
+
         // Wrong bps reverts InvalidSplitBps.
         SplitRecipient[] memory badBpsA = new SplitRecipient[](2);
         badBpsA[0] = SplitRecipient({account: marketing, bps: 2000});
@@ -2125,6 +2167,40 @@ contract LaunchHookTest is Test {
         attackerSplits[1] = SplitRecipient({account: trader, bps: 1500});
         vm.expectRevert(PourErrors.AlreadyInitialized.selector);
         factory.registerOnly(key, cfg, attackerSplits);
+    }
+
+    function test_routeCreatorFee_revertsInvalidVaultMode() public {
+        bytes memory creationCode = abi.encodePacked(
+            type(LaunchHookRouteHarness).creationCode,
+            abi.encode(
+                address(poolManager),
+                address(registry),
+                address(referralVault),
+                address(socialFeeVault),
+                address(dividendVault),
+                address(dailyArena),
+                address(pourBuybackVault),
+                treasury,
+                governance,
+                keeper,
+                address(this)
+            )
+        );
+        bytes32 initCodeHash = keccak256(creationCode);
+        bytes32 salt;
+        address predicted;
+        for (uint256 i; i < 200_000; ++i) {
+            salt = bytes32(i);
+            predicted = hookDeployer.predict(salt, initCodeHash);
+            if ((uint160(predicted) & Hooks.ALL_HOOK_MASK) == HOOK_FLAGS) {
+                break;
+            }
+        }
+        require((uint160(predicted) & Hooks.ALL_HOOK_MASK) == HOOK_FLAGS, "HARNESS_SALT_NOT_FOUND");
+        LaunchHookRouteHarness harness = LaunchHookRouteHarness(payable(hookDeployer.deploy(salt, creationCode)));
+        PoolId poolId = PoolId.wrap(bytes32(uint256(1)));
+        vm.expectRevert(PourErrors.InvalidVaultMode.selector);
+        harness.exposedRouteCreatorFee(poolId, 6, address(0), 1 ether);
     }
 
     function _totalNativeFeesRecorded(PoolId poolId, address token, uint256 epoch) internal view returns (uint256) {

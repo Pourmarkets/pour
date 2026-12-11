@@ -172,6 +172,10 @@ describe('Home Discovery page (/)', () => {
       expect(within(grid).getByText('Bullion Reserve')).toBeInTheDocument();
     });
 
+    // Silver chip is hidden while catalog has no silver asset; KNTQ chip is rendered alongside kHYPE
+    expect(screen.queryByRole('button', { name: 'Silver' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'KNTQ' })).toBeInTheDocument();
+
     // Filter by Gold
     fireEvent.click(screen.getByRole('button', { name: 'Gold' }));
     await waitFor(() => {

@@ -101,6 +101,29 @@ contract DeployPour is Script {
     uint256 public constant EQQQQ_HYPE_MIN_RATE_E18 = 500_000;
     uint256 public constant EQQQQ_HYPE_MAX_RATE_E18 = 100_000_000;
 
+    // Governance safety collars for HardAssetFiller USDC (6 dec) -> Tier-3 reward conversions.
+    // Reference spot rates derived on Elysium 99901 block 22,712,017 from each asset's live Uniswap V4 ASSET/USDC pool.
+    // UETH (18 dec): $1,440.61 via V4 UETH/USDC (`0xb265...e576`).
+    // Spot ~= 6.9415e26 wei UETH per 1e18 raw USDC; collar 2.5e26 ($4,000/UETH) to 3e27 ($333/UETH).
+    uint256 public constant UETH_USDC_MIN_RATE_E18 = 25e25;
+    uint256 public constant UETH_USDC_MAX_RATE_E18 = 3e27;
+    // EQNVDA (8 dec): $126.86 via V4 EQNVDA/USDC (`0xf07e...b082`).
+    // Spot ~= 7.8829e17 raw EQNVDA per 1e18 raw USDC; collar 3e17 ($333/share) to 3.2e18 ($31.25/share).
+    uint256 public constant EQNVDA_USDC_MIN_RATE_E18 = 3e17;
+    uint256 public constant EQNVDA_USDC_MAX_RATE_E18 = 32e17;
+    // EQANT (8 dec): $119.42 via V4 EQANT/USDC (`0xca64...0228`).
+    // Spot ~= 8.3739e17 raw EQANT per 1e18 raw USDC; collar 3.3e17 ($303/share) to 3.4e18 ($29.41/share).
+    uint256 public constant EQANT_USDC_MIN_RATE_E18 = 33e16;
+    uint256 public constant EQANT_USDC_MAX_RATE_E18 = 34e17;
+    // EQSPY (8 dec): $705.41 via V4 EQSPY/USDC (`0x2757...0517`).
+    // Spot ~= 1.4176e17 raw EQSPY per 1e18 raw USDC; collar 5.5e16 ($1,818/share) to 5.7e17 ($175/share).
+    uint256 public constant EQSPY_USDC_MIN_RATE_E18 = 55e15;
+    uint256 public constant EQSPY_USDC_MAX_RATE_E18 = 57e16;
+    // EQQQQ (8 dec): $637.83 via V4 EQQQQ/USDC (`0x4231...c150`).
+    // Spot ~= 1.5678e17 raw EQQQQ per 1e18 raw USDC; collar 6e16 ($1,667/share) to 6.3e17 ($159/share).
+    uint256 public constant EQQQQ_USDC_MIN_RATE_E18 = 6e16;
+    uint256 public constant EQQQQ_USDC_MAX_RATE_E18 = 63e16;
+
     uint128 public constant DEFAULT_POUR_BUYBACK_MAX_CLIP_HYPE = 50 ether;
     uint32 public constant DEFAULT_POUR_BUYBACK_COOLDOWN = 300;
 
@@ -450,6 +473,11 @@ contract DeployPour is Script {
                 filler.setRateBounds(address(0), ELYSIUM_EQANT, EQANT_HYPE_MIN_RATE_E18, EQANT_HYPE_MAX_RATE_E18);
                 filler.setRateBounds(address(0), ELYSIUM_EQSPY, EQSPY_HYPE_MIN_RATE_E18, EQSPY_HYPE_MAX_RATE_E18);
                 filler.setRateBounds(address(0), ELYSIUM_EQQQQ, EQQQQ_HYPE_MIN_RATE_E18, EQQQQ_HYPE_MAX_RATE_E18);
+                filler.setRateBounds(ELYSIUM_USDC, ELYSIUM_UETH, UETH_USDC_MIN_RATE_E18, UETH_USDC_MAX_RATE_E18);
+                filler.setRateBounds(ELYSIUM_USDC, ELYSIUM_EQNVDA, EQNVDA_USDC_MIN_RATE_E18, EQNVDA_USDC_MAX_RATE_E18);
+                filler.setRateBounds(ELYSIUM_USDC, ELYSIUM_EQANT, EQANT_USDC_MIN_RATE_E18, EQANT_USDC_MAX_RATE_E18);
+                filler.setRateBounds(ELYSIUM_USDC, ELYSIUM_EQSPY, EQSPY_USDC_MIN_RATE_E18, EQSPY_USDC_MAX_RATE_E18);
+                filler.setRateBounds(ELYSIUM_USDC, ELYSIUM_EQQQQ, EQQQQ_USDC_MIN_RATE_E18, EQQQQ_USDC_MAX_RATE_E18);
             }
             require(registry.configuredAssets().length == assets.length, "ASSET_SEED_MISMATCH");
             require(pourBuybackVault.buybackRouter() == zapRouter, "BUYBACK_ROUTER_UNWIRED");
@@ -519,6 +547,46 @@ contract DeployPour is Script {
                     EQQQQ_HYPE_MIN_RATE_E18,
                     EQQQQ_HYPE_MAX_RATE_E18
                 );
+                _logRateBoundsTx(
+                    address(filler),
+                    "  Tx 10 target (HardAssetFiller USDC->UETH bounds):",
+                    ELYSIUM_USDC,
+                    ELYSIUM_UETH,
+                    UETH_USDC_MIN_RATE_E18,
+                    UETH_USDC_MAX_RATE_E18
+                );
+                _logRateBoundsTx(
+                    address(filler),
+                    "  Tx 11 target (HardAssetFiller USDC->EQNVDA bounds):",
+                    ELYSIUM_USDC,
+                    ELYSIUM_EQNVDA,
+                    EQNVDA_USDC_MIN_RATE_E18,
+                    EQNVDA_USDC_MAX_RATE_E18
+                );
+                _logRateBoundsTx(
+                    address(filler),
+                    "  Tx 12 target (HardAssetFiller USDC->EQANT bounds):",
+                    ELYSIUM_USDC,
+                    ELYSIUM_EQANT,
+                    EQANT_USDC_MIN_RATE_E18,
+                    EQANT_USDC_MAX_RATE_E18
+                );
+                _logRateBoundsTx(
+                    address(filler),
+                    "  Tx 13 target (HardAssetFiller USDC->EQSPY bounds):",
+                    ELYSIUM_USDC,
+                    ELYSIUM_EQSPY,
+                    EQSPY_USDC_MIN_RATE_E18,
+                    EQSPY_USDC_MAX_RATE_E18
+                );
+                _logRateBoundsTx(
+                    address(filler),
+                    "  Tx 14 target (HardAssetFiller USDC->EQQQQ bounds):",
+                    ELYSIUM_USDC,
+                    ELYSIUM_EQQQQ,
+                    EQQQQ_USDC_MIN_RATE_E18,
+                    EQQQQ_USDC_MAX_RATE_E18
+                );
             }
         }
 
@@ -533,7 +601,7 @@ contract DeployPour is Script {
             "for each active Uniswap V3 TWAP pool."
         );
         console2.log(
-            "  2. Fund HardAssetFiller with XAUt0 inventory and publish keeper setRate() on",
+            "  2. Fund HardAssetFiller with inventory for XAUt0, UETH, EQNVDA, EQANT, EQSPY, and EQQQQ and publish keeper setRate() on",
             address(filler),
             "(Silver SLVon 0xa201...F9d2 stays gated until its first HyperEVM bridge deploys L2 bytecode)."
         );

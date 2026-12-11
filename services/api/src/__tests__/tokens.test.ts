@@ -233,7 +233,7 @@ describe('GET /v1/tokens discovery, cursor pagination, filters, sorts, detail & 
     await app.close();
   });
 
-  it('supports all 9 filters, all 5 sorts, search q, and rejects malformed cursors with 400', async () => {
+  it('supports all 10 filters, all 5 sorts, search q, and rejects malformed cursors with 400', async () => {
     const { app } = createTestApp();
 
     const expectedByFilter: Record<string, string[]> = {
@@ -244,6 +244,7 @@ describe('GET /v1/tokens discovery, cursor pagination, filters, sorts, detail & 
       nvda: ['NVDAI'],
       tsla: ['CYBR'],
       khype: ['KHP'],
+      kntq: [],
       'x-claimable': ['NVDAI', 'ORBT'],
       cto: ['NVDAI'],
     };

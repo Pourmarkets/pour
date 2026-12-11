@@ -1,5 +1,6 @@
 'use client';
 
+import { HARD_ASSET_CATALOG } from '@pour/shared';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { motion } from 'framer-motion';
 import { ArrowDownUp, ArrowUpRight, ChevronDown, LayoutGrid, List, Search, X } from 'lucide-react';
@@ -25,14 +26,19 @@ interface FilterPill {
   readonly label: string;
 }
 
+const HAS_CATALOG_SILVER = HARD_ASSET_CATALOG.some(
+  (asset) => asset.category === 'metal' && /silver|slv/i.test(asset.symbol),
+);
+
 const FILTER_PILLS: readonly FilterPill[] = [
   { id: 'all', label: 'All' },
   { id: 'gold', label: 'Gold' },
-  { id: 'silver', label: 'Silver' },
+  ...(HAS_CATALOG_SILVER ? ([{ id: 'silver', label: 'Silver' }] as const) : []),
   { id: 'spacex', label: 'SpaceX' },
   { id: 'nvda', label: 'NVIDIA' },
   { id: 'tsla', label: 'Tesla' },
   { id: 'khype', label: 'kHYPE' },
+  { id: 'kntq', label: 'KNTQ' },
   { id: 'x-claimable', label: 'X Vaults' },
   { id: 'cto', label: 'Montra CTO' },
 ];
