@@ -1048,9 +1048,9 @@ describe('Whole-branch audit regressions', () => {
           <WalletModal open={true} onClose={() => {}} />
         </Providers>,
       );
-      expect(ssrHtml).toContain('Connect Wallet');
-      expect(ssrHtml).not.toContain('Wallet Connected');
-      expect(ssrHtml).not.toContain('Active Account');
+      expect(ssrHtml).toContain('Connect a wallet');
+      expect(ssrHtml).not.toContain('Wallet connected');
+      expect(ssrHtml).not.toContain('Active account');
 
       renderWithProviders(<WalletModal open={true} onClose={() => {}} />);
       expect(screen.getByRole('heading', { name: /Wallet Connected/i })).toBeInTheDocument();
@@ -1323,7 +1323,7 @@ describe('Whole-branch audit regressions', () => {
 
       const dialogs = screen.getAllByRole('dialog');
       expect(dialogs).toHaveLength(2);
-      expect(screen.getByRole('heading', { name: /^Connect Wallet$/i })).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: /^Connect a wallet$/i })).toBeInTheDocument();
     });
 
     it('traps Tab/Shift+Tab focus inside EditorialModal and restores focus to trigger on close', async () => {

@@ -152,7 +152,7 @@ export function ArenaReferrerTable({
           <div>
             <div className="flex items-center gap-2">
               <Award className="h-4 w-4 text-[var(--pour-accent)]" aria-hidden="true" />
-              <h2 className="font-serif-editorial text-2xl font-normal tracking-tight text-ink">
+              <h2 className="font-display text-2xl font-normal tracking-tight text-ink">
                 Top-5 Referrers
               </h2>
             </div>
@@ -275,7 +275,7 @@ export function ArenaReferrerTable({
               <Gift className="h-4 w-4" aria-hidden="true" />
             </span>
             <div>
-              <h2 className="font-serif-editorial text-2xl font-normal text-ink">
+              <h2 className="font-display text-2xl font-normal text-ink">
                 Your Referrer Arena Prizes
               </h2>
               <p className="text-xs text-ink-secondary">Claim your settled HYPE prizes anytime</p>

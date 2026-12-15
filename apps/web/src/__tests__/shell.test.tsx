@@ -44,12 +44,16 @@ const wagmiMock = vi.hoisted(() => ({
   chainId: 99901,
   accountChainId: undefined as number | undefined,
   activeConnector: undefined as MockConnector | undefined,
+  balance: { value: 12_480_000_000_000_000_000n, decimals: 18 } as
+    | { value: bigint; decimals: number }
+    | undefined,
   connectors: [{ id: 'injected', uid: 'uid-injected', name: 'Injected', type: 'injected' }] as MockConnector[],
   connectAsync: vi.fn(),
   connectReset: vi.fn(),
   disconnect: vi.fn(),
   disconnectAsync: vi.fn(),
   switchChainAsync: vi.fn(),
+  isSwitching: false,
 }));
 
 vi.mock('wagmi', async (importOriginal) => {
@@ -61,6 +65,9 @@ vi.mock('wagmi', async (importOriginal) => {
       isConnected: wagmiMock.isConnected,
       chainId: wagmiMock.accountChainId ?? wagmiMock.chainId,
       connector: wagmiMock.activeConnector,
+    }),
+    useBalance: () => ({
+      data: wagmiMock.isConnected ? wagmiMock.balance : undefined,
     }),
     useChainId: () => wagmiMock.chainId,
     useConnect: () => ({
@@ -78,7 +85,7 @@ vi.mock('wagmi', async (importOriginal) => {
     useSwitchChain: () => ({
       switchChain: wagmiMock.switchChainAsync,
       switchChainAsync: wagmiMock.switchChainAsync,
-      isPending: false,
+      isPending: wagmiMock.isSwitching,
       error: null,
     }),
   };
@@ -93,12 +100,14 @@ beforeEach(() => {
   wagmiMock.chainId = 99901;
   wagmiMock.accountChainId = undefined;
   wagmiMock.activeConnector = undefined;
+  wagmiMock.balance = { value: 12_480_000_000_000_000_000n, decimals: 18 };
   wagmiMock.connectors = [...DEFAULT_CONNECTORS];
   wagmiMock.connectAsync.mockReset();
   wagmiMock.connectReset.mockReset();
   wagmiMock.disconnect.mockReset();
   wagmiMock.disconnectAsync.mockReset().mockResolvedValue(undefined);
   wagmiMock.switchChainAsync.mockReset();
+  wagmiMock.isSwitching = false;
 });
 
 afterEach(() => {
@@ -368,9 +377,12 @@ describe('WalletModal', () => {
     expect(screen.getByText(/no browser wallet extension detected/i)).toBeInTheDocument();
     expect(wagmiMock.connectAsync).not.toHaveBeenCalled();
 
-    const installMetaMaskLink = screen.getByRole('link', { name: /install browser extension/i });
+    const installMetaMaskLink = screen.getByRole('link', { name: /install metamask extension/i });
     expect(installMetaMaskLink).toHaveAttribute('href', 'https://metamask.io/download/');
     expect(installMetaMaskLink).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(
+      screen.getByText(/On a phone\? Open pourmarkets\.xyz inside your wallet app's browser\./i),
+    ).toBeInTheDocument();
 
     for (const walletName of ['MetaMask', 'Rabby', 'OKX Wallet', 'Coinbase Wallet']) {
       const link = screen.getByRole('link', { name: new RegExp(`^${walletName}$`, 'i') });
@@ -578,40 +590,50 @@ describe('WalletModal', () => {
 });
 
 describe('Navbar', () => {
-  it('renders brand link, active route indicator, Portfolio route, Theme toggle, Launch CTA, and Connect button', () => {
+  it('renders brand link, primary nav routes, Theme toggle, Launch CTA, and Connect wallet button', () => {
     navigationMock.pathname = '/arena';
     const ssrHtml = renderToString(
       <Providers>
         <Navbar />
       </Providers>,
     );
-    expect(ssrHtml).toContain('Connect');
-    expect(ssrHtml).toContain('Launch');
+    expect(ssrHtml).toContain('Connect wallet');
+    expect(ssrHtml).toContain('Launch a token');
 
     render(
       <Providers>
         <Navbar />
       </Providers>,
     );
+
+    expect(screen.getByRole('link', { name: 'Pour home' })).toHaveAttribute('href', '/');
 
     const arenaLink = screen.getByRole('link', { name: 'Arena' });
     expect(arenaLink).toHaveAttribute('aria-current', 'page');
     expect(arenaLink).toHaveAttribute('href', '/arena');
 
-    expect(screen.getByRole('link', { name: 'Explore' })).not.toHaveAttribute('aria-current');
-    expect(screen.getByRole('link', { name: 'Portfolio' })).toHaveAttribute('href', '/portfolio');
-    expect(screen.getByRole('link', { name: 'Claim X' })).toHaveAttribute('href', '/claim');
+    expect(screen.getByRole('link', { name: 'Markets' })).toHaveAttribute('href', '/markets');
+    expect(screen.getByRole('link', { name: 'Launch' })).toHaveAttribute('href', '/launch');
+    expect(screen.getByRole('link', { name: 'Fees' })).toHaveAttribute('href', '/#fees');
     expect(screen.getByRole('link', { name: 'Docs' })).toHaveAttribute('href', '/docs');
-    expect(screen.getAllByRole('link', { name: /^Launch$/i })[0]).toHaveAttribute('href', '/launch');
+    expect(screen.getByRole('link', { name: 'Launch a token' })).toHaveAttribute('href', '/launch');
 
-    fireEvent.click(screen.getByRole('button', { name: /^Connect$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Connect wallet$/i }));
     expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Connect a wallet' })).toBeInTheDocument();
   });
 
-  it('shows connected wallet pill after mount and toggles accessible 390px mobile drawer', () => {
+  it('shows connected wallet button, opens account menu with balance/copy/disconnect, and toggles 390px mobile drawer', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+
     wagmiMock.isConnected = true;
     wagmiMock.address = '0x000000000000000000000000000000000000901d';
     wagmiMock.chainId = 99901;
+    wagmiMock.activeConnector = { id: 'io.metamask', name: 'MetaMask', type: 'injected' };
 
     render(
       <Providers>
@@ -619,7 +641,27 @@ describe('Navbar', () => {
       </Providers>,
     );
 
-    expect(screen.getByRole('button', { name: /0x0000\.\.\.901d/i })).toBeInTheDocument();
+    const accountButton = screen.getByRole('button', { name: /0x0000…901d/i });
+    expect(accountButton).toBeInTheDocument();
+
+    fireEvent.click(accountButton);
+    const menu = screen.getByRole('menu', { name: 'Wallet' });
+    expect(menu).toHaveTextContent('MetaMask');
+    expect(menu).toHaveTextContent('Elysium');
+    expect(menu).toHaveTextContent('12.48 HYPE');
+    expect(screen.getByRole('menuitem', { name: 'My tokens and dividends' })).toHaveAttribute(
+      'href',
+      '/portfolio',
+    );
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Copy address' }));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith('0x000000000000000000000000000000000000901d');
+      expect(screen.getByRole('menuitem', { name: 'Copied' })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Disconnect' }));
+    expect(wagmiMock.disconnect).toHaveBeenCalledTimes(1);
 
     const toggle = screen.getByRole('button', { name: /open menu/i });
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
@@ -630,14 +672,40 @@ describe('Navbar', () => {
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
     const drawer = document.getElementById(controlsId!);
     expect(drawer).not.toBeNull();
+    expect(drawer).toHaveTextContent('Markets');
     expect(drawer).toHaveTextContent('Arena');
-    expect(drawer).toHaveTextContent('Portfolio');
 
     const drawerArenaLink = drawer!.querySelector('a[href="/arena"]');
     expect(drawerArenaLink).not.toBeNull();
     drawerArenaLink!.addEventListener('click', (event) => event.preventDefault());
     fireEvent.click(drawerArenaLink!);
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('shows Wrong network button and bottom pill with Switch to Elysium action when on another chain', async () => {
+    wagmiMock.isConnected = true;
+    wagmiMock.address = '0x000000000000000000000000000000000000901d';
+    wagmiMock.chainId = 1;
+    wagmiMock.accountChainId = 1;
+    wagmiMock.switchChainAsync.mockResolvedValueOnce(undefined);
+
+    render(
+      <Providers>
+        <Navbar />
+      </Providers>,
+    );
+
+    const wrongBtn = screen.getByRole('button', { name: 'Wrong network' });
+    expect(wrongBtn).toBeInTheDocument();
+
+    const pill = screen.getByRole('status');
+    expect(pill).toHaveTextContent('Your wallet is on another network');
+    const switchPillBtn = screen.getByRole('button', { name: 'Switch to Elysium' });
+    fireEvent.click(switchPillBtn);
+
+    await waitFor(() => {
+      expect(wagmiMock.switchChainAsync).toHaveBeenCalledWith({ chainId: 99901 });
+    });
   });
 });
 
@@ -688,34 +756,30 @@ describe('ReferralBanner', () => {
 });
 
 describe('Footer', () => {
-  it('renders brand mark, Elysium 99901 network pill, Protocol/Resources links, and non-custodial notice', () => {
+  it('renders espresso footer with display statement, sleeping cat, five links, and built-on-Elysium line', () => {
     render(<Footer />);
 
-    expect(screen.getByRole('img', { name: 'POUR' })).toBeInTheDocument();
-    expect(screen.getByText(/99901/)).toBeInTheDocument();
+    const footer = screen.getByRole('contentinfo');
+    expect(footer).toHaveAttribute('data-tone', 'esp');
+    expect(footer).toHaveTextContent('Launch it.');
+    expect(footer).toHaveTextContent('Let it purr.');
+    expect(screen.getByRole('img', { name: 'Pour sleeping cat' })).toBeInTheDocument();
 
-    expect(screen.getByRole('link', { name: 'Explore' })).toHaveAttribute('href', '/');
-    expect(screen.getByRole('link', { name: 'Daily Arena' })).toHaveAttribute('href', '/arena');
-    expect(screen.getByRole('link', { name: 'Claim X Vaults' })).toHaveAttribute('href', '/claim');
+    expect(screen.getByRole('link', { name: 'Markets' })).toHaveAttribute('href', '/markets');
     expect(screen.getByRole('link', { name: 'Launch' })).toHaveAttribute('href', '/launch');
-    expect(screen.getByRole('link', { name: 'Portfolio' })).toHaveAttribute('href', '/portfolio');
-    expect(screen.getByRole('link', { name: 'Migrate from Montra' })).toHaveAttribute('href', '/cto');
-    expect(screen.getByRole('link', { name: 'Documentation' })).toHaveAttribute('href', '/docs');
+    expect(screen.getByRole('link', { name: 'Arena' })).toHaveAttribute('href', '/arena');
+    expect(screen.getByRole('link', { name: 'Docs' })).toHaveAttribute('href', '/docs');
 
-    const githubLink = screen.getByRole('link', { name: /github/i });
-    expect(githubLink).toHaveAttribute('href', 'https://github.com/Pourmarkets/pour');
-    expect(githubLink).toHaveAttribute('rel', 'noopener noreferrer');
+    const xLink = screen.getByRole('link', { name: 'X' });
+    expect(xLink).toHaveAttribute('href', 'https://x.com/pourmarkets');
+    expect(xLink).toHaveAttribute('rel', 'noopener noreferrer');
 
-    const explorerLink = screen.getByRole('link', { name: /elysium explorer/i });
-    expect(explorerLink).toHaveAttribute('href', 'https://explorer.elysium.kinetiq.xyz');
-    expect(explorerLink).toHaveAttribute('rel', 'noopener noreferrer');
-
-    expect(screen.getByText(/non-custodial/i)).toBeInTheDocument();
+    expect(screen.getByText('pourmarkets.xyz · Built on Elysium')).toBeInTheDocument();
   });
 });
 
 describe('AppShell', () => {
-  it('composes TopLiveStrip, Navbar, ReferralBanner, main flex-1, and Footer cleanly', () => {
+  it('composes Navbar, ReferralBanner, main flex-1 with paper tone, and espresso Footer cleanly', () => {
     window.history.replaceState({}, '', '/?ref=0x3333333333333333333333333333333333333333');
 
     const ssrHtml = renderToString(
@@ -725,8 +789,9 @@ describe('AppShell', () => {
         </AppShell>
       </Providers>,
     );
-    expect(ssrHtml).toContain('Buyback Pot');
-    expect(ssrHtml).toContain('<main class="flex-1"><div>Page Content</div></main>');
+    expect(ssrHtml).toContain('Connect wallet');
+    expect(ssrHtml).toContain('<main data-tone="paper" class="flex-1"><div>Page Content</div></main>');
+    expect(ssrHtml).toContain('Launch it.');
 
     render(
       <Providers>
@@ -738,10 +803,10 @@ describe('AppShell', () => {
 
     const main = screen.getByRole('main');
     expect(main).toHaveClass('flex-1');
+    expect(main).toHaveAttribute('data-tone', 'paper');
     expect(main).toContainElement(screen.getByTestId('child-view'));
-    expect(screen.getByLabelText('Live market ticker')).toBeInTheDocument();
     expect(screen.getByRole('navigation', { name: 'Primary' })).toBeInTheDocument();
     expect(screen.getByRole('status', { name: /referral attribution/i })).toBeInTheDocument();
-    expect(screen.getByRole('contentinfo')).toBeInTheDocument();
+    expect(screen.getByRole('contentinfo')).toHaveAttribute('data-tone', 'esp');
   });
 });

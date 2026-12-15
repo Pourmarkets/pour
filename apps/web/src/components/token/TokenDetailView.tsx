@@ -5,7 +5,6 @@ import { ArrowLeft, Lock, ShieldAlert, Sparkles } from 'lucide-react';
 import Link from 'next/link';
 import { getAddress, isAddress, zeroAddress } from 'viem';
 import { PourMark } from '@/components/brand/PourMark';
-import { EditorialReveal } from '@/components/motion/MotionPrimitives';
 import { CandleChart } from '@/components/token/CandleChart';
 import { ClaimableDividendBox } from '@/components/token/ClaimableDividendBox';
 import { ReferralShareBox } from '@/components/token/ReferralShareBox';
@@ -56,7 +55,7 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
         <span className="mx-auto inline-flex h-12 w-12 items-center justify-center rounded-2xl border border-red-500/25 bg-red-500/10 text-[var(--pour-negative)]">
           <ShieldAlert className="h-6 w-6" aria-hidden="true" />
         </span>
-        <h1 className="mt-4 font-serif-editorial text-3xl text-ink sm:text-4xl">
+        <h1 className="mt-4 font-display text-3xl text-ink sm:text-4xl">
           Invalid Token Address
         </h1>
         <p className="mt-2 text-sm text-ink-secondary">
@@ -88,7 +87,7 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
   if (detailQuery.isError) {
     return (
       <div className={`card-porcelain mx-auto max-w-xl rounded-2xl p-8 text-center ${className}`.trim()}>
-        <h1 className="font-serif-editorial text-3xl text-ink">
+        <h1 className="font-display text-3xl text-ink">
           Unable to Load Token Terminal
         </h1>
         <p className="mt-2 text-sm text-ink-secondary">
@@ -117,7 +116,7 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
     return (
       <div className={`card-porcelain mx-auto max-w-xl rounded-2xl p-8 text-center ${className}`.trim()}>
         <PourMark size={64} expression="sleep" title="Token not found" className="mx-auto" />
-        <h1 className="mt-4 font-serif-editorial text-3xl text-ink sm:text-4xl">
+        <h1 className="mt-4 font-display text-3xl text-ink sm:text-4xl">
           Token Not Found
         </h1>
         <p className="mt-2 text-sm text-ink-secondary">
@@ -159,7 +158,7 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
       </div>
 
       {/* Token Header + 4 Key Metrics */}
-      <EditorialReveal>
+      <div>
         <header className="card-porcelain rounded-2xl p-5 sm:p-6">
           <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
             <div className="flex min-w-0 items-start gap-4">
@@ -171,7 +170,7 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
               />
               <div className="min-w-0 space-y-2">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h1 className="truncate font-serif-editorial text-3xl font-normal tracking-tight text-ink sm:text-4xl">
+                  <h1 className="truncate font-display text-3xl font-normal tracking-tight text-ink sm:text-4xl">
                     {token.name}
                   </h1>
                   <span className="rounded-lg border border-hairline bg-[var(--pour-surface-secondary)]/65 px-2 py-0.5 font-mono text-xs font-extrabold text-ink-secondary">
@@ -252,7 +251,7 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
             </dl>
           </div>
         </header>
-      </EditorialReveal>
+      </div>
 
       {/* Main 2-column Trading Terminal: ZapTradePanel sticks beside chart; lower cards scroll freely */}
       <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">

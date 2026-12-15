@@ -1,107 +1,59 @@
-import { ExternalLink } from 'lucide-react';
 import Link from 'next/link';
-import { PourLogo } from '@/components/brand/PourLogo';
 
-const PROTOCOL_LINKS = [
-  { href: '/', label: 'Explore' },
-  { href: '/launch', label: 'Launch' },
-  { href: '/portfolio', label: 'Portfolio' },
-  { href: '/arena', label: 'Daily Arena' },
-  { href: '/claim', label: 'Claim X Vaults' },
-  { href: '/cto', label: 'Migrate from Montra' },
-] as const;
-
-const RESOURCE_LINKS = [
-  { href: '/docs', label: 'Documentation', external: false },
-  { href: 'https://github.com/Pourmarkets/pour', label: 'GitHub', external: true },
-  { href: 'https://explorer.elysium.kinetiq.xyz', label: 'Elysium Explorer', external: true },
-] as const;
+const CAT_BODY_PATH =
+  'M50 90 C29 90 14 78 14 59 C14 51 16 45 19 40 L22 9 L45 27 C47 26.6 48.5 26.5 50 26.5 C51.5 26.5 53 26.6 55 27 L78 9 L81 40 C84 45 86 51 86 59 C86 78 71 90 50 90 Z';
 
 export interface FooterProps {
   readonly className?: string;
 }
 
-/** Restrained editorial footer for pourmarkets.xyz on Kinetiq Elysium (99901). */
+/** Espresso footer with wide variable display line, sleeping cat emblem, and core links. */
 export function Footer({ className = '' }: FooterProps) {
   return (
-    <footer
-      className={`w-full border-t border-hairline bg-[var(--pour-surface)] text-ink-secondary ${className}`.trim()}
-    >
-      <div className="mx-auto w-full max-w-[1360px] px-4 py-10 sm:px-6 lg:px-8">
-        <div className="grid grid-cols-1 gap-8 md:grid-cols-12">
-          <div className="space-y-3.5 md:col-span-6">
-            <Link href="/" className="inline-flex rounded-lg">
-              <PourLogo size={30} />
-            </Link>
+    <footer data-tone="esp" className={`pour-footer ${className}`.trim()}>
+      <div className="pour-footer-wrap">
+        <p className="pour-footer-big">
+          Launch it.
+          <br />
+          Let it purr.
+        </p>
 
-            <p className="max-w-md text-sm leading-relaxed text-ink-secondary">
-              Hard-asset token markets on Kinetiq Elysium. Zero launch fee, permanently locked
-              Uniswap V4 pools, and on-chain X creator fee escrow.
-            </p>
+        <div className="pour-footer-row">
+          <svg
+            width="90"
+            height="90"
+            viewBox="0 0 100 100"
+            className="w-[90px] shrink-0"
+            role="img"
+            aria-label="Pour sleeping cat"
+          >
+            <path d={CAT_BODY_PATH} fill="#F5F2EB" />
+            <g stroke="#12100E" strokeWidth="5" strokeLinecap="round">
+              <path d="M30 57 H42" />
+              <path d="M58 57 H70" />
+            </g>
+            <path d="M45.5 66 H54.5 L50 71.5 Z" fill="#12100E" />
+            <path
+              d="M86 6 H95 L86 15 H95"
+              fill="none"
+              stroke="#F0A81C"
+              strokeWidth="2.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
 
-            <div className="inline-flex items-center gap-2 rounded-full border border-hairline bg-[var(--pour-surface-secondary)] px-3 py-1 text-xs font-medium text-ink-secondary">
-              <span className="h-1.5 w-1.5 rounded-full bg-[var(--pour-positive)]" aria-hidden="true" />
-              <span>Kinetiq Elysium</span>
-              <span className="font-mono tabular-nums text-ink">99901</span>
-            </div>
-          </div>
+          <nav aria-label="Footer">
+            <Link href="/markets">Markets</Link>
+            <Link href="/launch">Launch</Link>
+            <Link href="/arena">Arena</Link>
+            <Link href="/docs">Docs</Link>
+            <a href="https://x.com/pourmarkets" target="_blank" rel="noopener noreferrer">
+              X
+            </a>
+          </nav>
 
-          <div className="space-y-3 md:col-span-3">
-            <h3 className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
-              Markets
-            </h3>
-            <ul className="space-y-2 text-sm">
-              {PROTOCOL_LINKS.map((item) => (
-                <li key={item.href}>
-                  <Link
-                    href={item.href}
-                    className="inline-flex items-center text-ink-secondary transition-colors hover:text-ink"
-                  >
-                    {item.label}
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          </div>
-
-          <div className="space-y-3 md:col-span-3">
-            <h3 className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
-              Protocol
-            </h3>
-            <ul className="space-y-2 text-sm">
-              {RESOURCE_LINKS.map((item) => (
-                <li key={item.href}>
-                  {item.external ? (
-                    <a
-                      href={item.href}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 text-ink-secondary transition-colors hover:text-ink"
-                    >
-                      <span>{item.label}</span>
-                      <ExternalLink className="h-3.5 w-3.5 shrink-0 opacity-60" aria-hidden="true" />
-                    </a>
-                  ) : (
-                    <Link
-                      href={item.href}
-                      className="inline-flex items-center text-ink-secondary transition-colors hover:text-ink"
-                    >
-                      {item.label}
-                    </Link>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </div>
-        </div>
-
-        <div className="mt-8 flex flex-col gap-2 border-t border-hairline pt-5 text-xs leading-relaxed text-ink-muted sm:flex-row sm:items-center sm:justify-between">
-          <p>
-            Non-custodial on-chain protocol. Always verify token contract addresses before trading.
-          </p>
-          <span className="shrink-0 font-mono text-[11px] font-medium text-ink">
-            pourmarkets.xyz
-          </span>
+          <span>pourmarkets.xyz · Built on Elysium</span>
         </div>
       </div>
     </footer>

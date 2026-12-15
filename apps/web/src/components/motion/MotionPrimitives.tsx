@@ -1,9 +1,11 @@
 'use client';
 
 import { AnimatePresence, motion } from 'framer-motion';
-import { type ReactNode, useEffect, useRef } from 'react';
+import { type CSSProperties, Fragment, type ReactNode, useEffect, useRef, useState } from 'react';
 
-export const EDITORIAL_EASE: readonly [number, number, number, number] = [0.22, 1, 0.36, 1];
+export const POUR_EASE: readonly [number, number, number, number] = [0.65, 0, 0.35, 1];
+export const DROP_EASE: readonly [number, number, number, number] = [0.34, 1.56, 0.64, 1];
+export const OUT_EASE: readonly [number, number, number, number] = [0.22, 1, 0.36, 1];
 export const SEGMENT_SPRING = { type: 'spring' as const, stiffness: 420, damping: 34 };
 
 const FOCUSABLE_SELECTOR = [
@@ -15,29 +17,68 @@ const FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(', ');
 
-export interface EditorialRevealProps {
-  readonly children: ReactNode;
-  readonly delay?: number;
-  readonly y?: number;
+function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false;
+  }
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+export interface WordRevealProps {
+  readonly text: string;
+  readonly as?: 'h1' | 'h2' | 'h3' | 'p' | 'span';
   readonly className?: string;
 }
 
-/** Smooth editorial entrance animation with restrained vertical travel and zero layout shift. */
-export function EditorialReveal({
-  children,
-  delay = 0,
-  y = 12,
-  className = '',
-}: EditorialRevealProps) {
+/** Staggered word reveal matching the reference heading motion (0.6em rise, fade, wdth 55 -> 100 at 30% visibility). */
+export function WordReveal({ text, as = 'h2', className = '' }: WordRevealProps) {
+  const ref = useRef<HTMLElement | null>(null);
+  const [revealed, setRevealed] = useState(false);
+
+  useEffect(() => {
+    if (prefersReducedMotion() || typeof IntersectionObserver === 'undefined') {
+      setRevealed(true);
+      return;
+    }
+    const node = ref.current;
+    if (!node) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setRevealed(true);
+          observer.disconnect();
+        }
+      },
+      { threshold: 0.3 },
+    );
+
+    observer.observe(node);
+    return () => {
+      observer.disconnect();
+    };
+  }, []);
+
+  const words = text.trim().split(/\s+/);
+  const Tag = as;
+
   return (
-    <motion.div
-      initial={{ opacity: 0, y }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.45, delay, ease: EDITORIAL_EASE }}
-      className={className}
+    <Tag
+      ref={ref as never}
+      className={`pour-rv ${revealed ? 'pour-rv-in' : ''} ${className}`.trim()}
     >
-      {children}
-    </motion.div>
+      {words.map((word, index) => (
+        <Fragment key={`${word}-${index}`}>
+          {index > 0 ? ' ' : null}
+          <span
+            className="pour-rv-w"
+            style={{ '--i': index } as CSSProperties}
+          >
+            {word}
+          </span>
+        </Fragment>
+      ))}
+    </Tag>
   );
 }
 
@@ -52,14 +93,14 @@ export interface EditorialModalProps {
   readonly children: ReactNode;
 }
 
-/** Accessible animated modal with keyboard focus trap, focus restoration, Escape close, and backdrop dismissal. */
+/** Accessible modal with focus trap, focus restoration, Escape close, and backdrop dismissal. */
 export function EditorialModal({
   open,
   onClose,
   ariaLabelledBy,
   active = true,
   maxWidthClass = 'max-w-md',
-  backdropClassName = 'z-50',
+  backdropClassName = 'z-[90]',
   className = '',
   children,
 }: EditorialModalProps) {
@@ -110,7 +151,12 @@ export function EditorialModal({
 
       const focusables = Array.from(
         dialogNode.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
-      ).filter((el) => el.tabIndex !== -1 && !el.hasAttribute('hidden') && el.getAttribute('aria-hidden') !== 'true');
+      ).filter(
+        (el) =>
+          el.tabIndex !== -1 &&
+          !el.hasAttribute('hidden') &&
+          el.getAttribute('aria-hidden') !== 'true',
+      );
 
       if (focusables.length === 0) {
         event.preventDefault();
@@ -139,21 +185,22 @@ export function EditorialModal({
     };
   }, [active, open]);
 
+  const reduced = prefersReducedMotion();
+
   return (
     <AnimatePresence>
       {open && (
         <motion.div
-          key="editorial-modal-backdrop"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.18, ease: 'easeOut' }}
+          key="pour-modal-backdrop"
+          initial={{ opacity: reduced ? 1 : 0 }}
+          animate={{ opacity: 1, transition: { duration: reduced ? 0 : 0.2, ease: OUT_EASE } }}
+          exit={{ opacity: 0, transition: { duration: reduced ? 0 : 0.14, ease: OUT_EASE } }}
           onClick={(event) => {
             if (event.target === event.currentTarget) {
               onClose();
             }
           }}
-          className={`fixed inset-0 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs ${backdropClassName}`.trim()}
+          className={`fixed inset-0 flex items-center justify-center bg-[rgba(18,16,14,0.55)] p-5 backdrop-blur-xs ${backdropClassName}`.trim()}
         >
           <motion.div
             ref={dialogRef}
@@ -161,11 +208,19 @@ export function EditorialModal({
             aria-modal="true"
             aria-labelledby={ariaLabelledBy}
             tabIndex={-1}
-            initial={{ opacity: 0, y: 10, scale: 0.98 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 6, scale: 0.98 }}
-            transition={{ duration: 0.22, ease: EDITORIAL_EASE }}
-            className={`card-porcelain relative max-h-[90vh] w-full overflow-y-auto rounded-2xl p-6 shadow-2xl focus:outline-none ${maxWidthClass} ${className}`.trim()}
+            initial={reduced ? { opacity: 1 } : { opacity: 0, y: 14, scale: 0.98 }}
+            animate={{
+              opacity: 1,
+              y: 0,
+              scale: 1,
+              transition: { duration: reduced ? 0 : 0.35, ease: OUT_EASE },
+            }}
+            exit={
+              reduced
+                ? { opacity: 0, transition: { duration: 0 } }
+                : { opacity: 0, y: 6, scale: 0.98, transition: { duration: 0.15, ease: OUT_EASE } }
+            }
+            className={`relative max-h-[90vh] w-full overflow-y-auto rounded-[24px] bg-[var(--raise)] p-6 text-[var(--ink)] shadow-[0_40px_90px_-30px_rgba(0,0,0,0.6)] focus:outline-none ${maxWidthClass} ${className}`.trim()}
           >
             {children}
           </motion.div>
@@ -197,7 +252,7 @@ export function EditorialCollapse({
           initial={{ height: 0, opacity: 0 }}
           animate={{ height: 'auto', opacity: 1 }}
           exit={{ height: 0, opacity: 0 }}
-          transition={{ duration: 0.2, ease: EDITORIAL_EASE }}
+          transition={{ duration: 0.24, ease: OUT_EASE }}
           className={`overflow-hidden ${className}`.trim()}
         >
           {children}
@@ -239,7 +294,7 @@ export function SegmentedPill<T extends string>({
   ariaLabel,
   role = 'group',
   className = '',
-  pillClassName = 'rounded-lg bg-[var(--pour-surface)] shadow-2xs',
+  pillClassName = 'rounded-lg bg-[var(--raise)] shadow-2xs',
   buttonClassName = 'rounded-lg px-3 py-1.5 text-xs font-bold',
   activeTextClassName = 'text-ink',
   inactiveTextClassName = 'text-ink-secondary hover:text-ink',
@@ -250,7 +305,7 @@ export function SegmentedPill<T extends string>({
     <div
       role={role}
       aria-label={ariaLabel}
-      className={`inline-flex items-center rounded-xl border border-hairline bg-[var(--pour-surface-secondary)] p-1 ${className}`.trim()}
+      className={`inline-flex items-center rounded-xl border border-hairline bg-[var(--sand)] p-1 ${className}`.trim()}
     >
       {options.map((option) => {
         const active = option.value === value;

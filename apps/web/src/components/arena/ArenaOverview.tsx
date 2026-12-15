@@ -3,7 +3,7 @@
 import type { ArenaLeaderboard } from '@pour/shared';
 import { Award, Clock, Flame, RefreshCw, ShieldCheck, Users } from 'lucide-react';
 import { PourMark } from '@/components/brand/PourMark';
-import { EditorialReveal, SegmentedPill } from '@/components/motion/MotionPrimitives';
+import { SegmentedPill } from '@/components/motion/MotionPrimitives';
 import { useUtcCountdown } from '@/hooks/useUtcCountdown';
 import { formatHypeFromWei, formatUsd } from '@/lib/format';
 
@@ -144,7 +144,7 @@ export function ArenaOverview({
       aria-label="Daily HYPE Buyback Arena overview"
       className={`min-w-0 space-y-6 ${className}`.trim()}
     >
-      <EditorialReveal>
+      <div>
         <div className="card-porcelain rounded-2xl p-5 sm:p-8">
           <div className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
             <div className="flex min-w-0 items-start gap-4">
@@ -167,7 +167,7 @@ export function ArenaOverview({
                   </span>
                 </div>
 
-                <h1 className="font-serif-editorial text-3xl font-normal tracking-tight text-ink sm:text-4xl">
+                <h1 className="font-display text-3xl font-extrabold tracking-tight text-ink sm:text-4xl">
                   Daily HYPE Buyback Arena
                 </h1>
                 <p className="max-w-2xl text-sm leading-relaxed text-ink-secondary sm:text-base">
@@ -234,9 +234,9 @@ export function ArenaOverview({
             </span>
           </div>
         </div>
-      </EditorialReveal>
+      </div>
 
-      <EditorialReveal delay={0.06}>
+      <div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {ECONOMICS_RULES.map((rule) => {
             const Icon = rule.icon;
@@ -258,7 +258,7 @@ export function ArenaOverview({
             );
           })}
         </div>
-      </EditorialReveal>
+      </div>
     </section>
   );
 }

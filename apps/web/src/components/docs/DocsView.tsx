@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
-import { EditorialReveal, SEGMENT_SPRING } from '@/components/motion/MotionPrimitives';
+import { SEGMENT_SPRING } from '@/components/motion/MotionPrimitives';
 
 interface DocSectionLink {
   readonly id: string;
@@ -125,7 +125,7 @@ export function DocsView() {
       />
 
       {/* Header */}
-      <EditorialReveal>
+      <div>
         <header className="card-porcelain rounded-2xl p-6 sm:p-8">
           <div className="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
             <div className="max-w-2xl space-y-2.5">
@@ -134,8 +134,8 @@ export function DocsView() {
                 <span>POUR Protocol Guide · Kinetiq Elysium (99901)</span>
               </div>
 
-              <h1 className="font-serif-editorial text-4xl leading-[1.06] text-ink sm:text-5xl">
-                How <span className="italic text-molten-gold">POUR</span> works.
+              <h1 className="font-display text-4xl leading-[1.06] text-ink sm:text-5xl">
+                How POUR works.
               </h1>
 
               <p className="text-sm leading-relaxed text-ink-secondary sm:text-[15px]">
@@ -164,7 +164,7 @@ export function DocsView() {
             </div>
           </div>
         </header>
-      </EditorialReveal>
+      </div>
 
       {/* Main 2-column Documentation Layout */}
       <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-12">
@@ -212,7 +212,7 @@ export function DocsView() {
         <div className="min-w-0 space-y-6 lg:col-span-9">
           {/* 1. Overview */}
           <section id="overview" className="card-porcelain scroll-mt-24 space-y-4 rounded-2xl p-6 sm:p-8">
-            <h2 className="font-serif-editorial text-3xl text-ink">Overview</h2>
+            <h2 className="font-display text-3xl text-ink">Overview</h2>
             <p className="text-sm leading-relaxed text-ink-secondary">
               POUR (<span className="font-mono text-ink">pourmarkets.xyz</span>) is an open-source,
               non-custodial token launchpad built on Kinetiq Elysium. Instead of trapping new tokens
@@ -245,7 +245,7 @@ export function DocsView() {
 
           {/* 2. Launching a Token */}
           <section id="launching" className="card-porcelain scroll-mt-24 space-y-4 rounded-2xl p-6 sm:p-8">
-            <h2 className="font-serif-editorial text-3xl text-ink">Launching a Token</h2>
+            <h2 className="font-display text-3xl text-ink">Launching a Token</h2>
             <p className="text-sm leading-relaxed text-ink-secondary">
               Launching takes two quick steps and one wallet signature. All core parameters are
               locked on-chain at creation so traders always know the rules cannot be secretly
@@ -285,7 +285,7 @@ export function DocsView() {
 
           {/* 3. The 6 Fee Vaults */}
           <section id="vaults" className="card-porcelain scroll-mt-24 space-y-4 rounded-2xl p-6 sm:p-8">
-            <h2 className="font-serif-editorial text-3xl text-ink">The 6 Fee Vaults</h2>
+            <h2 className="font-display text-3xl text-ink">The 6 Fee Vaults</h2>
             <p className="text-sm leading-relaxed text-ink-secondary">
               Every swap on a POUR pool pays a fixed 0.40% protocol fee, and the entire remainder of
               your chosen swap fee routes automatically into the vault you pick at launch:
@@ -314,7 +314,7 @@ export function DocsView() {
 
           {/* 4. Trading & Referrals */}
           <section id="trading" className="card-porcelain scroll-mt-24 space-y-4 rounded-2xl p-6 sm:p-8">
-            <h2 className="font-serif-editorial text-3xl text-ink">Trading &amp; Instant Referrals</h2>
+            <h2 className="font-display text-3xl text-ink">Trading &amp; Instant Referrals</h2>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="rounded-xl border border-hairline bg-[var(--pour-surface-secondary)]/60 p-4">
@@ -348,7 +348,7 @@ export function DocsView() {
           {/* 5. Daily Buyback Arena */}
           <section id="arena" className="card-porcelain scroll-mt-24 space-y-4 rounded-2xl p-6 sm:p-8">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="font-serif-editorial text-3xl text-ink">Daily HYPE Buyback Arena</h2>
+              <h2 className="font-display text-3xl text-ink">Daily HYPE Buyback Arena</h2>
               <Link
                 href="/arena"
                 className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--pour-accent-text)] hover:underline"
@@ -388,7 +388,7 @@ export function DocsView() {
           {/* 6. X Creator Claims */}
           <section id="x-claims" className="card-porcelain scroll-mt-24 space-y-4 rounded-2xl p-6 sm:p-8">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="font-serif-editorial text-3xl text-ink">X Creator Claims</h2>
+              <h2 className="font-display text-3xl text-ink">X Creator Claims</h2>
               <Link
                 href="/claim"
                 className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--pour-accent-text)] hover:underline"
@@ -419,7 +419,7 @@ export function DocsView() {
           {/* 7. Migrating from Montra */}
           <section id="migrate" className="card-porcelain scroll-mt-24 space-y-4 rounded-2xl p-6 sm:p-8">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="font-serif-editorial text-3xl text-ink">Migrating from Montra</h2>
+              <h2 className="font-display text-3xl text-ink">Migrating from Montra</h2>
               <Link
                 href="/cto"
                 className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--pour-accent-text)] hover:underline"
@@ -456,7 +456,7 @@ export function DocsView() {
 
           {/* 8. Fees & Security */}
           <section id="security" className="card-porcelain scroll-mt-24 space-y-5 rounded-2xl p-6 sm:p-8">
-            <h2 className="font-serif-editorial text-3xl text-ink">Fees &amp; Security</h2>
+            <h2 className="font-display text-3xl text-ink">Fees &amp; Security</h2>
 
             <div className="overflow-x-auto rounded-xl border border-hairline">
               <table className="w-full min-w-[520px] text-left text-xs">
