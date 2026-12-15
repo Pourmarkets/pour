@@ -66,9 +66,160 @@ export const HARD_ASSET_LAUNCH_OPTIONS: readonly HardAssetOption[] = HARD_ASSET_
   accentColor: asset.accentColor,
 }));
 
-export const DIRECT_QUOTE_OPTIONS = HARD_ASSET_CATALOG.filter(
-  (asset) => asset.directQuoteDefault,
+export const LAUNCH_PAIR_GROUPS = [
+  { label: 'Crypto', symbols: ['HYPE', 'kHYPE', 'KNTQ', 'USDC', 'UBTC', 'UETH'] },
+  { label: 'Gold', symbols: ['XAUt0'] },
+  { label: 'Stocks', symbols: ['wNVDAx', 'EQSPCX', 'wSPYx', 'EQTSLA', 'wQQQx'] },
+] as const;
+
+export const LAUNCH_PAIR_DISPLAY: Readonly<
+  Record<string, { readonly label: string; readonly dot: `#${string}` }>
+> = {
+  HYPE: { label: 'HYPE', dot: '#5FD6B5' },
+  kHYPE: { label: 'kHYPE', dot: '#3FB89A' },
+  KNTQ: { label: 'KNTQ', dot: '#7C6CF0' },
+  USDC: { label: 'USDC', dot: '#2775CA' },
+  UBTC: { label: 'Bitcoin', dot: '#EE8A1B' },
+  UETH: { label: 'Ether', dot: '#8A93D8' },
+  XAUt0: { label: 'Gold', dot: '#E9B10C' },
+  wNVDAx: { label: 'NVIDIA', dot: '#76B82A' },
+  EQSPCX: { label: 'SpaceX', dot: '#574E42' },
+  wSPYx: { label: 'S&P 500', dot: '#3B78E0' },
+  EQTSLA: { label: 'Tesla', dot: '#C81E1E' },
+  wQQQx: { label: 'Nasdaq 100', dot: '#0E8F8F' },
+};
+
+const ORDERED_DIRECT_QUOTE_SYMBOLS: readonly string[] = LAUNCH_PAIR_GROUPS.flatMap(
+  (group) => group.symbols,
 );
+
+export const DIRECT_QUOTE_OPTIONS = ORDERED_DIRECT_QUOTE_SYMBOLS.map((sym) => {
+  const entry = HARD_ASSET_CATALOG.find((asset) => asset.symbol === sym);
+  if (!entry) {
+    throw new Error(`Missing catalog entry for direct quote symbol ${sym}`);
+  }
+  return entry;
+});
+
+export interface LaunchDividendRewardOption {
+  readonly address: Address;
+  readonly symbol: string;
+  readonly label: string;
+  readonly dot: `#${string}`;
+  readonly isSameAsPair: boolean;
+  readonly sublabel: string;
+}
+
+/** Resolves human-facing display metadata for a launch pair or reward asset address. */
+export function resolveLaunchAssetDisplay(address: Address): {
+  readonly symbol: string;
+  readonly label: string;
+  readonly dot: `#${string}`;
+} {
+  const normalized = getAddress(address);
+  const entry = HARD_ASSET_CATALOG.find(
+    (item) => getAddress(item.address) === normalized,
+  );
+  const symbol = entry?.symbol ?? (normalized === zeroAddress ? 'HYPE' : 'ASSET');
+  const display = LAUNCH_PAIR_DISPLAY[symbol];
+  return {
+    symbol,
+    label: display?.label ?? entry?.name ?? symbol,
+    dot: display?.dot ?? entry?.accentColor ?? '#E9B10C',
+  };
+}
+
+/** Formats reward asset names in preview sentences (e.g. "gold", "bitcoin", "HYPE", "NVIDIA"). */
+export function formatLaunchRewardPhrase(label: string): string {
+  return /^(Gold|Bitcoin|Ether)$/.test(label) ? label.toLowerCase() : label;
+}
+
+/**
+ * Returns the deduplicated `[pair, HYPE, KNTQ]` dividend reward options for the given pair asset,
+ * optionally filtered by on-chain `AssetRegistry.isDividendRewardEnabled` results.
+ * Native HYPE is always represented as `zeroAddress` (never WHYPE).
+ */
+export function getLaunchDividendRewardOptions(
+  pairAddress: Address,
+  enabledRewardAddresses?: ReadonlySet<string> | null,
+): readonly LaunchDividendRewardOption[] {
+  const normalizedPair = getAddress(pairAddress);
+  const whype = getAddress(ELYSIUM_ADDRESSES.WHYPE);
+  const rawCandidates: readonly Address[] = [
+    normalizedPair,
+    zeroAddress,
+    getAddress(ELYSIUM_ADDRESSES.KNTQ),
+  ];
+
+  const seen = new Set<string>();
+  const out: LaunchDividendRewardOption[] = [];
+
+  for (const candidate of rawCandidates) {
+    const addr = getAddress(candidate);
+    const lower = addr.toLowerCase();
+    if (seen.has(lower)) continue;
+    if (
+      (normalizedPair === zeroAddress && addr === whype) ||
+      (normalizedPair === whype && addr === zeroAddress)
+    ) {
+      continue;
+    }
+    if (enabledRewardAddresses && !enabledRewardAddresses.has(lower)) {
+      continue;
+    }
+    seen.add(lower);
+    const display = resolveLaunchAssetDisplay(addr);
+    const isSameAsPair = addr === normalizedPair;
+    out.push({
+      address: addr,
+      symbol: display.symbol,
+      label: display.label,
+      dot: display.dot,
+      isSameAsPair,
+      sublabel: isSameAsPair ? 'same as pair' : display.symbol,
+    });
+  }
+
+  return out;
+}
+
+/** Parses newline-delimited `0x... <percent>` lines into `TeamSplitRowInput[]` (100% === 10,000 bps). */
+export function parseTeamSplitsTextarea(raw: string): readonly TeamSplitRowInput[] {
+  const lines = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+
+  return lines.map((line) => {
+    const parts = line
+      .replace(/,/g, ' ')
+      .replace(/:/g, ' ')
+      .split(/\s+/)
+      .filter((part) => part.length > 0);
+    const account = parts[0] ?? '';
+    const rawPct = (parts[1] ?? '').replace(/%$/, '');
+    if (rawPct.length === 0) {
+      return { account, bps: '' };
+    }
+    const pct = Number(rawPct);
+    if (!Number.isFinite(pct) || pct <= 0 || pct > 100) {
+      return { account, bps: rawPct };
+    }
+    return { account, bps: String(Math.round(pct * 100)) };
+  });
+}
+
+/** Formats `TeamSplitRowInput[]` back to human-readable `0x... <percent>` lines for textarea editing. */
+export function formatTeamSplitsTextarea(rows: readonly TeamSplitRowInput[]): string {
+  return rows
+    .filter((row) => row.account.trim().length > 0 || row.bps.trim().length > 0)
+    .map((row) => {
+      const bpsNum = Number(row.bps.trim());
+      const pct = Number.isFinite(bpsNum) && bpsNum > 0 ? formatSplitPercent(bpsNum) : row.bps.trim();
+      return `${row.account.trim()} ${pct}`.trim();
+    })
+    .join('\n');
+}
 
 export interface LaunchFeeBreakdown {
   readonly totalFeeBps: number;
@@ -529,6 +680,12 @@ export function buildLaunchContractArgs(input: BuildLaunchArgsInput): BuiltLaunc
   if (symbol.length === 0 || symbol.length > 16) {
     throw new RangeError('Token symbol must be 1 to 16 characters');
   }
+  if (!LAUNCH_FEE_TIERS.includes(input.totalFeeBps)) {
+    throw new RangeError('Swap fee tier must be 100, 200, 300, or 500 bps');
+  }
+  if (input.devBuyQuoteWei < 0n) {
+    throw new RangeError('Launch buy amount cannot be negative');
+  }
 
   const quoteAsset = getAddress(input.quoteAsset);
   const usesDividends = input.vaultMode === 0 || input.vaultMode === 2 || input.vaultMode === 5;
@@ -547,6 +704,15 @@ export function buildLaunchContractArgs(input: BuildLaunchArgsInput): BuiltLaunc
       (quoteAsset === getAddress(ELYSIUM_ADDRESSES.WHYPE) && dividendRewardAsset === zeroAddress))
   ) {
     throw new RangeError('Wrapped HYPE cannot pair with native HYPE as dividend asset');
+  }
+
+  if (input.vaultMode === 4) {
+    const splitCheck = validateTeamSplits(
+      input.teamSplits.map((row) => ({ account: row.account, bps: String(row.bps) })),
+    );
+    if (!splitCheck.valid) {
+      throw new RangeError(splitCheck.error ?? 'Invalid team split configuration');
+    }
   }
 
   if (input.vaultMode === 5) {
