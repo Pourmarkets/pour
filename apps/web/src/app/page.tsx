@@ -1,18 +1,26 @@
 import type { Metadata } from 'next';
+import { FeesSection } from '@/components/home/FeesSection';
 import { HeroSection } from '@/components/home/HeroSection';
-import { TokenDirectory } from '@/components/home/TokenDirectory';
+import { HomeArenaSection } from '@/components/home/HomeArenaSection';
+import { PickWhatsInsideSection } from '@/components/home/PickWhatsInsideSection';
+import { PouringNowSection } from '@/components/home/PouringNowSection';
+import { StepsSection } from '@/components/home/StepsSection';
 
 export const metadata: Metadata = {
-  title: 'Explore Markets · Hard-Asset Tokens on Elysium',
+  title: 'POUR · Memes with something real inside',
   description:
-    'Launch and trade tokens backed by real assets on Kinetiq Elysium. Zero launch fee, permanently locked Uniswap V4 liquidity, and X creator fee vaults.',
+    'Launch a token on Elysium in one transaction. Its trading fees can pay holders in gold, bitcoin or stocks. No launch fee, and the liquidity is locked for good.',
 };
 
 export default function HomePage() {
   return (
-    <div className="mx-auto w-full max-w-[1360px] space-y-8 px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
+    <div className="pour-home">
       <HeroSection />
-      <TokenDirectory />
+      <PickWhatsInsideSection />
+      <StepsSection />
+      <FeesSection />
+      <PouringNowSection />
+      <HomeArenaSection />
     </div>
   );
 }
