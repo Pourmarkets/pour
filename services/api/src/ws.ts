@@ -29,7 +29,7 @@ export const WsChannelSchema = z
   .min(1)
   .max(64)
   .transform((raw, ctx): string => {
-    if (raw === 'stats' || raw === 'arena' || raw === 'launches') {
+    if (raw === 'stats' || raw === 'arena' || raw === 'launches' || raw === 'trades') {
       return raw;
     }
     if (raw.startsWith(TOKEN_CHANNEL_PREFIX)) {
@@ -66,6 +66,16 @@ export interface WsHubOptions {
   readonly nowMs?: () => number;
 }
 
+export interface TradeBroadcastInput {
+  readonly isBuy: boolean;
+  readonly amountQuote: string;
+  readonly priceQuote: string;
+  readonly priceUsd: string;
+  readonly volumeUsd: string;
+  readonly blockTimestamp: number;
+  readonly txHash: string;
+}
+
 export interface WsHub {
   registerRoute(app: FastifyInstance): void;
   handleSocket(socket: WebSocket, clientIp?: string): void;
@@ -73,6 +83,7 @@ export interface WsHub {
   broadcastArena(arena: ArenaLeaderboard): void;
   broadcastLaunch(token: TokenSummary): void;
   broadcastTokenSwap(tokenAddress: Address, swap: unknown): void;
+  broadcastTrade(tokenAddress: Address, swap: TradeBroadcastInput): void;
   getClientCount(): number;
   getChannelSubscriberCount(channel: string): number;
   getSubscribedTokenAddresses(): readonly Address[];
@@ -573,6 +584,26 @@ export function createWsHub(options: WsHubOptions = {}): WsHub {
     broadcastTokenSwap(tokenAddress: Address, swap: unknown): void {
       const channel = `${TOKEN_CHANNEL_PREFIX}${getAddress(tokenAddress)}`;
       broadcastChannel(channel, { type: 'swap', channel, data: swap });
+    },
+    broadcastTrade(tokenAddress: Address, swap: TradeBroadcastInput): void {
+      const envelope = {
+        type: 'trade' as const,
+        channel: 'trades' as const,
+        data: {
+          token: getAddress(tokenAddress),
+          isBuy: swap.isBuy,
+          amountQuote: swap.amountQuote,
+          priceQuote: swap.priceQuote,
+          priceUsd: swap.priceUsd,
+          volumeUsd: swap.volumeUsd,
+          blockTimestamp: swap.blockTimestamp,
+          txHash: swap.txHash,
+        },
+      };
+      if (Buffer.byteLength(JSON.stringify(envelope), 'utf8') > MAX_WS_MESSAGE_BYTES) {
+        return;
+      }
+      broadcastChannel('trades', envelope);
     },
     getClientCount(): number {
       return clientChannels.size;
