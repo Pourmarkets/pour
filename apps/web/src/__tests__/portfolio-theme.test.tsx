@@ -148,7 +148,7 @@ describe('ThemeProvider & Navbar Light/Dark Toggle', () => {
       expect(document.documentElement.classList.contains('dark')).toBe(true);
       expect(document.documentElement.style.colorScheme).toBe('dark');
       expect(document.querySelector('meta[name="theme-color"]')?.getAttribute('content')).toBe(
-        '#0A0A0C',
+        '#17140F',
       );
       expect(screen.getByRole('button', { name: /Switch to light mode/i })).toBeInTheDocument();
     } finally {
