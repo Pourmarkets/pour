@@ -4,6 +4,7 @@ import { renderToString } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Providers } from '@/components/Providers';
 import { UnclaimedVaultCard } from '@/components/claim/UnclaimedVaultCard';
+import { TokenDirectory } from '@/components/home/TokenDirectory';
 import ArenaPage from '@/app/arena/page';
 import ClaimPage from '@/app/claim/page';
 import HomePage from '@/app/page';
@@ -101,34 +102,62 @@ afterEach(() => {
 });
 
 describe('Home Discovery page (/)', () => {
-  it('renders editorial Hero headline, live metrics, and Trending Now strip with zero data: URIs', async () => {
+  it('renders all redesigned home sections in exact tone order with zero data: URIs or sample-data text', async () => {
     const { container } = renderWithProviders(<HomePage />);
 
     expect(
       screen.getByRole('heading', {
-        name: /Launch tokens backed by real assets/i,
+        level: 1,
+        name: /Memes with something real inside\./i,
       }),
     ).toBeInTheDocument();
 
-    expect(screen.getByRole('link', { name: /Launch a token/i })).toHaveAttribute('href', '/launch');
-    expect(screen.getByRole('link', { name: /Migrate from Montra/i })).toHaveAttribute('href', '/cto');
+    expect(screen.getByRole('link', { name: 'Launch a token' })).toHaveAttribute('href', '/launch');
+    expect(screen.getByRole('link', { name: 'See live markets' })).toHaveAttribute('href', '/markets');
+    expect(screen.getByLabelText('Latest activity')).toBeInTheDocument();
 
-    const hero = screen.getByRole('region', { name: 'POUR Markets overview' });
-    expect(within(hero).getByText('Daily Buyback Pot')).toBeInTheDocument();
-    expect(within(hero).getByText('24h Volume')).toBeInTheDocument();
-    expect(within(hero).getByText('Hard Assets Paid')).toBeInTheDocument();
-    expect(within(hero).getByText('$4,625.00')).toBeInTheDocument();
+    const tonedSections = Array.from(container.querySelectorAll<HTMLElement>('section[data-tone]')).map(
+      (section) => [section.id, section.dataset.tone],
+    );
+    expect(tonedSections).toEqual([
+      ['top', 'paper'],
+      ['inside', 'gold'],
+      ['steps', 'paper'],
+      ['fees', 'esp'],
+      ['pouring', 'paper'],
+      ['arena', 'gold'],
+    ]);
 
-    expect(screen.getByText('Trending Now')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /Daily Leaderboard/i })).toHaveAttribute('href', '/arena');
+    expect(screen.getByRole('tablist', { name: 'Reward asset' })).toBeInTheDocument();
+    expect(screen.getByText('Name it.')).toBeInTheDocument();
+    expect(screen.getByText('Pair it, then fill it.')).toBeInTheDocument();
+    expect(screen.getByText("Sign. It's live.")).toBeInTheDocument();
+    expect(screen.getByText('Holders get paid.')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Start a launch' })).toHaveAttribute('href', '/launch');
 
-    // Zero data: URIs anywhere in rendered output
+    expect(screen.getByText("To the creator's choice")).toBeInTheDocument();
+    expect(screen.getByText('0.60')).toBeInTheDocument();
+    expect(screen.getByText('0.14')).toBeInTheDocument();
+    expect(screen.getByText('0.06')).toBeInTheDocument();
+
+    const pouringList = screen.getByTestId('pouring-now-list');
+    expect(within(pouringList).getAllByRole('link')).toHaveLength(5);
+    expect(screen.getByRole('link', { name: 'All markets' })).toHaveAttribute('href', '/markets');
+
+    expect(screen.getByTestId('home-arena-pot')).toHaveTextContent(/185\.0\s*HYPE/);
+    expect(screen.getByRole('img', { name: 'The Pour cat, winning' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /View Arena leaderboard/i })).toHaveAttribute('href', '/arena');
+
+    // No "sample data" copy and zero data: URIs in rendered markup
+    expect(container.textContent?.toLowerCase()).not.toContain('sample data');
     expect(container.innerHTML).not.toMatch(/data:image/i);
     expect(container.innerHTML).not.toContain('data:');
+    expect(container.querySelector('a a')).toBeNull();
+    expect(container.querySelector('a button')).toBeNull();
   });
 
-  it('filters across asset categories, searches by ticker/name, toggles Grid/Table view, changes sort order, and avoids nested interactive elements', async () => {
-    const { container } = renderWithProviders(<HomePage />);
+  it('TokenDirectory filters across asset categories, searches by ticker/name, toggles Grid/Table view, changes sort order, and avoids nested interactive elements', async () => {
+    const { container } = renderWithProviders(<TokenDirectory />);
 
     await waitFor(() => {
       const grid = screen.getByTestId('token-directory-grid');
@@ -233,7 +262,9 @@ describe('Home Discovery page (/)', () => {
         <HomePage />
       </Providers>,
     );
-    expect(homeSsr).toContain('--:--:--');
+    expect(homeSsr).toContain('<b>--</b><span>hours</span>');
+    expect(homeSsr).toContain('<b>--</b><span>minutes</span>');
+    expect(homeSsr).toContain('<b>--</b><span>seconds</span>');
   });
 });
 
