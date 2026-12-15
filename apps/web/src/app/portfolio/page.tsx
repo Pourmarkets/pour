@@ -9,8 +9,10 @@ export const metadata: Metadata = {
 
 export default function PortfolioPage() {
   return (
-    <div className="mx-auto w-full max-w-[1360px] px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
-      <PortfolioView />
+    <div className="pour-page" data-tone="paper">
+      <div className="mx-auto w-full max-w-[1240px] px-6">
+        <PortfolioView />
+      </div>
     </div>
   );
 }

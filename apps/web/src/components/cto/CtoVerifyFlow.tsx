@@ -189,30 +189,26 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
 
   return (
     <div className={`min-w-0 space-y-6 ${className}`.trim()}>
-      <div>
-        <header className="card-porcelain rounded-2xl p-5 sm:p-8">
-          <div className="flex flex-wrap items-center gap-2">
+      <header className="pour-ph">
+        <div>
+          <div className="mb-3 flex flex-wrap items-center gap-2">
             <AssetBadge tag="cto" label="Verified Montra CTO" />
-            <span className="rounded-full border border-hairline bg-[var(--pour-surface-secondary)]/65 px-3 py-1 font-mono text-xs font-semibold text-ink-secondary">
+            <span className="rounded-full border-[1.5px] border-[var(--line)] bg-[var(--raise)] px-3 py-1 font-mono text-xs font-semibold text-[var(--ink2)]">
               1.2x Day-1 Arena Boost · 0 HYPE
             </span>
           </div>
-
-          <h1 className="mt-3 font-display text-3xl font-normal tracking-tight text-ink sm:text-4xl">
-            Migrate a Token from Montra
-          </h1>
-          <p className="mt-2 max-w-2xl text-sm leading-relaxed text-ink-secondary sm:text-base">
-            Taking over a community token originally launched on Montra? Paste its contract address
-            below to verify it on-chain and relaunch on POUR for 0 HYPE with a Verified badge and a
-            1.2x Day-1 Arena boost.
-          </p>
-        </header>
-      </div>
+          <h1>Migrate a Token from Montra</h1>
+        </div>
+        <p>
+          Taking over a community token originally launched on Montra? Paste its contract address
+          below to verify it on-chain and relaunch on Pour for gas only.
+        </p>
+      </header>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <section
           aria-label="Montra CTO origin verification"
-          className="card-porcelain min-w-0 space-y-5 rounded-2xl p-5 sm:p-6 lg:col-span-7"
+          className="pour-card-lg min-w-0 space-y-5 p-5 sm:p-6 lg:col-span-7"
         >
           <div>
             <label
@@ -332,7 +328,7 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
 
               <Link
                 href={`/launch?cto=${validOrigin}`}
-                className="btn-molten inline-flex w-full items-center justify-center gap-2 rounded-2xl px-5 py-3 text-sm sm:w-auto"
+                className="pour-btn pour-btn-solid w-full justify-center sm:w-auto"
               >
                 <span>Launch Verified CTO</span>
                 <ArrowRight className="h-4 w-4" aria-hidden="true" />
@@ -377,17 +373,17 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
           )}
         </section>
 
-        <aside className="card-porcelain min-w-0 space-y-4 rounded-2xl p-5 sm:p-6 lg:col-span-5">
+        <aside className="pour-card-lg min-w-0 space-y-4 p-5 sm:p-6 lg:col-span-5">
           <div className="flex items-center gap-2">
-            <Crown className="h-5 w-5 text-[var(--pour-accent)]" aria-hidden="true" />
-            <h2 className="font-display text-2xl font-normal text-ink">
+            <Crown className="h-5 w-5 text-[var(--m1)]" aria-hidden="true" />
+            <h2 className="font-display text-2xl font-extrabold text-[var(--ink)]">
               Migration Rules
             </h2>
           </div>
 
-          <ul className="space-y-3 text-xs leading-relaxed text-ink-secondary">
-            <li className="rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-3.5">
-              <p className="font-display text-sm font-extrabold text-ink">
+          <ul className="space-y-3 text-xs leading-relaxed text-[var(--ink2)]">
+            <li className="rounded-2xl border-[1.5px] border-[var(--line)] bg-[var(--paper)] p-3.5">
+              <p className="font-display text-sm font-extrabold text-[var(--ink)]">
                 1.2x Day-1 Arena Boost ({boostHours}h)
               </p>
               <p className="mt-1">
@@ -396,8 +392,8 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
               </p>
             </li>
 
-            <li className="rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-3.5">
-              <p className="font-display text-sm font-extrabold text-ink">
+            <li className="rounded-2xl border-[1.5px] border-[var(--line)] bg-[var(--paper)] p-3.5">
+              <p className="font-display text-sm font-extrabold text-[var(--ink)]">
                 {washCapPct}% Anti-Wash Cap Unchanged
               </p>
               <p className="mt-1">
@@ -406,12 +402,12 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
               </p>
             </li>
 
-            <li className="rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-3.5">
-              <p className="font-display text-sm font-extrabold text-ink">
+            <li className="rounded-2xl border-[1.5px] border-[var(--line)] bg-[var(--paper)] p-3.5">
+              <p className="font-display text-sm font-extrabold text-[var(--ink)]">
                 One-Time Verified Origin
               </p>
               <p className="mt-1 flex items-center gap-1.5">
-                <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--pour-positive)]" aria-hidden="true" />
+                <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--up)]" aria-hidden="true" />
                 <span>
                   The original Montra token address is linked permanently on-chain with 0 HYPE
                   launch fee.
