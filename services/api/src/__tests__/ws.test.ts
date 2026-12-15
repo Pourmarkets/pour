@@ -276,4 +276,53 @@ describe('Live Fastify /ws WebSocket server integration', () => {
     await new Promise((r) => setTimeout(r, 30));
     await app.close();
   });
+
+  it('supports global trades channel subscription and broadcasts compact trade envelopes under 4096 bytes', async () => {
+    const config = loadApiConfig({
+      NODE_ENV: 'test',
+      DATABASE_URL: 'postgres://pour:pour@localhost:5432/pour',
+    });
+    const repo = new InMemoryApiRepository();
+    const { app, wsHub } = buildApiApp({ config, repo });
+    const address = await app.listen({ port: 0, host: '127.0.0.1' });
+    const wsUrl = address.replace(/^http/, 'ws') + '/ws';
+
+    const client = await connectWs(wsUrl);
+    const subAck = nextWsJson(client);
+    client.send(JSON.stringify({ type: 'subscribe', channel: 'trades' }));
+    expect(await subAck).toEqual({ type: 'subscribed', channel: 'trades' });
+
+    const tokenAddr = getAddress('0x000000000000000000000000000000000001901d');
+    const tradePromise = nextWsJson(client);
+    wsHub.broadcastTrade(tokenAddr, {
+      isBuy: true,
+      amountQuote: '12000000000000000000',
+      priceQuote: '0.00019',
+      priceUsd: '0.00491',
+      volumeUsd: '300.00',
+      blockTimestamp: 1_765_400_120,
+      txHash: `0x${'ab'.repeat(32)}`,
+    });
+
+    const received = await tradePromise;
+    expect(received).toEqual({
+      type: 'trade',
+      channel: 'trades',
+      data: {
+        token: tokenAddr,
+        isBuy: true,
+        amountQuote: '12000000000000000000',
+        priceQuote: '0.00019',
+        priceUsd: '0.00491',
+        volumeUsd: '300.00',
+        blockTimestamp: 1_765_400_120,
+        txHash: `0x${'ab'.repeat(32)}`,
+      },
+    });
+    expect(Buffer.byteLength(JSON.stringify(received), 'utf8')).toBeLessThan(MAX_WS_MESSAGE_BYTES);
+
+    client.close();
+    await new Promise((r) => setTimeout(r, 30));
+    await app.close();
+  });
 });

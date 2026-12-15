@@ -57,6 +57,7 @@ describe('PourWsClient', () => {
     expect(normalizeWsChannel('stats')).toBe('stats');
     expect(normalizeWsChannel('arena')).toBe('arena');
     expect(normalizeWsChannel('launches')).toBe('launches');
+    expect(normalizeWsChannel('trades')).toBe('trades');
     expect(normalizeWsChannel(`token:${token.toLowerCase()}`)).toBe(`token:${getAddress(token)}`);
     expect(() => normalizeWsChannel('token:invalid')).toThrow();
     expect(() => normalizeWsChannel('unknown')).toThrow();
@@ -139,5 +140,38 @@ describe('PourWsClient', () => {
     const countBefore = MockBrowserSocket.instances.length;
     vi.advanceTimersByTime(30_000);
     expect(MockBrowserSocket.instances).toHaveLength(countBefore);
+  });
+
+  it('subscribes to global trades channel and dispatches validated trade frames', () => {
+    const client = new PourWsClient('wss://api.pourmarkets.xyz/ws', {
+      WebSocketImpl: MockBrowserSocket as unknown as typeof WebSocket,
+    });
+    const received: WsServerMessage[] = [];
+    client.subscribe('trades', (msg) => received.push(msg));
+
+    const sock = MockBrowserSocket.instances[0]!;
+    sock.emitOpen();
+    expect(sock.sent).toEqual([{ type: 'subscribe', channel: 'trades' }]);
+
+    const tradePayload = {
+      type: 'trade',
+      channel: 'trades',
+      data: {
+        token: PREVIEW_TOKENS[0]!.address,
+        isBuy: true,
+        amountQuote: '5000000000000000000',
+        priceQuote: '0.0002',
+        priceUsd: '0.0051',
+        volumeUsd: '125.00',
+        blockTimestamp: 1_765_400_120,
+        txHash: `0x${'cc'.repeat(32)}`,
+      },
+    };
+    sock.emitMessage(tradePayload);
+    // Reject malformed trade frame missing required fields
+    sock.emitMessage({ type: 'trade', channel: 'trades', data: { token: 'invalid' } });
+
+    expect(received).toEqual([tradePayload]);
+    client.close();
   });
 });

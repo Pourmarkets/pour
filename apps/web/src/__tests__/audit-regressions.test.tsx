@@ -651,7 +651,7 @@ describe('Whole-branch audit regressions', () => {
         fireEvent.click(screen.getByRole('button', { name: '1 HYPE' }));
         expect(screen.getByTestId('zap-estimated-out')).toHaveTextContent(/~1,237\.5 \$AURE/i);
 
-        fireEvent.click(screen.getByRole('button', { name: /Buy \$AURE with 1 HYPE/i }));
+        fireEvent.click(screen.getByRole('button', { name: /^Buy \$AURE$/i }));
         await act(async () => {
           await Promise.resolve();
         });
@@ -732,7 +732,7 @@ describe('Whole-branch audit regressions', () => {
 
         fireEvent.click(screen.getByRole('tab', { name: /Sell/i }));
         fireEvent.click(screen.getByRole('switch', { name: /Keep Quote Asset/i }));
-        fireEvent.change(screen.getByLabelText(/Sell ORBT amount/i), {
+        fireEvent.change(screen.getByLabelText(/You sell \(\$ORBT\)/i), {
           target: { value: '0.0000000001' }, // 10^8 wei -> 98_000_000 raw EQSPCX -> 0.98 EQSPCX
         });
 
@@ -755,7 +755,7 @@ describe('Whole-branch audit regressions', () => {
             <ZapTradePanel token={khypeQuoteToken} />
           </Providers>,
         );
-        fireEvent.change(screen.getByLabelText(/Sell ORBT amount/i), {
+        fireEvent.change(screen.getByLabelText(/You sell \(\$ORBT\)/i), {
           target: { value: '1' },
         });
         expect(screen.getByTestId('zap-estimated-out')).toHaveTextContent('~0.98 kHYPE');
@@ -794,7 +794,7 @@ describe('Whole-branch audit regressions', () => {
         renderWithProviders(<ZapTradePanel token={sellToken} />);
 
         fireEvent.click(screen.getByRole('tab', { name: /Sell/i }));
-        fireEvent.change(screen.getByLabelText(/Sell AURE amount/i), {
+        fireEvent.change(screen.getByLabelText(/You sell \(\$AURE\)/i), {
           target: { value: '500' },
         });
 

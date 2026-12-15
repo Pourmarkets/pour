@@ -391,7 +391,7 @@ describe('ZapTradePanel', () => {
     const buyTab = screen.getByRole('tab', { name: /Buy/i });
     expect(buyTab).toHaveAttribute('aria-selected', 'true');
     fireEvent.click(screen.getByRole('button', { name: '0.5 HYPE' }));
-    expect(screen.getByLabelText(/Pay HYPE amount/i)).toHaveValue('0.5');
+    expect(screen.getByLabelText(/You pay \(HYPE\)/i)).toHaveValue('0.5');
 
     // Slippage preset
     fireEvent.click(screen.getByRole('button', { name: '2%' }));
@@ -414,7 +414,7 @@ describe('ClaimableDividendBox', () => {
     const goldToken = PREVIEW_TOKENS[0]!; // vaultMode 0, ELYSIUM_ADDRESSES.XAUT0
     const { rerender } = renderWithProviders(<ClaimableDividendBox token={goldToken} />);
 
-    expect(screen.getByText(/Your Claimable Hard-Asset Dividends/i)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /What's inside/i })).toBeInTheDocument();
     expect(screen.getByText(/Connect your wallet/i)).toBeInTheDocument();
 
     wagmiMock.isConnected = true;
@@ -428,7 +428,7 @@ describe('ClaimableDividendBox', () => {
     );
 
     expect(screen.getByText('2.5 XAUt0')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Claim Dividends/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Claim 2\.5 XAUt0/i })).toBeInTheDocument();
   });
 });
 
@@ -520,7 +520,7 @@ describe('Token Detail Trading Terminal (/token/[address])', () => {
     });
     const { rerender } = renderWithProviders(invalidUi);
     expect(screen.getByText(/Invalid Token Address/i)).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /Back to Explore/i })).toHaveAttribute('href', '/');
+    expect(screen.getByRole('link', { name: /All markets/i })).toHaveAttribute('href', '/markets');
 
     const unknownUi = await TokenDetailPage({
       params: Promise.resolve({ address: '0x9999000000000000000000000000000000009999' }),
@@ -529,7 +529,7 @@ describe('Token Detail Trading Terminal (/token/[address])', () => {
     await waitFor(() => {
       expect(screen.getByText(/Token Not Found/i)).toBeInTheDocument();
     });
-    expect(screen.getByRole('link', { name: /Back to Explore/i })).toHaveAttribute('href', '/');
+    expect(screen.getByRole('link', { name: /All markets/i })).toHaveAttribute('href', '/markets');
   });
 
   it('composes full trading terminal with header, OHLCV chart, Zap panel, dividends, X card, referral box, and feed', async () => {
@@ -545,10 +545,10 @@ describe('Token Detail Trading Terminal (/token/[address])', () => {
       expect(screen.getByRole('heading', { name: /Jensen Compute/i })).toBeInTheDocument();
     });
 
-    expect(screen.getAllByText(`$${comboCtoToken.symbol}`).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/\$JENSN/i).length).toBeGreaterThan(0);
     expect(screen.getByText('Montra CTO')).toBeInTheDocument();
     expect(screen.getByText('@kinetiq_ai')).toBeInTheDocument();
-    expect(screen.getByText(/Your Claimable Hard-Asset Dividends/i)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /What's inside/i })).toBeInTheDocument();
     expect(
       screen.getByRole('button', { name: /Copy Referral Link · Earn 25% Instant HYPE/i }),
     ).toBeInTheDocument();
@@ -665,7 +665,7 @@ describe('On-chain writeContract parity & SSR safety', () => {
       renderWithProviders(<ZapTradePanel token={usdcToken} />);
 
       fireEvent.click(screen.getByRole('button', { name: '1 HYPE' }));
-      fireEvent.click(screen.getByRole('button', { name: /Buy \$SLVRX with 1 HYPE/i }));
+      fireEvent.click(screen.getByRole('button', { name: /^Buy \$SLVRX$/i }));
 
       await waitFor(() => {
         expect(wagmiMock.writeContractAsync).toHaveBeenCalledTimes(1);
@@ -685,10 +685,10 @@ describe('On-chain writeContract parity & SSR safety', () => {
       // Switch to Sell with keepQuote enabled
       fireEvent.click(screen.getByRole('tab', { name: /Sell/i }));
       fireEvent.click(screen.getByRole('switch', { name: /Keep Quote Asset/i }));
-      fireEvent.change(screen.getByLabelText(/Sell SLVRX amount/i), {
+      fireEvent.change(screen.getByLabelText(/You sell \(\$SLVRX\)/i), {
         target: { value: '1000' },
       });
-      fireEvent.click(screen.getByRole('button', { name: /Sell \$SLVRX → USDC/i }));
+      fireEvent.click(screen.getByRole('button', { name: /^Sell \$SLVRX$/i }));
 
       await waitFor(() => {
         expect(wagmiMock.writeContractAsync).toHaveBeenCalledTimes(2);
