@@ -2,7 +2,9 @@ import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
 import { Providers } from '@/components/Providers';
 import { AppShell } from '@/components/layout/AppShell';
-import { bricolage, instrumentSerif, jakarta, jetbrains } from './fonts';
+import { PageTransitionProvider } from '@/components/motion/PageTransition';
+import { SmoothScroll } from '@/components/motion/SmoothScroll';
+import { anybody, instrumentSans, jetbrains } from './fonts';
 import './globals.css';
 
 const SITE_URL = 'https://pourmarkets.xyz';
@@ -11,7 +13,7 @@ const SOCIAL_CARD_IMAGE = '/brand/pour-banner-x-cream-1500x500.png';
 export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
-  themeColor: '#F1EDE5',
+  themeColor: '#ECE1CB',
 };
 
 export const metadata: Metadata = {
@@ -62,13 +64,14 @@ export const metadata: Metadata = {
 };
 
 const THEME_INIT_SCRIPT =
-  "try{var t=localStorage.getItem('pour:theme');var isDark=t==='dark';var root=document.documentElement;root.dataset.theme=isDark?'dark':'light';root.style.colorScheme=isDark?'dark':'light';if(isDark){root.classList.add('dark');}else{root.classList.remove('dark');}var c=isDark?'#0A0A0C':'#F1EDE5';var ms=document.querySelectorAll('meta[name=\"theme-color\"]');for(var i=0;i<ms.length;i++){ms[i].setAttribute('content',c);}}catch(e){}";
+  "try{var t=localStorage.getItem('pour:theme');var isDark=t==='dark';var root=document.documentElement;root.dataset.theme=isDark?'dark':'light';root.style.colorScheme=isDark?'dark':'light';if(isDark){root.classList.add('dark');}else{root.classList.remove('dark');}var c=isDark?'#17140F':'#ECE1CB';var ms=document.querySelectorAll('meta[name=\"theme-color\"]');for(var i=0;i<ms.length;i++){ms[i].setAttribute('content',c);}}catch(e){}";
 
 export default function RootLayout({ children }: Readonly<{ children: ReactNode }>) {
   return (
     <html
       lang="en"
-      className={`${instrumentSerif.variable} ${bricolage.variable} ${jakarta.variable} ${jetbrains.variable}`}
+      data-theme="light"
+      className={`${anybody.variable} ${instrumentSans.variable} ${jetbrains.variable}`}
       suppressHydrationWarning
     >
       <head>
@@ -76,7 +79,11 @@ export default function RootLayout({ children }: Readonly<{ children: ReactNode 
       </head>
       <body className="min-h-screen font-sans antialiased selection:bg-amber-300/40">
         <Providers>
-          <AppShell>{children}</AppShell>
+          <SmoothScroll>
+            <PageTransitionProvider>
+              <AppShell>{children}</AppShell>
+            </PageTransitionProvider>
+          </SmoothScroll>
         </Providers>
       </body>
     </html>
