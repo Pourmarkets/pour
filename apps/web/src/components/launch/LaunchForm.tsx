@@ -59,7 +59,7 @@ import {
 import { VaultModeSelector } from '@/components/launch/VaultModeSelector';
 import { WalletModal } from '@/components/layout/WalletModal';
 import { LiquidGoldCanvas } from '@/components/motion/LiquidGoldCanvas';
-import { EDITORIAL_EASE, EditorialCollapse } from '@/components/motion/MotionPrimitives';
+import { EditorialCollapse, OUT_EASE } from '@/components/motion/MotionPrimitives';
 import { AssetBadge, resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { TokenAvatar } from '@/components/ui/TokenAvatar';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
@@ -555,8 +555,8 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
           <LiquidGoldCanvas variant="launch" />
           <div className="relative z-10 flex flex-wrap items-end justify-between gap-4">
             <div className="space-y-2">
-              <h1 className="font-serif-editorial text-4xl leading-none text-ink sm:text-5xl">
-                Launch a token on <span className="italic text-molten-gold">POUR</span>.
+              <h1 className="font-display text-4xl leading-none text-ink sm:text-5xl">
+                Launch a token on POUR.
               </h1>
               <p className="max-w-xl text-sm leading-relaxed text-ink-secondary">
                 Two quick steps on Elysium. Give it a name and a face, choose where fees go, and
@@ -645,11 +645,11 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                   initial={{ opacity: 0, x: -8 }}
                   animate={{ opacity: 1, x: 0 }}
                   exit={{ opacity: 0, x: -8 }}
-                  transition={{ duration: 0.22, ease: EDITORIAL_EASE }}
+                  transition={{ duration: 0.22, ease: OUT_EASE }}
                   className="space-y-5"
                 >
                   <div>
-                    <h2 className="font-serif-editorial text-2xl text-ink">
+                    <h2 className="font-display text-2xl text-ink">
                       Give it a name and a face.
                     </h2>
                     <p className="mt-1 text-xs text-ink-secondary">
@@ -837,11 +837,11 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                   initial={{ opacity: 0, x: 8 }}
                   animate={{ opacity: 1, x: 0 }}
                   exit={{ opacity: 0, x: 8 }}
-                  transition={{ duration: 0.22, ease: EDITORIAL_EASE }}
+                  transition={{ duration: 0.22, ease: OUT_EASE }}
                   className="space-y-6"
                 >
                   <div>
-                    <h2 className="font-serif-editorial text-2xl text-ink">
+                    <h2 className="font-display text-2xl text-ink">
                       Choose how fees work.
                     </h2>
                     <p className="mt-1 text-xs text-ink-secondary">

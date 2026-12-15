@@ -119,7 +119,7 @@ export function ArenaTokenTable({ arena, status, className = '' }: ArenaTokenTab
         <div>
           <div className="flex items-center gap-2">
             <Trophy className="h-4 w-4 text-[var(--pour-accent)]" aria-hidden="true" />
-            <h2 className="font-serif-editorial text-2xl font-normal tracking-tight text-ink">
+            <h2 className="font-display text-2xl font-normal tracking-tight text-ink">
               Token Contenders
             </h2>
           </div>

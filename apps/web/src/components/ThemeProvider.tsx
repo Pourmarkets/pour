@@ -29,8 +29,8 @@ const ThemeContext = createContext<ThemeContextValue>({
 });
 
 const THEME_COLORS: Record<PourTheme, string> = {
-  light: '#F1EDE5',
-  dark: '#0A0A0C',
+  light: '#ECE1CB',
+  dark: '#17140F',
 };
 
 function syncThemeColorMeta(next: PourTheme): void {

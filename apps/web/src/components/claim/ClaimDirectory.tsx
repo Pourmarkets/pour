@@ -11,7 +11,7 @@ import {
   PENDING_X_CLAIM_STORAGE_KEY,
   XClaimModal,
 } from '@/components/claim/XClaimModal';
-import { EditorialReveal, SegmentedPill } from '@/components/motion/MotionPrimitives';
+import { SegmentedPill } from '@/components/motion/MotionPrimitives';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { fetchStats, fetchUnclaimedXVaults } from '@/lib/api';
@@ -181,7 +181,7 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
 
   return (
     <div className={`min-w-0 space-y-8 ${className}`.trim()}>
-      <EditorialReveal>
+      <div>
         <section
           aria-label="Unclaimed X-Handle Fee Vaults overview"
           className="card-porcelain rounded-2xl p-5 sm:p-8"
@@ -193,7 +193,7 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
                 <span>60-Day X Creator Fee Vault</span>
               </div>
 
-              <h1 className="font-serif-editorial text-3xl font-normal tracking-tight text-ink sm:text-4xl">
+              <h1 className="font-display text-3xl font-normal tracking-tight text-ink sm:text-4xl">
                 Unclaimed X-Handle Fee Vaults
               </h1>
 
@@ -218,7 +218,7 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
             </div>
           </div>
         </section>
-      </EditorialReveal>
+      </div>
 
       {oauthAlert && (
         <div
@@ -343,7 +343,7 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
         ) : vaults.length === 0 ? (
           <div className="card-porcelain flex flex-col items-center rounded-2xl px-6 py-12 text-center">
             <PourMark size={64} title="No matching X vaults" />
-            <h2 className="mt-4 font-serif-editorial text-2xl text-ink">
+            <h2 className="mt-4 font-display text-2xl text-ink">
               No unclaimed X vaults match your search
             </h2>
             <p className="mt-1 max-w-md text-sm text-ink-secondary">

@@ -19,7 +19,6 @@ import Link from 'next/link';
 import { useMemo, useState } from 'react';
 import { type Address, getAddress, isAddress, zeroAddress } from 'viem';
 import { useReadContract } from 'wagmi';
-import { EditorialReveal } from '@/components/motion/MotionPrimitives';
 import { AssetBadge } from '@/components/ui/AssetBadge';
 import { CopyAddress } from '@/components/ui/CopyAddress';
 import { useMounted } from '@/hooks/useMounted';
@@ -190,7 +189,7 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
 
   return (
     <div className={`min-w-0 space-y-6 ${className}`.trim()}>
-      <EditorialReveal>
+      <div>
         <header className="card-porcelain rounded-2xl p-5 sm:p-8">
           <div className="flex flex-wrap items-center gap-2">
             <AssetBadge tag="cto" label="Verified Montra CTO" />
@@ -199,7 +198,7 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
             </span>
           </div>
 
-          <h1 className="mt-3 font-serif-editorial text-3xl font-normal tracking-tight text-ink sm:text-4xl">
+          <h1 className="mt-3 font-display text-3xl font-normal tracking-tight text-ink sm:text-4xl">
             Migrate a Token from Montra
           </h1>
           <p className="mt-2 max-w-2xl text-sm leading-relaxed text-ink-secondary sm:text-base">
@@ -208,7 +207,7 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
             1.2x Day-1 Arena boost.
           </p>
         </header>
-      </EditorialReveal>
+      </div>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <section
@@ -381,7 +380,7 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
         <aside className="card-porcelain min-w-0 space-y-4 rounded-2xl p-5 sm:p-6 lg:col-span-5">
           <div className="flex items-center gap-2">
             <Crown className="h-5 w-5 text-[var(--pour-accent)]" aria-hidden="true" />
-            <h2 className="font-serif-editorial text-2xl font-normal text-ink">
+            <h2 className="font-display text-2xl font-normal text-ink">
               Migration Rules
             </h2>
           </div>

@@ -134,7 +134,7 @@ export function CandleChart({
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <BarChart3 className="h-4 w-4 text-[var(--pour-accent)]" aria-hidden="true" />
-            <h2 className="font-serif-editorial text-2xl font-normal text-ink">
+            <h2 className="font-display text-2xl font-normal text-ink">
               ${symbol} / USD · {timeframe}
             </h2>
           </div>

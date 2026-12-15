@@ -237,7 +237,7 @@ export function TokenDirectory({ className = '' }: TokenDirectoryProps) {
       <div className="space-y-4">
         <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
           <div className="flex items-baseline gap-3">
-            <h2 className="font-serif-editorial text-3xl text-ink">Markets</h2>
+            <h2 className="font-display text-3xl text-ink">Markets</h2>
             <span className="font-mono text-xs text-ink-muted tabular-nums">
               {countLabel}
             </span>
@@ -348,7 +348,7 @@ export function TokenDirectory({ className = '' }: TokenDirectoryProps) {
                 type="button"
                 aria-pressed={active}
                 onClick={() => setFilter(pill.id)}
-                className={`relative shrink-0 cursor-pointer rounded-full px-3.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                className={`relative isolate z-0 shrink-0 cursor-pointer rounded-full px-3.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
                   active ? 'text-[var(--pour-canvas)]' : 'text-ink-secondary hover:text-ink'
                 }`}
               >
@@ -406,7 +406,7 @@ export function TokenDirectory({ className = '' }: TokenDirectoryProps) {
         ) : tokens.length === 0 ? (
           <div className="card-porcelain flex flex-col items-center rounded-2xl px-6 py-12 text-center">
             <PourMark size={56} title="No matching launches" />
-            <h3 className="mt-4 font-serif-editorial text-2xl text-ink">
+            <h3 className="mt-4 font-display text-2xl text-ink">
               No markets match your filter
             </h3>
             <p className="mt-1 max-w-sm text-xs text-ink-secondary">

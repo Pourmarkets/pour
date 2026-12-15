@@ -31,7 +31,6 @@ import {
   useWriteContract,
 } from 'wagmi';
 import { WalletModal } from '@/components/layout/WalletModal';
-import { EditorialReveal } from '@/components/motion/MotionPrimitives';
 import { AssetBadge } from '@/components/ui/AssetBadge';
 import { CopyAddress } from '@/components/ui/CopyAddress';
 import { TokenAvatar } from '@/components/ui/TokenAvatar';
@@ -255,10 +254,10 @@ export function PortfolioView() {
   return (
     <>
       <div className="space-y-8">
-        <EditorialReveal>
+        <div>
           <header className="flex flex-col gap-3 border-b border-hairline pb-6 sm:flex-row sm:items-end sm:justify-between">
             <div>
-              <h1 className="font-serif-editorial text-4xl text-ink sm:text-5xl">Portfolio</h1>
+              <h1 className="font-display text-4xl text-ink sm:text-5xl">Portfolio</h1>
               <p className="mt-1.5 text-sm text-ink-secondary">
                 Track your Elysium holdings, hard-asset dividends, referral earnings, and Daily
                 Arena prizes in one place.
@@ -278,7 +277,7 @@ export function PortfolioView() {
               </button>
             )}
           </header>
-        </EditorialReveal>
+        </div>
 
         {!showConnected ? (
           <div className="space-y-6">
@@ -286,7 +285,7 @@ export function PortfolioView() {
               <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)] text-[var(--pour-accent)]">
                 <Wallet className="h-5 w-5" aria-hidden="true" />
               </div>
-              <h2 className="mt-4 font-serif-editorial text-3xl text-ink">
+              <h2 className="mt-4 font-display text-3xl text-ink">
                 Connect your wallet to view balances
               </h2>
               <p className="mx-auto mt-2 max-w-md text-sm text-ink-secondary">
@@ -420,7 +419,7 @@ export function PortfolioView() {
 
             {/* Direct On-Chain Claims */}
             <section aria-label="Claimable protocol rewards" className="space-y-3">
-              <h2 className="font-serif-editorial text-2xl text-ink">Claimable Rewards</h2>
+              <h2 className="font-display text-2xl text-ink">Claimable Rewards</h2>
               <div className="grid grid-cols-1 gap-3.5 md:grid-cols-3">
                 <div className="card-porcelain flex flex-col justify-between gap-4 rounded-2xl p-5">
                   <div>
@@ -561,7 +560,7 @@ export function PortfolioView() {
             {/* Quick Access to Active Dividend Markets */}
             <section aria-label="Active dividend markets" className="space-y-3">
               <div className="flex items-center justify-between">
-                <h2 className="font-serif-editorial text-2xl text-ink">Active Dividend Pools</h2>
+                <h2 className="font-display text-2xl text-ink">Active Dividend Pools</h2>
                 <Link
                   href="/launch"
                   className="inline-flex items-center gap-1 text-xs font-medium text-ink-secondary hover:text-ink"

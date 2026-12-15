@@ -5,7 +5,7 @@ import { motion } from 'framer-motion';
 import { ArrowRight, Flame, Trophy } from 'lucide-react';
 import Link from 'next/link';
 import { LiquidGoldCanvas } from '@/components/motion/LiquidGoldCanvas';
-import { EDITORIAL_EASE } from '@/components/motion/MotionPrimitives';
+import { OUT_EASE } from '@/components/motion/MotionPrimitives';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useUtcCountdown } from '@/hooks/useUtcCountdown';
 import { fetchStats } from '@/lib/api';
@@ -40,18 +40,17 @@ export function HeroSection({ className = '' }: HeroSectionProps) {
           <motion.div
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.45, ease: EDITORIAL_EASE }}
+            transition={{ duration: 0.45, ease: OUT_EASE }}
           >
-            <h1 className="font-serif-editorial text-4xl leading-[1.03] text-ink sm:text-5xl lg:text-[3.4rem]">
-              Launch tokens backed by{' '}
-              <span className="italic text-molten-gold">real assets</span>.
+            <h1 className="font-display text-4xl leading-[1.03] text-ink sm:text-5xl lg:text-[3.4rem]">
+              Launch tokens backed by real assets.
             </h1>
           </motion.div>
 
           <motion.p
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.45, delay: 0.08, ease: EDITORIAL_EASE }}
+            transition={{ duration: 0.45, delay: 0.08, ease: OUT_EASE }}
             className="max-w-xl text-sm leading-relaxed text-ink-secondary sm:text-[15px]"
           >
             Zero launch fee on Elysium. Pick a hard-asset dividend or X creator vault, and your
@@ -61,7 +60,7 @@ export function HeroSection({ className = '' }: HeroSectionProps) {
           <motion.div
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.45, delay: 0.14, ease: EDITORIAL_EASE }}
+            transition={{ duration: 0.45, delay: 0.14, ease: OUT_EASE }}
             className="flex flex-wrap items-center gap-2.5 pt-1"
           >
             <Link
@@ -92,7 +91,7 @@ export function HeroSection({ className = '' }: HeroSectionProps) {
         <motion.div
           initial={{ opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.5, delay: 0.16, ease: EDITORIAL_EASE }}
+          transition={{ duration: 0.5, delay: 0.16, ease: OUT_EASE }}
           className="grid grid-cols-2 gap-2.5 lg:col-span-5"
         >
           <Link

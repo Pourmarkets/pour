@@ -21,7 +21,7 @@ export default function NotFound() {
           404 · Not Found
         </p>
 
-        <h1 className="mt-3 font-serif-editorial text-4xl text-ink sm:text-5xl">
+        <h1 className="mt-3 font-display text-4xl text-ink sm:text-5xl">
           This page doesn&apos;t exist.
         </h1>
 

@@ -307,7 +307,7 @@ export function XClaimModal({
                 </div>
                 <h2
                   id={titleId}
-                  className="truncate font-serif-editorial text-2xl font-normal tracking-tight text-ink"
+                  className="truncate font-display text-2xl font-normal tracking-tight text-ink"
                 >
                   Claim Fees for {handleDisplay}
                 </h2>
