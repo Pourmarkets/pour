@@ -8,6 +8,7 @@ import { LiveTickerBand } from '@/components/home/LiveTickerBand';
 import { resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
 import { fetchStats, fetchTokens } from '@/lib/api';
+import { useLiveEvents } from '@/lib/liveFeed';
 import { getPreviewStats, listPreviewTokens } from '@/lib/previewData';
 
 const HERO_HEADLINE = 'Memes with something real inside.';
@@ -31,7 +32,8 @@ export interface HeroSectionProps {
 
 /** Sticky 290vh hero stage with dropping letter entrance, scroll-filled WebGL cat vessel, and live activity ticker. */
 export function HeroSection({ className = '' }: HeroSectionProps) {
-  useLiveStream({ subscribeArena: true });
+  useLiveStream({ subscribeArena: true, subscribeTrades: true });
+  const liveEvents = useLiveEvents();
 
   const heroRef = useRef<HTMLElement | null>(null);
   const h1Ref = useRef<HTMLHeadingElement | null>(null);
@@ -58,16 +60,17 @@ export function HeroSection({ className = '' }: HeroSectionProps) {
   );
 
   const toastItems = useMemo(() => {
-    const items: string[] = ['+0.0004 XAUt0 to holders', 'Buy 12.0 HYPE', '+1 holder'];
+    const items: string[] = liveEvents.slice(0, 6).map((ev) => ev.text);
+    const fallback: string[] = ['+0.0004 XAUt0 to holders', 'Buy 12.0 HYPE', '+1 holder'];
     const lead = tokens[0];
     if (lead) {
       const reward = resolveAssetMeta(lead.dividendRewardAsset);
-      items.push(`${reward.label} landed`);
-      items.push(`Buy 3.2 HYPE of $${lead.symbol}`);
+      fallback.push(`${reward.label} landed`);
+      fallback.push(`Buy 3.2 HYPE of $${lead.symbol}`);
     }
-    items.push('+0.0011 XAUt0 to holders');
-    return items;
-  }, [tokens]);
+    fallback.push('+0.0011 XAUt0 to holders');
+    return items.length > 0 ? [...items, ...fallback].slice(0, 8) : fallback;
+  }, [liveEvents, tokens]);
 
   return (
     <section

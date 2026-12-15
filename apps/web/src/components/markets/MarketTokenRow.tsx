@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { memo, useMemo, useState } from 'react';
 import { resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { getWebConfig } from '@/lib/config';
+import { useTokenLivePatch } from '@/lib/liveFeed';
 import type { TokenSummary } from '@/lib/schemas';
 
 const AVATAR_COLORS = [
@@ -159,6 +160,7 @@ export const MarketTokenRow = memo(function MarketTokenRow({
   flash = null,
 }: MarketTokenRowProps) {
   const [imgFailed, setImgFailed] = useState(false);
+  const livePatch = useTokenLivePatch(token.address);
 
   const safeImg = resolveSafeImageUrl(token.imageUrl);
   const avatarBg = AVATAR_COLORS[hashSeed(token.symbol) % AVATAR_COLORS.length] ?? '#F0A81C';
@@ -167,13 +169,19 @@ export const MarketTokenRow = memo(function MarketTokenRow({
   const age = formatAge(token.launchedAt, nowSeconds);
 
   const derived = useMemo(() => buildDeterministicSeries(token), [token]);
-  const change = change24hPct ?? derived.changePct;
-  const points = sparkline && sparkline.length >= 2 ? sparkline : derived.points;
+  const change = change24hPct ?? livePatch.change24hPct ?? derived.changePct;
+  const points =
+    sparkline && sparkline.length >= 2
+      ? sparkline
+      : livePatch.sparkline && livePatch.sparkline.length >= 2
+        ? livePatch.sparkline
+        : derived.points;
   const isUp = change >= 0;
   const polyPoints = useMemo(() => buildSparklinePoints(points), [points]);
 
+  const activeFlash = flash ?? livePatch.flash;
   const flashClass =
-    flash === 'up' ? 'fu' : flash === 'down' ? 'fd' : flash === 'enter' ? 'enter' : '';
+    activeFlash === 'up' ? 'fu' : activeFlash === 'down' ? 'fd' : activeFlash === 'enter' ? 'enter' : '';
 
   return (
     <Link
