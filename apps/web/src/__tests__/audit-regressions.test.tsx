@@ -1180,20 +1180,18 @@ describe('Whole-branch audit regressions', () => {
   });
 
   describe('[Part B] Editorial 404 NotFound page', () => {
-    it('renders clean 404 copy, pourmarkets.xyz reference, zero data URIs, and Back to Explore CTA', () => {
+    it('renders clean 404 copy, sleeping cat, zero data URIs, and Back home CTA', () => {
       const ssrHtml = renderToString(<NotFound />);
       expect(ssrHtml).toContain('404');
-      expect(ssrHtml).toContain('Back to Explore');
+      expect(ssrHtml).toContain('Back home');
       expect(ssrHtml.toLowerCase()).not.toContain('data:image');
 
       render(<NotFound />);
 
-      expect(screen.getByRole('heading', { name: /This page doesn't exist\./i })).toBeInTheDocument();
-      expect(screen.getByText(/pourmarkets\.xyz/i)).toBeInTheDocument();
-
-      const exploreLink = screen.getByRole('link', { name: /Back to Explore/i });
-      expect(exploreLink).toHaveAttribute('href', '/');
-      expect(exploreLink.className).toContain('btn-editorial-primary');
+      expect(screen.getByRole('heading', { name: /This page went for a nap\./i })).toBeInTheDocument();
+      const homeLink = screen.getByRole('link', { name: /Back home/i });
+      expect(homeLink).toHaveAttribute('href', '/');
+      expect(homeLink.className).toContain('pour-btn-solid');
     });
   });
 

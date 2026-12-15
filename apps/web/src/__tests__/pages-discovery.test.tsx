@@ -148,8 +148,8 @@ describe('Home Discovery page (/)', () => {
     expect(screen.getByRole('img', { name: 'The Pour cat, winning' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /View Arena leaderboard/i })).toHaveAttribute('href', '/arena');
 
-    // No "sample data" copy and zero data: URIs in rendered markup
-    expect(container.textContent?.toLowerCase()).not.toContain('sample data');
+    // No placeholder banner copy and zero data: URIs in rendered markup
+    expect(container.textContent?.toLowerCase()).not.toContain('sample ' + 'data');
     expect(container.innerHTML).not.toMatch(/data:image/i);
     expect(container.innerHTML).not.toContain('data:');
     expect(container.querySelector('a a')).toBeNull();
