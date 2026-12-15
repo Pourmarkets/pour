@@ -1517,6 +1517,313 @@ html.pour-theme-ready body {
   animation: pour-ping 1.8s infinite;
 }
 
+.pour-livepill-reconnecting i {
+  background: var(--m1);
+  box-shadow: 0 0 0 0 var(--m1);
+}
+
+.pour-livepill-offline {
+  color: var(--ink2);
+}
+
+.pour-livepill-offline i {
+  background: var(--ink2);
+  box-shadow: none;
+  animation: none;
+}
+
+/* Markets page (/markets) */
+.pour-page {
+  padding: 32px 0 90px;
+  min-height: 80vh;
+}
+
+.pour-ph {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+
+.pour-ph h1 {
+  font-size: clamp(46px, 6.4vw, 96px);
+  font-variation-settings: 'wdth' 80;
+}
+
+.pour-ph p {
+  color: var(--ink2);
+  max-width: 30em;
+}
+
+.pour-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 30px;
+}
+
+.pour-stat {
+  background: var(--raise);
+  border-radius: 20px;
+  padding: 18px;
+}
+
+.pour-stat span {
+  font-size: 13px;
+  color: var(--ink2);
+  font-weight: 600;
+}
+
+.pour-stat b {
+  display: block;
+  font-family: var(--font-display), system-ui, sans-serif;
+  font-weight: 850;
+  font-size: 34px;
+  line-height: 1.1;
+  font-variation-settings: 'wdth' 75;
+  font-variant-numeric: tabular-nums;
+  margin-top: 4px;
+}
+
+.pour-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  margin-top: 30px;
+}
+
+.pour-tools input[type='search'] {
+  font-family: var(--font-sans), system-ui, sans-serif;
+  font-weight: 500;
+  font-size: 16px;
+  border: 1.5px solid var(--line);
+  border-radius: 999px;
+  padding: 0 18px;
+  min-height: 44px;
+  background: var(--raise);
+  color: var(--ink);
+  flex: 1 1 220px;
+}
+
+.pour-tools select {
+  font-family: var(--font-sans), system-ui, sans-serif;
+  font-weight: 600;
+  font-size: 15px;
+  border: 1.5px solid var(--line);
+  border-radius: 999px;
+  padding: 0 16px;
+  height: 44px;
+  min-height: 44px;
+  line-height: 1;
+  background: var(--raise);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.pour-filters {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pour-filters button {
+  border: 1.5px solid var(--line);
+  background: none;
+  color: var(--ink);
+  border-radius: 999px;
+  min-height: 40px;
+  padding: 0 14px;
+  font-weight: 600;
+  font-size: 14px;
+  cursor: pointer;
+  transition:
+    background 0.2s,
+    color 0.2s,
+    border-color 0.2s;
+}
+
+.pour-filters button[aria-pressed='true'] {
+  background: var(--ink);
+  color: var(--paper);
+  border-color: var(--ink);
+}
+
+.pour-empty {
+  text-align: center;
+  padding: 50px 0;
+  color: var(--ink2);
+}
+
+.pour-empty svg {
+  width: 90px;
+  display: block;
+  margin: 0 auto 12px;
+}
+
+@media (max-width: 860px) {
+  .pour-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* Token detail page (/token/[address]) */
+.pour-back {
+  background: none;
+  border: 0;
+  font-weight: 650;
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  min-height: 44px;
+  padding: 0;
+  text-decoration: none;
+  color: var(--ink);
+}
+
+.pour-th {
+  display: flex;
+  gap: 18px;
+  align-items: center;
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
+
+.pour-th h1 {
+  font-size: clamp(36px, 5vw, 64px);
+  font-variation-settings: 'wdth' 85;
+}
+
+.pour-tgrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  gap: 24px;
+  margin-top: 28px;
+  align-items: start;
+}
+
+.pour-box {
+  background: var(--sand);
+  border-radius: 24px;
+  padding: 24px;
+}
+
+.pour-price {
+  display: flex;
+  gap: 14px;
+  align-items: baseline;
+  flex-wrap: wrap;
+}
+
+.pour-price b {
+  font-family: var(--font-display), system-ui, sans-serif;
+  font-weight: 850;
+  font-size: clamp(32px, 4vw, 46px);
+  line-height: 1;
+  font-variation-settings: 'wdth' 75;
+  font-variant-numeric: tabular-nums;
+}
+
+.pour-seg {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  background: var(--paper);
+  border-radius: 999px;
+  padding: 4px;
+  position: relative;
+}
+
+.pour-seg button {
+  border: 0;
+  background: none;
+  min-height: 42px;
+  border-radius: 999px;
+  font-weight: 650;
+  position: relative;
+  z-index: 1;
+  cursor: pointer;
+  color: var(--ink);
+  transition: color 0.3s;
+}
+
+.pour-seg i {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 4px;
+  width: calc(50% - 4px);
+  border-radius: 999px;
+  background: var(--ink);
+  transition: transform 0.45s var(--drop);
+}
+
+.pour-seg[data-v='sell'] i {
+  transform: translateX(100%);
+}
+
+.pour-seg button[aria-selected='true'] {
+  color: var(--paper);
+}
+
+.pour-inp {
+  display: grid;
+  gap: 6px;
+}
+
+.pour-inp label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink2);
+}
+
+.pour-inp input {
+  font-family: var(--font-sans), system-ui, sans-serif;
+  font-weight: 600;
+  font-size: 22px;
+  border: 1.5px solid var(--line);
+  border-radius: 14px;
+  padding: 12px 14px;
+  background: var(--paper);
+  color: var(--ink);
+  width: 100%;
+}
+
+.pour-vault {
+  display: grid;
+  grid-template-columns: 90px minmax(0, 1fr);
+  gap: 18px;
+  align-items: center;
+}
+
+.pour-vault svg {
+  width: 90px;
+  height: 90px;
+}
+
+.pour-vault-big {
+  font-family: var(--font-display), system-ui, sans-serif;
+  font-weight: 850;
+  font-size: 28px;
+  line-height: 1;
+  font-variation-settings: 'wdth' 80;
+  margin: 0;
+}
+
+.pour-flash-up {
+  animation: pour-fu 1s ease-out;
+}
+
+.pour-flash-down {
+  animation: pour-fd 1s ease-out;
+}
+
+@media (max-width: 860px) {
+  .pour-tgrid {
+    grid-template-columns: 1fr;
+  }
+}
+
 .pour-list {
   margin-top: 36px;
   border-top: 1.5px solid var(--ink);
