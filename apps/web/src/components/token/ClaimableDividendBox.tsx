@@ -2,8 +2,8 @@
 
 import { HARD_ASSET_DIVIDEND_VAULT_ABI } from '@pour/shared';
 import { useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, ExternalLink, Sparkles } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { CheckCircle2, ExternalLink } from 'lucide-react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { getAddress, zeroAddress } from 'viem';
 import {
   useAccount,
@@ -12,24 +12,65 @@ import {
   useWaitForTransactionReceipt,
   useWriteContract,
 } from 'wagmi';
-import { PourMark } from '@/components/brand/PourMark';
-import { AssetBadge, resolveAssetMeta } from '@/components/ui/AssetBadge';
+import { resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { getWebConfig } from '@/lib/config';
 import { formatTokenAmount, formatUsd } from '@/lib/format';
 import { EXPLORER_BASE } from '@/lib/launch';
 import { getAssetDecimals } from '@/lib/pool';
-import type { TokenSummary } from '@/lib/schemas';
+import { PREVIEW_NOW_SECONDS } from '@/lib/previewData';
+import type { TokenDividendItem, TokenSummary } from '@/lib/schemas';
 import { formatWalletError } from '@/lib/walletError';
+
+const CAT_BODY_PATH =
+  'M50 90 C29 90 14 78 14 59 C14 51 16 45 19 40 L22 9 L45 27 C47 26.6 48.5 26.5 50 26.5 C51.5 26.5 53 26.6 55 27 L78 9 L81 40 C84 45 86 51 86 59 C86 78 71 90 50 90 Z';
+
+const STREAM_DURATION_SECONDS = 6 * 3600;
+
+const REWARD_FILL_COLORS: Record<string, string> = {
+  Gold: '#E9B10C',
+  Bitcoin: '#EE8A1B',
+  Ether: '#8A93D8',
+  NVIDIA: '#76B82A',
+  SpaceX: '#574E42',
+  'S&P 500': '#3B78E0',
+  Tesla: '#C81E1E',
+  HYPE: '#5FD6B5',
+  kHYPE: '#3FB89A',
+  KNTQ: '#7C6CF0',
+  USDC: '#2775CA',
+};
+
+function computeStreamRemaining(
+  latestConversionTs: number | undefined,
+  nowSeconds: number,
+): { readonly label: string; readonly fillPercent: number } {
+  const anchor = latestConversionTs ?? nowSeconds - 10_080;
+  const elapsed = Math.max(0, (nowSeconds - anchor) % STREAM_DURATION_SECONDS);
+  const remaining = Math.max(60, STREAM_DURATION_SECONDS - elapsed);
+  const hours = Math.floor(remaining / 3600);
+  const minutes = Math.floor((remaining % 3600) / 60);
+  const progress = elapsed / STREAM_DURATION_SECONDS;
+  return {
+    label: `${hours}h ${minutes}m`,
+    fillPercent: Math.max(25, Math.min(82, Math.round(25 + progress * 55))),
+  };
+}
 
 export interface ClaimableDividendBoxProps {
   readonly token: TokenSummary;
+  readonly recentConversions?: readonly TokenDividendItem[];
   readonly className?: string;
 }
 
-/** Reads `HardAssetDividendVault.pendingReward` and provides 1-click `claim(token)` execution. */
-export function ClaimableDividendBox({ token, className = '' }: ClaimableDividendBoxProps) {
+/** "What's inside" cat-vessel dividend vault card with 6h stream readout and 1-click claim(token). */
+export function ClaimableDividendBox({
+  token,
+  recentConversions = [],
+  className = '',
+}: ClaimableDividendBoxProps) {
+  const clipId = useId();
   const mounted = useMounted();
   const queryClient = useQueryClient();
   const { address, isConnected, chainId: accountChainId } = useAccount();
@@ -63,6 +104,19 @@ export function ClaimableDividendBox({ token, className = '' }: ClaimableDividen
   });
 
   const [claimError, setClaimError] = useState<string | null>(null);
+  const [nowSeconds, setNowSeconds] = useState<number>(PREVIEW_NOW_SECONDS);
+
+  useEffect(() => {
+    if (!mounted) return;
+    const tick = (): void => {
+      setNowSeconds(Math.floor(Date.now() / 1000));
+    };
+    tick();
+    const timer = window.setInterval(tick, 60_000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [mounted]);
 
   useEffect(() => {
     if (isConfirmed) {
@@ -77,6 +131,13 @@ export function ClaimableDividendBox({ token, className = '' }: ClaimableDividen
   const pendingWei = typeof pendingData === 'bigint' ? pendingData : 0n;
   const walletReady = mounted && isConnected && Boolean(address);
   const txBusy = isWriting || isConfirming;
+  const fillColor = REWARD_FILL_COLORS[rewardMeta.label] ?? '#E9B10C';
+
+  const streamInfo = useMemo(
+    () => computeStreamRemaining(recentConversions[0]?.blockTimestamp, nowSeconds),
+    [nowSeconds, recentConversions],
+  );
+  const translateY = Math.round(92 - (streamInfo.fillPercent / 100) * 62);
 
   async function handleClaimDividends(): Promise<void> {
     setClaimError(null);
@@ -111,61 +172,78 @@ export function ClaimableDividendBox({ token, className = '' }: ClaimableDividen
 
   return (
     <section
-      aria-label="Claimable hard-asset dividends"
-      className={`card-porcelain min-w-0 space-y-4 rounded-2xl p-5 ${className}`.trim()}
+      aria-label="What's inside"
+      className={`pour-box min-w-0 space-y-4 ${className}`.trim()}
     >
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex items-center gap-2.5">
-          <PourMark size={40} expression="coin" title="Claimable hard-asset dividends" />
-          <div>
-            <h3 className="font-display text-sm font-extrabold text-ink">
-              Your Claimable Hard-Asset Dividends
-            </h3>
-            <p className="text-[11px] text-ink-secondary">
-              Total distributed: {formatUsd(token.totalDividendsUsd)}
-            </p>
-          </div>
-        </div>
-
-        {supportsDividends && <AssetBadge address={token.dividendRewardAsset} size="sm" />}
-      </div>
+      <h3 className="font-display text-[28px] leading-none font-[850] text-[var(--ink)] [font-variation-settings:'wdth'_80]">
+        What&apos;s inside
+      </h3>
 
       {!supportsDividends ? (
-        <div className="rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-3.5 text-xs text-ink-secondary">
+        <p className="text-sm text-[var(--ink2)]">
           {token.vaultMode === 1
-            ? 'X Creator Vault — 100% of creator fees are held for the tagged X handle.'
+            ? 'X Creator Vault — 100% of creator fees are held for the tagged X account.'
             : token.vaultMode === 3
-              ? 'Buyback & Burn vault — 100% of creator fees buy back and burn supply.'
-              : 'Team / CTO Split vault — 100% of creator fees split across team wallets.'}
-        </div>
+              ? 'Buy back and burn — 100% of creator fees buy back and burn supply.'
+              : 'Team split — 100% of creator fees split across team wallets.'}
+        </p>
       ) : (
         <>
-          <div className="rounded-2xl border border-[var(--pour-accent)]/25 bg-[var(--pour-accent-soft)] p-4">
-            <p className="text-[11px] font-semibold tracking-wider text-ink-secondary uppercase">
-              Pending {rewardMeta.label} Balance
-            </p>
-            <p className="mt-1 font-mono text-2xl font-extrabold tabular-nums text-ink">
-              {walletReady
-                ? `${formatTokenAmount(pendingWei, rewardDecimals, 6)} ${rewardMeta.symbol}`
-                : `— ${rewardMeta.symbol}`}
-            </p>
-            <p className="mt-1 text-xs text-ink-secondary">
-              {!walletReady
-                ? 'Connect your wallet to check your claimable dividends.'
-                : !contractsReady
-                  ? 'Preview mode — live balances appear once POUR contracts deploy.'
-                  : !onConfiguredChain
-                    ? `Switch wallet to ${webConfig.chain.name} (${webConfig.chainId}).`
-                    : pendingWei > 0n
-                      ? `Ready to claim ${rewardMeta.symbol} directly to your wallet.`
-                      : `Hold $${token.symbol} to earn automatic ${rewardMeta.label} distributions.`}
-            </p>
+          <div className="pour-vault">
+            <svg viewBox="0 0 100 100" aria-hidden="true">
+              <defs>
+                <clipPath id={clipId}>
+                  <path d={CAT_BODY_PATH} />
+                </clipPath>
+              </defs>
+              <path d={CAT_BODY_PATH} fill="var(--paper)" />
+              <g clipPath={`url(#${clipId})`}>
+                <g className="pour-liq" style={{ transform: `translateY(${translateY}px)` }}>
+                  <g className="pour-wv">
+                    <path
+                      d="M0 0 Q12.5 -5 25 0 T50 0 T75 0 T100 0 T125 0 T150 0 L150 120 L0 120 Z"
+                      fill={fillColor}
+                    />
+                  </g>
+                </g>
+              </g>
+              <path d={CAT_BODY_PATH} fill="none" stroke="var(--ink)" strokeWidth="2.4" />
+              <circle cx="36" cy="55" r="7.2" fill="var(--ink)" />
+              <circle cx="36" cy="55" r="2.6" fill="var(--paper)" />
+              <circle cx="64" cy="55" r="7.2" fill="var(--ink)" />
+              <circle cx="64" cy="55" r="2.6" fill="var(--paper)" />
+              <path d="M45.5 66 H54.5 L50 71.5 Z" fill="var(--ink)" />
+            </svg>
+
+            <div className="min-w-0">
+              <p className="pour-vault-big">{formatUsd(token.totalDividendsUsd)}</p>
+              <p className="mt-1.5 text-[14px] leading-snug text-[var(--ink2)]">
+                Paid to holders so far in {rewardMeta.label}. Next drip is streaming,{' '}
+                {streamInfo.label} left.
+              </p>
+            </div>
+          </div>
+
+          <div className="rounded-[14px] border border-[var(--line)] bg-[var(--paper)] px-3.5 py-2.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[var(--ink2)]">Your claimable {rewardMeta.symbol}</span>
+              <span className="font-mono font-bold tabular-nums text-[var(--ink)]">
+                {walletReady
+                  ? `${formatTokenAmount(pendingWei, rewardDecimals, 6)} ${rewardMeta.symbol}`
+                  : `— ${rewardMeta.symbol}`}
+              </span>
+            </div>
+            {!walletReady && (
+              <p className="mt-1 text-[11px] text-[var(--ink2)]">
+                Connect your wallet to check your claimable dividends.
+              </p>
+            )}
           </div>
 
           {claimError && (
             <div
               role="alert"
-              className="rounded-2xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs font-medium text-[var(--pour-accent-text)]"
+              className="rounded-[14px] border border-[var(--m1)]/40 bg-[color-mix(in_srgb,var(--m1)_12%,var(--paper))] px-3.5 py-2.5 text-xs font-medium text-[var(--ink)]"
             >
               {claimError}
             </div>
@@ -174,7 +252,7 @@ export function ClaimableDividendBox({ token, className = '' }: ClaimableDividen
           {txHash && (
             <div
               role="status"
-              className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2.5 text-xs font-semibold text-[var(--pour-positive)]"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-[14px] border border-[var(--up)]/30 bg-[color-mix(in_srgb,var(--up)_12%,var(--paper))] px-3.5 py-2.5 text-xs font-semibold text-[var(--up)]"
             >
               <span className="inline-flex items-center gap-1.5">
                 <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -204,10 +282,15 @@ export function ClaimableDividendBox({ token, className = '' }: ClaimableDividen
             onClick={() => {
               void handleClaimDividends();
             }}
-            className="btn-molten flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl px-4 py-3 text-sm disabled:cursor-not-allowed disabled:opacity-55"
+            className="pour-btn pour-btn-solid pour-btn-sm w-full disabled:cursor-not-allowed disabled:opacity-55"
           >
-            <Sparkles className="h-4 w-4" aria-hidden="true" />
-            <span>{txBusy ? 'Claiming Dividends...' : 'Claim Dividends'}</span>
+            <span>
+              {txBusy
+                ? 'Claiming…'
+                : walletReady && pendingWei > 0n
+                  ? `Claim ${formatTokenAmount(pendingWei, rewardDecimals, 4)} ${rewardMeta.symbol}`
+                  : 'Claim Dividends'}
+            </span>
           </button>
         </>
       )}

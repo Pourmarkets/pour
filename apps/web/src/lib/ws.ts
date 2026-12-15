@@ -13,8 +13,21 @@ export const WS_HEARTBEAT_INTERVAL_MS = 25_000;
 export const WS_PONG_TIMEOUT_MS = 10_000;
 const WS_OPEN_STATE = 1;
 
-export type WsChannel = 'stats' | 'arena' | 'launches' | `token:${string}`;
+export type WsChannel = 'stats' | 'arena' | 'launches' | 'trades' | `token:${string}`;
 export type WsConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'closed';
+
+export const WsTradeDataSchema = z.object({
+  token: z.string().refine((v) => isAddress(v), 'Expected EVM address'),
+  isBuy: z.boolean(),
+  amountQuote: z.string().min(1),
+  priceQuote: z.string().min(1),
+  priceUsd: z.string().min(1),
+  volumeUsd: z.string().min(1),
+  blockTimestamp: z.number().int().nonnegative(),
+  txHash: z.string().min(1),
+});
+
+export type WsTradeData = z.infer<typeof WsTradeDataSchema>;
 
 export interface WsLike {
   readyState: number;
@@ -49,6 +62,11 @@ const WsBroadcastMessageSchema = z.discriminatedUnion('type', [
     channel: z.string().startsWith('token:'),
     data: z.union([TokenSwapItemSchema, z.record(z.unknown())]),
   }),
+  z.object({
+    type: z.literal('trade'),
+    channel: z.literal('trades'),
+    data: WsTradeDataSchema,
+  }),
 ]);
 
 export type WsServerMessage = z.infer<typeof WsBroadcastMessageSchema>;
@@ -61,7 +79,7 @@ export interface PourWsClientOptions {
 
 /** Validates and checksum-normalizes a WebSocket channel matching `services/api` `WsChannelSchema`. */
 export function normalizeWsChannel(raw: string): WsChannel {
-  if (raw === 'stats' || raw === 'arena' || raw === 'launches') {
+  if (raw === 'stats' || raw === 'arena' || raw === 'launches' || raw === 'trades') {
     return raw;
   }
   if (raw.startsWith('token:')) {

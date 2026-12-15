@@ -3,19 +3,27 @@
 import { useMemo } from 'react';
 import { resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { formatHypeFromWei } from '@/lib/format';
+import { type LiveEventItem, useLiveEvents } from '@/lib/liveFeed';
 import type { CanonicalStats, TokenSummary } from '@/lib/schemas';
 
 export interface LiveTickerBandProps {
   readonly tokens: readonly TokenSummary[];
   readonly stats: CanonicalStats;
+  readonly liveEvents?: readonly LiveEventItem[];
 }
 
-/** Builds human-readable activity items from current launches and stats data (wired to global trades in 13c). */
+/** Builds human-readable activity items from live WebSocket events plus current launches and stats data. */
 export function buildTickerEvents(
   tokens: readonly TokenSummary[],
   stats: CanonicalStats,
+  liveEvents: readonly LiveEventItem[] = [],
 ): readonly string[] {
   const events: string[] = [];
+  for (const ev of liveEvents.slice(0, 5)) {
+    if (!events.includes(ev.text)) {
+      events.push(ev.text);
+    }
+  }
   const potHype = formatHypeFromWei(stats.dailyPotHype, 1);
 
   if (tokens.length > 0) {
@@ -49,8 +57,13 @@ export function buildTickerEvents(
 }
 
 /** Marquee strip of recent launches, buys, vault drips, burns, and the Arena pot (pauses on hover, static under reduced motion). */
-export function LiveTickerBand({ tokens, stats }: LiveTickerBandProps) {
-  const events = useMemo(() => buildTickerEvents(tokens, stats), [tokens, stats]);
+export function LiveTickerBand({ tokens, stats, liveEvents: propEvents }: LiveTickerBandProps) {
+  const subscribedEvents = useLiveEvents();
+  const activeEvents = propEvents ?? subscribedEvents;
+  const events = useMemo(
+    () => buildTickerEvents(tokens, stats, activeEvents),
+    [activeEvents, stats, tokens],
+  );
 
   return (
     <div className="pour-ticker" aria-label="Latest activity">

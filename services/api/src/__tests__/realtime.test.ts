@@ -125,6 +125,7 @@ describe('createRealtimeBroadcaster', () => {
     const broadcastArena = vi.fn();
     const broadcastLaunch = vi.fn();
     const broadcastTokenSwap = vi.fn();
+    const broadcastTrade = vi.fn();
 
     const wsHub = {
       getClientCount: () => 2,
@@ -134,6 +135,7 @@ describe('createRealtimeBroadcaster', () => {
       broadcastArena,
       broadcastLaunch,
       broadcastTokenSwap,
+      broadcastTrade,
     } as unknown as WsHub;
 
     const broadcaster = createRealtimeBroadcaster({ repo, wsHub });
@@ -143,6 +145,7 @@ describe('createRealtimeBroadcaster', () => {
     expect(broadcastStats).not.toHaveBeenCalled();
     expect(broadcastLaunch).not.toHaveBeenCalled();
     expect(broadcastTokenSwap).not.toHaveBeenCalled();
+    expect(broadcastTrade).not.toHaveBeenCalled();
 
     // New launch + new swap + new block arrive in Postgres
     const launchedToken = makeToken(TOKEN_B, 'NEWB');
@@ -158,6 +161,7 @@ describe('createRealtimeBroadcaster', () => {
     expect(broadcastLaunch).toHaveBeenCalledWith(launchedToken);
     expect(broadcastArena).toHaveBeenCalledWith(arena);
     expect(broadcastTokenSwap).toHaveBeenCalledWith(TOKEN_A, newSwap);
+    expect(broadcastTrade).toHaveBeenCalledWith(TOKEN_A, newSwap);
   });
 
   it('negative-caches nonexistent token channels so realtime polling does not repeatedly query Postgres', async () => {
@@ -178,6 +182,7 @@ describe('createRealtimeBroadcaster', () => {
       broadcastArena: vi.fn(),
       broadcastLaunch: vi.fn(),
       broadcastTokenSwap: vi.fn(),
+      broadcastTrade: vi.fn(),
     } as unknown as WsHub;
 
     const broadcaster = createRealtimeBroadcaster({ repo, wsHub });

@@ -11,13 +11,11 @@ import {
 } from '@pour/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  ArrowDownUp,
   CheckCircle2,
   ExternalLink,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
-  Zap,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -33,11 +31,11 @@ import {
   useAccount,
   useChainId,
   useReadContract,
+  useSwitchChain,
   useWaitForTransactionReceipt,
   useWriteContract,
 } from 'wagmi';
-import { WalletModal } from '@/components/layout/WalletModal';
-import { SegmentedPill } from '@/components/motion/MotionPrimitives';
+import { WalletModal, switchOrAddElysiumChain } from '@/components/layout/WalletModal';
 import { resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
@@ -81,9 +79,10 @@ export interface ZapTradePanelProps {
 export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
   const mounted = useMounted();
   const queryClient = useQueryClient();
-  const { address, isConnected, chainId: accountChainId } = useAccount();
+  const { address, isConnected, chainId: accountChainId, connector: activeConnector } = useAccount();
   const fallbackChainId = useChainId();
   const chainId = accountChainId ?? fallbackChainId;
+  const { switchChainAsync, isPending: isSwitchingChain } = useSwitchChain();
   const { referrer, effectiveReferrer } = useReferral();
 
   const [walletOpen, setWalletOpen] = useState(false);
@@ -455,19 +454,23 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
     }
   }
 
+  const walletReady = mounted && isConnected && Boolean(address);
+
   async function handleExecuteTrade(): Promise<void> {
     setFeedback(null);
-    if (!contractsReady) {
-      setFeedback('Preview mode — live trading opens once POUR contracts deploy on Elysium.');
-      return;
-    }
-    if (!mounted || !isConnected || !address) {
+    if (!walletReady) {
       setWalletOpen(true);
-      setFeedback('Connect your wallet before trading.');
       return;
     }
     if (!onConfiguredChain) {
-      setFeedback(`Switch wallet to ${webConfig.chain.name} (${webConfig.chainId}) to swap.`);
+      const switchErr = await switchOrAddElysiumChain({ switchChainAsync, activeConnector });
+      if (switchErr) {
+        setFeedback(switchErr);
+      }
+      return;
+    }
+    if (!contractsReady) {
+      setFeedback('Preview mode — live trading opens once POUR contracts deploy on Elysium.');
       return;
     }
 
@@ -541,40 +544,43 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
       <section
         id="trade-panel"
         aria-label={`Trade ${token.symbol}`}
-        className={`card-porcelain min-w-0 space-y-4 rounded-2xl p-5 ${className}`.trim()}
+        className={`pour-box pour-tbox min-w-0 space-y-4 ${className}`.trim()}
       >
-        <div className="flex items-center justify-between gap-2">
-          <SegmentedPill<'buy' | 'sell'>
-            layoutId="pour-zap-side-pill"
-            role="tablist"
-            ariaLabel="Trade side"
-            value={side}
-            onChange={(nextSide) => {
-              setSide(nextSide);
+        <div
+          className="pour-seg"
+          data-v={side}
+          role="tablist"
+          aria-label="Trade side"
+        >
+          <i aria-hidden="true" />
+          <button
+            type="button"
+            role="tab"
+            aria-selected={side === 'buy'}
+            onClick={() => {
+              setSide('buy');
               setFeedback(null);
             }}
-            className="grid flex-1 grid-cols-2 rounded-2xl p-1"
-            buttonClassName="rounded-xl py-2 text-xs font-extrabold"
-            activeTextClassName="text-white"
-            options={[
-              {
-                value: 'buy',
-                label: 'Buy · Zap HYPE',
-                activePillClassName: 'rounded-xl bg-[#047857] shadow-2xs',
-              },
-              {
-                value: 'sell',
-                label: `Sell $${token.symbol}`,
-                activePillClassName: 'rounded-xl bg-[#DC2626] shadow-2xs',
-              },
-            ]}
-          />
+          >
+            Buy
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={side === 'sell'}
+            onClick={() => {
+              setSide('sell');
+              setFeedback(null);
+            }}
+          >
+            Sell
+          </button>
         </div>
 
         {showActiveReferral && (
-          <div className="flex items-center justify-between gap-2 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] font-semibold text-[var(--pour-accent-text)]">
+          <div className="flex items-center justify-between gap-2 rounded-[14px] border border-[var(--m1)]/35 bg-[color-mix(in_srgb,var(--m1)_12%,var(--paper))] px-3 py-2 text-[11px] font-semibold text-[var(--ink)]">
             <span className="inline-flex items-center gap-1.5">
-              <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--pour-accent)]" aria-hidden="true" />
+              <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--m1)]" aria-hidden="true" />
               <span>25% Instant {quoteMeta.symbol} referral active</span>
             </span>
             <span className="font-mono">{shortenAddress(effectiveReferrer)}</span>
@@ -584,9 +590,9 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
         {isAntiSniperActive && (
           <div
             role="status"
-            className="flex items-center gap-2 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] font-bold text-[var(--pour-accent-text)]"
+            className="flex items-center gap-2 rounded-[14px] border border-[var(--m1)]/35 bg-[color-mix(in_srgb,var(--m1)_12%,var(--paper))] px-3 py-2 text-[11px] font-bold text-[var(--ink)]"
           >
-            <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-[var(--pour-accent)]" aria-hidden="true" />
+            <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-[var(--m1)]" aria-hidden="true" />
             <span>
               Sniper Protection Active: {formatBps(effectiveBuyFeeBps)} buy fee · decays in{' '}
               {sniperCountdownMmSs}
@@ -596,44 +602,34 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
 
         {side === 'buy' ? (
           <div className="space-y-3">
-            <div className="rounded-2xl border border-[var(--pour-border-strong)] bg-[var(--pour-input-bg)] p-3.5 transition-colors focus-within:border-[var(--pour-accent)] focus-within:bg-[var(--pour-surface)] focus-within:ring-2 focus-within:ring-[var(--pour-accent)]/20">
-              <div className="flex items-center justify-between gap-2 text-xs">
-                <label htmlFor="zap-buy-input" className="font-semibold text-ink-secondary">
-                  Pay HYPE amount
-                </label>
-                <span className="font-mono text-[11px] font-semibold text-ink-secondary">
-                  1-Click HYPE Zap
-                </span>
+            <div className="pour-inp">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="zap-buy-input">You pay (HYPE)</label>
+                <span className="font-mono text-[11px] font-semibold text-[var(--ink2)]">HYPE</span>
               </div>
 
-              <div className="mt-2 flex items-center gap-2">
-                <input
-                  ref={amountInputRef}
-                  id="zap-buy-input"
-                  aria-label="Pay HYPE amount"
-                  type="text"
-                  inputMode="decimal"
-                  value={buyAmountInput}
-                  onChange={(event) => setBuyAmountInput(event.target.value)}
-                  placeholder="0.5"
-                  className="min-w-0 flex-1 bg-transparent font-mono text-xl font-bold tabular-nums text-ink focus:outline-none"
-                />
-                <span className="shrink-0 rounded-xl border border-hairline bg-[var(--pour-surface)] px-2.5 py-1 font-mono text-xs font-extrabold text-ink">
-                  HYPE
-                </span>
-              </div>
+              <input
+                ref={amountInputRef}
+                id="zap-buy-input"
+                aria-label="You pay (HYPE)"
+                type="text"
+                inputMode="decimal"
+                value={buyAmountInput}
+                onChange={(event) => setBuyAmountInput(event.target.value)}
+                placeholder="0.5"
+              />
 
-              <div className="mt-3 grid grid-cols-4 gap-1.5">
+              <div className="mt-1 grid grid-cols-4 gap-1.5">
                 {HYPE_PRESETS.map((preset) => (
                   <button
                     key={preset}
                     type="button"
                     aria-label={`${preset} HYPE`}
                     onClick={() => setBuyAmountInput(preset)}
-                    className={`cursor-pointer rounded-xl border py-1.5 font-mono text-[11px] font-bold transition-colors ${
+                    className={`cursor-pointer rounded-full border py-1 font-mono text-[11px] font-bold transition-colors ${
                       buyAmountInput === preset
-                        ? 'border-[var(--pour-ink)] bg-[var(--pour-ink)] text-[var(--pour-canvas)]'
-                        : 'border-hairline bg-[var(--pour-surface)] text-ink hover:bg-[var(--pour-surface-secondary)]'
+                        ? 'border-[var(--ink)] bg-[var(--ink)] text-[var(--paper)]'
+                        : 'border-[var(--line)] bg-[var(--paper)] text-[var(--ink)] hover:border-[var(--ink)]'
                     }`}
                   >
                     {preset}
@@ -642,68 +638,54 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
               </div>
             </div>
 
-            <div className="space-y-1.5 rounded-2xl border border-hairline bg-[var(--pour-surface)] p-3.5 text-xs">
-              <div className="flex items-center justify-between gap-2 text-ink-secondary">
-                <span>Estimated Receive</span>
-                <span
-                  data-testid="zap-estimated-out"
-                  className="font-mono font-bold tabular-nums text-ink"
-                >
+            <div className="space-y-1.5 text-[14px] text-[var(--ink2)]">
+              <p>
+                You get about{' '}
+                <strong data-testid="zap-estimated-out" className="font-mono text-[var(--ink)]">
                   ~{formatTokenAmount(estimatedMemeOut, 18, 2)} ${token.symbol}
-                </span>
-              </div>
-              <div className="flex items-center justify-between gap-2 text-[11px] text-ink-secondary">
-                <span>Minimum Received</span>
-                <span
-                  data-testid="zap-min-out"
-                  className="font-mono font-semibold tabular-nums text-ink"
-                >
+                </strong>{' '}
+                (min{' '}
+                <span data-testid="zap-min-out" className="font-mono">
                   {formatTokenAmount(minBuyOut, 18, 2)} ${token.symbol}
                 </span>
-              </div>
+                )
+              </p>
               {!isNativeQuote && (
-                <p className="pt-0.5 text-[11px] text-ink-secondary">
-                  Automatically swaps HYPE through {quoteMeta.symbol} in one transaction.
+                <p className="text-[13px] opacity-85">
+                  Your HYPE is swapped into {quoteMeta.label} first, then into ${token.symbol}, in
+                  one transaction.
                 </p>
               )}
             </div>
           </div>
         ) : (
           <div className="space-y-3">
-            <div className="rounded-2xl border border-[var(--pour-border-strong)] bg-[var(--pour-input-bg)] p-3.5 transition-colors focus-within:border-[var(--pour-accent)] focus-within:bg-[var(--pour-surface)] focus-within:ring-2 focus-within:ring-[var(--pour-accent)]/20">
-              <div className="flex items-center justify-between gap-2 text-xs">
-                <label htmlFor="zap-sell-input" className="font-semibold text-ink-secondary">
-                  Sell ${token.symbol} amount
-                </label>
-                <span className="font-mono text-[11px] tabular-nums text-ink-secondary">
+            <div className="pour-inp">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="zap-sell-input">You sell (${token.symbol})</label>
+                <span className="font-mono text-[11px] tabular-nums text-[var(--ink2)]">
                   Bal: {formatTokenAmount(tokenBalanceWei, 18, 2)}
                 </span>
               </div>
 
-              <div className="mt-2 flex items-center gap-2">
-                <input
-                  ref={amountInputRef}
-                  id="zap-sell-input"
-                  aria-label={`Sell ${token.symbol} amount`}
-                  type="text"
-                  inputMode="decimal"
-                  value={sellAmountInput}
-                  onChange={(event) => setSellAmountInput(event.target.value)}
-                  placeholder="0.0"
-                  className="min-w-0 flex-1 bg-transparent font-mono text-xl font-bold tabular-nums text-ink focus:outline-none"
-                />
-                <span className="shrink-0 rounded-xl border border-hairline bg-[var(--pour-surface)] px-2.5 py-1 font-mono text-xs font-extrabold text-ink">
-                  ${token.symbol}
-                </span>
-              </div>
+              <input
+                ref={amountInputRef}
+                id="zap-sell-input"
+                aria-label={`You sell ($${token.symbol})`}
+                type="text"
+                inputMode="decimal"
+                value={sellAmountInput}
+                onChange={(event) => setSellAmountInput(event.target.value)}
+                placeholder="0.0"
+              />
 
-              <div className="mt-3 grid grid-cols-4 gap-1.5">
+              <div className="mt-1 grid grid-cols-4 gap-1.5">
                 {SELL_PERCENT_PRESETS.map((pct) => (
                   <button
                     key={pct}
                     type="button"
                     onClick={() => applySellPercent(pct)}
-                    className="btn-porcelain cursor-pointer rounded-xl py-1.5 font-mono text-[11px] font-bold"
+                    className="cursor-pointer rounded-full border border-[var(--line)] bg-[var(--paper)] py-1 font-mono text-[11px] font-bold text-[var(--ink)] hover:border-[var(--ink)]"
                   >
                     {pct}%
                   </button>
@@ -711,15 +693,15 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
               </div>
             </div>
 
-            <div className="flex items-center justify-between gap-3 rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-3.5">
+            <div className="flex items-center justify-between gap-3 rounded-[14px] border border-[var(--line)] bg-[var(--paper)] p-3">
               <div className="min-w-0">
-                <p className="text-xs font-bold text-ink">
-                  Keep Quote Asset ({quoteMeta.symbol})
+                <p className="text-xs font-bold text-[var(--ink)]">
+                  Keep pair asset ({quoteMeta.symbol})
                 </p>
-                <p className="text-[11px] text-ink-secondary">
+                <p className="text-[11px] text-[var(--ink2)]">
                   {isNativeQuote
-                    ? 'Pool already quotes in native HYPE.'
-                    : `Toggle on to receive ${quoteMeta.symbol} directly instead of HYPE.`}
+                    ? 'Pool already trades in HYPE.'
+                    : `Receive ${quoteMeta.symbol} directly instead of HYPE.`}
                 </p>
               </div>
               <button
@@ -730,46 +712,39 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
                 onClick={() => setKeepQuote((prev) => !prev)}
                 className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors ${
                   keepQuote
-                    ? 'border-[var(--pour-accent)] bg-[var(--pour-accent)]'
-                    : 'border-hairline bg-[var(--pour-surface-secondary)]'
+                    ? 'border-[var(--ink)] bg-[var(--ink)]'
+                    : 'border-[var(--line)] bg-[var(--sand)]'
                 }`}
               >
                 <span
-                  className={`inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                  className={`inline-block h-4 w-4 rounded-full bg-[var(--paper)] shadow-xs transition-transform ${
                     keepQuote ? 'translate-x-5' : 'translate-x-1'
                   }`}
                 />
               </button>
             </div>
 
-            <div className="space-y-1.5 rounded-2xl border border-hairline bg-[var(--pour-surface)] p-3.5 text-xs">
-              <div className="flex items-center justify-between gap-2 text-ink-secondary">
-                <span>Estimated Receive</span>
-                <span
-                  data-testid="zap-estimated-out"
-                  className="font-mono font-bold tabular-nums text-ink"
-                >
+            <div className="text-[14px] text-[var(--ink2)]">
+              <p>
+                You get about{' '}
+                <strong data-testid="zap-estimated-out" className="font-mono text-[var(--ink)]">
                   ~{formatTokenAmount(estimatedSellOut, sellOutputDecimals, sellMaxFractionDigits)}{' '}
                   {sellOutputSymbol}
-                </span>
-              </div>
-              <div className="flex items-center justify-between gap-2 text-[11px] text-ink-secondary">
-                <span>Minimum Received</span>
-                <span
-                  data-testid="zap-min-out"
-                  className="font-mono font-semibold tabular-nums text-ink"
-                >
+                </strong>{' '}
+                (min{' '}
+                <span data-testid="zap-min-out" className="font-mono">
                   {formatTokenAmount(minSellOut, sellOutputDecimals, sellMaxFractionDigits)}{' '}
                   {sellOutputSymbol}
                 </span>
-              </div>
+                )
+              </p>
             </div>
           </div>
         )}
 
         {/* Slippage tolerance */}
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)]/65 px-3.5 py-2.5 text-xs">
-          <span className="font-semibold text-ink-secondary">Max Slippage</span>
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-[14px] border border-[var(--line)] bg-[var(--paper)] px-3.5 py-2 text-xs">
+          <span className="font-semibold text-[var(--ink2)]">Max slippage</span>
           <div className="flex items-center gap-1">
             {SLIPPAGE_PRESETS.map((preset) => {
               const active = slippageBps === preset.bps;
@@ -779,10 +754,10 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
                   type="button"
                   aria-pressed={active}
                   onClick={() => setSlippageBps(preset.bps)}
-                  className={`cursor-pointer rounded-lg px-2 py-1 font-mono text-[11px] font-bold transition-colors ${
+                  className={`cursor-pointer rounded-full px-2.5 py-1 font-mono text-[11px] font-bold transition-colors ${
                     active
-                      ? 'bg-[var(--pour-ink)] text-[var(--pour-canvas)]'
-                      : 'bg-[var(--pour-surface)] text-ink-secondary hover:text-ink'
+                      ? 'bg-[var(--ink)] text-[var(--paper)]'
+                      : 'text-[var(--ink2)] hover:text-[var(--ink)]'
                   }`}
                 >
                   {preset.label}
@@ -796,9 +771,9 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
           <div
             data-testid="zap-price-impact-warning"
             role="note"
-            className="flex items-start gap-2 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-[11px] font-medium text-[var(--pour-accent-text)]"
+            className="flex items-start gap-2 rounded-[14px] border border-[var(--m1)]/40 bg-[color-mix(in_srgb,var(--m1)_12%,var(--paper))] px-3.5 py-2.5 text-[11px] font-medium text-[var(--ink)]"
           >
-            <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--pour-accent)]" aria-hidden="true" />
+            <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--m1)]" aria-hidden="true" />
             <span>
               Large order for this pool — price impact may be high. Consider 2%+ slippage.
             </span>
@@ -808,7 +783,7 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
         {feedback && (
           <div
             role="alert"
-            className="rounded-2xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs font-medium text-[var(--pour-accent-text)]"
+            className="rounded-[14px] border border-[var(--m1)]/40 bg-[color-mix(in_srgb,var(--m1)_12%,var(--paper))] px-3.5 py-2.5 text-xs font-medium text-[var(--ink)]"
           >
             {feedback}
           </div>
@@ -817,7 +792,7 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
         {approveTxHash && (
           <div
             role="status"
-            className="flex items-center justify-between gap-2 rounded-2xl border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2.5 text-xs font-semibold text-[var(--pour-positive)]"
+            className="flex items-center justify-between gap-2 rounded-[14px] border border-[var(--up)]/30 bg-[color-mix(in_srgb,var(--up)_12%,var(--paper))] px-3.5 py-2.5 text-xs font-semibold text-[var(--up)]"
           >
             <span className="inline-flex items-center gap-1.5">
               <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -838,7 +813,7 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
         {swapTxHash && (
           <div
             role="status"
-            className="flex items-center justify-between gap-2 rounded-2xl border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2.5 text-xs font-semibold text-[var(--pour-positive)]"
+            className="flex items-center justify-between gap-2 rounded-[14px] border border-[var(--up)]/30 bg-[color-mix(in_srgb,var(--up)_12%,var(--paper))] px-3.5 py-2.5 text-xs font-semibold text-[var(--up)]"
           >
             <span className="inline-flex items-center gap-1.5">
               <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -856,16 +831,16 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
           </div>
         )}
 
-        {needsApproval && (
+        {walletReady && onConfiguredChain && needsApproval && (
           <button
             type="button"
             disabled={txBusy}
             onClick={() => {
               void handleApprove();
             }}
-            className="btn-porcelain flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl px-4 py-3 text-sm disabled:cursor-not-allowed disabled:opacity-60"
+            className="pour-btn pour-btn-sm w-full disabled:cursor-not-allowed disabled:opacity-60"
           >
-            <ShieldCheck className="h-4 w-4 text-[var(--pour-accent)]" aria-hidden="true" />
+            <ShieldCheck className="h-4 w-4" aria-hidden="true" />
             <span>
               {isApproving ? `Approving $${token.symbol}...` : `Approve $${token.symbol}`}
             </span>
@@ -874,50 +849,41 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
 
         <button
           type="button"
-          disabled={txBusy || needsApproval}
+          disabled={
+            isSwitchingChain ||
+            (walletReady && onConfiguredChain && (txBusy || needsApproval))
+          }
           onClick={() => {
             void handleExecuteTrade();
           }}
-          className={`flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl px-4 py-3.5 text-sm font-extrabold transition-all disabled:cursor-not-allowed disabled:opacity-60 ${
-            side === 'buy'
-              ? 'btn-molten'
-              : 'border border-[#B91C1C]/30 bg-[#DC2626] text-white shadow-sm hover:bg-[#B91C1C]'
-          }`}
+          className="pour-btn pour-btn-solid w-full disabled:cursor-not-allowed disabled:opacity-60"
         >
-          {side === 'buy' ? (
-            <>
-              <Zap className="h-4 w-4" aria-hidden="true" />
-              <span>
-                {isSwapping
-                  ? 'Swapping...'
+          <span>
+            {!walletReady
+              ? 'Connect wallet to trade'
+              : !onConfiguredChain
+                ? isSwitchingChain
+                  ? 'Check your wallet…'
+                  : 'Switch to Elysium to trade'
+                : isSwapping
+                  ? side === 'buy'
+                    ? 'Swapping...'
+                    : 'Selling...'
                   : isApproving
                     ? `Approving $${token.symbol}...`
-                    : `Buy $${token.symbol} with ${buyAmountInput || '0'} HYPE`}
-              </span>
-            </>
-          ) : (
-            <>
-              <ArrowDownUp className="h-4 w-4" aria-hidden="true" />
-              <span>
-                {isSwapping
-                  ? 'Selling...'
-                  : isApproving
-                    ? `Approving $${token.symbol}...`
-                    : keepQuote && !isNativeQuote
-                      ? `Sell $${token.symbol} → ${quoteMeta.symbol}`
-                      : `Sell $${token.symbol} → HYPE`}
-              </span>
-            </>
-          )}
+                    : side === 'buy'
+                      ? `Buy $${token.symbol}`
+                      : `Sell $${token.symbol}`}
+          </span>
         </button>
       </section>
 
       {/* Mobile 390px fixed bottom quick-trade dock */}
-      <div className="fixed inset-x-0 bottom-0 z-30 border-t border-hairline bg-[var(--pour-surface)]/95 px-4 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] shadow-lg backdrop-blur-md lg:hidden">
+      <div className="fixed inset-x-0 bottom-0 z-30 border-t border-[var(--line)] bg-[var(--raise)]/95 px-4 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] shadow-lg backdrop-blur-md lg:hidden">
         <div className="mx-auto flex max-w-md items-center justify-between gap-2">
           <div className="min-w-0">
-            <p className="truncate text-[11px] font-bold text-ink-secondary">${token.symbol}</p>
-            <p className="font-mono text-sm font-extrabold tabular-nums text-ink">
+            <p className="truncate text-[11px] font-bold text-[var(--ink2)]">${token.symbol}</p>
+            <p className="font-mono text-sm font-extrabold tabular-nums text-[var(--ink)]">
               {formatUsd(token.priceUsd)}
             </p>
           </div>
@@ -925,14 +891,14 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
             <button
               type="button"
               onClick={() => focusTradePanel('buy')}
-              className="btn-molten cursor-pointer rounded-xl px-3.5 py-2 text-xs whitespace-nowrap"
+              className="pour-btn pour-btn-solid pour-btn-sm"
             >
               Quick Buy HYPE
             </button>
             <button
               type="button"
               onClick={() => focusTradePanel('sell')}
-              className="btn-porcelain cursor-pointer rounded-xl px-3.5 py-2 text-xs whitespace-nowrap"
+              className="pour-btn pour-btn-sm"
             >
               Sell
             </button>

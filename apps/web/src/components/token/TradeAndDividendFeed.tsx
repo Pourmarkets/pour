@@ -1,7 +1,7 @@
 'use client';
 
 import { Activity, Coins, ExternalLink } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { SegmentedPill } from '@/components/motion/MotionPrimitives';
 import { AssetBadge, resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { CopyAddress } from '@/components/ui/CopyAddress';
@@ -18,7 +18,7 @@ export interface TradeAndDividendFeedProps {
   readonly className?: string;
 }
 
-/** Tabbed porcelain activity feed displaying live pool swaps and hard-asset dividend distributions. */
+/** Live trades and hard-asset distributions feed with 1s up/down flash on newly arrived swaps. */
 export function TradeAndDividendFeed({
   token,
   recentSwaps,
@@ -26,27 +26,70 @@ export function TradeAndDividendFeed({
   className = '',
 }: TradeAndDividendFeedProps) {
   const [tab, setTab] = useState<'swaps' | 'dividends'>('swaps');
+  const seenIdsRef = useRef<Set<string> | null>(null);
+  const [flashingIds, setFlashingIds] = useState<ReadonlyMap<string, 'up' | 'down'>>(new Map());
+
   const quoteMeta = resolveAssetMeta(token.quoteAsset);
   const quoteDecimals = getAssetDecimals(token.quoteAsset);
+
+  useEffect(() => {
+    if (seenIdsRef.current === null) {
+      seenIdsRef.current = new Set(recentSwaps.map((s) => s.id));
+      return;
+    }
+
+    const newlyArrived: Array<{ id: string; dir: 'up' | 'down' }> = [];
+    for (const swap of recentSwaps) {
+      if (!seenIdsRef.current.has(swap.id)) {
+        seenIdsRef.current.add(swap.id);
+        newlyArrived.push({ id: swap.id, dir: swap.isBuy ? 'up' : 'down' });
+      }
+    }
+
+    if (newlyArrived.length === 0) return;
+
+    setFlashingIds((prev) => {
+      const next = new Map(prev);
+      for (const item of newlyArrived) {
+        next.set(item.id, item.dir);
+      }
+      return next;
+    });
+
+    const timer = window.setTimeout(() => {
+      setFlashingIds((prev) => {
+        const next = new Map(prev);
+        for (const item of newlyArrived) {
+          next.delete(item.id);
+        }
+        return next;
+      });
+    }, 1000);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [recentSwaps]);
 
   return (
     <section
       aria-label="Recent swaps and hard-asset distributions"
-      className={`card-porcelain min-w-0 rounded-2xl p-4 sm:p-6 ${className}`.trim()}
+      className={`mt-6 min-w-0 ${className}`.trim()}
     >
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hairline pb-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--line)] pb-3">
         <SegmentedPill<'swaps' | 'dividends'>
           layoutId="pour-feed-tab-pill"
           role="tablist"
           ariaLabel="Feed tabs"
           value={tab}
           onChange={setTab}
+          className="bg-[var(--paper)]"
           options={[
             {
               value: 'swaps',
               label: (
                 <>
-                  <Activity className="h-3.5 w-3.5 text-[var(--pour-accent)]" aria-hidden="true" />
+                  <Activity className="h-3.5 w-3.5 text-[var(--m2)]" aria-hidden="true" />
                   <span>Recent Swaps ({recentSwaps.length})</span>
                 </>
               ),
@@ -55,7 +98,7 @@ export function TradeAndDividendFeed({
               value: 'dividends',
               label: (
                 <>
-                  <Coins className="h-3.5 w-3.5 text-[var(--pour-positive)]" aria-hidden="true" />
+                  <Coins className="h-3.5 w-3.5 text-[var(--up)]" aria-hidden="true" />
                   <span>Hard-Asset Distributions ({recentConversions.length})</span>
                 </>
               ),
@@ -63,135 +106,133 @@ export function TradeAndDividendFeed({
           ]}
         />
 
-        <span className="font-mono text-[11px] font-semibold text-ink-secondary">
-          Live · Elysium (UTC)
+        <span className="pour-livepill text-xs">
+          <i aria-hidden="true" />
+          <span>Live · UTC</span>
         </span>
       </div>
 
       {tab === 'swaps' ? (
         recentSwaps.length === 0 ? (
-          <div className="py-10 text-center text-sm text-ink-secondary">
-            No swaps indexed for ${token.symbol} yet. Execute the first 1-click HYPE zap!
+          <div className="py-8 text-center text-sm text-[var(--ink2)]">
+            No trades yet for ${token.symbol}.
           </div>
         ) : (
-          <div className="mt-4 overflow-x-auto">
-            <table className="w-full min-w-[600px] border-collapse text-left text-xs">
+          <div className="mt-3 overflow-x-auto">
+            <table className="w-full min-w-[560px] border-collapse text-left text-xs">
               <thead>
-                <tr className="border-b border-hairline text-[11px] font-bold tracking-wider text-ink-secondary uppercase">
-                  <th className="py-2.5 pr-3">Side</th>
-                  <th className="px-3 py-2.5 text-right">USD Value</th>
-                  <th className="px-3 py-2.5 text-right">${token.symbol}</th>
-                  <th className="px-3 py-2.5 text-right">{quoteMeta.symbol}</th>
-                  <th className="px-3 py-2.5">Trader</th>
-                  <th className="px-3 py-2.5 text-right">Fee</th>
-                  <th className="py-2.5 pl-3 text-right">Tx</th>
+                <tr className="border-b border-[var(--line)] text-[11px] font-semibold text-[var(--ink2)]">
+                  <th className="py-2 pr-3">Side</th>
+                  <th className="px-3 py-2">Trader</th>
+                  <th className="px-3 py-2 text-right">{quoteMeta.symbol}</th>
+                  <th className="px-3 py-2 text-right">USD</th>
+                  <th className="px-3 py-2 text-right">${token.symbol}</th>
+                  <th className="px-3 py-2 text-right">Fee</th>
+                  <th className="py-2 pl-3 text-right">Time</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[var(--pour-border)]">
-                {recentSwaps.map((swap) => (
-                  <tr key={swap.id} className="hover:bg-[var(--pour-surface-secondary)]/65">
-                    <td className="py-3 pr-3 whitespace-nowrap">
-                      <span
-                        className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-extrabold ${
-                          swap.isBuy
-                            ? 'bg-emerald-500/15 text-[var(--pour-positive)]'
-                            : 'bg-red-500/15 text-[var(--pour-negative)]'
-                        }`}
-                      >
-                        {swap.isBuy ? 'Buy' : 'Sell'}
-                      </span>
-                    </td>
+              <tbody className="divide-y divide-[var(--line)]">
+                {recentSwaps.map((swap) => {
+                  const flash = flashingIds.get(swap.id);
+                  const flashClass = flash === 'up' ? 'pour-flash-up' : flash === 'down' ? 'pour-flash-down' : '';
+                  return (
+                    <tr key={swap.id} className={flashClass}>
+                      <td className="py-2.5 pr-3 whitespace-nowrap">
+                        <span
+                          className={`font-semibold ${
+                            swap.isBuy ? 'text-[var(--up)]' : 'text-[var(--down)]'
+                          }`}
+                        >
+                          {swap.isBuy ? 'Buy' : 'Sell'}
+                        </span>
+                      </td>
 
-                    <td className="px-3 py-3 text-right font-mono font-bold tabular-nums whitespace-nowrap text-ink">
-                      {formatUsd(swap.volumeUsd)}
-                    </td>
+                      <td className="px-3 py-2.5 whitespace-nowrap">
+                        <CopyAddress address={swap.trader} className="px-2 py-0.5 text-[11px]" />
+                      </td>
 
-                    <td className="px-3 py-3 text-right font-mono tabular-nums whitespace-nowrap text-ink">
-                      {formatTokenAmount(swap.amountToken, 18, 0)}
-                    </td>
+                      <td className="px-3 py-2.5 text-right font-mono font-semibold tabular-nums whitespace-nowrap text-[var(--ink)]">
+                        {formatTokenAmount(swap.amountQuote, quoteDecimals, 4)} {quoteMeta.symbol}
+                      </td>
 
-                    <td className="px-3 py-3 text-right font-mono tabular-nums whitespace-nowrap text-ink-secondary">
-                      {formatTokenAmount(swap.amountQuote, quoteDecimals, 4)}
-                    </td>
+                      <td className="px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap text-[var(--ink2)]">
+                        {formatUsd(swap.volumeUsd)}
+                      </td>
 
-                    <td className="px-3 py-3 whitespace-nowrap">
-                      <CopyAddress address={swap.trader} className="px-2 py-0.5 text-[11px]" />
-                    </td>
+                      <td className="px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap text-[var(--ink2)]">
+                        {formatTokenAmount(swap.amountToken, 18, 0)}
+                      </td>
 
-                    <td className="px-3 py-3 text-right font-mono tabular-nums whitespace-nowrap text-ink-secondary">
-                      {formatBps(swap.effectiveFeeBps)}
-                    </td>
+                      <td className="px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap text-[var(--ink2)]">
+                        {formatBps(swap.effectiveFeeBps)}
+                      </td>
 
-                    <td className="py-3 pl-3 text-right whitespace-nowrap">
-                      <a
-                        href={`${EXPLORER_BASE}/tx/${swap.txHash}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 font-mono text-[11px] text-ink-secondary underline hover:text-ink"
-                      >
-                        <span>{formatCandleTimeUtc(swap.blockTimestamp)}</span>
-                        <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                      </a>
-                    </td>
-                  </tr>
-                ))}
+                      <td className="py-2.5 pl-3 text-right whitespace-nowrap">
+                        <a
+                          href={`${EXPLORER_BASE}/tx/${swap.txHash}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 font-mono text-[11px] text-[var(--ink2)] underline hover:text-[var(--ink)]"
+                        >
+                          <span>{formatCandleTimeUtc(swap.blockTimestamp)}</span>
+                          <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                        </a>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
         )
       ) : recentConversions.length === 0 ? (
-        <div className="py-10 text-center text-sm text-ink-secondary">
+        <div className="py-8 text-center text-sm text-[var(--ink2)]">
           No hard-asset dividend distributions recorded for ${token.symbol} yet.
         </div>
       ) : (
-        <div className="mt-4 overflow-x-auto">
-          <table className="w-full min-w-[580px] border-collapse text-left text-xs">
+        <div className="mt-3 overflow-x-auto">
+          <table className="w-full min-w-[540px] border-collapse text-left text-xs">
             <thead>
-              <tr className="border-b border-hairline text-[11px] font-bold tracking-wider text-ink-secondary uppercase">
-                <th className="py-2.5 pr-3">Hard Asset</th>
-                <th className="px-3 py-2.5 text-right">Reward Distributed</th>
-                <th className="px-3 py-2.5 text-right">Fees Swapped</th>
-                <th className="px-3 py-2.5 text-right">USD Value</th>
-                <th className="px-3 py-2.5">Route</th>
-                <th className="py-2.5 pl-3 text-right">Tx</th>
+              <tr className="border-b border-[var(--line)] text-[11px] font-semibold text-[var(--ink2)]">
+                <th className="py-2 pr-3">Hard Asset</th>
+                <th className="px-3 py-2 text-right">Reward Distributed</th>
+                <th className="px-3 py-2 text-right">Fees Swapped</th>
+                <th className="px-3 py-2 text-right">USD Value</th>
+                <th className="px-3 py-2">Route</th>
+                <th className="py-2 pl-3 text-right">Time</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[var(--pour-border)]">
+            <tbody className="divide-y divide-[var(--line)]">
               {recentConversions.map((conv) => {
                 const rewardMeta = resolveAssetMeta(conv.rewardAsset);
                 const convQuoteMeta = resolveAssetMeta(conv.quoteAsset);
                 return (
-                  <tr key={conv.id} className="hover:bg-[var(--pour-surface-secondary)]/65">
-                    <td className="py-3 pr-3 whitespace-nowrap">
+                  <tr key={conv.id}>
+                    <td className="py-2.5 pr-3 whitespace-nowrap">
                       <AssetBadge address={conv.rewardAsset} size="sm" />
                     </td>
-
-                    <td className="px-3 py-3 text-right font-mono font-bold tabular-nums whitespace-nowrap text-[var(--pour-positive)]">
+                    <td className="px-3 py-2.5 text-right font-mono font-bold tabular-nums whitespace-nowrap text-[var(--up)]">
                       {formatTokenAmount(conv.rewardReceived, getAssetDecimals(conv.rewardAsset), 4)}{' '}
                       {rewardMeta.symbol}
                     </td>
-
-                    <td className="px-3 py-3 text-right font-mono tabular-nums whitespace-nowrap text-ink-secondary">
+                    <td className="px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap text-[var(--ink2)]">
                       {formatTokenAmount(conv.quoteSpent, getAssetDecimals(conv.quoteAsset), 4)}{' '}
                       {convQuoteMeta.symbol}
                     </td>
-
-                    <td className="px-3 py-3 text-right font-mono font-semibold tabular-nums whitespace-nowrap text-ink">
+                    <td className="px-3 py-2.5 text-right font-mono font-semibold tabular-nums whitespace-nowrap text-[var(--ink)]">
                       {formatUsd(conv.amountUsd)}
                     </td>
-
-                    <td className="px-3 py-3 whitespace-nowrap">
-                      <span className="rounded-full border border-hairline bg-[var(--pour-surface-secondary)]/65 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-ink">
+                    <td className="px-3 py-2.5 whitespace-nowrap">
+                      <span className="rounded-full border border-[var(--line)] bg-[var(--paper)] px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--ink)]">
                         {conv.isEmergency ? 'Auto Swap' : conv.viaFiller ? 'Instant Fill' : 'Pool Swap'}
                       </span>
                     </td>
-
-                    <td className="py-3 pl-3 text-right whitespace-nowrap">
+                    <td className="py-2.5 pl-3 text-right whitespace-nowrap">
                       <a
                         href={`${EXPLORER_BASE}/tx/${conv.txHash}`}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 font-mono text-[11px] text-ink-secondary underline hover:text-ink"
+                        className="inline-flex items-center gap-1 font-mono text-[11px] text-[var(--ink2)] underline hover:text-[var(--ink)]"
                       >
                         <span>{formatCandleTimeUtc(conv.blockTimestamp)}</span>
                         <ExternalLink className="h-3 w-3" aria-hidden="true" />

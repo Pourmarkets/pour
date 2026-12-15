@@ -4,8 +4,9 @@ import { useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { MarketListHeader, MarketTokenRow } from '@/components/markets/MarketTokenRow';
+import { LiveStatusPill } from '@/components/markets/MarketsDirectory';
 import { WordReveal } from '@/components/motion/MotionPrimitives';
-import { pourQueryKeys } from '@/hooks/useLiveStream';
+import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { fetchTokens } from '@/lib/api';
 import { PREVIEW_NOW_SECONDS, listPreviewTokens } from '@/lib/previewData';
@@ -15,6 +16,7 @@ const HOME_MARKETS_QUERY = { filter: 'all', sort: 'trending', limit: 5 } as cons
 /** Top 5 trending tokens on the home page, sharing MarketTokenRow with /markets. */
 export function PouringNowSection() {
   const mounted = useMounted();
+  const { connected, status } = useLiveStream({ subscribeArena: false, subscribeTrades: true });
   const [nowSeconds, setNowSeconds] = useState<number>(PREVIEW_NOW_SECONDS);
 
   const { data: result } = useQuery({
@@ -24,7 +26,7 @@ export function PouringNowSection() {
       data: listPreviewTokens(HOME_MARKETS_QUERY),
       isPreview: true,
     }),
-    refetchInterval: 15_000,
+    refetchInterval: connected ? false : 15_000,
   });
 
   const isPreview = result?.isPreview ?? true;
@@ -52,10 +54,7 @@ export function PouringNowSection() {
         <div className="pour-mhead">
           <WordReveal text="Pouring now." as="h2" />
           <div className="flex flex-wrap items-center gap-4">
-            <span className="pour-livepill">
-              <i aria-hidden="true" />
-              <span>Live</span>
-            </span>
+            <LiveStatusPill status={status === 'disabled' ? 'connected' : status} />
             <Link href="/markets" className="pour-btn">
               All markets
             </Link>

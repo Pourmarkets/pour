@@ -160,6 +160,7 @@ export function createRealtimeBroadcaster(
             for (const swap of newSwaps) {
               seen.add(swap.id);
               wsHub.broadcastTokenSwap(tokenAddress, swap);
+              wsHub.broadcastTrade(tokenAddress, swap);
             }
             if (seen.size > 200) {
               const keep = new Set(detail.recentSwaps.map((swap) => swap.id));

@@ -3,15 +3,26 @@
 import type { InfiniteData, QueryClient } from '@tanstack/react-query';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
-import { getAddress, isAddress } from 'viem';
+import { formatUnits, getAddress, isAddress } from 'viem';
 import { getWebConfig } from '@/lib/config';
+import { formatHypeFromWei } from '@/lib/format';
+import {
+  pushLiveEvent,
+  recordTokenLaunchEnter,
+  recordTokenTradeUpdate,
+} from '@/lib/liveFeed';
 import type {
   PreviewCandlesQuery,
   PreviewTokensQuery,
   PreviewUnclaimedQuery,
 } from '@/lib/previewData';
 import type { TokenSummary } from '@/lib/schemas';
-import { PourWsClient, type WsConnectionStatus, type WsConstructor } from '@/lib/ws';
+import {
+  PourWsClient,
+  type WsConnectionStatus,
+  type WsConstructor,
+  type WsTradeData,
+} from '@/lib/ws';
 import { useMounted } from './useMounted';
 
 interface TokenCursorPage {
@@ -151,10 +162,130 @@ export function prependLaunchedTokenToCache(queryClient: QueryClient, launched: 
   }
 }
 
+const FIXED_TOKEN_SUPPLY = 1_000_000_000;
+
+function formatTradeQuoteAmount(rawAmountQuote: string): string {
+  try {
+    const val = Number.parseFloat(formatUnits(BigInt(rawAmountQuote), 18));
+    if (Number.isFinite(val) && val > 0) {
+      return val >= 100 ? val.toFixed(0) : val.toFixed(1);
+    }
+  } catch {
+    const num = Number.parseFloat(rawAmountQuote);
+    if (Number.isFinite(num) && num > 0) {
+      return num >= 100 ? num.toFixed(0) : num.toFixed(1);
+    }
+  }
+  return '1.0';
+}
+
+/** Patches a single token in every cached tokens query in place without triggering a full refetch. */
+export function patchTokenTradeInCache(
+  queryClient: QueryClient,
+  trade: WsTradeData,
+): { readonly matchedSymbol: string | null; readonly changeDeltaPct: number } {
+  const targetLower = trade.token.toLowerCase();
+  const nextPrice = Number.parseFloat(trade.priceUsd);
+  const deltaVol = Number.parseFloat(trade.volumeUsd);
+  const safeNextPrice = Number.isFinite(nextPrice) && nextPrice >= 0 ? nextPrice : null;
+  const safeDeltaVol = Number.isFinite(deltaVol) && deltaVol > 0 ? deltaVol : 0;
+
+  let matchedSymbol: string | null = null;
+  let changeDeltaPct = trade.isBuy ? 0.4 : -0.4;
+
+  const patchItem = (item: TokenSummary): TokenSummary => {
+    if (item.address.toLowerCase() !== targetLower) return item;
+    matchedSymbol = item.symbol;
+    const prevPrice = Number.parseFloat(item.priceUsd);
+    if (safeNextPrice !== null && Number.isFinite(prevPrice) && prevPrice > 0) {
+      changeDeltaPct = ((safeNextPrice - prevPrice) / prevPrice) * 100;
+    }
+    const prevVol = Number.parseFloat(item.volume24hUsd);
+    const nextVol = (Number.isFinite(prevVol) ? prevVol : 0) + safeDeltaVol;
+    const nextMc =
+      safeNextPrice !== null
+        ? (safeNextPrice * FIXED_TOKEN_SUPPLY).toFixed(2)
+        : item.marketCapUsd;
+
+    return {
+      ...item,
+      priceUsd: safeNextPrice !== null ? trade.priceUsd : item.priceUsd,
+      marketCapUsd: nextMc,
+      volume24hUsd: nextVol.toFixed(2),
+    };
+  };
+
+  const entries = queryClient.getQueriesData<
+    TokenPageResult | InfiniteData<TokenPageResult>
+  >({ queryKey: pourQueryKeys.tokensAll() });
+
+  for (const [queryKey, existing] of entries) {
+    if (!existing) continue;
+    if ('pages' in existing && Array.isArray(existing.pages)) {
+      let changed = false;
+      const nextPages = existing.pages.map((page) => {
+        let pageChanged = false;
+        const nextItems = page.data.items.map((item) => {
+          const updated = patchItem(item);
+          if (updated !== item) pageChanged = true;
+          return updated;
+        });
+        if (!pageChanged) return page;
+        changed = true;
+        return {
+          ...page,
+          data: {
+            ...page.data,
+            items: nextItems,
+          },
+        };
+      });
+      if (changed) {
+        queryClient.setQueryData(queryKey, { ...existing, pages: nextPages });
+      }
+    } else if ('data' in existing && Array.isArray(existing.data.items)) {
+      let changed = false;
+      const nextItems = existing.data.items.map((item) => {
+        const updated = patchItem(item);
+        if (updated !== item) changed = true;
+        return updated;
+      });
+      if (changed) {
+        queryClient.setQueryData(queryKey, {
+          ...existing,
+          data: {
+            ...existing.data,
+            items: nextItems,
+          },
+        });
+      }
+    }
+  }
+
+  recordTokenTradeUpdate({
+    tokenAddress: trade.token,
+    isBuy: trade.isBuy,
+    changeDeltaPct,
+  });
+
+  const labelSymbol = matchedSymbol ?? `${trade.token.slice(0, 6)}…${trade.token.slice(-4)}`;
+  const amt = formatTradeQuoteAmount(trade.amountQuote);
+  pushLiveEvent({
+    kind: 'trade',
+    text: `${trade.isBuy ? 'Buy' : 'Sell'} ${amt} HYPE of $${labelSymbol}`,
+    tokenAddress: trade.token,
+    symbol: matchedSymbol ?? undefined,
+    isBuy: trade.isBuy,
+  });
+
+  return { matchedSymbol, changeDeltaPct };
+}
+
 export interface UseLiveStreamOptions {
   readonly wsUrl?: string | null;
   readonly tokenAddress?: string | null;
   readonly subscribeArena?: boolean;
+  readonly subscribeTrades?: boolean;
   readonly enabled?: boolean;
   readonly WebSocketImpl?: WsConstructor;
 }
@@ -164,12 +295,13 @@ export interface UseLiveStreamResult {
   readonly status: WsConnectionStatus | 'disabled';
 }
 
-/** Shares a single multiplexed `PourWsClient` per WS URL and syncs live launches, swaps, stats, and arena into React Query. */
+/** Shares a single multiplexed `PourWsClient` per WS URL and syncs live launches, trades, swaps, stats, and arena into React Query. */
 export function useLiveStream(options: UseLiveStreamOptions = {}): UseLiveStreamResult {
   const mounted = useMounted();
   const queryClient = useQueryClient();
   const enabled = options.enabled ?? true;
   const subscribeArena = options.subscribeArena ?? true;
+  const subscribeTrades = options.subscribeTrades ?? false;
   const resolvedWsUrl = options.wsUrl !== undefined ? options.wsUrl : getWebConfig().wsUrl;
   const normalizedToken =
     options.tokenAddress && isAddress(options.tokenAddress)
@@ -212,19 +344,37 @@ export function useLiveStream(options: UseLiveStreamOptions = {}): UseLiveStream
             const entry = { data: msg.data, isPreview: false };
             queryClient.setQueryData(pourQueryKeys.arena(), entry);
             queryClient.setQueryData(pourQueryKeys.arena(msg.data.epoch), entry);
+            pushLiveEvent({
+              kind: 'arena',
+              text: `Arena pot is ${formatHypeFromWei(msg.data.potHype, 1)} HYPE`,
+            });
           }
         })
       : () => {};
 
     const unsubLaunches = client.subscribe('launches', (msg) => {
       if (msg.type === 'launch') {
+        recordTokenLaunchEnter(msg.data.address);
         prependLaunchedTokenToCache(queryClient, msg.data);
-        void queryClient.invalidateQueries({ queryKey: pourQueryKeys.tokensAll() });
+        pushLiveEvent({
+          kind: 'launch',
+          text: `New pour: $${msg.data.symbol} is live`,
+          tokenAddress: msg.data.address,
+          symbol: msg.data.symbol,
+        });
         void queryClient.invalidateQueries({ queryKey: pourQueryKeys.stats() });
         void queryClient.invalidateQueries({ queryKey: pourQueryKeys.unclaimedXAll() });
         void queryClient.invalidateQueries({ queryKey: pourQueryKeys.saltStats() });
       }
     });
+
+    const unsubTrades = subscribeTrades
+      ? client.subscribe('trades', (msg) => {
+          if (msg.type === 'trade') {
+            patchTokenTradeInCache(queryClient, msg.data);
+          }
+        })
+      : () => {};
 
     const unsubToken = normalizedToken
       ? client.subscribe(`token:${normalizedToken}`, (msg) => {
@@ -244,6 +394,7 @@ export function useLiveStream(options: UseLiveStreamOptions = {}): UseLiveStream
 
     return () => {
       unsubToken();
+      unsubTrades();
       unsubLaunches();
       unsubArena();
       unsubStats();
@@ -253,7 +404,16 @@ export function useLiveStream(options: UseLiveStreamOptions = {}): UseLiveStream
         acquired.release();
       }
     };
-  }, [enabled, mounted, normalizedToken, options.WebSocketImpl, queryClient, resolvedWsUrl, subscribeArena]);
+  }, [
+    enabled,
+    mounted,
+    normalizedToken,
+    options.WebSocketImpl,
+    queryClient,
+    resolvedWsUrl,
+    subscribeArena,
+    subscribeTrades,
+  ]);
 
   return {
     connected: status === 'connected',

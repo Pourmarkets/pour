@@ -20,7 +20,7 @@ export async function generateMetadata({ params }: TokenPageProps): Promise<Meta
 export default async function TokenDetailPage({ params }: TokenPageProps) {
   const { address } = await params;
   return (
-    <div className="mx-auto w-full max-w-[1360px] px-4 pt-6 pb-24 sm:px-6 sm:pt-8 lg:px-8 lg:py-8">
+    <div className="mx-auto w-full max-w-[1240px] px-6 pt-6 pb-24 lg:py-8">
       <TokenDetailView address={address} />
     </div>
   );
