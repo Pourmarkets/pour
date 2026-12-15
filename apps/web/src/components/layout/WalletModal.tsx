@@ -1,6 +1,6 @@
 'use client';
 
-import { ArrowRightLeft, ExternalLink, LogOut, PieChart, ShieldCheck, Wallet, X } from 'lucide-react';
+import { ArrowRightLeft, ExternalLink, LogOut, PieChart, ShieldCheck } from 'lucide-react';
 import Link from 'next/link';
 import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import {
@@ -84,6 +84,17 @@ function walletSortRank(connector: Connector): number {
   return 10;
 }
 
+function walletTileColor(connector: Connector): string {
+  const id = connector.id.toLowerCase();
+  const name = connector.name.toLowerCase();
+  if (id.includes('metamask') || name.includes('metamask')) return '#E2761B';
+  if (id.includes('rabby') || name.includes('rabby')) return '#7084FF';
+  if (id.includes('okex') || id.includes('okx') || name.includes('okx')) return '#12100E';
+  if (id.includes('coinbase') || name.includes('coinbase')) return '#0052FF';
+  if (id.includes('phantom') || name.includes('phantom')) return '#AB9FF2';
+  return '#C98212';
+}
+
 function resolveBrowserConnectors(
   connectors: readonly Connector[],
   mounted: boolean,
@@ -111,8 +122,62 @@ function resolveBrowserConnectors(
   return [];
 }
 
-/** Accessible theme-adaptive wallet modal supporting EIP-6963 browser extensions (MetaMask first), mobile deep-links, and Elysium switching. */
-export function WalletModal({ open, onClose, backdropClassName = 'z-50' }: WalletModalProps) {
+/** Switches to the configured Elysium chain with automatic `wallet_addEthereumChain` fallback when unrecognized. */
+export async function switchOrAddElysiumChain(options: {
+  readonly switchChainAsync: (args: { chainId: number }) => Promise<unknown>;
+  readonly activeConnector?: Connector;
+}): Promise<string | null> {
+  const webConfig = getWebConfig();
+  const targetChainId = webConfig.chainId;
+  const targetChainName = webConfig.chain.name;
+
+  try {
+    await options.switchChainAsync({ chainId: targetChainId });
+    return null;
+  } catch (error) {
+    if (isUserRejectedError(error)) {
+      return 'Network switch was cancelled in your wallet.';
+    }
+
+    let provider: Eip1193Provider | null = null;
+    if (options.activeConnector && typeof options.activeConnector.getProvider === 'function') {
+      try {
+        const connectorProvider = await options.activeConnector.getProvider();
+        if (isEip1193Provider(connectorProvider)) {
+          provider = connectorProvider;
+        }
+      } catch {
+        provider = null;
+      }
+    }
+    if (!provider) {
+      provider = getInjectedProvider();
+    }
+
+    if (provider) {
+      try {
+        await provider.request({
+          method: 'wallet_addEthereumChain',
+          params: [buildAddElysiumChainParams(targetChainId, webConfig.rpcUrl)],
+        });
+        return null;
+      } catch (addError) {
+        return formatWalletError(
+          addError,
+          `Could not add ${targetChainName} (${targetChainId}) to your wallet.`,
+        );
+      }
+    }
+
+    return formatWalletError(
+      error,
+      `Unable to switch to ${targetChainName} (${targetChainId}).`,
+    );
+  }
+}
+
+/** Accessible wallet modal supporting EIP-6963 browser extensions (MetaMask first), mobile deep-links, and Elysium switching. */
+export function WalletModal({ open, onClose, backdropClassName = 'z-[90]' }: WalletModalProps) {
   const titleId = useId();
   const mounted = useMounted();
   const {
@@ -126,11 +191,11 @@ export function WalletModal({ open, onClose, backdropClassName = 'z-50' }: Walle
   const { disconnect, disconnectAsync } = useDisconnect();
   const { switchChainAsync, isPending: isSwitching } = useSwitchChain();
   const [feedback, setFeedback] = useState<string | null>(null);
-  const [pendingConnectorKey, setPendingConnectorKey] = useState<string | null>(null);
+  const [pendingWalletName, setPendingWalletName] = useState<string | null>(null);
 
   const handleClose = useCallback((): void => {
     setFeedback(null);
-    setPendingConnectorKey(null);
+    setPendingWalletName(null);
     resetConnect?.();
     onClose();
   }, [onClose, resetConnect]);
@@ -138,7 +203,7 @@ export function WalletModal({ open, onClose, backdropClassName = 'z-50' }: Walle
   useEffect(() => {
     if (!open) return;
 
-    // Ask any late-loading browser extensions (MetaMask, Rabby, OKX, etc.) to announce via EIP-6963.
+    // Ask any late-loading browser extensions to announce via EIP-6963.
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new Event('eip6963:requestProvider'));
     }
@@ -167,13 +232,14 @@ export function WalletModal({ open, onClose, backdropClassName = 'z-50' }: Walle
   const isTargetChain = chainId === targetChainId;
   const isElysiumTestnet = chainId === 99801;
   const hasDetectedMetaMask = detectedWallets.some(isMetaMaskConnector);
+  const isBusy = isConnecting || pendingWalletName !== null;
 
   async function connectWithConnector(connector: Connector): Promise<void> {
     setFeedback(null);
-    const key = connector.uid ?? connector.id;
-    setPendingConnectorKey(key);
+    setPendingWalletName(connector.name);
     try {
       await connectAsync({ connector });
+      handleClose();
     } catch (error) {
       if (isAlreadyConnectedError(error)) {
         try {
@@ -183,6 +249,7 @@ export function WalletModal({ open, onClose, backdropClassName = 'z-50' }: Walle
             disconnect();
           }
           await connectAsync({ connector });
+          handleClose();
           return;
         } catch (retryError) {
           setFeedback(formatWalletError(retryError, `Unable to connect ${connector.name}.`));
@@ -191,7 +258,7 @@ export function WalletModal({ open, onClose, backdropClassName = 'z-50' }: Walle
       }
       setFeedback(formatWalletError(error, `Unable to connect ${connector.name}.`));
     } finally {
-      setPendingConnectorKey(null);
+      setPendingWalletName(null);
     }
   }
 
@@ -205,7 +272,7 @@ export function WalletModal({ open, onClose, backdropClassName = 'z-50' }: Walle
 
     if (!hasInjectedEthereum() || !genericInjectedConnector) {
       setFeedback(
-        'No browser wallet extension detected. Install or unlock MetaMask, refresh this page, or open POUR in a mobile wallet app below.',
+        'No browser wallet extension detected. Install or unlock MetaMask, refresh this page, or open pourmarkets.xyz in a mobile wallet app below.',
       );
       return;
     }
@@ -215,50 +282,9 @@ export function WalletModal({ open, onClose, backdropClassName = 'z-50' }: Walle
 
   async function handleSwitchToElysium(): Promise<void> {
     setFeedback(null);
-    try {
-      await switchChainAsync({ chainId: targetChainId });
-    } catch (error) {
-      if (isUserRejectedError(error)) {
-        setFeedback('Network switch was cancelled in your wallet.');
-        return;
-      }
-
-      let provider: Eip1193Provider | null = null;
-      if (activeConnector && typeof activeConnector.getProvider === 'function') {
-        try {
-          const connectorProvider = await activeConnector.getProvider();
-          if (isEip1193Provider(connectorProvider)) {
-            provider = connectorProvider;
-          }
-        } catch {
-          provider = null;
-        }
-      }
-      if (!provider) {
-        provider = getInjectedProvider();
-      }
-
-      if (provider) {
-        try {
-          await provider.request({
-            method: 'wallet_addEthereumChain',
-            params: [buildAddElysiumChainParams(targetChainId, webConfig.rpcUrl)],
-          });
-          return;
-        } catch (addError) {
-          setFeedback(
-            formatWalletError(
-              addError,
-              `Could not add ${targetChainName} (${targetChainId}) to your wallet.`,
-            ),
-          );
-          return;
-        }
-      }
-
-      setFeedback(
-        formatWalletError(error, `Unable to switch to ${targetChainName} (${targetChainId}).`),
-      );
+    const err = await switchOrAddElysiumChain({ switchChainAsync, activeConnector });
+    if (err) {
+      setFeedback(err);
     }
   }
 
@@ -267,187 +293,187 @@ export function WalletModal({ open, onClose, backdropClassName = 'z-50' }: Walle
       open={open}
       onClose={handleClose}
       ariaLabelledBy={titleId}
-      maxWidthClass="max-w-md"
+      maxWidthClass="max-w-[420px]"
       backdropClassName={backdropClassName}
+      className="pour-wm-box"
     >
-      <div className="flex items-start justify-between gap-3 border-b border-hairline pb-4">
-          <div className="space-y-1">
-            <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-ink-secondary">
-              <span className="h-1.5 w-1.5 rounded-full bg-[var(--pour-accent)]" aria-hidden="true" />
-              <span>{targetChainName} · {targetChainId}</span>
-            </div>
-            <h2
-              id={titleId}
-              className="font-serif-editorial text-2xl text-ink"
-            >
-              {showConnected ? 'Wallet Connected' : 'Connect Wallet'}
-            </h2>
-          </div>
+      <div className="grid grid-cols-[1fr_auto] items-start gap-3">
+        <h2 id={titleId} className="pour-wm-title">
+          {showConnected ? 'Wallet connected' : 'Connect a wallet'}
+        </h2>
+        <button
+          type="button"
+          onClick={handleClose}
+          aria-label="Close"
+          className="pour-wm-close"
+        >
+          &times;
+        </button>
+      </div>
 
-          <button
-            type="button"
-            onClick={handleClose}
-            aria-label="Close wallet modal"
-            className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-hairline bg-[var(--pour-surface)] text-ink-secondary transition-colors hover:bg-[var(--pour-surface-secondary)] hover:text-ink"
-          >
-            <X className="h-4 w-4" aria-hidden="true" />
-          </button>
+      {!showConnected && (
+        <p className="text-[14px] leading-relaxed text-[var(--ink2)]">
+          Pick a wallet installed in this browser. Pour runs on Elysium, and your wallet will ask
+          to switch if it&apos;s on another network.
+        </p>
+      )}
+
+      {feedback && (
+        <div
+          role="alert"
+          className="rounded-[14px] border border-[var(--m1)]/40 bg-[color-mix(in_srgb,var(--m1)_12%,var(--paper))] px-3.5 py-2.5 text-[13px] font-medium text-[var(--ink)]"
+        >
+          {feedback}
         </div>
+      )}
 
-        {feedback && (
-          <div
-            role="alert"
-            className="mt-4 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs font-medium text-ink"
-          >
-            {feedback}
-          </div>
-        )}
-
-        {showConnected && address ? (
-          <div className="mt-5 space-y-3.5">
-            <div className="rounded-xl border border-hairline bg-[var(--pour-surface-secondary)] p-3.5">
-              <div className="mb-2 flex items-center justify-between gap-2 text-xs text-ink-secondary">
-                <span>Active Account</span>
-                <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-medium text-ink">
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      isTargetChain
-                        ? 'bg-[var(--pour-positive)]'
-                        : isElysiumTestnet
-                          ? 'bg-[var(--pour-accent)]'
-                          : 'bg-[var(--pour-negative)]'
-                    }`}
-                    aria-hidden="true"
-                  />
-                  {isTargetChain
-                    ? `${targetChainName} (${targetChainId})`
-                    : chainId === 99901
-                      ? 'Elysium (99901)'
+      {showConnected && address ? (
+        <div className="grid gap-3.5">
+          <div className="rounded-[16px] border border-[var(--line)] bg-[var(--paper)] p-3.5">
+            <div className="mb-2 flex items-center justify-between gap-2 text-xs text-[var(--ink2)]">
+              <span>Active account</span>
+              <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-medium text-[var(--ink)]">
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    isTargetChain
+                      ? 'bg-[#3DBE7A]'
                       : isElysiumTestnet
-                        ? 'Testnet (99801)'
-                        : `Chain ${chainId}`}
-                </span>
-              </div>
-
-              <CopyAddress address={address} truncate={false} className="w-full justify-between" />
+                        ? 'bg-[var(--gold)]'
+                        : 'bg-[#C2410C]'
+                  }`}
+                  aria-hidden="true"
+                />
+                {isTargetChain
+                  ? `${targetChainName} (${targetChainId})`
+                  : chainId === 99901
+                    ? 'Elysium (99901)'
+                    : isElysiumTestnet
+                      ? 'Testnet (99801)'
+                      : `Chain ${chainId}`}
+              </span>
             </div>
 
-            {!isTargetChain && (
-              <button
-                type="button"
-                disabled={isSwitching}
-                onClick={() => {
-                  void handleSwitchToElysium();
-                }}
-                className="btn-molten flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                <ArrowRightLeft className="h-4 w-4" aria-hidden="true" />
-                <span>
-                  {isSwitching ? 'Switching Network...' : `Switch to Elysium (${targetChainId})`}
-                </span>
-              </button>
-            )}
-
-            {isTargetChain && (
-              <div className="flex items-center gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2 text-xs font-medium text-[var(--pour-positive)]">
-                <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Connected to {targetChainName}.</span>
-              </div>
-            )}
-
-            <div className="grid grid-cols-2 gap-2">
-              <Link
-                href="/portfolio"
-                onClick={handleClose}
-                className="btn-porcelain inline-flex items-center justify-center gap-1.5 rounded-xl px-3.5 py-2.5 text-xs"
-              >
-                <PieChart className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>View Portfolio</span>
-              </Link>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setFeedback(null);
-                  disconnect();
-                }}
-                className="btn-porcelain inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-xl px-3.5 py-2.5 text-xs"
-              >
-                <LogOut className="h-3.5 w-3.5 text-ink-secondary" aria-hidden="true" />
-                <span>Disconnect</span>
-              </button>
-            </div>
+            <CopyAddress address={address} truncate={false} className="w-full justify-between" />
           </div>
-        ) : (
-          <div className="mt-5 space-y-5">
-            {detectedWallets.length > 0 ? (
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between text-xs text-ink-secondary">
-                  <span>Browser Extensions</span>
-                  <span className="font-mono text-[10px] font-medium text-[var(--pour-positive)]">
-                    {detectedWallets.length} detected
-                  </span>
-                </div>
 
-                <div className="space-y-2">
-                  {detectedWallets.map((connector, index) => {
-                    const key = connector.uid ?? connector.id;
-                    const busy = pendingConnectorKey === key || (isConnecting && pendingConnectorKey === null);
-                    const primary = index === 0;
-                    return (
-                      <button
-                        key={key}
-                        type="button"
-                        disabled={isConnecting || pendingConnectorKey !== null}
-                        onClick={() => {
-                          void connectWithConnector(connector);
-                        }}
-                        className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl px-4 py-3 text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
-                          primary ? 'btn-molten' : 'btn-porcelain'
-                        }`}
+          {!isTargetChain && (
+            <button
+              type="button"
+              disabled={isSwitching}
+              onClick={() => {
+                void handleSwitchToElysium();
+              }}
+              className="pour-btn pour-btn-solid pour-btn-sm w-full"
+            >
+              <ArrowRightLeft className="h-4 w-4" aria-hidden="true" />
+              <span>
+                {isSwitching ? 'Check your wallet…' : `Switch to Elysium (${targetChainId})`}
+              </span>
+            </button>
+          )}
+
+          {isTargetChain && (
+            <div className="flex items-center gap-2 rounded-[14px] border border-[var(--up)]/30 bg-[color-mix(in_srgb,var(--up)_12%,transparent)] px-3.5 py-2 text-xs font-semibold text-[var(--up)]">
+              <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Connected to {targetChainName}.</span>
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 gap-2">
+            <Link
+              href="/portfolio"
+              onClick={handleClose}
+              className="pour-btn pour-btn-sm w-full"
+            >
+              <PieChart className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Portfolio</span>
+            </Link>
+
+            <button
+              type="button"
+              onClick={() => {
+                setFeedback(null);
+                disconnect();
+              }}
+              className="pour-btn pour-btn-sm w-full text-[#B42318]"
+            >
+              <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Disconnect</span>
+            </button>
+          </div>
+        </div>
+      ) : isBusy ? (
+        <div className="grid gap-2.5 py-3 text-center" aria-live="polite">
+          <div className="pour-wm-spin" aria-hidden="true" />
+          <b className="text-[15px] font-semibold text-[var(--ink)]">
+            Open {pendingWalletName ?? 'your wallet'} to continue
+          </b>
+          <p className="text-[14px] text-[var(--ink2)]">
+            Approve the connection in your wallet.
+          </p>
+        </div>
+      ) : (
+        <>
+          <div className="grid gap-2">
+            {detectedWallets.length > 0 ? (
+              detectedWallets.map((connector) => {
+                const key = connector.uid ?? connector.id;
+                const initial = connector.name.trim().charAt(0).toUpperCase() || 'W';
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => {
+                      void connectWithConnector(connector);
+                    }}
+                    className="pour-wl-row"
+                  >
+                    {isSafeIconUrl(connector.icon) ? (
+                      <img
+                        src={connector.icon}
+                        alt=""
+                        aria-hidden="true"
+                        referrerPolicy="no-referrer"
+                        className="h-8 w-8 shrink-0 rounded-[10px] object-contain"
+                      />
+                    ) : (
+                      <span
+                        className="pour-wl-tile"
+                        style={{ background: walletTileColor(connector) }}
+                        aria-hidden="true"
                       >
-                        <span className="flex min-w-0 items-center gap-2.5">
-                          {isSafeIconUrl(connector.icon) ? (
-                            <img
-                              src={connector.icon}
-                              alt=""
-                              aria-hidden="true"
-                              referrerPolicy="no-referrer"
-                              className="h-5 w-5 shrink-0 rounded-md object-contain"
-                            />
-                          ) : (
-                            <Wallet className="h-4 w-4 shrink-0" aria-hidden="true" />
-                          )}
-                          <span className="truncate font-semibold">
-                            {busy ? `Connecting ${connector.name}...` : connector.name}
-                          </span>
-                        </span>
-                        <span
-                          className={`shrink-0 rounded-md px-2 py-0.5 font-mono text-[10px] font-semibold ${
-                            primary
-                              ? 'bg-black/15 text-current'
-                              : 'bg-[var(--pour-surface-secondary)] text-ink-secondary'
-                          }`}
-                        >
-                          Detected
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+                        {initial}
+                      </span>
+                    )}
+                    <span className="truncate">{connector.name}</span>
+                    <small className="ml-auto font-mono text-[12px] font-medium text-[var(--ink2)]">
+                      Detected
+                    </small>
+                  </button>
+                );
+              })
             ) : (
-              <div className="space-y-2.5">
+              <>
                 <button
                   type="button"
-                  disabled={isConnecting || pendingConnectorKey !== null}
+                  disabled={isBusy}
                   onClick={() => {
                     void handleConnectBrowser();
                   }}
-                  className="btn-molten flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm disabled:cursor-not-allowed disabled:opacity-60"
+                  className="pour-wl-row"
                 >
-                  <Wallet className="h-4 w-4" aria-hidden="true" />
-                  <span>{isConnecting || pendingConnectorKey ? 'Connecting...' : 'Connect Browser Wallet'}</span>
+                  <span
+                    className="pour-wl-tile"
+                    style={{ background: '#E2761B' }}
+                    aria-hidden="true"
+                  >
+                    W
+                  </span>
+                  <span>Connect browser wallet</span>
+                  <small className="ml-auto font-mono text-[12px] font-medium text-[var(--ink2)]">
+                    Browser
+                  </small>
                 </button>
 
                 {!isMobile && !hasDetectedMetaMask && (
@@ -455,44 +481,43 @@ export function WalletModal({ open, onClose, backdropClassName = 'z-50' }: Walle
                     href={METAMASK_DOWNLOAD_URL}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="btn-porcelain flex w-full items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-xs"
+                    className="pour-wl-row text-[14px] no-underline"
                   >
-                    <span className="font-medium text-ink">
-                      Need MetaMask? Install browser extension
+                    <span
+                      className="pour-wl-tile"
+                      style={{ background: '#E2761B' }}
+                      aria-hidden="true"
+                    >
+                      M
                     </span>
-                    <ExternalLink className="h-3.5 w-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
+                    <span className="truncate">Install MetaMask extension</span>
+                    <ExternalLink className="ml-auto h-3.5 w-3.5 shrink-0 text-[var(--ink2)]" aria-hidden="true" />
                   </a>
                 )}
-              </div>
+
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  {mobileLinks.map((wallet) => (
+                    <a
+                      key={wallet.id}
+                      href={wallet.href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex items-center justify-between gap-2 rounded-[12px] border border-[var(--line)] bg-[var(--paper)] px-3 py-2 text-xs font-semibold text-[var(--ink)] no-underline transition-colors hover:border-[var(--m1)]"
+                    >
+                      <span className="truncate">{wallet.name}</span>
+                      <ExternalLink className="h-3 w-3 shrink-0 text-[var(--ink2)]" aria-hidden="true" />
+                    </a>
+                  ))}
+                </div>
+              </>
             )}
-
-            <div className="space-y-2.5 border-t border-hairline pt-4">
-              <div className="flex items-center justify-between text-xs text-ink-secondary">
-                <span>Mobile Wallet Apps</span>
-                {isMobile && (
-                  <span className="font-mono text-[10px] font-medium text-[var(--pour-accent-text)]">
-                    Mobile detected
-                  </span>
-                )}
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                {mobileLinks.map((wallet) => (
-                  <a
-                    key={wallet.id}
-                    href={wallet.href}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="btn-porcelain flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
-                  >
-                    <span className="truncate font-medium text-ink">{wallet.name}</span>
-                    <ExternalLink className="h-3 w-3 shrink-0 text-ink-muted" aria-hidden="true" />
-                  </a>
-                ))}
-              </div>
-            </div>
           </div>
-        )}
+
+          <p className="border-t border-[var(--line)] pt-3 text-[13px] text-[var(--ink2)]">
+            On a phone? Open pourmarkets.xyz inside your wallet app&apos;s browser.
+          </p>
+        </>
+      )}
     </EditorialModal>
   );
 }
