@@ -1,514 +1,917 @@
 'use client';
 
-import { motion, useScroll, useSpring } from 'framer-motion';
-import {
-  ArrowRight,
-  AtSign,
-  BookOpen,
-  Coins,
-  ExternalLink,
-  Flame,
-  Gift,
-  Layers,
-  Lock,
-  PieChart,
-  Rocket,
-  ShieldCheck,
-  Sparkles,
-  Trophy,
-  Users,
-  Zap,
-} from 'lucide-react';
+import { ELYSIUM_ADDRESSES } from '@pour/shared';
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
-import { SEGMENT_SPRING } from '@/components/motion/MotionPrimitives';
+import { type CSSProperties, type KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { type Address, zeroAddress } from 'viem';
+import { getWebConfig } from '@/lib/config';
+import { EXPLORER_BASE } from '@/lib/launch';
 
-interface DocSectionLink {
+const CAT_BODY_PATH =
+  'M50 90 C29 90 14 78 14 59 C14 51 16 45 19 40 L22 9 L45 27 C47 26.6 48.5 26.5 50 26.5 C51.5 26.5 53 26.6 55 27 L78 9 L81 40 C84 45 86 51 86 59 C86 78 71 90 50 90 Z';
+
+interface DocNavItem {
   readonly id: string;
   readonly label: string;
 }
 
-const DOC_SECTIONS: readonly DocSectionLink[] = [
-  { id: 'overview', label: 'Overview' },
-  { id: 'launching', label: 'Launching a Token' },
-  { id: 'vaults', label: 'The 6 Fee Vaults' },
-  { id: 'trading', label: 'Trading & Referrals' },
-  { id: 'arena', label: 'Daily Buyback Arena' },
-  { id: 'x-claims', label: 'X Creator Claims' },
-  { id: 'migrate', label: 'Migrating from Montra' },
-  { id: 'security', label: 'Fees & Security' },
+interface DocNavGroup {
+  readonly title: string;
+  readonly items: readonly DocNavItem[];
+}
+
+export const DOC_GROUPS: readonly DocNavGroup[] = [
+  {
+    title: 'Start here',
+    items: [
+      { id: 'd-what', label: 'What Pour is' },
+      { id: 'd-quick', label: 'Quick start' },
+    ],
+  },
+  {
+    title: 'Launching',
+    items: [
+      { id: 'd-launch', label: 'How a launch works' },
+      { id: 'd-pairs', label: 'Pairs and opening price' },
+      { id: 'd-sniper', label: 'Anti-sniper window' },
+      { id: 'd-cto', label: 'Community takeover from Montra' },
+    ],
+  },
+  {
+    title: 'Trading',
+    items: [
+      { id: 'd-trade', label: 'Buying and selling' },
+      { id: 'd-fees', label: 'Fees and where they go' },
+    ],
+  },
+  {
+    title: "What's inside",
+    items: [
+      { id: 'd-modes', label: 'The six fee modes' },
+      { id: 'd-div', label: 'Holder dividends' },
+      { id: 'd-assets', label: 'Reward assets' },
+      { id: 'd-x', label: 'X account vault' },
+    ],
+  },
+  {
+    title: 'Rewards',
+    items: [
+      { id: 'd-ref', label: 'Referrals' },
+      { id: 'd-arena', label: 'Daily Arena' },
+      { id: 'd-burn', label: '$POUR buyback and burn' },
+    ],
+  },
+  {
+    title: 'Transparency',
+    items: [
+      { id: 'd-control', label: 'Who controls what' },
+      { id: 'd-never', label: 'What nobody can do' },
+      { id: 'd-contracts', label: 'Contracts and addresses' },
+      { id: 'd-offchain', label: 'If a server goes down' },
+      { id: 'd-limits', label: 'Known limits' },
+    ],
+  },
+  {
+    title: 'Help',
+    items: [
+      { id: 'd-faq', label: 'FAQ' },
+      { id: 'd-terms', label: 'Glossary' },
+    ],
+  },
 ] as const;
 
-const VAULT_CARDS = [
-  {
-    icon: Coins,
-    name: 'Hard-Asset Dividends',
-    summary:
-      'Every creator swap fee automatically converts into a real Elysium asset like SpaceX (EQSPCX), NVIDIA (wNVDAx), Tesla (EQTSLA), kHYPE, UBTC, or HYPE and streams pro-rata to holders.',
-  },
-  {
-    icon: AtSign,
-    name: 'X Creator Vault',
-    summary:
-      'Route creator fees to any X (@handle) even if they have never connected a wallet. Funds sit safely on-chain for 60 days until the owner signs in with X to claim.',
-  },
-  {
-    icon: Layers,
-    name: '50/50 Combo',
-    summary:
-      'Split creator fees evenly: 50% goes to holders as hard-asset dividends, and 50% goes into an X Creator Vault for the tagged @handle.',
-  },
-  {
-    icon: Flame,
-    name: 'Buyback & Burn',
-    summary:
-      '100% of creator swap fees buy back the token on-chain and burn it permanently to the dead address — shrinking supply with every trade.',
-  },
-  {
-    icon: Users,
-    name: 'Team / CTO Split',
-    summary:
-      'Divide creator fees across 1 to 5 wallet addresses totaling 100%. Ideal for community takeovers, multisigs, and contributor teams.',
-  },
-  {
-    icon: PieChart,
-    name: 'POUR Split (50/20/15/15)',
-    summary:
-      'Routes 50% of creator fees to POUR buyback-and-burn, 20% to holder HYPE dividends, 15% to an immutable marketing wallet, and 15% to an immutable treasury wallet.',
-  },
-] as const;
+const ALL_DOC_ITEMS: readonly DocNavItem[] = DOC_GROUPS.flatMap((group) => group.items);
 
-const FEE_TIERS = [
-  { total: '1.00%', vault: '0.60%', protocol: '0.40%', note: 'Tight spread for high-frequency pools' },
-  { total: '2.00%', vault: '1.60%', protocol: '0.40%', note: 'Balanced default for most launches' },
-  { total: '3.00%', vault: '2.60%', protocol: '0.40%', note: 'Higher yield for dividend or burn vaults' },
-  { total: '5.00%', vault: '4.60%', protocol: '0.40%', note: 'Maximum reward flow for active communities' },
-] as const;
+function shortRefAddress(addr: Address): string {
+  return `${addr.slice(0, 6)}\u2026${addr.slice(-4)}`;
+}
 
-/** Clean, human-readable POUR protocol documentation with sticky scroll-spy navigation and quick links. */
+/** Verbatim 22-section Pour documentation with sticky sidebar, scroll spy, live search, and explorer-linked contracts. */
 export function DocsView() {
-  const [activeSection, setActiveSection] = useState<string>('overview');
-  const { scrollYProgress } = useScroll();
-  const smoothProgress = useSpring(scrollYProgress, {
-    stiffness: 220,
-    damping: 32,
-    restDelta: 0.001,
-  });
+  const [query, setQuery] = useState('');
+  const [activeId, setActiveId] = useState<string>('d-what');
+  const [sectionTextById, setSectionTextById] = useState<Record<string, string>>({});
+  const articleRef = useRef<HTMLElement | null>(null);
 
+  const webConfig = getWebConfig();
+
+  const deployedPourContracts = useMemo(() => {
+    if (!webConfig.contractsConfigured) return [];
+    const entries: readonly { readonly label: string; readonly address: Address }[] = [
+      { label: 'LaunchFactory', address: webConfig.contracts.launchFactory },
+      { label: 'LaunchHook', address: webConfig.contracts.launchHook },
+      { label: 'ZapRouter', address: webConfig.contracts.zapRouter },
+      { label: 'HardAssetDividendVault', address: webConfig.contracts.dividendVault },
+      { label: 'SocialFeeVault', address: webConfig.contracts.socialFeeVault },
+      { label: 'ReferralVault', address: webConfig.contracts.referralVault },
+      { label: 'DailyArena', address: webConfig.contracts.dailyArena },
+      { label: 'MontraRegistry', address: webConfig.contracts.montraRegistry },
+    ];
+    return entries.filter((entry) => entry.address !== zeroAddress);
+  }, [webConfig.contracts, webConfig.contractsConfigured]);
+
+  // Index live rendered section text once mounted so search matches both link labels and full section body text.
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof IntersectionObserver === 'undefined') return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const visible = entries
-          .filter((entry) => entry.isIntersecting)
-          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
-        if (visible[0]?.target.id) {
-          setActiveSection(visible[0].target.id);
-        }
-      },
-      { rootMargin: '-18% 0px -65% 0px', threshold: 0 },
-    );
-    for (const section of DOC_SECTIONS) {
-      const el = document.getElementById(section.id);
-      if (el) observer.observe(el);
+    const root = articleRef.current;
+    if (!root) return;
+    const textMap: Record<string, string> = {};
+    for (const item of ALL_DOC_ITEMS) {
+      const el = root.querySelector<HTMLElement>(`#${item.id}`);
+      if (el) {
+        textMap[item.id] = (el.textContent ?? '').toLowerCase();
+      }
     }
-    return () => observer.disconnect();
+    setSectionTextById(textMap);
+  }, [deployedPourContracts.length]);
+
+  // Scroll spy highlighting the active section in the sidebar.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const updateSpy = (): void => {
+      const root = articleRef.current;
+      if (!root) return;
+      let current = ALL_DOC_ITEMS[0]!.id;
+      for (const item of ALL_DOC_ITEMS) {
+        const el = root.querySelector<HTMLElement>(`#${item.id}`);
+        if (el && el.getBoundingClientRect().top < 140) {
+          current = item.id;
+        }
+      }
+      setActiveId(current);
+    };
+
+    updateSpy();
+    window.addEventListener('scroll', updateSpy, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', updateSpy);
+    };
   }, []);
 
+  const normalizedQuery = query.trim().toLowerCase();
+
+  const visibleIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of ALL_DOC_ITEMS) {
+      if (!normalizedQuery) {
+        set.add(item.id);
+        continue;
+      }
+      const inLabel = item.label.toLowerCase().includes(normalizedQuery);
+      const inBody = (sectionTextById[item.id] ?? '').includes(normalizedQuery);
+      if (inLabel || inBody) {
+        set.add(item.id);
+      }
+    }
+    return set;
+  }, [normalizedQuery, sectionTextById]);
+
+  const firstVisibleId = useMemo(
+    () => ALL_DOC_ITEMS.find((item) => visibleIds.has(item.id))?.id ?? null,
+    [visibleIds],
+  );
+
+  function jumpToSection(id: string): void {
+    const root = articleRef.current;
+    const el = root?.querySelector<HTMLElement>(`#${id}`) ?? document.getElementById(id);
+    if (!el) return;
+    setActiveId(id);
+    try {
+      window.history.replaceState(null, '', `#${id}`);
+    } catch {
+      // Ignore history errors
+    }
+    const reduced =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
+    }
+  }
+
+  function handleSearchKeyDown(event: KeyboardEvent<HTMLInputElement>): void {
+    if (event.key === 'Enter' && firstVisibleId) {
+      event.preventDefault();
+      jumpToSection(firstVisibleId);
+    }
+  }
+
   return (
-    <div className="space-y-8">
-      {/* Sleek 2px molten-gold reading progress bar pinned below sticky Navbar */}
-      <motion.div
-        aria-hidden="true"
-        style={{ scaleX: smoothProgress }}
-        className="bg-molten-gold pointer-events-none fixed inset-x-0 top-[58px] z-30 h-[2px] origin-left"
-      />
+    <div className="pour-dgrid">
+      <aside className="pour-dside" aria-label="Docs sections">
+        <label className="pour-dsearch block" htmlFor="dq">
+          <span className="sr-only">Search the docs</span>
+          <input
+            id="dq"
+            type="search"
+            placeholder="Search the docs"
+            autoComplete="off"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={handleSearchKeyDown}
+          />
+        </label>
 
-      {/* Header */}
-      <div>
-        <header className="card-porcelain rounded-2xl p-6 sm:p-8">
-          <div className="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
-            <div className="max-w-2xl space-y-2.5">
-              <div className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-[var(--pour-surface-secondary)] px-3 py-1 text-xs font-medium text-ink-secondary">
-                <BookOpen className="h-3.5 w-3.5 text-[var(--pour-accent)]" aria-hidden="true" />
-                <span>POUR Protocol Guide · Kinetiq Elysium (99901)</span>
+        <nav className="pour-dnav" id="dnav" aria-label="Documentation navigation">
+          {DOC_GROUPS.map((group) => {
+            const visibleItems = group.items.filter((item) => visibleIds.has(item.id));
+            if (visibleItems.length === 0) return null;
+            return (
+              <div key={group.title} className="contents">
+                <p>{group.title}</p>
+                {visibleItems.map((item) => (
+                  <a
+                    key={item.id}
+                    href={`#${item.id}`}
+                    className={activeId === item.id ? 'on' : undefined}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      jumpToSection(item.id);
+                    }}
+                  >
+                    {item.label}
+                  </a>
+                ))}
               </div>
+            );
+          })}
 
-              <h1 className="font-display text-4xl leading-[1.06] text-ink sm:text-5xl">
-                How POUR works.
-              </h1>
+          {visibleIds.size === 0 && (
+            <span className="pour-dempty" role="status">
+              Nothing matches that. Try another word.
+            </span>
+          )}
+        </nav>
+      </aside>
 
-              <p className="text-sm leading-relaxed text-ink-secondary sm:text-[15px]">
-                Everything you need to launch a token, earn hard-asset dividends, claim X creator
-                fees, or compete in the Daily HYPE Buyback Arena — written in plain English.
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2.5">
-              <Link
-                href="/launch"
-                className="btn-editorial-primary inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs sm:text-sm"
-              >
-                <Rocket className="h-4 w-4" aria-hidden="true" />
-                <span>Launch a token</span>
-              </Link>
-              <a
-                href="https://github.com/Pourmarkets/pour"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="btn-porcelain inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs sm:text-sm"
-              >
-                <span>Open-Source Code</span>
-                <ExternalLink className="h-3.5 w-3.5 opacity-70" aria-hidden="true" />
-              </a>
-            </div>
+      <article className="pour-dbody" id="dbody" ref={articleRef}>
+        <header className="pour-dhead">
+          <svg viewBox="0 0 100 100" aria-hidden="true">
+            <path d={CAT_BODY_PATH} fill="#F0A81C" />
+            <g stroke="#12100E" strokeWidth="5.5" fill="none" strokeLinecap="round">
+              <path d="M29 57 Q36 48.5 43 57" />
+              <path d="M57 57 Q64 48.5 71 57" />
+            </g>
+            <path d="M45.5 66 H54.5 L50 71.5 Z" fill="#12100E" />
+          </svg>
+          <div>
+            <h1>How Pour works</h1>
+            <p>
+              Everything about launching, trading and getting paid on Pour, and exactly who can
+              change what. If a rule is fixed in the contracts, it says so.
+            </p>
           </div>
         </header>
-      </div>
 
-      {/* Main 2-column Documentation Layout */}
-      <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-12">
-        {/* Sticky Table of Contents */}
-        <aside className="lg:sticky lg:top-20 lg:col-span-3">
-          <nav
-            aria-label="Documentation sections"
-            className="card-porcelain rounded-2xl p-4"
-          >
-            <p className="px-2.5 pb-2 text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
-              On this page
-            </p>
-            <ul className="space-y-1">
-              {DOC_SECTIONS.map((section) => {
-                const active = activeSection === section.id;
-                return (
-                  <li key={section.id}>
-                    <a
-                      href={`#${section.id}`}
-                      onClick={() => setActiveSection(section.id)}
-                      className={`relative block rounded-lg py-2 pr-2.5 pl-3.5 text-xs font-medium transition-colors ${
-                        active
-                          ? 'bg-[var(--pour-surface-secondary)] font-semibold text-ink'
-                          : 'text-ink-secondary hover:bg-[var(--pour-surface-secondary)]/60 hover:text-ink'
-                      }`}
-                    >
-                      {active && (
-                        <motion.span
-                          layoutId="pour-docs-toc-active"
-                          transition={SEGMENT_SPRING}
-                          aria-hidden="true"
-                          className="absolute top-1.5 bottom-1.5 left-1 w-[2.5px] rounded-full bg-[var(--pour-accent)]"
-                        />
-                      )}
-                      <span>{section.label}</span>
-                    </a>
-                  </li>
-                );
-              })}
-            </ul>
-          </nav>
-        </aside>
-
-        {/* Documentation Body */}
-        <div className="min-w-0 space-y-6 lg:col-span-9">
-          {/* 1. Overview */}
-          <section id="overview" className="card-porcelain scroll-mt-24 space-y-4 rounded-2xl p-6 sm:p-8">
-            <h2 className="font-display text-3xl text-ink">Overview</h2>
-            <p className="text-sm leading-relaxed text-ink-secondary">
-              POUR (<span className="font-mono text-ink">pourmarkets.xyz</span>) is an open-source,
-              non-custodial token launchpad built on Kinetiq Elysium. Instead of trapping new tokens
-              on an illiquid bonding curve, every launch opens directly inside a permanently locked
-              Uniswap V4 liquidity pool from block one.
-            </p>
-
-            <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-3">
-              <div className="rounded-xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-4">
-                <p className="font-mono text-lg font-bold text-ink">0 HYPE</p>
-                <p className="mt-1 text-xs leading-relaxed text-ink-secondary">
-                  Zero platform fee to launch. You only pay normal Elysium network gas.
-                </p>
-              </div>
-              <div className="rounded-xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-4">
-                <p className="font-mono text-lg font-bold text-ink">0x...901d</p>
-                <p className="mt-1 text-xs leading-relaxed text-ink-secondary">
-                  Every token deploys to a matching vanity address ending in{' '}
-                  <span className="font-mono text-ink">901d</span>.
-                </p>
-              </div>
-              <div className="rounded-xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-4">
-                <p className="font-mono text-lg font-bold text-ink">1,000,000,000</p>
-                <p className="mt-1 text-xs leading-relaxed text-ink-secondary">
-                  Fixed supply, zero transfer tax, and liquidity locked forever in Uniswap V4.
-                </p>
-              </div>
+        <section id="d-what">
+          <h2>What Pour is</h2>
+          <p>
+            Pour is a token launchpad on Elysium. You launch a token in one transaction, and the
+            whole supply goes straight into a trading pool. There is no bonding curve, no migration
+            step and no launch fee.
+          </p>
+          <p>
+            Every trade pays a small fee. Part of it runs the protocol, and the rest goes wherever
+            the creator chose at launch. One of those choices pays holders in real assets like gold,
+            bitcoin or stocks. That is the idea behind the name: memes with something real inside.
+          </p>
+          <div className="pour-dfacts">
+            <div>
+              <b>0 HYPE</b>
+              <span>Launch fee. You pay network gas only.</span>
             </div>
-          </section>
-
-          {/* 2. Launching a Token */}
-          <section id="launching" className="card-porcelain scroll-mt-24 space-y-4 rounded-2xl p-6 sm:p-8">
-            <h2 className="font-display text-3xl text-ink">Launching a Token</h2>
-            <p className="text-sm leading-relaxed text-ink-secondary">
-              Launching takes two quick steps and one wallet signature. All core parameters are
-              locked on-chain at creation so traders always know the rules cannot be secretly
-              changed later.
-            </p>
-
-            <ol className="space-y-3 text-sm text-ink-secondary">
-              <li className="rounded-xl border border-hairline bg-[var(--pour-surface-secondary)]/60 p-4">
-                <p className="font-semibold text-ink">1. Identity &amp; Trading Pair</p>
-                <p className="mt-1 text-xs leading-relaxed">
-                  Pick your token name, ticker, optional artwork, and the base currency your pool
-                  trades against (HYPE, KNTQ, USDC, kHYPE, UBTC, wNVDAx, EQSPCX, wSPYx, EQTSLA, or wQQQx).
-                </p>
-              </li>
-              <li className="rounded-xl border border-hairline bg-[var(--pour-surface-secondary)]/60 p-4">
-                <p className="font-semibold text-ink">2. Economics, Fee Vault &amp; Protections</p>
-                <p className="mt-1 text-xs leading-relaxed">
-                  Choose one of the six fee vaults and pick a swap fee between 1% and 5%. Optional
-                  extras include the <strong>Anti-Sniper Shield</strong> (starts at 99% on buys and
-                  decays linearly over 15 minutes so bots cannot front-run your pool) and an{' '}
-                  <strong>optional first buy</strong> capped strictly at 10% of supply inside your
-                  launch transaction.
-                </p>
-              </li>
-            </ol>
-
-            <div className="pt-1">
-              <Link
-                href="/launch"
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--pour-accent-text)] hover:underline"
-              >
-                <span>Open the Launch Wizard</span>
-                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-              </Link>
+            <div>
+              <b>1,000,000,000</b>
+              <span>Fixed supply. All of it starts in the pool.</span>
             </div>
-          </section>
-
-          {/* 3. The 6 Fee Vaults */}
-          <section id="vaults" className="card-porcelain scroll-mt-24 space-y-4 rounded-2xl p-6 sm:p-8">
-            <h2 className="font-display text-3xl text-ink">The 6 Fee Vaults</h2>
-            <p className="text-sm leading-relaxed text-ink-secondary">
-              Every swap on a POUR pool pays a fixed 0.40% protocol fee, and the entire remainder of
-              your chosen swap fee routes automatically into the vault you pick at launch:
-            </p>
-
-            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-              {VAULT_CARDS.map((vault) => {
-                const Icon = vault.icon;
-                return (
-                  <div
-                    key={vault.name}
-                    className="rounded-xl border border-hairline bg-[var(--pour-surface-secondary)]/60 p-4"
-                  >
-                    <div className="flex items-center gap-2 text-sm font-semibold text-ink">
-                      <Icon className="h-4 w-4 shrink-0 text-[var(--pour-accent)]" aria-hidden="true" />
-                      <span>{vault.name}</span>
-                    </div>
-                    <p className="mt-2 text-xs leading-relaxed text-ink-secondary">
-                      {vault.summary}
-                    </p>
-                  </div>
-                );
-              })}
+            <div>
+              <b>Forever</b>
+              <span>The pool&apos;s liquidity can never be removed.</span>
             </div>
-          </section>
+          </div>
+        </section>
 
-          {/* 4. Trading & Referrals */}
-          <section id="trading" className="card-porcelain scroll-mt-24 space-y-4 rounded-2xl p-6 sm:p-8">
-            <h2 className="font-display text-3xl text-ink">Trading &amp; Instant Referrals</h2>
+        <section id="d-quick">
+          <h2>Quick start</h2>
+          <h3>Launch a token</h3>
+          <ol className="pour-dsteps">
+            <li>Connect a wallet and make sure it&apos;s on Elysium.</li>
+            <li>
+              Open <Link href="/launch">Launch</Link>, add a name, a ticker and a picture.
+            </li>
+            <li>Pick the pair, what&apos;s inside, and a swap fee from 1% to 5%.</li>
+            <li>Sign one transaction. Your token is live and tradable right away.</li>
+          </ol>
+          <h3>Buy a token</h3>
+          <ol className="pour-dsteps">
+            <li>
+              Find it on <Link href="/markets">Markets</Link>.
+            </li>
+            <li>
+              Enter how much HYPE to spend. Pour swaps into the pair asset for you if needed.
+            </li>
+            <li>
+              Confirm in your wallet. If the token pays dividends, you start earning while you hold.
+            </li>
+          </ol>
+        </section>
 
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="rounded-xl border border-hairline bg-[var(--pour-surface-secondary)]/60 p-4">
-                <div className="flex items-center gap-2 text-sm font-semibold text-ink">
-                  <Zap className="h-4 w-4 text-[var(--pour-accent)]" aria-hidden="true" />
-                  <span>1-Click HYPE Zap</span>
-                </div>
-                <p className="mt-2 text-xs leading-relaxed text-ink-secondary">
-                  Trade any POUR token with native HYPE — even if its pool is quoted in USDC,
-                  SpaceX, or NVIDIA. POUR handles the conversion in a single click. When
-                  selling, flip <strong>Keep Quote Asset</strong> on if you prefer receiving the
-                  pool&apos;s quote asset directly instead of HYPE.
-                </p>
-              </div>
+        <section id="d-launch">
+          <h2>How a launch works</h2>
+          <p>When you press Launch, one transaction does all of this:</p>
+          <ol className="pour-dsteps">
+            <li>
+              A new token is created at an address ending in <code>901d</code>, so Pour tokens are
+              easy to spot.
+            </li>
+            <li>
+              Exactly 1,000,000,000 tokens are minted. None go to the creator or a team.
+            </li>
+            <li>
+              A Uniswap V4 pool opens with the full supply as liquidity, paired with the asset you
+              picked.
+            </li>
+            <li>If you chose to buy at launch, that buy happens in the same transaction.</li>
+          </ol>
+          <div className="pour-dnote">
+            <b>Fixed forever</b>
+            The token has no owner, no mint, no tax, no pause and no blacklist. The name and ticker
+            never change. The pool&apos;s liquidity is held by a contract that has no way to remove
+            it.
+          </div>
+          <h3>Buying at launch</h3>
+          <p>
+            You can buy your own token in the launch transaction. It&apos;s capped at 10% of supply,
+            skips the anti-sniper fee and still pays the normal swap fee.
+          </p>
+        </section>
 
-              <div className="rounded-xl border border-hairline bg-[var(--pour-surface-secondary)]/60 p-4">
-                <div className="flex items-center gap-2 text-sm font-semibold text-ink">
-                  <Gift className="h-4 w-4 text-[var(--pour-accent)]" aria-hidden="true" />
-                  <span>25% Instant HYPE Referrals</span>
-                </div>
-                <p className="mt-2 text-xs leading-relaxed text-ink-secondary">
-                  Share any <span className="font-mono text-ink">pourmarkets.xyz</span> link with{' '}
-                  <span className="font-mono text-ink">?ref=YOUR_ADDRESS</span>. Whenever someone
-                  trades through your link, 25% of the protocol fee accrues to your address in the
-                  same block at zero extra cost to the trader. Self-referrals are ignored on-chain.
-                </p>
-              </div>
+        <section id="d-pairs">
+          <h2>Pairs and opening price</h2>
+          <p>
+            Every token trades against one pair asset, picked at launch and fixed after that. Each
+            pair starts at a preset price, and the pool&apos;s liquidity covers a range of about
+            142.5x from there.
+          </p>
+          <div className="pour-dtable">
+            <table>
+              <thead>
+                <tr>
+                  <th>Pair</th>
+                  <th>Opening value</th>
+                  <th>Value when the pool sells out</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>HYPE</td>
+                  <td>~42.3 HYPE</td>
+                  <td>~6,026 HYPE</td>
+                </tr>
+                <tr>
+                  <td>kHYPE</td>
+                  <td>~42.3 kHYPE</td>
+                  <td>~6,026 kHYPE</td>
+                </tr>
+                <tr>
+                  <td>KNTQ</td>
+                  <td>~14,821 KNTQ</td>
+                  <td>~2.11M KNTQ</td>
+                </tr>
+                <tr>
+                  <td>USDC</td>
+                  <td>~3,030 USDC</td>
+                  <td>~431,946 USDC</td>
+                </tr>
+                <tr>
+                  <td>Bitcoin (UBTC)</td>
+                  <td>~0.1055 BTC</td>
+                  <td>~15.05 BTC</td>
+                </tr>
+                <tr>
+                  <td>NVIDIA (wNVDAx)</td>
+                  <td>~25.1 shares</td>
+                  <td>~3,583 shares</td>
+                </tr>
+                <tr>
+                  <td>SpaceX (EQSPCX)</td>
+                  <td>~17.7 shares</td>
+                  <td>~2,517 shares</td>
+                </tr>
+                <tr>
+                  <td>S&amp;P 500 (wSPYx)</td>
+                  <td>~6.08 shares</td>
+                  <td>~866 shares</td>
+                </tr>
+                <tr>
+                  <td>Tesla (EQTSLA)</td>
+                  <td>~11.6 shares</td>
+                  <td>~1,654 shares</td>
+                </tr>
+                <tr>
+                  <td>Nasdaq 100 (wQQQx)</td>
+                  <td>~6.99 shares</td>
+                  <td>~996 shares</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p>
+            Governance can list more pairs, like gold or ether, and adjust presets. A change only
+            applies to tokens launched after it. Existing pools keep the range they started with.
+          </p>
+        </section>
+
+        <section id="d-sniper">
+          <h2>Anti-sniper window</h2>
+          <p>
+            Optional. For the first 15 minutes, buys pay a higher fee that starts at 99% and falls
+            in a straight line to the normal fee. Sells pay the normal fee the whole time. The extra
+            fee goes to the Arena and the $POUR burn, never to the creator. It keeps bots from
+            grabbing most of the supply in the first block.
+          </p>
+        </section>
+
+        <section id="d-cto">
+          <h2>Community takeover from Montra</h2>
+          <p>
+            If a token launched on Montra was abandoned, its community can relaunch it on Pour. You
+            paste the original address, and Pour checks on-chain that it is a real Montra token.
+          </p>
+          <ul className="pour-dlist">
+            <li>Each original token can be relaunched once.</li>
+            <li>The new token is marked as a takeover.</li>
+            <li>It gets a 1.2x boost in the Daily Arena ranking on its first day.</li>
+          </ul>
+        </section>
+
+        <section id="d-trade">
+          <h2>Buying and selling</h2>
+          <p>
+            You can trade any Pour token with HYPE, whatever its pair. Pour swaps HYPE into the pair
+            asset first, then trades in the token&apos;s pool, all in one transaction. When you
+            sell, you can take HYPE back or keep the pair asset.
+          </p>
+          <p>Wallet-to-wallet transfers have no tax. Fees only apply to trades in the pool.</p>
+        </section>
+
+        <section id="d-fees">
+          <h2>Fees and where they go</h2>
+          <p>
+            The creator picks a swap fee of 1%, 2%, 3% or 5% at launch. They can lower it later,
+            down to 0.40%, but never raise it, and they can lock it for good. Of every trade, 0.40%
+            is the protocol fee and the rest goes to what&apos;s inside.
+          </p>
+          <div className="pour-dsplit" aria-label="Where a 1% fee goes">
+            <div style={{ '--w': '60%', '--c': '#F0A81C' } as CSSProperties}>
+              <b>0.60%</b>
+              <span>What&apos;s inside</span>
             </div>
-          </section>
-
-          {/* 5. Daily Buyback Arena */}
-          <section id="arena" className="card-porcelain scroll-mt-24 space-y-4 rounded-2xl p-6 sm:p-8">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="font-display text-3xl text-ink">Daily HYPE Buyback Arena</h2>
-              <Link
-                href="/arena"
-                className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--pour-accent-text)] hover:underline"
-              >
-                <Trophy className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>View live leaderboard</span>
-              </Link>
+            <div style={{ '--w': '14%', '--c': '#EA7317' } as CSSProperties}>
+              <b>0.14%</b>
+              <span>$POUR burn</span>
             </div>
-
-            <p className="text-sm leading-relaxed text-ink-secondary">
-              Every native HYPE trade automatically contributes to the Daily Buyback Pot. Every 24
-              hours at UTC midnight, the epoch closes and opens a 15-minute permissionless challenge
-              window before payouts finalize on-chain.
-            </p>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="rounded-xl border border-hairline bg-[var(--pour-surface-secondary)]/60 p-4">
-                <p className="text-xs font-semibold text-ink">Payout Split</p>
-                <ul className="mt-2 space-y-1.5 text-xs text-ink-secondary">
-                  <li>• <strong>70%</strong> buys back and burns the #1 ranked token of the day.</li>
-                  <li>• <strong>30%</strong> splits across the Top 5 referrers (40% / 25% / 15% / 10% / 10%).</li>
-                  <li>• Any unused remainder automatically rolls into tomorrow&apos;s pot.</li>
-                </ul>
-              </div>
-
-              <div className="rounded-xl border border-hairline bg-[var(--pour-surface-secondary)]/60 p-4">
-                <p className="text-xs font-semibold text-ink">Anti-Wash Fairness Rules</p>
-                <ul className="mt-2 space-y-1.5 text-xs text-ink-secondary">
-                  <li>• Ranking score uses <span className="font-mono text-ink">fees × √uniqueBuyers</span> so real distribution beats single-wallet volume.</li>
-                  <li>• Tokens need <strong>≥ 15 unique buyers</strong> (≥ 0.25 HYPE each); referrers need ≥ 5.</li>
-                  <li>• Buyback payout is strictly capped at <strong>50% of the token&apos;s epoch fees</strong> (20% for referrers) — wash-trading always loses money.</li>
-                </ul>
-              </div>
+            <div style={{ '--w': '10%', '--c': '#5FD6B5' } as CSSProperties}>
+              <b>0.10%</b>
+              <span>Referrer</span>
             </div>
-          </section>
-
-          {/* 6. X Creator Claims */}
-          <section id="x-claims" className="card-porcelain scroll-mt-24 space-y-4 rounded-2xl p-6 sm:p-8">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="font-display text-3xl text-ink">X Creator Claims</h2>
-              <Link
-                href="/claim"
-                className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--pour-accent-text)] hover:underline"
-              >
-                <span>Check unclaimed vaults</span>
-                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-              </Link>
+            <div style={{ '--w': '10%', '--c': '#8A93D8' } as CSSProperties}>
+              <b>0.10%</b>
+              <span>Treasury</span>
             </div>
-
-            <p className="text-sm leading-relaxed text-ink-secondary">
-              Anyone can launch a community token that routes fees to an X creator&apos;s{' '}
-              <span className="font-mono text-ink">@handle</span>. The creator does not need to
-              approve the launch or connect a wallet beforehand — fees are held safely in a
-              dedicated on-chain vault.
-            </p>
-            <p className="text-sm leading-relaxed text-ink-secondary">
-              To claim, the handle owner connects a wallet on{' '}
-              <Link href="/claim" className="font-medium text-ink underline">
-                /claim
-              </Link>{' '}
-              and signs in once with X. That links their wallet on-chain permanently so future
-              claims take one click. If fees remain unclaimed for 60 days, anyone can trigger the
-              expiry sweep so the balance buys back and burns the token instead of staying stuck
-              forever.
-            </p>
-          </section>
-
-          {/* 7. Migrating from Montra */}
-          <section id="migrate" className="card-porcelain scroll-mt-24 space-y-4 rounded-2xl p-6 sm:p-8">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="font-display text-3xl text-ink">Migrating from Montra</h2>
-              <Link
-                href="/cto"
-                className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--pour-accent-text)] hover:underline"
-              >
-                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Verify Montra token</span>
-                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-              </Link>
+            <div style={{ '--w': '6%', '--c': '#C81E1E', color: '#F5F2EB' } as CSSProperties}>
+              <b>0.06%</b>
+              <span>Arena</span>
             </div>
+          </div>
+          <p className="pour-dsmall">
+            Example with a 1% fee. On a trade without a referrer, the referral share goes half to
+            the Arena and half to the $POUR burn in HYPE pools, and all to the burn in other pools.
+            The Arena only runs on HYPE pools, so other pools send its share to the burn too.
+          </p>
+          <div className="pour-dnote">
+            <b>Fixed forever</b>
+            The 0.40% protocol fee and its split are written into the contract. Nobody can change
+            them.
+          </div>
+        </section>
 
-            <p className="text-sm leading-relaxed text-ink-secondary">
-              If a community is taking over an abandoned token originally launched on Montra (a
-              Community Takeover / CTO), they can migrate to POUR with on-chain proof of origin:
-            </p>
-            <ul className="space-y-2 text-xs leading-relaxed text-ink-secondary">
-              <li>
-                • Paste the original Montra contract address on{' '}
-                <Link href="/cto" className="font-medium text-ink underline">
-                  /cto
-                </Link>{' '}
-                to verify on-chain that it is a real Montra token and has not been migrated before.
-              </li>
-              <li>
-                • Relaunch on POUR for <strong>0 HYPE</strong> to receive a permanent{' '}
-                <strong>Verified Montra CTO</strong> badge (one-time per original token).
-              </li>
-              <li>
-                • Verified migrations receive a <strong>1.2x ranking boost</strong> in the Daily
-                Buyback Arena during their first 24 hours live, with the exact same 50% anti-wash
-                cap and 15-buyer rule intact.
-              </li>
-            </ul>
-          </section>
+        <section id="d-modes">
+          <h2>The six fee modes</h2>
+          <p>
+            The creator decides at launch where their share of every trade goes. It can never be
+            changed afterwards.
+          </p>
+          <div className="pour-dmodes">
+            <div>
+              <b>Holder dividends</b>
+              <span>Fees are turned into a real asset and paid to holders.</span>
+            </div>
+            <div>
+              <b>X account vault</b>
+              <span>Fees build up for an X account, which claims by logging in with X.</span>
+            </div>
+            <div>
+              <b>Half and half</b>
+              <span>Half to holders as dividends, half to an X account.</span>
+            </div>
+            <div>
+              <b>Buy back and burn</b>
+              <span>Fees buy the token and burn it, so supply only goes down.</span>
+            </div>
+            <div>
+              <b>Team split</b>
+              <span>Fees go to 1 to 5 wallets with fixed shares that add up to 100%.</span>
+            </div>
+            <div>
+              <b>POUR split</b>
+              <span>
+                Only for $POUR: 50% burn, 20% HYPE dividends, 15% marketing, 15% treasury.
+              </span>
+            </div>
+          </div>
+        </section>
 
-          {/* 8. Fees & Security */}
-          <section id="security" className="card-porcelain scroll-mt-24 space-y-5 rounded-2xl p-6 sm:p-8">
-            <h2 className="font-display text-3xl text-ink">Fees &amp; Security</h2>
+        <section id="d-div">
+          <h2>Holder dividends</h2>
+          <ol className="pour-dsteps">
+            <li>Creator fees collect in the dividend vault, still in the pair asset.</li>
+            <li>
+              They are converted into the reward asset in small batches. If the reward is the pair
+              asset, no swap is needed.
+            </li>
+            <li>
+              Each batch is paid out evenly over 6 hours, so nobody can buy right before a payout
+              and take it.
+            </li>
+            <li>
+              Holders claim whenever they like. Rewards follow your balance, so they move with every
+              transfer.
+            </li>
+          </ol>
+          <p>
+            The pool itself, Pour&apos;s contracts and the burn address never earn dividends, so all
+            of it goes to real holders.
+          </p>
+          <p>
+            On the launch form you can pay holders in the pair asset, HYPE or KNTQ. The choice is
+            fixed at launch, and the vault has no withdraw function.
+          </p>
+          <h3>If conversions stop</h3>
+          <p>
+            If fees sit unconverted for 24 hours, anyone can trigger a backup conversion priced from
+            a 30-minute average, with at most 3% price impact. This works for assets that have a
+            Uniswap V3 price pool.
+          </p>
+        </section>
 
-            <div className="overflow-x-auto rounded-xl border border-hairline">
-              <table className="w-full min-w-[520px] text-left text-xs">
-                <thead className="border-b border-hairline bg-[var(--pour-surface-secondary)] text-[11px] font-semibold text-ink-muted uppercase">
-                  <tr>
-                    <th className="px-4 py-3">Swap Fee Tier</th>
-                    <th className="px-4 py-3">To Token Vault</th>
-                    <th className="px-4 py-3">Protocol Fee</th>
-                    <th className="px-4 py-3">Best For</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--pour-border)]">
-                  {FEE_TIERS.map((row) => (
-                    <tr key={row.total} className="bg-[var(--pour-surface)]">
-                      <td className="px-4 py-3 font-mono font-semibold text-ink">{row.total}</td>
-                      <td className="px-4 py-3 font-mono font-semibold text-[var(--pour-positive)]">
-                        {row.vault}
-                      </td>
-                      <td className="px-4 py-3 font-mono text-ink-secondary">{row.protocol}</td>
-                      <td className="px-4 py-3 text-ink-secondary">{row.note}</td>
+        <section id="d-assets">
+          <h2>Reward assets</h2>
+          <p>22 assets can be paid to holders today.</p>
+          <div className="pour-dchips">
+            <span>HYPE</span>
+            <span>kHYPE</span>
+            <span>KNTQ</span>
+            <span>USDC</span>
+            <span>Bitcoin</span>
+            <span>Ether</span>
+            <span>Gold</span>
+            <span>NVIDIA</span>
+            <span>SpaceX</span>
+            <span>Tesla</span>
+            <span>S&amp;P 500</span>
+            <span>Nasdaq 100</span>
+            <span>Apple</span>
+            <span>Amazon</span>
+            <span>Google</span>
+            <span>Meta</span>
+            <span>Microsoft</span>
+            <span>Micron</span>
+            <span>EQANT</span>
+            <span>NVIDIA (EQNVDA)</span>
+            <span>S&amp;P 500 (EQSPY)</span>
+            <span>Nasdaq 100 (EQQQQ)</span>
+          </div>
+          <p className="pour-dsmall">
+            Some assets have little trading on Elysium. For those, a filler contract holds the asset
+            and swaps it at a published rate, with a spread capped at 3% in code. The rate must stay
+            inside a range set by governance.
+          </p>
+        </section>
+
+        <section id="d-x">
+          <h2>X account vault</h2>
+          <p>
+            A token can send its fees to an X account, even if that person has never used a wallet.
+          </p>
+          <ul className="pour-dlist">
+            <li>The first claim needs a login with X. That links the account to a wallet for good.</li>
+            <li>
+              After that, the wallet claims directly. The owner can move the link to a new wallet
+              themselves.
+            </li>
+            <li>
+              If nobody claims within 60 days of the first fee, anyone can turn the balance into a
+              buyback and burn of the token.
+            </li>
+          </ul>
+          <p>
+            Anyone can check if an account has fees waiting on{' '}
+            <Link href="/claim">the Claim page</Link>.
+          </p>
+        </section>
+
+        <section id="d-ref">
+          <h2>Referrals</h2>
+          <p>
+            Share any Pour link with your address added. Whenever someone trades through it, you
+            earn 0.10% of their trade, paid in the same transaction. It costs the trader nothing
+            extra. Self-referrals don&apos;t count.
+          </p>
+        </section>
+
+        <section id="d-arena">
+          <h2>Daily Arena</h2>
+          <p>
+            Every day, a pot of HYPE goes to the best token and the best referrers. It&apos;s funded
+            by trades in HYPE pools.
+          </p>
+          <ul className="pour-dlist">
+            <li>
+              <b>The winning token</b> gets up to 70% of the pot, spent on buying back and burning
+              that token.
+            </li>
+            <li>
+              <b>The top 5 referrers</b> share up to 30%, split 40, 25, 15, 10 and 10.
+            </li>
+            <li>Whatever isn&apos;t paid rolls into the next day.</li>
+          </ul>
+          <h3>How tokens are ranked</h3>
+          <p>
+            Score is fees made that day times the square root of real buyers. A token needs at least
+            15 different wallets that each bought 0.25 HYPE or more. Referrers need 5.
+          </p>
+          <div className="pour-dnote">
+            <b>Wash trading can&apos;t win</b>
+            A token&apos;s prize is capped at 50% of the fees it paid that day, and a
+            referrer&apos;s at 20%. So faking volume always costs more than it earns.
+          </div>
+          <p>
+            The day ends at UTC midnight. Anyone can submit the winners in the next 15 minutes, and
+            the contract checks the scores itself. The Arena has no admin.
+          </p>
+        </section>
+
+        <section id="d-burn">
+          <h2>$POUR buyback and burn</h2>
+          <p>
+            0.14% of every trade, plus the shares redirected above, buys $POUR and sends it to the
+            burn address. The vault that holds this money has no withdraw function, so it can only
+            ever become burned $POUR. Running totals of HYPE spent and $POUR burned are public
+            on-chain.
+          </p>
+        </section>
+
+        <section id="d-control">
+          <h2>Who controls what</h2>
+          <div className="pour-dtable">
+            <table>
+              <thead>
+                <tr>
+                  <th>Role</th>
+                  <th>What it can do</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Governance</td>
+                  <td>
+                    A multisig wallet that needs at least 2 of 3 signers. Lists assets and pairs,
+                    sets conversion limits and filler rate ranges, and replaces the keeper.
+                  </td>
+                </tr>
+                <tr>
+                  <td>Treasury</td>
+                  <td>
+                    A separate multisig. Receives the 0.10% treasury fee and funds the filler.
+                  </td>
+                </tr>
+                <tr>
+                  <td>Keeper</td>
+                  <td>
+                    An automated wallet that runs conversions, burns and Arena settlement inside
+                    fixed limits. It can&apos;t withdraw anything.
+                  </td>
+                </tr>
+                <tr>
+                  <td>X login signer</td>
+                  <td>Signs first-time X claims. Replacing it takes a 24-hour waiting period.</td>
+                </tr>
+                <tr>
+                  <td>Creator</td>
+                  <td>Can lower their token&apos;s swap fee. Nothing else after launch.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section id="d-never">
+          <h2>What nobody can do</h2>
+          <p>Not governance, not the keeper, not the team and not the creator.</p>
+          <ul className="pour-dlist check">
+            <li>Upgrade a contract. There are no upgradeable proxies.</li>
+            <li>Remove or move pool liquidity.</li>
+            <li>Mint more of any token, or pause, freeze or blacklist anyone.</li>
+            <li>Withdraw from the dividend, X, referral, Arena or burn vaults.</li>
+            <li>Change the 0.40% protocol fee or its split.</li>
+            <li>Change a token&apos;s fee mode, reward asset, wallets or X account after launch.</li>
+            <li>Raise a token&apos;s swap fee.</li>
+            <li>Take back an X account once it&apos;s linked to a wallet.</li>
+          </ul>
+        </section>
+
+        <section id="d-contracts">
+          <h2>Contracts and addresses</h2>
+          {deployedPourContracts.length > 0 ? (
+            <>
+              <p>
+                Verified Pour protocol contracts on {webConfig.chain.name}. Each address links to
+                the Elysium explorer. The code is open source.
+              </p>
+              <div className="pour-dtable" data-testid="docs-deployed-contracts">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Pour contract</th>
+                      <th>Address</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="flex items-start gap-2.5 rounded-xl border border-hairline bg-[var(--pour-surface-secondary)]/60 p-4">
-                <Lock className="mt-0.5 h-4 w-4 shrink-0 text-[var(--pour-accent)]" aria-hidden="true" />
-                <div className="text-xs leading-relaxed text-ink-secondary">
-                  <p className="font-semibold text-ink">Self-Custodial Claims</p>
-                  <p className="mt-1">
-                    Dividends, referrals, team splits, and Arena prizes stay in immutable vaults
-                    until the rightful owner pulls them. No admin can withdraw user balances.
-                  </p>
-                </div>
+                  </thead>
+                  <tbody>
+                    {deployedPourContracts.map((contract) => (
+                      <tr key={contract.label}>
+                        <td>{contract.label}</td>
+                        <td className="font-mono">
+                          <a
+                            href={`${EXPLORER_BASE}/address/${contract.address}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title={contract.address}
+                          >
+                            {shortRefAddress(contract.address)}
+                          </a>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
+            </>
+          ) : (
+            <p>
+              Pour&apos;s contract addresses will be listed here after mainnet deployment, each
+              linked to its verified source on the Elysium explorer. The code is open source.
+            </p>
+          )}
+          <div className="pour-dtable">
+            <table>
+              <thead>
+                <tr>
+                  <th>Elysium component</th>
+                  <th>Address</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Uniswap V4 PoolManager</td>
+                  <td className="font-mono" title={ELYSIUM_ADDRESSES.PoolManager}>
+                    0xE2e1…23F1
+                  </td>
+                </tr>
+                <tr>
+                  <td>Uniswap V3 SwapRouter02</td>
+                  <td className="font-mono" title={ELYSIUM_ADDRESSES.SwapRouter02}>
+                    0x2d01…Fe65
+                  </td>
+                </tr>
+                <tr>
+                  <td>WHYPE</td>
+                  <td className="font-mono" title={ELYSIUM_ADDRESSES.WHYPE}>
+                    0xbA87…5E81
+                  </td>
+                </tr>
+                <tr>
+                  <td>Montra directory</td>
+                  <td className="font-mono" title={ELYSIUM_ADDRESSES.MontraProtocolDirectory}>
+                    0xF1E2…2aa7
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p className="pour-dsmall">Network: Elysium mainnet, chain ID 99901.</p>
+        </section>
 
-              <div className="flex items-start gap-2.5 rounded-xl border border-hairline bg-[var(--pour-surface-secondary)]/60 p-4">
-                <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[var(--pour-positive)]" aria-hidden="true" />
-                <div className="text-xs leading-relaxed text-ink-secondary">
-                  <p className="font-semibold text-ink">0% Token Transfer Tax</p>
-                  <p className="mt-1">
-                    Standard ERC-20 transfers between wallets carry zero tax. Fees apply only on
-                    Uniswap V4 pool swaps and are enforced automatically on-chain.
-                  </p>
-                </div>
-              </div>
-            </div>
-          </section>
-        </div>
-      </div>
+        <section id="d-offchain">
+          <h2>If a server goes down</h2>
+          <p>
+            The site, the live feed and the keeper run on servers. The contracts don&apos;t need
+            them to stay safe.
+          </p>
+          <ul className="pour-dlist">
+            <li>Trading, claiming and launching still work directly on-chain.</li>
+            <li>Arena settlement is open to anyone.</li>
+            <li>
+              Dividend conversions wait. After 24 hours the public backup works for assets with a V3
+              price pool.
+            </li>
+            <li>First-time X claims wait for the login service. Linked accounts aren&apos;t affected.</li>
+          </ul>
+          <p>The site loads no analytics or tracking scripts.</p>
+        </section>
+
+        <section id="d-limits">
+          <h2>Known limits</h2>
+          <p>Stated plainly so nobody is surprised later.</p>
+          <ul className="pour-dlist">
+            <li>No external audit has been done yet. The code has unit, invariant and fork tests.</li>
+            <li>Gold (XAUt0) on Elysium is bridged from HyperEVM.</li>
+            <li>
+              Assets paid through the filler have no public backup conversion, so they wait if the
+              keeper stops.
+            </li>
+            <li>
+              Normal conversions take their minimum price from the keeper, inside batch size and
+              cooldown limits.
+            </li>
+            <li>
+              Each pool covers about 142.5x its opening price. Past that, there are no tokens left
+              to buy.
+            </li>
+            <li>Buy back and burn mode needs the keeper to run.</li>
+          </ul>
+        </section>
+
+        <section id="d-faq">
+          <h2>FAQ</h2>
+          <details>
+            <summary>Does it cost anything to launch?</summary>
+            <p>No launch fee. You pay Elysium gas, plus whatever you choose to buy at launch.</p>
+          </details>
+          <details>
+            <summary>Does the creator get free tokens?</summary>
+            <p>
+              No. All 1,000,000,000 tokens start in the pool. A creator only holds tokens they buy.
+            </p>
+          </details>
+          <details>
+            <summary>Can the liquidity be pulled?</summary>
+            <p>No. The pool&apos;s liquidity is held by a contract with no way to remove it.</p>
+          </details>
+          <details>
+            <summary>When do I get dividends?</summary>
+            <p>
+              Each converted batch pays out over 6 hours. You can claim any time, and your share
+              follows your balance.
+            </p>
+          </details>
+          <details>
+            <summary>Can I trade with HYPE if the token is paired with a stock?</summary>
+            <p>Yes. Pour swaps HYPE into the pair asset for you in the same transaction.</p>
+          </details>
+          <details>
+            <summary>What wallets work?</summary>
+            <p>
+              Any browser wallet, like MetaMask, Rabby, OKX, Coinbase Wallet or Phantom. On a phone,
+              open the site in your wallet app&apos;s browser.
+            </p>
+          </details>
+        </section>
+
+        <section id="d-terms">
+          <h2>Glossary</h2>
+          <dl className="pour-dterms">
+            <dt>Pair</dt>
+            <dd>The asset a token trades against, like HYPE or a stock.</dd>
+            <dt>What&apos;s inside</dt>
+            <dd>Where the creator&apos;s share of fees goes.</dd>
+            <dt>Keeper</dt>
+            <dd>An automated wallet that runs routine jobs inside fixed limits.</dd>
+            <dt>Filler</dt>
+            <dd>A contract that supplies reward assets that trade thinly on Elysium.</dd>
+            <dt>Burn</dt>
+            <dd>Sending tokens to an address nobody controls, removing them for good.</dd>
+            <dt>Takeover</dt>
+            <dd>Relaunching an abandoned Montra token on Pour.</dd>
+          </dl>
+        </section>
+
+        <footer className="pour-dfoot">
+          <span>Something unclear? Ask on X.</span>
+          <Link className="pour-btn pour-btn-sm" href="/launch">
+            Launch a token
+          </Link>
+        </footer>
+      </article>
     </div>
   );
 }

@@ -2438,6 +2438,571 @@ a.pour-mrow:hover {
   }
 }
 
+/* Docs page (/docs) & shared editorial surfaces */
+.pour-card {
+  background: var(--raise);
+  border: 1.5px solid var(--line);
+  border-radius: 20px;
+}
+
+.pour-card-lg {
+  background: var(--raise);
+  border: 1.5px solid var(--line);
+  border-radius: 24px;
+}
+
+.pour-dgrid {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: 56px;
+  align-items: start;
+}
+
+.pour-dside {
+  position: sticky;
+  top: 92px;
+  max-height: calc(100vh - 110px);
+  overflow: auto;
+  padding-right: 6px;
+  scrollbar-width: thin;
+}
+
+.pour-dsearch input {
+  width: 100%;
+  font-family: var(--font-sans), system-ui, sans-serif;
+  font-weight: 500;
+  font-size: 15px;
+  border: 1.5px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 12px;
+  background: var(--raise);
+  color: var(--ink);
+  box-sizing: border-box;
+}
+
+.pour-dsearch input:focus {
+  outline: none;
+  border-color: var(--m1);
+}
+
+.pour-dnav {
+  display: grid;
+  gap: 2px;
+  margin-top: 16px;
+}
+
+.pour-dnav p {
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-weight: 600;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink2);
+  margin: 16px 0 6px;
+}
+
+.pour-dnav p:first-child {
+  margin-top: 0;
+}
+
+.pour-dnav a {
+  text-decoration: none;
+  font-size: 14.5px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  color: var(--ink2);
+  border-left: 2px solid transparent;
+  transition:
+    background 0.2s,
+    color 0.2s,
+    border-color 0.2s;
+}
+
+.pour-dnav a:hover {
+  background: var(--sand);
+  color: var(--ink);
+}
+
+.pour-dnav a.on {
+  color: var(--ink);
+  font-weight: 650;
+  background: var(--raise);
+  border-left-color: var(--m1);
+}
+
+.pour-dnav a[hidden],
+.pour-dnav p[hidden] {
+  display: none;
+}
+
+.pour-dbody {
+  max-width: 760px;
+  min-width: 0;
+}
+
+.pour-dhead {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 24px;
+  align-items: center;
+  padding-bottom: 30px;
+  border-bottom: 1.5px solid var(--line);
+}
+
+.pour-dhead svg {
+  width: 96px;
+  height: 96px;
+}
+
+.pour-dhead h1 {
+  font-size: clamp(44px, 5.6vw, 80px);
+  font-variation-settings: 'wdth' 78;
+  line-height: 0.95;
+}
+
+.pour-dhead p {
+  color: var(--ink2);
+  margin-top: 12px;
+  font-size: 17px;
+  max-width: 34em;
+}
+
+.pour-dbody section {
+  padding: 44px 0 6px;
+  scroll-margin-top: 90px;
+}
+
+.pour-dbody h2 {
+  font-family: var(--font-display), system-ui, sans-serif;
+  font-weight: 850;
+  font-size: 34px;
+  line-height: 1.05;
+  font-variation-settings: 'wdth' 86;
+  margin-bottom: 14px;
+  color: var(--ink);
+}
+
+.pour-dbody h3 {
+  font-family: var(--font-sans), system-ui, sans-serif;
+  font-weight: 700;
+  font-size: 18px;
+  margin: 24px 0 8px;
+  color: var(--ink);
+}
+
+.pour-dbody p {
+  font-size: 16.5px;
+  line-height: 1.65;
+  color: var(--ink);
+  margin: 10px 0;
+}
+
+.pour-dbody a:not(.pour-btn) {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--m1);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+}
+
+.pour-dbody code {
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-weight: 600;
+  font-size: 14px;
+  background: var(--sand);
+  color: var(--ink);
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+
+.pour-dsmall {
+  font-size: 14px !important;
+  color: var(--ink2) !important;
+}
+
+.pour-dfacts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 20px;
+}
+
+.pour-dfacts div {
+  background: var(--raise);
+  border: 1.5px solid var(--line);
+  border-radius: 16px;
+  padding: 16px;
+  display: grid;
+  gap: 6px;
+}
+
+.pour-dfacts b {
+  font-family: var(--font-display), system-ui, sans-serif;
+  font-weight: 850;
+  font-size: 24px;
+  font-variation-settings: 'wdth' 90;
+  color: var(--ink);
+}
+
+.pour-dfacts span {
+  font-size: 14px;
+  color: var(--ink2);
+}
+
+.pour-dsteps {
+  counter-reset: s;
+  list-style: none;
+  display: grid;
+  gap: 10px;
+  margin: 12px 0;
+  padding: 0;
+}
+
+.pour-dsteps li {
+  counter-increment: s;
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+  font-size: 16px;
+  line-height: 1.55;
+  color: var(--ink);
+}
+
+.pour-dsteps li::before {
+  content: counter(s);
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--ink);
+  color: var(--paper);
+  display: grid;
+  place-items: center;
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-weight: 700;
+  font-size: 13px;
+}
+
+.pour-dlist {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0;
+  padding-left: 20px;
+  font-size: 16px;
+  line-height: 1.55;
+  color: var(--ink);
+  list-style: disc;
+}
+
+.pour-dlist.check {
+  list-style: none;
+  padding: 0;
+}
+
+.pour-dlist.check li {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr);
+  gap: 8px;
+}
+
+.pour-dlist.check li::before {
+  content: '\00D7';
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #FBE3D3;
+  color: #B42318;
+  display: grid;
+  place-items: center;
+  font-family: var(--font-sans), system-ui, sans-serif;
+  font-weight: 800;
+  font-size: 15px;
+  line-height: 1;
+  margin-top: 2px;
+}
+
+:is(:root[data-theme='dark'], .dark) .pour-dlist.check li::before {
+  background: rgba(248, 113, 113, 0.2);
+  color: #FCA5A5;
+}
+
+.pour-dnote {
+  margin: 18px 0;
+  padding: 16px 18px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--gold) 18%, var(--raise));
+  border: 1.5px solid color-mix(in srgb, var(--gold) 55%, var(--line));
+  font-size: 15.5px;
+  line-height: 1.55;
+  color: var(--ink);
+}
+
+.pour-dnote b {
+  display: block;
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-weight: 700;
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  margin-bottom: 6px;
+  color: var(--ink);
+}
+
+.pour-dtable {
+  overflow-x: auto;
+  margin: 16px 0;
+  border: 1.5px solid var(--line);
+  border-radius: 16px;
+  background: var(--raise);
+}
+
+.pour-dtable table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 15px;
+}
+
+.pour-dtable th {
+  text-align: left;
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-weight: 600;
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink2);
+  padding: 12px 14px;
+  border-bottom: 1.5px solid var(--line);
+}
+
+.pour-dtable td {
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+  line-height: 1.5;
+  color: var(--ink);
+}
+
+.pour-dtable tr:last-child td {
+  border-bottom: 0;
+}
+
+.pour-dsplit {
+  display: flex;
+  gap: 4px;
+  margin: 18px 0 8px;
+  min-height: 86px;
+}
+
+.pour-dsplit div {
+  flex: 0 0 var(--w);
+  min-width: 62px;
+  background: var(--c);
+  border-radius: 12px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  color: #12100E;
+  overflow: hidden;
+}
+
+.pour-dsplit b {
+  font-family: var(--font-display), system-ui, sans-serif;
+  font-weight: 850;
+  font-size: 18px;
+}
+
+.pour-dsplit span {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.pour-dmodes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.pour-dmodes div {
+  background: var(--raise);
+  border: 1.5px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  display: grid;
+  gap: 4px;
+}
+
+.pour-dmodes b {
+  color: var(--ink);
+}
+
+.pour-dmodes span {
+  font-size: 14.5px;
+  color: var(--ink2);
+  line-height: 1.45;
+}
+
+.pour-dchips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 14px 0;
+}
+
+.pour-dchips span {
+  border: 1.5px solid var(--line);
+  background: var(--raise);
+  color: var(--ink);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.pour-dbody details {
+  border-bottom: 1.5px solid var(--line);
+  padding: 14px 0;
+}
+
+.pour-dbody summary {
+  cursor: pointer;
+  font-weight: 650;
+  font-size: 16.5px;
+  list-style: none;
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--ink);
+}
+
+.pour-dbody summary::-webkit-details-marker {
+  display: none;
+}
+
+.pour-dbody summary::after {
+  content: '+';
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-weight: 700;
+  font-size: 20px;
+  line-height: 1;
+  transition: transform 0.25s var(--out);
+}
+
+.pour-dbody details[open] summary::after {
+  transform: rotate(45deg);
+}
+
+.pour-dterms {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr);
+  gap: 10px 18px;
+  margin-top: 12px;
+  font-size: 16px;
+}
+
+.pour-dterms dt {
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.pour-dterms dd {
+  color: var(--ink2);
+  margin: 0;
+}
+
+.pour-dfoot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-top: 56px;
+  padding-top: 24px;
+  border-top: 1.5px solid var(--line);
+  color: var(--ink2);
+}
+
+.pour-dempty {
+  font-size: 14px;
+  color: var(--ink2);
+  padding: 8px 10px;
+}
+
+@media (max-width: 560px) {
+  .pour-dsplit {
+    flex-wrap: wrap;
+  }
+
+  .pour-dsplit div {
+    flex: 1 1 30%;
+  }
+}
+
+@media (max-width: 900px) {
+  .pour-dgrid {
+    grid-template-columns: 1fr;
+    gap: 20px;
+  }
+
+  .pour-dside {
+    position: sticky;
+    top: 64px;
+    z-index: 5;
+    max-height: none;
+    overflow: visible;
+    background: var(--paper);
+    padding: 10px 24px;
+    margin: 0 -24px;
+  }
+
+  .pour-dnav {
+    display: flex;
+    overflow-x: auto;
+    gap: 6px;
+    margin-top: 10px;
+    scrollbar-width: none;
+  }
+
+  .pour-dnav p {
+    display: none;
+  }
+
+  .pour-dnav a {
+    flex: none;
+    white-space: nowrap;
+    border: 1.5px solid var(--line);
+    border-radius: 999px;
+  }
+
+  .pour-dnav a.on {
+    border-color: var(--m1);
+  }
+
+  .pour-dhead {
+    grid-template-columns: 64px minmax(0, 1fr);
+  }
+
+  .pour-dhead svg {
+    width: 64px;
+    height: 64px;
+  }
+
+  .pour-dfacts,
+  .pour-dmodes {
+    grid-template-columns: 1fr;
+  }
+
+  .pour-dterms {
+    grid-template-columns: 1fr;
+    gap: 2px 0;
+  }
+
+  .pour-dterms dd {
+    margin-bottom: 10px;
+  }
+}
+
 /* 7. Today's Arena (gold) */
 .pour-arena {
   padding: 120px 0 140px;

@@ -440,6 +440,14 @@ export interface SaltPreviewResult {
   readonly isPreview: boolean;
 }
 
+const DEFAULT_PREVIEW_SALT: SaltPreviewResult = {
+  userSalt: '0x0000000000000000000000000000000000000000000000000000000000010c2c',
+  effectiveSalt: '0xb2871117a1eea794576e1a57cef1d88381b6c035dd84af9d70252164edd7f8f9',
+  predictedAddress: getAddress('0xca698246De27dD1e96B90Ac39768f2721853901D'),
+  iterations: 68_653,
+  isPreview: true,
+};
+
 /** Deterministically mines a local creator-bound `0x...901d` EIP-1167 salt via `@pour/shared` `mineVanitySalt`. */
 export function createSaltPreview(input: SaltPreviewInput = {}): SaltPreviewResult {
   const hasLiveFactory =
@@ -455,6 +463,11 @@ export function createSaltPreview(input: SaltPreviewInput = {}): SaltPreviewResu
 
   const rawCreator = input.creator && isAddress(input.creator) ? getAddress(input.creator) : zeroAddress;
   const creator = rawCreator === zeroAddress ? PREVIEW_CREATOR_ADDRESS : rawCreator;
+  const startNonce = input.startNonce ?? 0n;
+
+  if (!hasLiveFactory && creator === PREVIEW_CREATOR_ADDRESS && startNonce === 0n) {
+    return DEFAULT_PREVIEW_SALT;
+  }
 
   const mined = mineVanitySalt({
     implementation,
@@ -462,7 +475,7 @@ export function createSaltPreview(input: SaltPreviewInput = {}): SaltPreviewResu
     creator,
     suffix: DEFAULT_VANITY_SUFFIX,
     mask: DEFAULT_VANITY_MASK,
-    startNonce: input.startNonce ?? 0n,
+    startNonce,
   });
 
   return {

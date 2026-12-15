@@ -255,21 +255,18 @@ describe('Portfolio Page (/portfolio)', () => {
 });
 
 describe('Docs Page (/docs)', () => {
-  it('renders clean protocol documentation with sticky TOC, fee table, and zero data: URIs', () => {
+  it('renders verbatim 22-section documentation with sticky sidebar, fee split bar, and zero data: URIs', () => {
     const html = renderToString(<DocsPage />);
-    expect(html).toContain('How');
-    expect(html).toContain('The 6 Fee Vaults');
+    expect(html).toContain('How Pour works');
+    expect(html).toContain('The six fee modes');
     expect(html).not.toContain('data:');
 
     render(<DocsPage />);
-    expect(screen.getByRole('heading', { name: /How POUR works/i })).toBeInTheDocument();
-    expect(screen.getByRole('navigation', { name: /Documentation sections/i })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: /The 6 Fee Vaults/i })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: /Daily HYPE Buyback Arena/i })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: /Migrating from Montra/i })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /Open the Launch Wizard/i })).toHaveAttribute(
-      'href',
-      '/launch',
-    );
+    expect(screen.getByRole('heading', { name: /How Pour works/i })).toBeInTheDocument();
+    expect(screen.getByRole('navigation', { name: /Documentation navigation/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /The six fee modes/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /Daily Arena/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /Community takeover from Montra/i })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Launch a token/i })).toHaveAttribute('href', '/launch');
   });
 });

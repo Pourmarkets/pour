@@ -39,18 +39,25 @@ describe('referral attribution helpers', () => {
     expect(getStoredReferrer()).toBe(REF_ADDR);
 
     // Gracefully handles localStorage throwing SecurityError/QuotaExceededError
-    const getSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
-      throw new DOMException('SecurityError');
-    });
-    const setSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
-      throw new DOMException('QuotaExceededError');
+    vi.stubGlobal('localStorage', {
+      getItem: () => {
+        throw new DOMException('SecurityError');
+      },
+      setItem: () => {
+        throw new DOMException('QuotaExceededError');
+      },
+      removeItem: () => {},
+      clear: () => {},
+      key: () => null,
+      length: 0,
     });
 
-    expect(getStoredReferrer()).toBeNull();
-    expect(saveReferrer(OTHER_ADDR)).toBe(OTHER_ADDR);
-
-    getSpy.mockRestore();
-    setSpy.mockRestore();
+    try {
+      expect(getStoredReferrer()).toBeNull();
+      expect(saveReferrer(OTHER_ADDR)).toBe(OTHER_ADDR);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('captures ?ref= from search string or falls back to stored referrer', () => {

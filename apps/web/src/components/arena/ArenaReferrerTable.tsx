@@ -147,20 +147,20 @@ export function ArenaReferrerTable({
       aria-label="Top-5 Referrer Prize leaderboard"
       className={`grid min-w-0 grid-cols-1 gap-6 lg:grid-cols-12 ${className}`.trim()}
     >
-      <div className="card-porcelain min-w-0 rounded-2xl p-5 sm:p-6 lg:col-span-8">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline pb-4">
+      <div className="pour-card-lg min-w-0 p-5 sm:p-6 lg:col-span-8">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] pb-4">
           <div>
             <div className="flex items-center gap-2">
-              <Award className="h-4 w-4 text-[var(--pour-accent)]" aria-hidden="true" />
-              <h2 className="font-display text-2xl font-normal tracking-tight text-ink">
+              <Award className="h-4 w-4 text-[var(--m1)]" aria-hidden="true" />
+              <h2 className="font-display text-2xl font-extrabold tracking-tight text-[var(--ink)]">
                 Top-5 Referrers
               </h2>
             </div>
-            <p className="mt-0.5 text-xs text-ink-secondary">
+            <p className="mt-0.5 text-xs text-[var(--ink2)]">
               30% of the daily HYPE pot split 40% / 25% / 15% / 10% / 10% (≥ {MIN_REF_USERS} referred buyers).
             </p>
           </div>
-          <span className="rounded-full border border-hairline bg-[var(--pour-surface-secondary)]/65 px-3 py-1 font-mono text-[11px] font-semibold text-ink-secondary">
+          <span className="rounded-full border border-[var(--line)] bg-[var(--paper)] px-3 py-1 font-mono text-[11px] font-semibold text-[var(--ink2)]">
             20% fee anti-wash cap
           </span>
         </div>
@@ -170,8 +170,8 @@ export function ArenaReferrerTable({
             No qualifying referrers recorded for Epoch #{arena.epoch} yet.
           </div>
         ) : (
-          <div className="mt-4 overflow-x-auto">
-            <table className="w-full min-w-[540px] border-collapse text-left text-sm">
+          <div className="pour-dtable mt-4">
+            <table className="min-w-[540px]">
               <thead>
                 <tr className="border-b border-hairline text-[11px] font-bold tracking-wider text-ink-secondary uppercase">
                   <th className="py-2.5 pr-3">Slot</th>
@@ -268,28 +268,28 @@ export function ArenaReferrerTable({
         )}
       </div>
 
-      <aside className="card-porcelain flex min-w-0 flex-col justify-between gap-4 rounded-2xl p-5 sm:p-6 lg:col-span-4">
+      <aside className="pour-card-lg flex min-w-0 flex-col justify-between gap-4 p-5 sm:p-6 lg:col-span-4">
         <div className="space-y-4">
           <div className="flex items-center gap-2">
-            <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-[var(--pour-accent-soft)] text-[var(--pour-accent)]">
+            <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl border border-[var(--line)] bg-[var(--paper)] text-[var(--m1)]">
               <Gift className="h-4 w-4" aria-hidden="true" />
             </span>
             <div>
-              <h2 className="font-display text-2xl font-normal text-ink">
+              <h2 className="font-display text-2xl font-extrabold text-[var(--ink)]">
                 Your Referrer Arena Prizes
               </h2>
-              <p className="text-xs text-ink-secondary">Claim your settled HYPE prizes anytime</p>
+              <p className="text-xs text-[var(--ink2)]">Claim your settled HYPE prizes anytime</p>
             </div>
           </div>
 
-          <div className="rounded-2xl border border-[var(--pour-accent)]/25 bg-[var(--pour-accent-soft)] p-4">
-            <p className="text-[11px] font-semibold tracking-wider text-ink-secondary uppercase">
+          <div className="rounded-2xl border-[1.5px] border-[var(--line)] bg-[var(--paper)] p-4">
+            <p className="font-mono text-[11px] font-semibold tracking-wider text-[var(--ink2)] uppercase">
               Claimable Arena Balance
             </p>
-            <p className="mt-1 font-display text-2xl font-extrabold tabular-nums text-ink">
+            <p className="mt-1 font-display text-2xl font-extrabold tabular-nums text-[var(--ink)]">
               {showWalletReady ? `${formatHypeFromWei(claimableWei, 4)} HYPE` : '— HYPE'}
             </p>
-            <p className="mt-1 text-xs text-ink-secondary">
+            <p className="mt-1 text-xs text-[var(--ink2)]">
               {!showWalletReady
                 ? 'Connect your wallet in the top bar to check claimable prizes.'
                 : !contractsReady
@@ -348,7 +348,7 @@ export function ArenaReferrerTable({
           onClick={() => {
             void handleClaimPrize();
           }}
-          className="btn-molten flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl px-4 py-3 text-sm disabled:cursor-not-allowed disabled:opacity-55"
+          className="pour-btn pour-btn-solid w-full justify-center disabled:cursor-not-allowed disabled:opacity-55"
         >
           <Sparkles className="h-4 w-4" aria-hidden="true" />
           <span>{txBusy ? 'Claiming Prize...' : 'Claim HYPE Prize'}</span>

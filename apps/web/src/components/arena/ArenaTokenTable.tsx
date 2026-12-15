@@ -113,17 +113,17 @@ export function ArenaTokenTable({ arena, status, className = '' }: ArenaTokenTab
   return (
     <section
       aria-label="Token contender leaderboard"
-      className={`card-porcelain min-w-0 rounded-2xl p-5 sm:p-6 ${className}`.trim()}
+      className={`pour-card-lg min-w-0 p-5 sm:p-6 ${className}`.trim()}
     >
-      <div className="flex flex-col gap-3 border-b border-hairline pb-4 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-3 border-b border-[var(--line)] pb-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <div className="flex items-center gap-2">
-            <Trophy className="h-4 w-4 text-[var(--pour-accent)]" aria-hidden="true" />
-            <h2 className="font-display text-2xl font-normal tracking-tight text-ink">
+            <Trophy className="h-4 w-4 text-[var(--m1)]" aria-hidden="true" />
+            <h2 className="font-display text-2xl font-extrabold tracking-tight text-[var(--ink)]">
               Token Contenders
             </h2>
           </div>
-          <p className="mt-0.5 text-xs text-ink-secondary">
+          <p className="mt-0.5 text-xs text-[var(--ink2)]">
             #1 qualifying token (≥ {MIN_BUYERS} buyers) wins 70% of the daily HYPE pot for buyback-and-burn.
           </p>
         </div>
@@ -135,7 +135,7 @@ export function ArenaTokenTable({ arena, status, className = '' }: ArenaTokenTab
             onClick={() => {
               void handleFinalizeEpoch();
             }}
-            className="btn-molten inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-bold disabled:cursor-not-allowed disabled:opacity-60"
+            className="pour-btn pour-btn-solid pour-btn-sm shrink-0 disabled:cursor-not-allowed disabled:opacity-60"
           >
             <Gavel className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{txBusy ? 'Submitting...' : `Finalize Epoch #${arena.epoch}`}</span>
@@ -181,8 +181,8 @@ export function ArenaTokenTable({ arena, status, className = '' }: ArenaTokenTab
           No qualifying HYPE swaps recorded for Epoch #{arena.epoch} yet.
         </div>
       ) : (
-        <div className="mt-4 overflow-x-auto">
-          <table className="w-full min-w-[680px] border-collapse text-left text-sm">
+        <div className="pour-dtable mt-4">
+          <table className="min-w-[680px]">
             <thead>
               <tr className="border-b border-hairline text-[11px] font-bold tracking-wider text-ink-secondary uppercase">
                 <th className="py-2.5 pr-3">Rank</th>

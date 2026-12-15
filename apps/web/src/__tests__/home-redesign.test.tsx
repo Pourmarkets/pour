@@ -88,7 +88,6 @@ describe('HeroVessel shader curve and fallback behavior', () => {
 
   it('falls back to the CSS gradient fill when WebGL is unavailable and shows full content face under reduced motion', () => {
     mockMatchMedia(true);
-    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
 
     const heroRef = createRef<HTMLElement>();
     const h1Ref = createRef<HTMLHeadingElement>();
