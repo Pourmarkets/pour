@@ -310,6 +310,25 @@ html.pour-theme-ready body {
   .pour-nav-launch {
     display: none !important;
   }
+
+  .pour-nav-inner {
+    padding: 12px 14px;
+    gap: 8px;
+  }
+
+  .pour-nav-right {
+    gap: 6px;
+  }
+
+  .pour-brand {
+    font-size: 22px;
+    gap: 6px;
+  }
+
+  .pour-nav .pour-btn-sm {
+    padding: 0 12px;
+    font-size: 13px;
+  }
 }
 
 /* Liquid fill pill buttons */
@@ -706,6 +725,1070 @@ html.pour-theme-ready body {
   color: var(--esp-ink);
 }
 
+/* Home page sections (Task 13b) */
+.pour-home {
+  margin-top: -72px;
+}
+
+.pour-wrap {
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 0 24px;
+}
+
+.pour-mono {
+  font-family: var(--font-mono), ui-monospace, SFMono-Regular, monospace;
+  font-size: 0.88em;
+}
+
+/* 1. Hero */
+.pour-hero {
+  height: 290vh;
+  position: relative;
+}
+
+.pour-hero-stick {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  min-height: 620px;
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+  align-items: center;
+  gap: 40px;
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 84px 24px 86px;
+}
+
+.pour-hero-h1 {
+  font-family: var(--font-display), system-ui, sans-serif;
+  font-size: clamp(46px, min(7.2vw, 10.2vh), 120px);
+  line-height: 0.92;
+  letter-spacing: -0.01em;
+  font-variation-settings: 'wdth' var(--hw, 100);
+  font-weight: 900;
+  margin: 0;
+}
+
+.pour-hero-w {
+  display: inline-block;
+  white-space: nowrap;
+}
+
+@keyframes pour-drop {
+  0% {
+    transform: translateY(-1.1em) scale(0.7, 1.5);
+    font-variation-settings: 'wdth' 50;
+    opacity: 0;
+  }
+  55% {
+    transform: translateY(0) scale(1.18, 0.8);
+    opacity: 1;
+  }
+  75% {
+    transform: scale(0.95, 1.06);
+  }
+  100% {
+    transform: none;
+  }
+}
+
+.pour-hero-l {
+  display: inline-block;
+  animation: pour-drop 0.9s var(--out) both;
+  animation-delay: calc(var(--i, 0) * 38ms + 150ms);
+  transform-origin: 50% 100%;
+}
+
+.pour-hero-lede {
+  margin-top: clamp(14px, 2.2vh, 28px);
+  max-width: 30em;
+  font-size: clamp(16px, 1.45vw, 20px);
+  color: var(--ink2);
+}
+
+.pour-hero-ctas {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: clamp(16px, 2.6vh, 32px);
+}
+
+.pour-vessel {
+  --pour-vessel-mask: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'0%200%20100%20160'%3E%3Crect%20x%3D'45'%20y%3D'0'%20width%3D'10'%20height%3D'88'%20fill%3D'white'%2F%3E%3Cpath%20transform%3D'translate(0%2060)'%20d%3D'M50%2090%20C29%2090%2014%2078%2014%2059%20C14%2051%2016%2045%2019%2040%20L22%209%20L45%2027%20C47%2026.6%2048.5%2026.5%2050%2026.5%20C51.5%2026.5%2053%2026.6%2055%2027%20L78%209%20L81%2040%20C84%2045%2086%2051%2086%2059%20C86%2078%2071%2090%2050%2090%20Z'%20fill%3D'white'%2F%3E%3C%2Fsvg%3E");
+  position: relative;
+  justify-self: center;
+  width: min(100%, 360px, calc((100vh - 240px) * 100 / 160));
+  aspect-ratio: 100 / 160;
+}
+
+.pour-vessel > * {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.pour-vessel-gl {
+  -webkit-mask: var(--pour-vessel-mask) center / 100% 100% no-repeat;
+  mask: var(--pour-vessel-mask) center / 100% 100% no-repeat;
+}
+
+.pour-vessel-cssfill {
+  position: absolute;
+  inset: 0;
+  -webkit-mask: var(--pour-vessel-mask) center / 100% 100% no-repeat;
+  mask: var(--pour-vessel-mask) center / 100% 100% no-repeat;
+  background: linear-gradient(0deg, #B4540A, #EAB308);
+  clip-path: inset(calc(100% - var(--lvl, 4%)) 0 0 0);
+}
+
+.pour-vessel-cap {
+  position: absolute;
+  inset: auto 0 -36px;
+  height: 24px;
+  text-align: center;
+  font-size: 15px;
+  font-weight: 600;
+  margin: 0;
+}
+
+.pour-vessel-cap span {
+  position: absolute;
+  inset: 0;
+  transition:
+    opacity 0.4s,
+    transform 0.4s var(--out);
+  opacity: 0;
+  transform: translateY(8px);
+}
+
+.pour-vessel-cap span.on {
+  opacity: 1;
+  transform: none;
+}
+
+.pour-scrollhint {
+  position: absolute;
+  left: 24px;
+  bottom: 58px;
+  font-size: 13px;
+  color: var(--ink2);
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.pour-scrollhint i {
+  width: 2px;
+  height: 26px;
+  background: var(--line);
+  position: relative;
+  overflow: hidden;
+  display: block;
+}
+
+@keyframes pour-drip {
+  0% {
+    transform: translateY(-100%);
+  }
+  100% {
+    transform: translateY(100%);
+  }
+}
+
+.pour-scrollhint i::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--m1);
+  animation: pour-drip 1.6s var(--pour) infinite;
+}
+
+.pour-toasts {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  height: auto;
+  z-index: 4;
+}
+
+@keyframes pour-toast {
+  0% {
+    opacity: 0;
+    transform: translate(0, 14px) scale(0.85);
+  }
+  12% {
+    opacity: 1;
+    transform: none;
+  }
+  75% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(var(--dx, 20px), -70px);
+  }
+}
+
+.pour-toast {
+  position: absolute;
+  left: 62%;
+  top: 46%;
+  background: var(--raise);
+  color: var(--ink);
+  border: 1.5px solid var(--ink);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 13px;
+  font-weight: 650;
+  white-space: nowrap;
+  animation: pour-toast 3.2s var(--out) forwards;
+}
+
+/* 2. Live ticker band */
+.pour-ticker {
+  position: absolute;
+  left: 50%;
+  width: 100vw;
+  transform: translateX(-50%);
+  bottom: 0;
+  border-top: 1.5px solid var(--ink);
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  background: var(--raise);
+  color: var(--ink);
+}
+
+@keyframes pour-mq {
+  to {
+    transform: translateX(-50%);
+  }
+}
+
+.pour-ticker-track {
+  display: inline-flex;
+  gap: 40px;
+  padding: 11px 0;
+  animation: pour-mq 38s linear infinite;
+}
+
+.pour-ticker:hover .pour-ticker-track {
+  animation-play-state: paused;
+}
+
+.pour-ticker span {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.pour-ticker i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--m1);
+  display: inline-block;
+}
+
+@media (max-width: 860px) {
+  .pour-hero-stick {
+    grid-template-columns: 1fr;
+    align-content: start;
+    gap: 16px;
+    padding-top: 76px;
+  }
+
+  .pour-vessel {
+    width: min(38vw, 152px);
+    order: -1;
+    margin-top: 0;
+    margin-bottom: 36px;
+  }
+
+  .pour-hero-h1 {
+    font-size: clamp(42px, 11.5vw, 72px);
+  }
+
+  .pour-hero-lede {
+    font-size: 16px;
+    margin-top: 14px;
+  }
+
+  .pour-hero-ctas {
+    margin-top: 18px;
+  }
+
+  .pour-scrollhint {
+    display: none;
+  }
+
+  .pour-vessel-cap {
+    bottom: -32px;
+    font-size: 13px;
+  }
+
+  .pour-toast {
+    font-size: 11px;
+    left: 50%;
+  }
+}
+
+/* 3. Gold flood / Pick what's inside */
+.pour-gold {
+  background: var(--gold);
+  color: var(--gold-ink);
+  position: relative;
+}
+
+.pour-gold .pour-btn-solid {
+  background: #12100E;
+  color: #F5F2EB;
+  border-color: #12100E;
+}
+
+.pour-wave-top {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  height: 80px;
+  display: block;
+  width: 100%;
+}
+
+.pour-wave-top path {
+  fill: var(--gold);
+}
+
+.pour-inside {
+  padding: 60px 0 120px;
+}
+
+.pour-inside-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 56px;
+  align-items: center;
+}
+
+.pour-inside-copy p {
+  margin-top: 22px;
+  font-size: 19px;
+  max-width: 30em;
+}
+
+.pour-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 32px;
+}
+
+.pour-tab {
+  border: 2px solid #12100E;
+  background: none;
+  color: #12100E;
+  border-radius: 999px;
+  min-height: 44px;
+  padding: 0 18px;
+  font-weight: 650;
+  font-size: 15px;
+  cursor: pointer;
+  transition:
+    background 0.25s,
+    color 0.25s;
+}
+
+.pour-tab[aria-selected='true'] {
+  background: #12100E;
+  color: #F5F2EB;
+}
+
+.pour-inside-panel {
+  background: #FFFEFB;
+  color: #12100E;
+  border-radius: 28px;
+  padding: 36px;
+  display: grid;
+  grid-template-columns: minmax(0, 170px) minmax(0, 1fr);
+  gap: 28px;
+  align-items: center;
+}
+
+.pour-inside-panel svg {
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.pour-inside-big {
+  font-family: var(--font-display), system-ui, sans-serif;
+  font-weight: 900;
+  font-size: 40px;
+  line-height: 1;
+  font-variation-settings: 'wdth' 80;
+  margin: 0;
+}
+
+.pour-inside-sub {
+  color: #4B453D;
+  font-size: 15px;
+  margin-top: 10px;
+}
+
+.pour-inside-panel dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 14px;
+  margin: 20px 0 0;
+  font-size: 14px;
+}
+
+.pour-inside-panel dt {
+  color: #676057;
+}
+
+.pour-inside-panel dd {
+  margin: 0;
+  font-weight: 600;
+}
+
+.pour-liq {
+  transition: transform 1.1s var(--pour);
+}
+
+@keyframes pour-wv {
+  to {
+    transform: translateX(-50px);
+  }
+}
+
+.pour-wv {
+  animation: pour-wv 3.2s linear infinite;
+}
+
+.pour-modes {
+  margin-top: 30px;
+  font-size: 15px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  align-items: center;
+}
+
+.pour-modes b {
+  font-weight: 650;
+}
+
+@media (max-width: 860px) {
+  .pour-inside-grid {
+    grid-template-columns: 1fr;
+    gap: 36px;
+  }
+
+  .pour-inside-panel {
+    grid-template-columns: 110px 1fr;
+    padding: 24px;
+    gap: 18px;
+  }
+
+  .pour-inside-big {
+    font-size: 30px;
+  }
+}
+
+/* 4. Pinned horizontal steps */
+.pour-steps {
+  height: 330vh;
+  position: relative;
+}
+
+.pour-steps-stick {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  overflow: hidden;
+  padding-top: 70px;
+}
+
+.pour-steps-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 24px;
+  flex-wrap: wrap;
+}
+
+.pour-steps-head p {
+  max-width: 24em;
+  color: var(--ink2);
+}
+
+.pour-steps-bar {
+  height: 3px;
+  background: var(--line);
+  margin-top: 28px;
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.pour-steps-bar i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, var(--m1), var(--m3));
+  transform-origin: 0 50%;
+  transform: scaleX(var(--sp, 0));
+}
+
+.pour-steps-track {
+  display: flex;
+  gap: 28px;
+  margin-top: 40px;
+  padding-left: max(24px, calc((100vw - 1240px) / 2 + 24px));
+  will-change: transform;
+}
+
+.pour-step-card {
+  flex: none;
+  width: min(78vw, 520px);
+  background: var(--sand);
+  border-radius: 28px;
+  padding: 30px;
+  min-height: 360px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.pour-step-card h3 {
+  font-size: 44px;
+  font-variation-settings: 'wdth' 75;
+}
+
+.pour-step-card > p {
+  color: var(--ink2);
+  font-size: 16px;
+}
+
+.pour-step-ui {
+  margin-top: auto;
+  background: var(--paper);
+  border-radius: 18px;
+  padding: 18px;
+  display: grid;
+  gap: 12px;
+  font-size: 14px;
+  border: 1px solid var(--line);
+}
+
+.pour-step-field {
+  display: grid;
+  gap: 4px;
+}
+
+.pour-step-field span {
+  color: var(--ink2);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.pour-step-field b {
+  border: 1.5px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-weight: 600;
+}
+
+.pour-step-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pour-step-chip {
+  border: 1.5px solid var(--line);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.pour-step-chip.on {
+  background: var(--ink);
+  color: var(--paper);
+  border-color: var(--ink);
+}
+
+@keyframes pour-ping {
+  70% {
+    box-shadow: 0 0 0 10px transparent;
+  }
+}
+
+.pour-step-live {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 650;
+}
+
+.pour-step-live i {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--up);
+  box-shadow: 0 0 0 0 var(--up);
+  animation: pour-ping 1.8s infinite;
+}
+
+@media (max-width: 760px) {
+  .pour-steps {
+    height: auto;
+  }
+
+  .pour-steps-stick {
+    position: static;
+    height: auto;
+    padding: 90px 0 60px;
+  }
+
+  .pour-steps-track {
+    flex-direction: column;
+    transform: none !important;
+    padding: 0 24px;
+  }
+
+  .pour-step-card {
+    width: auto;
+    min-height: 0;
+  }
+
+  .pour-steps-bar {
+    display: none;
+  }
+}
+
+/* 5. Espresso fees */
+.pour-esp {
+  background: var(--esp);
+  color: var(--esp-ink);
+}
+
+.pour-fees {
+  padding: 130px 0;
+}
+
+.pour-fees-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr);
+  gap: 40px;
+  align-items: flex-end;
+}
+
+.pour-fees-top p {
+  color: #B9B2A7;
+  font-size: 18px;
+}
+
+.pour-flow {
+  margin-top: 64px;
+  display: grid;
+  gap: 14px;
+}
+
+.pour-fee-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 92px;
+  gap: 20px;
+  align-items: center;
+}
+
+.pour-fee-lab {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 15px;
+  margin-bottom: 8px;
+  color: #D9D3C8;
+}
+
+.pour-fee-lab b {
+  color: #F5F2EB;
+  font-weight: 600;
+}
+
+.pour-pipe {
+  height: 22px;
+  border-radius: 999px;
+  background: #25211D;
+  overflow: hidden;
+}
+
+@keyframes pour-shine {
+  to {
+    background-position: -200% 0;
+  }
+}
+
+.pour-pipe i {
+  display: block;
+  height: 100%;
+  width: var(--w);
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--m1), var(--m2) 60%, var(--m3));
+  background-size: 200% 100%;
+  transform-origin: 0 50%;
+  transform: scaleX(0);
+  transition: transform 1.2s var(--pour);
+  transition-delay: calc(var(--i, 0) * 120ms);
+  animation: pour-shine 3s linear infinite;
+}
+
+.pour-flow.in .pour-pipe i {
+  transform: scaleX(1);
+}
+
+.pour-fee-num {
+  font-family: var(--font-display), system-ui, sans-serif;
+  font-weight: 850;
+  font-size: 34px;
+  line-height: 1;
+  font-variation-settings: 'wdth' 70;
+  text-align: right;
+  color: #F5F2EB;
+  font-variant-numeric: tabular-nums;
+}
+
+.pour-fees-fine {
+  margin-top: 36px;
+  color: #B9B2A7;
+  font-size: 15px;
+  max-width: 44em;
+}
+
+@media (max-width: 760px) {
+  .pour-fees-top {
+    grid-template-columns: 1fr;
+  }
+
+  .pour-fee-row {
+    grid-template-columns: 1fr 64px;
+  }
+
+  .pour-fee-num {
+    font-size: 26px;
+  }
+}
+
+/* 6. Pouring now / Markets list */
+.pour-markets {
+  padding: 120px 0 180px;
+}
+
+.pour-mhead {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+
+.pour-livepill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 650;
+  font-size: 14px;
+}
+
+.pour-livepill i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--up);
+  box-shadow: 0 0 0 0 var(--up);
+  animation: pour-ping 1.8s infinite;
+}
+
+.pour-list {
+  margin-top: 36px;
+  border-top: 1.5px solid var(--ink);
+}
+
+.pour-mrow {
+  display: grid;
+  grid-template-columns:
+    minmax(0, 2.1fr)
+    minmax(0, 1.3fr)
+    minmax(0, 1fr)
+    minmax(0, 1fr)
+    minmax(0, 0.8fr)
+    110px;
+  gap: 16px;
+  align-items: center;
+  padding: 18px 8px;
+  border-bottom: 1px solid var(--line);
+  text-decoration: none;
+  color: inherit;
+  transition:
+    background 0.25s,
+    padding 0.35s var(--out);
+}
+
+a.pour-mrow:hover {
+  background: var(--raise);
+  padding-left: 18px;
+}
+
+.pour-lh {
+  font-size: 12px;
+  color: var(--ink2);
+  font-weight: 600;
+  padding: 12px 8px;
+  border-bottom: none;
+}
+
+.pour-tok {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  min-width: 0;
+}
+
+.pour-av {
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  font-family: var(--font-display), system-ui, sans-serif;
+  font-weight: 900;
+  font-size: 18px;
+  color: #12100E;
+  flex: none;
+  overflow: hidden;
+}
+
+.pour-tok b {
+  display: block;
+  font-weight: 650;
+}
+
+.pour-tok small {
+  color: var(--ink2);
+}
+
+.pour-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  border: 1.5px solid var(--line);
+  padding: 4px 10px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.pour-badge i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.pour-num {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.pour-age {
+  color: var(--ink2);
+  font-size: 14px;
+}
+
+.pour-chg.up {
+  color: var(--up);
+}
+
+.pour-chg.down {
+  color: var(--down);
+}
+
+.pour-mrow svg {
+  width: 100%;
+  height: 34px;
+  display: block;
+}
+
+.pour-newb {
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--m1);
+  color: #12100E;
+  border-radius: 999px;
+  padding: 2px 8px;
+  margin-left: 8px;
+  vertical-align: middle;
+}
+
+@keyframes pour-fu {
+  0% {
+    background: color-mix(in srgb, var(--up) 30%, transparent);
+  }
+  100% {
+    background: transparent;
+  }
+}
+
+@keyframes pour-fd {
+  0% {
+    background: color-mix(in srgb, var(--down) 26%, transparent);
+  }
+  100% {
+    background: transparent;
+  }
+}
+
+@keyframes pour-enter {
+  0% {
+    opacity: 0;
+    transform: translateY(-14px);
+    background: color-mix(in srgb, var(--m3) 45%, transparent);
+  }
+  60% {
+    opacity: 1;
+    transform: none;
+  }
+  100% {
+    background: transparent;
+  }
+}
+
+.pour-mrow.fu {
+  animation: pour-fu 1s ease-out;
+}
+
+.pour-mrow.fd {
+  animation: pour-fd 1s ease-out;
+}
+
+.pour-mrow.enter {
+  animation: pour-enter 0.9s var(--out);
+}
+
+@media (max-width: 860px) {
+  .pour-mrow {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 6px;
+  }
+
+  .pour-mrow .pour-hide {
+    display: none;
+  }
+
+  .pour-mrow svg {
+    min-width: 68px;
+  }
+
+  .pour-lh {
+    display: none;
+  }
+}
+
+/* 7. Today's Arena (gold) */
+.pour-arena {
+  padding: 120px 0 140px;
+}
+
+.pour-arena-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 48px;
+  align-items: center;
+}
+
+.pour-arena-copy p:not(.pour-pot) {
+  font-size: 18px;
+  margin-top: 18px;
+  max-width: 30em;
+}
+
+.pour-pot {
+  font-family: var(--font-display), system-ui, sans-serif;
+  font-weight: 900;
+  font-size: clamp(64px, 10vw, 150px);
+  line-height: 0.9;
+  font-variation-settings: 'wdth' 70;
+  font-variant-numeric: tabular-nums;
+  margin: 28px 0 0;
+}
+
+.pour-pot small {
+  font-size: 0.32em;
+  font-variation-settings: 'wdth' 100;
+}
+
+.pour-clock {
+  display: flex;
+  gap: 10px;
+  margin-top: 22px;
+}
+
+.pour-clock div {
+  background: #12100E;
+  color: #F5F2EB;
+  border-radius: 16px;
+  padding: 12px 16px;
+  text-align: center;
+  min-width: 84px;
+}
+
+.pour-clock b {
+  display: block;
+  font-family: var(--font-display), system-ui, sans-serif;
+  font-weight: 850;
+  font-size: 38px;
+  line-height: 1;
+  font-variation-settings: 'wdth' 70;
+  font-variant-numeric: tabular-nums;
+}
+
+.pour-clock span {
+  font-size: 12px;
+  opacity: 0.75;
+}
+
+@keyframes pour-bob {
+  50% {
+    transform: translateY(-12px) rotate(-2deg);
+  }
+}
+
+.pour-wincat {
+  width: min(100%, 300px);
+  justify-self: center;
+  animation: pour-bob 3.4s ease-in-out infinite;
+}
+
+@media (max-width: 860px) {
+  .pour-arena-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .pour-wincat {
+    width: 160px;
+    order: -1;
+  }
+}
+
 @keyframes pour-marquee {
   0% {
     transform: translate3d(0, 0, 0);
@@ -1025,6 +2108,68 @@ html.pour-theme-ready body {
     transform: none !important;
     opacity: 1 !important;
     font-variation-settings: 'wdth' 100 !important;
+  }
+
+  .pour-hero {
+    height: auto !important;
+  }
+
+  .pour-hero-stick {
+    position: static !important;
+    height: auto !important;
+    min-height: 0 !important;
+    padding-top: 110px !important;
+    padding-bottom: 90px !important;
+  }
+
+  .pour-hero-l {
+    opacity: 1 !important;
+    transform: none !important;
+  }
+
+  .pour-scrollhint {
+    display: none !important;
+  }
+
+  .pour-ticker-track {
+    animation: none !important;
+    flex-wrap: wrap;
+    white-space: normal;
+    padding: 11px 24px;
+    gap: 12px 24px;
+  }
+
+  .pour-ticker-dup {
+    display: none !important;
+  }
+
+  .pour-steps {
+    height: auto !important;
+  }
+
+  .pour-steps-stick {
+    position: static !important;
+    height: auto !important;
+    padding: 90px 0 60px !important;
+  }
+
+  .pour-steps-track {
+    flex-direction: column !important;
+    transform: none !important;
+    padding: 0 24px !important;
+  }
+
+  .pour-step-card {
+    width: auto !important;
+    min-height: 0 !important;
+  }
+
+  .pour-steps-bar {
+    display: none !important;
+  }
+
+  .pour-pipe i {
+    transform: scaleX(1) !important;
   }
 
   .pour-wm-box {
