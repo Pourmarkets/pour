@@ -1,30 +1,14 @@
 'use client';
 
 import {
-  ELYSIUM_ADDRESSES,
+  ASSET_REGISTRY_ABI,
   ERC20_ABI,
   LAUNCH_FACTORY_ABI,
-  MAX_DEV_BUY_TOKENS,
-  SNIPER_DECAY_DURATION,
-  SNIPER_START_FEE_BPS,
+  hashXHandle,
   normalizeXHandle,
 } from '@pour/shared';
 import { useQueryClient } from '@tanstack/react-query';
-import { AnimatePresence, motion } from 'framer-motion';
-import {
-  ArrowLeft,
-  ArrowRight,
-  CheckCircle2,
-  ChevronDown,
-  ExternalLink,
-  ImagePlus,
-  Lock,
-  Rocket,
-  ShieldCheck,
-  Sparkles,
-  Trash2,
-  X,
-} from 'lucide-react';
+import { CheckCircle2, ChevronDown, ExternalLink, Sparkles, Trash2 } from 'lucide-react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import {
@@ -43,12 +27,15 @@ import {
   parseEventLogs,
   parseUnits,
   zeroAddress,
+  zeroHash,
 } from 'viem';
 import {
   useAccount,
   useChainId,
   useReadContract,
+  useReadContracts,
   useSignMessage,
+  useSwitchChain,
   useWaitForTransactionReceipt,
   useWriteContract,
 } from 'wagmi';
@@ -57,21 +44,18 @@ import {
   VanitySaltCard,
 } from '@/components/launch/VanitySaltCard';
 import { VaultModeSelector } from '@/components/launch/VaultModeSelector';
-import { WalletModal } from '@/components/layout/WalletModal';
-import { LiquidGoldCanvas } from '@/components/motion/LiquidGoldCanvas';
-import { EditorialCollapse, OUT_EASE } from '@/components/motion/MotionPrimitives';
-import { AssetBadge, resolveAssetMeta } from '@/components/ui/AssetBadge';
-import { TokenAvatar } from '@/components/ui/TokenAvatar';
-import { pourQueryKeys } from '@/hooks/useLiveStream';
+import { WalletModal, switchOrAddElysiumChain } from '@/components/layout/WalletModal';
+import { pourQueryKeys, prependLaunchedTokenToCache } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { ApiClientError, uploadTokenImage } from '@/lib/api';
 import { getWebConfig } from '@/lib/config';
-import { formatBps, formatTokenAmount, shortenAddress, splitVanityAddress } from '@/lib/format';
+import { shortenAddress, splitVanityAddress } from '@/lib/format';
 import {
   type AllowedImageMimeType,
   DIRECT_QUOTE_OPTIONS,
   EXPLORER_BASE,
   LAUNCH_FEE_TIERS,
+  LAUNCH_PAIR_GROUPS,
   type LaunchFeeTier,
   type TeamSplitRowInput,
   type VaultModeId,
@@ -80,11 +64,17 @@ import {
   computeImageSha256Hex,
   computeLaunchFeeBreakdown,
   createSaltPreview,
-  validatePourSplitWallets,
+  formatLaunchRewardPhrase,
+  getLaunchDividendRewardOptions,
+  resolveLaunchAssetDisplay,
   validateTeamSplits,
   validateTokenImageBuffer,
 } from '@/lib/launch';
+import { recordTokenLaunchEnter } from '@/lib/liveFeed';
 import { formatWalletError } from '@/lib/walletError';
+
+const CAT_BODY_PATH =
+  'M50 90 C29 90 14 78 14 59 C14 51 16 45 19 40 L22 9 L45 27 C47 26.6 48.5 26.5 50 26.5 C51.5 26.5 53 26.6 55 27 L78 9 L81 40 C84 45 86 51 86 59 C86 78 71 90 50 90 Z';
 
 interface PreparedTokenIcon {
   readonly file: File;
@@ -95,22 +85,18 @@ interface PreparedTokenIcon {
   readonly previewUrl: string;
 }
 
-const DEFAULT_TEAM_SPLITS: readonly TeamSplitRowInput[] = [
-  { account: '', bps: '5000' },
-  { account: '', bps: '5000' },
-];
-
 export interface LaunchFormProps {
   readonly className?: string;
 }
 
-/** 2-Step Pons x Montra editorial Launch Wizard with sticky live preview and collapsible advanced options. */
+/** Single-page reference-matched Launch form with AssetRegistry multicall, sticky live preview, and atomic V4 launch flow. */
 export function LaunchForm({ className = '' }: LaunchFormProps) {
   const mounted = useMounted();
   const queryClient = useQueryClient();
   const searchParams = useSearchParams();
-  const { address, isConnected, chainId: accountChainId } = useAccount();
+  const { address, isConnected, chainId: accountChainId, connector: activeConnector } = useAccount();
   const fallbackChainId = useChainId();
+  const { switchChainAsync, isPending: isSwitchingChain } = useSwitchChain();
   const chainId = accountChainId ?? fallbackChainId;
   const webConfig = getWebConfig();
   const launchFactoryAddress = webConfig.contracts.launchFactory;
@@ -124,38 +110,50 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     return normalized === zeroAddress ? null : normalized;
   }, [rawCtoParam]);
 
-  const [step, setStep] = useState<1 | 2>(1);
   const [walletOpen, setWalletOpen] = useState(false);
-  const [showAdvanced, setShowAdvanced] = useState(false);
   const [showVanityPanel, setShowVanityPanel] = useState(false);
 
-  const [ctoOriginAddress, setCtoOriginAddress] = useState<Address | null>(initialCtoAddress);
+  // a) The basics
   const [name, setName] = useState('');
   const [symbol, setSymbol] = useState('');
+  const [description, setDescription] = useState('');
+  const [socialX, setSocialX] = useState('');
+  const [socialWebsite, setSocialWebsite] = useState('');
+  const [preparedIcon, setPreparedIcon] = useState<PreparedTokenIcon | null>(null);
+  const [iconError, setIconError] = useState<string | null>(null);
+
+  // b) Paired with
   const [quoteAsset, setQuoteAsset] = useState<Address>(zeroAddress);
-  const [totalFeeBps, setTotalFeeBps] = useState<LaunchFeeTier>(200);
-  const [antiSniperEnabled, setAntiSniperEnabled] = useState(true);
+
+  // c) What's inside
   const [vaultMode, setVaultMode] = useState<VaultModeId>(0);
-  const [dividendRewardAsset, setDividendRewardAsset] = useState<Address>(ELYSIUM_ADDRESSES.XAUT0);
+  const [dividendRewardAsset, setDividendRewardAsset] = useState<Address>(zeroAddress);
   const [xHandle, setXHandle] = useState('');
-  const [teamSplits, setTeamSplits] = useState<readonly TeamSplitRowInput[]>(DEFAULT_TEAM_SPLITS);
-  const [pourMarketingWallet, setPourMarketingWallet] = useState('');
-  const [pourTreasuryWallet, setPourTreasuryWallet] = useState('');
+  const [teamSplits, setTeamSplits] = useState<readonly TeamSplitRowInput[]>([]);
+
+  // d) Trading
+  const [totalFeeBps, setTotalFeeBps] = useState<LaunchFeeTier>(100);
+  const [antiSniperEnabled, setAntiSniperEnabled] = useState(false);
+  const [ctoEnabled, setCtoEnabled] = useState<boolean>(Boolean(initialCtoAddress));
+  const [ctoAddressInput, setCtoAddressInput] = useState<string>(initialCtoAddress ?? '');
   const [devBuyInput, setDevBuyInput] = useState('');
   const [vanitySalt, setVanitySalt] = useState<SelectedVanitySalt | null>(null);
 
-  const [preparedIcon, setPreparedIcon] = useState<PreparedTokenIcon | null>(null);
-  const [iconError, setIconError] = useState<string | null>(null);
+  // Feedback & post-launch state
   const [formError, setFormError] = useState<string | null>(null);
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
   const [uploadedImageUrl, setUploadedImageUrl] = useState<string | null>(null);
 
   const autoUploadedTokenRef = useRef<string | null>(null);
+  const prependedTokenRef = useRef<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const lastSaltScopeRef = useRef<string | null>(null);
 
   useEffect(() => {
-    setCtoOriginAddress(initialCtoAddress);
+    if (initialCtoAddress) {
+      setCtoEnabled(true);
+      setCtoAddressInput(initialCtoAddress);
+    }
   }, [initialCtoAddress]);
 
   useEffect(() => {
@@ -166,6 +164,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     };
   }, [preparedIcon]);
 
+  // Read LaunchFactory.memeTokenImpl() and LaunchFactory.assetRegistry()
   const { data: memeTokenImplData } = useReadContract({
     address: launchFactoryAddress,
     abi: LAUNCH_FACTORY_ABI,
@@ -176,10 +175,158 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     },
   });
 
+  const { data: assetRegistryData } = useReadContract({
+    address: launchFactoryAddress,
+    abi: LAUNCH_FACTORY_ABI,
+    functionName: 'assetRegistry',
+    chainId: webConfig.chainId,
+    query: {
+      enabled: mounted && contractsReady,
+    },
+  });
+
   const memeTokenImpl =
     typeof memeTokenImplData === 'string' && isAddress(memeTokenImplData)
       ? getAddress(memeTokenImplData)
       : undefined;
+
+  const assetRegistryAddress =
+    typeof assetRegistryData === 'string' &&
+    isAddress(assetRegistryData) &&
+    getAddress(assetRegistryData) !== zeroAddress
+      ? getAddress(assetRegistryData)
+      : undefined;
+
+  // Read AssetRegistry.isDirectQuoteEnabled + isDividendRewardEnabled for every option in one multicall.
+  const registryContracts = useMemo(() => {
+    if (!assetRegistryAddress) return [];
+    return [
+      ...DIRECT_QUOTE_OPTIONS.map((asset) => ({
+        address: assetRegistryAddress,
+        abi: ASSET_REGISTRY_ABI,
+        functionName: 'isDirectQuoteEnabled' as const,
+        args: [getAddress(asset.address)] as const,
+        chainId: webConfig.chainId,
+      })),
+      ...DIRECT_QUOTE_OPTIONS.map((asset) => ({
+        address: assetRegistryAddress,
+        abi: ASSET_REGISTRY_ABI,
+        functionName: 'isDividendRewardEnabled' as const,
+        args: [getAddress(asset.address)] as const,
+        chainId: webConfig.chainId,
+      })),
+    ];
+  }, [assetRegistryAddress, webConfig.chainId]);
+
+  const { data: registryMulticallData } = useReadContracts({
+    contracts: registryContracts,
+    query: {
+      enabled: mounted && contractsReady && Boolean(assetRegistryAddress),
+    },
+  });
+
+  const { enabledQuoteSet, enabledRewardSet } = useMemo(() => {
+    const count = DIRECT_QUOTE_OPTIONS.length;
+    if (
+      !contractsReady ||
+      !assetRegistryAddress ||
+      !Array.isArray(registryMulticallData) ||
+      registryMulticallData.length < count * 2
+    ) {
+      return {
+        enabledQuoteSet: null as ReadonlySet<string> | null,
+        enabledRewardSet: null as ReadonlySet<string> | null,
+      };
+    }
+
+    const quoteResults = registryMulticallData.slice(0, count);
+    const rewardResults = registryMulticallData.slice(count, count * 2);
+    const hasQuoteSuccess = quoteResults.some((item) => item?.status === 'success');
+    const hasRewardSuccess = rewardResults.some((item) => item?.status === 'success');
+
+    if (!hasQuoteSuccess && !hasRewardSuccess) {
+      return {
+        enabledQuoteSet: null as ReadonlySet<string> | null,
+        enabledRewardSet: null as ReadonlySet<string> | null,
+      };
+    }
+
+    const quotes = new Set<string>();
+    const rewards = new Set<string>();
+    for (let i = 0; i < count; i += 1) {
+      const addrLower = getAddress(DIRECT_QUOTE_OPTIONS[i]!.address).toLowerCase();
+      if (quoteResults[i]?.status === 'success' && quoteResults[i]?.result === true) {
+        quotes.add(addrLower);
+      }
+      if (rewardResults[i]?.status === 'success' && rewardResults[i]?.result === true) {
+        rewards.add(addrLower);
+      }
+    }
+
+    return {
+      enabledQuoteSet: hasQuoteSuccess ? quotes : null,
+      enabledRewardSet: hasRewardSuccess ? rewards : null,
+    };
+  }, [assetRegistryAddress, contractsReady, registryMulticallData]);
+
+  const visiblePairGroups = useMemo(() => {
+    return LAUNCH_PAIR_GROUPS.map((group) => {
+      const items = group.symbols
+        .map((sym) => DIRECT_QUOTE_OPTIONS.find((opt) => opt.symbol === sym))
+        .filter((opt): opt is (typeof DIRECT_QUOTE_OPTIONS)[number] => Boolean(opt))
+        .filter((opt) => {
+          if (!enabledQuoteSet) return true;
+          return enabledQuoteSet.has(getAddress(opt.address).toLowerCase());
+        });
+      return { label: group.label, items };
+    }).filter((group) => group.items.length > 0);
+  }, [enabledQuoteSet]);
+
+  const enabledQuoteOptions = useMemo(
+    () => visiblePairGroups.flatMap((group) => group.items),
+    [visiblePairGroups],
+  );
+
+  // Keep selected pair aligned with enabled pairs (defaulting to HYPE).
+  useEffect(() => {
+    if (enabledQuoteOptions.length === 0) return;
+    const currentLower = getAddress(quoteAsset).toLowerCase();
+    const stillEnabled = enabledQuoteOptions.some(
+      (opt) => getAddress(opt.address).toLowerCase() === currentLower,
+    );
+    if (!stillEnabled) {
+      const hypeOption = enabledQuoteOptions.find((opt) => opt.address === zeroAddress);
+      const fallback = hypeOption ?? enabledQuoteOptions[0]!;
+      setQuoteAsset(getAddress(fallback.address));
+    }
+  }, [enabledQuoteOptions, quoteAsset]);
+
+  const dividendRewardOptions = useMemo(
+    () => getLaunchDividendRewardOptions(quoteAsset, enabledRewardSet),
+    [enabledRewardSet, quoteAsset],
+  );
+
+  // Keep selected dividend reward aligned with enabled options (defaulting to pair asset).
+  useEffect(() => {
+    if (dividendRewardOptions.length === 0) return;
+    const currentLower = getAddress(dividendRewardAsset).toLowerCase();
+    const stillValid = dividendRewardOptions.some(
+      (opt) => getAddress(opt.address).toLowerCase() === currentLower,
+    );
+    if (!stillValid) {
+      setDividendRewardAsset(getAddress(dividendRewardOptions[0]!.address));
+    }
+  }, [dividendRewardAsset, dividendRewardOptions]);
+
+  function handleSelectQuoteAsset(nextQuote: Address): void {
+    const normalized = getAddress(nextQuote);
+    setQuoteAsset(normalized);
+    const nextRewards = getLaunchDividendRewardOptions(normalized, enabledRewardSet);
+    const preferred = nextRewards[0];
+    if (preferred) {
+      setDividendRewardAsset(getAddress(preferred.address));
+    }
+  }
 
   // Initialize local 0x...901d vanity salt once per scope without mounting a duplicate VanitySaltCard.
   useEffect(() => {
@@ -211,16 +358,29 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     [quoteAsset],
   );
 
+  const selectedRewardDisplay = useMemo(
+    () => resolveLaunchAssetDisplay(dividendRewardAsset),
+    [dividendRewardAsset],
+  );
+
   const devBuyWei = useMemo(() => {
     const trimmed = devBuyInput.trim();
     if (trimmed.length === 0) return 0n;
     try {
       const parsed = parseUnits(trimmed, selectedQuoteMeta.decimals);
-      return parsed > 0n ? parsed : 0n;
+      return parsed >= 0n ? parsed : -1n;
     } catch {
       return -1n;
     }
   }, [devBuyInput, selectedQuoteMeta.decimals]);
+
+  const resolvedCtoOrigin = useMemo((): Address | null => {
+    if (!ctoEnabled) return null;
+    const trimmed = ctoAddressInput.trim();
+    if (!trimmed || !isAddress(trimmed)) return null;
+    const normalized = getAddress(trimmed);
+    return normalized === zeroAddress ? null : normalized;
+  }, [ctoAddressInput, ctoEnabled]);
 
   const needsQuoteApproval =
     quoteAsset !== zeroAddress && devBuyWei > 0n && contractsReady && onConfiguredChain;
@@ -229,7 +389,10 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     address: quoteAsset,
     abi: ERC20_ABI,
     functionName: 'allowance',
-    args: address && launchFactoryAddress !== zeroAddress ? [address, launchFactoryAddress] : undefined,
+    args:
+      address && launchFactoryAddress !== zeroAddress
+        ? [address, launchFactoryAddress]
+        : undefined,
     chainId: webConfig.chainId,
     query: {
       enabled: mounted && isConnected && Boolean(address) && needsQuoteApproval,
@@ -265,8 +428,10 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
   } = useWaitForTransactionReceipt({ hash: launchTxHash });
   const { signMessageAsync, isPending: isSigningImage } = useSignMessage();
 
-  const launchedTokenAddress = useMemo(() => {
-    if (!receipt || !isConfirmed) return null;
+  const launchedEventData = useMemo(() => {
+    if (!receipt || !isConfirmed) {
+      return { token: null as Address | null, poolId: null as `0x${string}` | null };
+    }
     try {
       const events = parseEventLogs({
         abi: LAUNCH_FACTORY_ABI,
@@ -275,13 +440,18 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
       });
       const first = events[0];
       if (first && first.args.token) {
-        return getAddress(first.args.token);
+        return {
+          token: getAddress(first.args.token),
+          poolId: first.args.poolId ?? null,
+        };
       }
     } catch {
       // Fallback to predicted vanity address
     }
-    return vanitySalt?.predictedAddress ?? null;
+    return { token: vanitySalt?.predictedAddress ?? null, poolId: null };
   }, [isConfirmed, receipt, vanitySalt?.predictedAddress]);
+
+  const launchedTokenAddress = launchedEventData.token;
 
   const handleIconUploadForToken = useCallback(
     async (targetToken: Address): Promise<void> => {
@@ -324,18 +494,78 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     [preparedIcon, queryClient, signMessageAsync, webConfig.apiUrl, webConfig.chainId],
   );
 
+  // Optimistic cache prepend + query invalidation once launch tx confirms.
   useEffect(() => {
-    if (!isConfirmed) return;
+    if (!isConfirmed || !launchedTokenAddress) return;
+    if (prependedTokenRef.current !== launchedTokenAddress) {
+      prependedTokenRef.current = launchedTokenAddress;
+      const nowSec = Math.floor(Date.now() / 1000);
+      const cleanSymbol = symbol.trim().toUpperCase() || 'TOKEN';
+      const cleanName = name.trim() || cleanSymbol;
+      let cleanXHandle: string | null = null;
+      if (vaultMode === 1 || vaultMode === 2) {
+        try {
+          cleanXHandle = normalizeXHandle(xHandle);
+        } catch {
+          cleanXHandle = null;
+        }
+      }
+
+      prependLaunchedTokenToCache(queryClient, {
+        address: launchedTokenAddress,
+        poolId:
+          launchedEventData.poolId ??
+          (`0x${'00'.repeat(32)}` as `0x${string}`),
+        name: cleanName,
+        symbol: cleanSymbol,
+        creator: address ? getAddress(address) : zeroAddress,
+        quoteAsset: getAddress(quoteAsset),
+        vaultMode,
+        dividendRewardAsset:
+          vaultMode === 0 || vaultMode === 2
+            ? getAddress(dividendRewardAsset)
+            : zeroAddress,
+        xHandleHash: cleanXHandle ? hashXHandle(cleanXHandle) : zeroHash,
+        xHandle: cleanXHandle,
+        isCto: Boolean(resolvedCtoOrigin),
+        ctoOriginAddress: resolvedCtoOrigin,
+        totalFeeBps,
+        feeLocked: false,
+        antiSniperEnabled,
+        launchedAt: nowSec,
+        priceUsd: '0.00000303',
+        marketCapUsd: '3030',
+        volume24hUsd: '0',
+        totalDividendsUsd: '0',
+        imageUrl: null,
+      });
+
+      recordTokenLaunchEnter(launchedTokenAddress);
+    }
+
     void queryClient.invalidateQueries({ queryKey: pourQueryKeys.tokensAll() });
     void queryClient.invalidateQueries({ queryKey: pourQueryKeys.stats() });
     void queryClient.invalidateQueries({ queryKey: pourQueryKeys.unclaimedXAll() });
     void queryClient.invalidateQueries({ queryKey: pourQueryKeys.saltStats() });
-    if (launchedTokenAddress) {
-      void queryClient.invalidateQueries({
-        queryKey: pourQueryKeys.tokenDetail(launchedTokenAddress),
-      });
-    }
-  }, [isConfirmed, launchedTokenAddress, queryClient]);
+    void queryClient.invalidateQueries({
+      queryKey: pourQueryKeys.tokenDetail(launchedTokenAddress),
+    });
+  }, [
+    address,
+    antiSniperEnabled,
+    dividendRewardAsset,
+    isConfirmed,
+    launchedEventData.poolId,
+    launchedTokenAddress,
+    name,
+    queryClient,
+    quoteAsset,
+    resolvedCtoOrigin,
+    symbol,
+    totalFeeBps,
+    vaultMode,
+    xHandle,
+  ]);
 
   useEffect(() => {
     if (
@@ -364,13 +594,71 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     [quoteAsset, totalFeeBps],
   );
 
+  const feePercentNumber = totalFeeBps / 100;
+  const splitRows = useMemo(() => {
+    const rows: { readonly label: string; readonly value: number }[] = [
+      { label: "What's inside", value: feeBreakdown.creatorBps / 100 },
+      { label: '$POUR burn', value: feeBreakdown.pourBuybackBps / 100 },
+      { label: 'Referrer', value: feeBreakdown.referralBps / 100 },
+      { label: 'Treasury', value: feeBreakdown.treasuryBps / 100 },
+    ];
+    if (feeBreakdown.arenaBps > 0) {
+      rows.push({ label: 'Arena', value: feeBreakdown.arenaBps / 100 });
+    }
+    return rows;
+  }, [feeBreakdown]);
+
+  const maxSplitRowValue = useMemo(
+    () => Math.max(...splitRows.map((row) => row.value), 0.01),
+    [splitRows],
+  );
+
   const predictedParts = vanitySalt ? splitVanityAddress(vanitySalt.predictedAddress) : null;
-  const rewardMeta = resolveAssetMeta(dividendRewardAsset);
   const isApproving = isApproveWriting || isApproveConfirming;
   const isLaunching = isWriting || isConfirming;
   const txBusy = isApproving || isLaunching;
 
-  const step1Valid = name.trim().length > 0 && name.trim().length <= 64 && symbol.trim().length > 0 && symbol.trim().length <= 16;
+  const trimmedName = name.trim();
+  const trimmedSymbol = symbol.trim().toUpperCase();
+  const formattedXHandle = xHandle.trim()
+    ? `@${xHandle.trim().replace(/^@/, '')}`
+    : '';
+  const rewardPhrase = formatLaunchRewardPhrase(selectedRewardDisplay.label);
+
+  const previewBadge = useMemo(() => {
+    switch (vaultMode) {
+      case 0:
+        return {
+          label: `Pays holders in ${rewardPhrase}`,
+          dot: selectedRewardDisplay.dot,
+        };
+      case 1:
+        return {
+          label: `Fees go to ${formattedXHandle || 'an X account'}`,
+          dot: '#BDB4A6',
+        };
+      case 2:
+        return {
+          label: `Half to holders in ${rewardPhrase}, half to ${formattedXHandle || 'an X account'}`,
+          dot: selectedRewardDisplay.dot,
+        };
+      case 3:
+        return {
+          label: `Buys back and burns $${trimmedSymbol || 'TICKER'}`,
+          dot: '#E56A0D',
+        };
+      case 4:
+        return {
+          label: 'Split across your team',
+          dot: '#8A93D8',
+        };
+      default:
+        return {
+          label: `Pays holders in ${rewardPhrase}`,
+          dot: selectedRewardDisplay.dot,
+        };
+    }
+  }, [formattedXHandle, rewardPhrase, selectedRewardDisplay.dot, trimmedSymbol, vaultMode]);
 
   async function handleFileSelect(event: ChangeEvent<HTMLInputElement>): Promise<void> {
     setIconError(null);
@@ -407,7 +695,9 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
 
   async function handleApproveQuote(): Promise<void> {
     setFormError(null);
-    if (!contractsReady || !isConnected || !address || !onConfiguredChain || devBuyWei <= 0n) return;
+    if (!contractsReady || !isConnected || !address || !onConfiguredChain || devBuyWei <= 0n) {
+      return;
+    }
     try {
       await writeApproveAsync({
         address: quoteAsset,
@@ -420,40 +710,55 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     }
   }
 
-  function handleContinueToEconomics(): void {
-    setFormError(null);
-    if (!step1Valid) {
-      setFormError('Enter both a Token Name and Ticker Symbol to continue.');
-      return;
-    }
-    setStep(2);
-  }
-
   async function handleLaunchSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     setFormError(null);
 
-    const trimmedName = name.trim();
-    const trimmedSymbol = symbol.trim();
-    if (trimmedName.length === 0 || trimmedName.length > 64) {
-      setStep(1);
-      setFormError('Token Name must be between 1 and 64 characters.');
+    if (!mounted || !isConnected || !address) {
+      setWalletOpen(true);
       return;
     }
-    if (trimmedSymbol.length === 0 || trimmedSymbol.length > 16) {
-      setStep(1);
-      setFormError('Ticker Symbol must be between 1 and 16 characters.');
+
+    if (!onConfiguredChain) {
+      const switchErr = await switchOrAddElysiumChain({ switchChainAsync, activeConnector });
+      if (switchErr) {
+        setFormError(switchErr);
+      }
       return;
+    }
+
+    // Inline validation matching reference copy ("Add a name, a ticker, the X account to launch.")
+    const missing: string[] = [];
+    if (trimmedName.length === 0) missing.push('a name');
+    if (trimmedSymbol.length === 0) missing.push('a ticker');
+    if ((vaultMode === 1 || vaultMode === 2) && xHandle.trim().length === 0) {
+      missing.push('the X account');
     }
     if (devBuyWei < 0n) {
-      setFormError(`Enter a valid non-negative ${selectedQuoteMeta.symbol} amount for your first buy.`);
+      missing.push('a valid launch buy');
+    }
+    if (ctoEnabled && !resolvedCtoOrigin) {
+      missing.push('a valid Montra address');
+    }
+    if (missing.length > 0) {
+      setFormError(`Add ${missing.join(', ')} to launch.`);
       return;
     }
+
+    if (trimmedName.length > 64) {
+      setFormError('Token name must be 64 characters or fewer.');
+      return;
+    }
+    if (trimmedSymbol.length > 10) {
+      setFormError('Ticker must be 10 letters or numbers or fewer.');
+      return;
+    }
+
     if (vaultMode === 1 || vaultMode === 2) {
       try {
         normalizeXHandle(xHandle);
       } catch {
-        setFormError('Enter a valid X handle (1–15 letters, numbers, or underscores).');
+        setFormError('Enter a valid X account (1–15 letters, numbers, or underscores).');
         return;
       }
     }
@@ -462,17 +767,10 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     if (vaultMode === 4) {
       const splitCheck = validateTeamSplits(teamSplits);
       if (!splitCheck.valid) {
-        setFormError(splitCheck.error ?? 'Invalid team split configuration.');
+        setFormError(splitCheck.error ?? 'Add valid team wallets whose shares add up to 100.');
         return;
       }
       normalizedSplits = splitCheck.normalizedSplits;
-    } else if (vaultMode === 5) {
-      const pourCheck = validatePourSplitWallets(pourMarketingWallet, pourTreasuryWallet);
-      if (!pourCheck.valid) {
-        setFormError(pourCheck.error ?? 'Invalid POUR Split wallets.');
-        return;
-      }
-      normalizedSplits = pourCheck.normalizedSplits;
     }
 
     if (!vanitySalt) {
@@ -481,31 +779,23 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     }
 
     if (!contractsReady) {
-      setFormError(
-        'Preview mode — live launches open once POUR contracts deploy on Elysium.',
-      );
+      setFormError('Preview mode — live launches open once POUR contracts deploy on Elysium.');
       return;
     }
-    if (!mounted || !isConnected || !address) {
-      setWalletOpen(true);
-      setFormError('Connect your wallet before launching.');
-      return;
-    }
-    if (!onConfiguredChain) {
-      setFormError(`Switch your wallet to ${webConfig.chain.name} (${webConfig.chainId}) to launch.`);
-      return;
-    }
+
     if (vanitySalt.isPreview || !memeTokenImpl) {
       setFormError(
         'Live factory state is still loading or salt is in preview mode. Wait a moment and roll a fresh 0x...901d address.',
       );
       return;
     }
+
     const nowSeconds = BigInt(Math.floor(Date.now() / 1000));
     if (vanitySalt.source === 'api' && nowSeconds >= vanitySalt.saltDeadline) {
       setFormError('Your signed 0x...901d salt reservation expired. Roll or reserve a fresh one.');
       return;
     }
+
     if (allowanceInsufficient) {
       setFormError(`Approve ${selectedQuoteMeta.symbol} spending before launching.`);
       return;
@@ -522,7 +812,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
         dividendRewardAsset,
         xHandle,
         teamSplits: normalizedSplits,
-        ctoOriginAddress,
+        ctoOriginAddress: resolvedCtoOrigin,
         userSalt: vanitySalt.userSalt,
         saltSig: vanitySalt.saltSig,
         saltDeadline: vanitySalt.saltDeadline,
@@ -542,719 +832,566 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     }
   }
 
+  const submitLabel = !mounted || !isConnected
+    ? 'Connect wallet to launch'
+    : !onConfiguredChain
+      ? isSwitchingChain
+        ? 'Check your wallet…'
+        : 'Switch to Elysium to launch'
+      : isLaunching
+        ? 'Opening the pool…'
+        : 'Launch for gas only';
+
+  const avatarLetter = (trimmedSymbol || trimmedName || '?')[0] ?? '?';
+
   return (
     <>
-      <form
-        onSubmit={(event) => {
-          void handleLaunchSubmit(event);
-        }}
-        className={`min-w-0 space-y-6 ${className}`.trim()}
-      >
-        {/* Editorial Header */}
-        <header className="card-porcelain relative overflow-hidden rounded-2xl p-6 sm:p-8">
-          <LiquidGoldCanvas variant="launch" />
-          <div className="relative z-10 flex flex-wrap items-end justify-between gap-4">
-            <div className="space-y-2">
-              <h1 className="font-display text-4xl leading-none text-ink sm:text-5xl">
-                Launch a token on POUR.
-              </h1>
-              <p className="max-w-xl text-sm leading-relaxed text-ink-secondary">
-                Two quick steps on Elysium. Give it a name and a face, choose where fees go, and
-                your locked Uniswap V4 pool opens live the moment you sign.
-              </p>
-            </div>
-
-            {ctoOriginAddress && (
-              <div className="flex items-center gap-2 rounded-xl border border-violet-500/30 bg-violet-500/10 px-3.5 py-2 text-xs text-ink">
-                <ShieldCheck className="h-4 w-4 shrink-0 text-violet-500" aria-hidden="true" />
-                <div className="min-w-0">
-                  <p className="font-semibold">Montra CTO · 1.2x Day-1 Boost</p>
-                  <p className="truncate font-mono text-[11px] text-ink-secondary">
-                    {shortenAddress(ctoOriginAddress)}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  aria-label="Clear Montra CTO origin"
-                  onClick={() => setCtoOriginAddress(null)}
-                  className="ml-1 inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md hover:bg-[var(--pour-surface)]"
-                >
-                  <X className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
-              </div>
-            )}
-          </div>
+      <div className={className}>
+        <header className="pour-ph">
+          <h1>Launch a token</h1>
+          <p>
+            One transaction, gas only. Everything below except the swap fee is final once you sign.
+          </p>
         </header>
 
-        <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
-          {/* Left Column: 2-Step Creator Wizard */}
-          <div className="card-porcelain min-w-0 rounded-2xl p-6 sm:p-7 lg:col-span-7">
-            {/* Step Progress Tabs */}
-            <div className="mb-6 flex items-center gap-4 border-b border-hairline pb-4">
-              <button
-                type="button"
-                onClick={() => {
-                  setFormError(null);
-                  setStep(1);
-                }}
-                className={`inline-flex cursor-pointer items-center gap-2 text-xs font-semibold transition-colors ${
-                  step === 1 ? 'text-ink' : 'text-ink-muted hover:text-ink'
-                }`}
-              >
-                <span
-                  className={`inline-flex h-5 w-5 items-center justify-center rounded-full font-mono text-[11px] ${
-                    step === 1
-                      ? 'bg-[var(--pour-ink)] text-[var(--pour-canvas)]'
-                      : 'border border-hairline bg-[var(--pour-surface-secondary)] text-ink-secondary'
-                  }`}
-                >
-                  1
-                </span>
-                <span>Identity</span>
-              </button>
+        <form
+          className="pour-lgrid"
+          id="lform"
+          noValidate
+          onSubmit={(event) => {
+            void handleLaunchSubmit(event);
+          }}
+        >
+          {/* Left column: 4 form sections in exact order */}
+          <div>
+            {/* a) The basics */}
+            <fieldset className="pour-fs">
+              <legend>The basics</legend>
+              <p className="pour-hint">
+                Name and ticker are set once and never change. The ticker takes up to 10 letters or
+                numbers.
+              </p>
 
-              <span className="h-px w-6 bg-[var(--pour-border)]" aria-hidden="true" />
-
-              <button
-                type="button"
-                onClick={() => {
-                  setFormError(null);
-                  setStep(2);
-                }}
-                className={`inline-flex cursor-pointer items-center gap-2 text-xs font-semibold transition-colors ${
-                  step === 2 ? 'text-ink' : 'text-ink-muted hover:text-ink'
-                }`}
-              >
-                <span
-                  className={`inline-flex h-5 w-5 items-center justify-center rounded-full font-mono text-[11px] ${
-                    step === 2
-                      ? 'bg-[var(--pour-ink)] text-[var(--pour-canvas)]'
-                      : 'border border-hairline bg-[var(--pour-surface-secondary)] text-ink-secondary'
-                  }`}
-                >
-                  2
-                </span>
-                <span>Economics &amp; Vault</span>
-              </button>
-            </div>
-
-            <AnimatePresence mode="wait">
-              {step === 1 ? (
-                <motion.div
-                  key="launch-step-1"
-                  initial={{ opacity: 0, x: -8 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  exit={{ opacity: 0, x: -8 }}
-                  transition={{ duration: 0.22, ease: OUT_EASE }}
-                  className="space-y-5"
-                >
-                  <div>
-                    <h2 className="font-display text-2xl text-ink">
-                      Give it a name and a face.
-                    </h2>
-                    <p className="mt-1 text-xs text-ink-secondary">
-                      Your artwork uploads via your creator wallet signature right after launch.
-                    </p>
-                  </div>
-
-                  {/* Artwork Upload */}
-                  <div className="flex flex-wrap items-center gap-4">
-                    <div className="relative flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-dashed border-[var(--pour-border-strong)] bg-[var(--pour-surface-secondary)]">
-                      {preparedIcon?.previewUrl ? (
-                        <img
-                          src={preparedIcon.previewUrl}
-                          alt={name || 'Token preview'}
-                          className="h-full w-full object-cover"
-                        />
-                      ) : (
-                        <ImagePlus className="h-5 w-5 text-ink-muted" aria-hidden="true" />
-                      )}
-                    </div>
-
-                    <div className="min-w-0 flex-1 space-y-1.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <input
-                          ref={fileInputRef}
-                          id="launch-token-icon"
-                          type="file"
-                          accept="image/png,image/jpeg,image/webp"
-                          onChange={(event) => {
-                            void handleFileSelect(event);
-                          }}
-                          className="sr-only"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => fileInputRef.current?.click()}
-                          className="btn-porcelain inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs"
-                        >
-                          <span>{preparedIcon ? 'Replace image' : 'Upload image'}</span>
-                        </button>
-                        {preparedIcon && (
-                          <button
-                            type="button"
-                            aria-label="Remove selected token icon"
-                            onClick={() => {
-                              setPreparedIcon(null);
-                              setIconError(null);
-                              if (fileInputRef.current) fileInputRef.current.value = '';
-                            }}
-                            className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border border-hairline text-ink-muted hover:text-[var(--pour-negative)]"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                          </button>
-                        )}
-                      </div>
-                      <p className="text-[11px] text-ink-muted">
-                        {preparedIcon
-                          ? `${preparedIcon.name} · ${Math.max(1, Math.round(preparedIcon.byteSize / 1024))} KB`
-                          : 'Optional · PNG, JPEG, or WebP up to 2 MB'}
-                      </p>
-                      {iconError && (
-                        <p role="alert" className="text-xs font-medium text-[var(--pour-negative)]">
-                          {iconError}
-                        </p>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Name & Ticker */}
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    <div>
-                      <div className="flex items-center justify-between">
-                        <label htmlFor="launch-token-name" className="text-xs font-semibold text-ink">
-                          Name
-                        </label>
-                        <span className="font-mono text-[10px] text-ink-muted tabular-nums">
-                          {name.length}/64
-                        </span>
-                      </div>
-                      <input
-                        id="launch-token-name"
-                        type="text"
-                        maxLength={64}
-                        required
-                        value={name}
-                        onChange={(event) => {
-                          setName(event.target.value);
-                          if (formError) setFormError(null);
-                        }}
-                        placeholder="Aurelia Bullion"
-                        className="input-porcelain mt-1.5 w-full rounded-xl px-3.5 py-2.5 text-sm placeholder:text-ink-muted"
-                      />
-                    </div>
-
-                    <div>
-                      <div className="flex items-center justify-between">
-                        <label htmlFor="launch-token-symbol" className="text-xs font-semibold text-ink">
-                          Ticker
-                        </label>
-                        <span className="font-mono text-[10px] text-ink-muted tabular-nums">
-                          {symbol.length}/16
-                        </span>
-                      </div>
-                      <div className="input-group-porcelain mt-1.5 flex items-center rounded-xl px-3.5">
-                        <span className="select-none font-mono text-sm font-semibold text-ink-muted">
-                          $
-                        </span>
-                        <input
-                          id="launch-token-symbol"
-                          type="text"
-                          maxLength={16}
-                          required
-                          value={symbol}
-                          onChange={(event) => {
-                            setSymbol(event.target.value.toUpperCase());
-                            if (formError) setFormError(null);
-                          }}
-                          placeholder="AURE"
-                          className="w-full px-1.5 py-2.5 font-mono text-sm font-semibold text-ink placeholder:text-ink-muted"
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Quote Pair */}
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span id="launch-quote-asset-label" className="text-xs font-semibold text-ink">
-                        Trades against
-                      </span>
-                      <span className="text-[11px] text-ink-muted">
-                        Locked for good once launched
-                      </span>
-                    </div>
-
-                    <div
-                      role="group"
-                      aria-labelledby="launch-quote-asset-label"
-                      className="flex flex-wrap gap-1.5"
-                    >
-                      {DIRECT_QUOTE_OPTIONS.map((asset) => {
-                        const selected = getAddress(quoteAsset) === getAddress(asset.address);
-                        return (
-                          <button
-                            key={asset.address}
-                            type="button"
-                            aria-pressed={selected}
-                            onClick={() => setQuoteAsset(getAddress(asset.address))}
-                            className={`cursor-pointer rounded-lg border px-3 py-1.5 font-mono text-xs font-medium transition-colors ${
-                              selected
-                                ? 'border-[var(--pour-ink)] bg-[var(--pour-ink)] text-[var(--pour-canvas)]'
-                                : 'border-hairline bg-[var(--pour-surface)] text-ink-secondary hover:border-[var(--pour-border-strong)] hover:text-ink'
-                            }`}
-                          >
-                            {asset.symbol}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {formError && (
-                    <div
-                      role="alert"
-                      className="rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs font-medium text-[var(--pour-negative)]"
-                    >
-                      {formError}
-                    </div>
-                  )}
-
-                  <div className="flex justify-end pt-2">
-                    <button
-                      type="button"
-                      onClick={handleContinueToEconomics}
-                      className="btn-editorial-primary inline-flex cursor-pointer items-center gap-2 rounded-xl px-5 py-2.5 text-sm"
-                    >
-                      <span>Continue to Economics</span>
-                      <ArrowRight className="h-4 w-4" aria-hidden="true" />
-                    </button>
-                  </div>
-                </motion.div>
-              ) : (
-                <motion.div
-                  key="launch-step-2"
-                  initial={{ opacity: 0, x: 8 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  exit={{ opacity: 0, x: 8 }}
-                  transition={{ duration: 0.22, ease: OUT_EASE }}
-                  className="space-y-6"
-                >
-                  <div>
-                    <h2 className="font-display text-2xl text-ink">
-                      Choose how fees work.
-                    </h2>
-                    <p className="mt-1 text-xs text-ink-secondary">
-                      This route is locked on-chain at launch so holders know exactly where fees go.
-                    </p>
-                  </div>
-
-                  {/* Vault Mode Selector */}
-                  <VaultModeSelector
-                    vaultMode={vaultMode}
-                    onVaultModeChange={setVaultMode}
-                    quoteAsset={quoteAsset}
-                    dividendRewardAsset={dividendRewardAsset}
-                    onDividendRewardAssetChange={setDividendRewardAsset}
-                    xHandle={xHandle}
-                    onXHandleChange={setXHandle}
-                    teamSplits={teamSplits}
-                    onTeamSplitsChange={setTeamSplits}
-                    pourMarketingWallet={pourMarketingWallet}
-                    onPourMarketingWalletChange={setPourMarketingWallet}
-                    pourTreasuryWallet={pourTreasuryWallet}
-                    onPourTreasuryWalletChange={setPourTreasuryWallet}
+              <div className="flex items-center gap-2">
+                <label className="pour-drop flex-1" htmlFor="launch-token-icon">
+                  <span className="pour-drop-pv">
+                    {preparedIcon?.previewUrl ? (
+                      <img src={preparedIcon.previewUrl} alt={trimmedName || 'Token picture'} />
+                    ) : (
+                      avatarLetter
+                    )}
+                  </span>
+                  <span className="min-w-0">
+                    <b className="block font-semibold text-[var(--ink)]">Token picture</b>
+                    <small className="block text-[12px] text-[var(--ink2)]">
+                      {preparedIcon
+                        ? `${preparedIcon.name} · ${Math.max(1, Math.round(preparedIcon.byteSize / 1024))} KB`
+                        : 'PNG, JPG or WebP, square works best'}
+                    </small>
+                  </span>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    id="launch-token-icon"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={(event) => {
+                      void handleFileSelect(event);
+                    }}
                   />
+                </label>
 
-                  {/* Swap Fee Tier */}
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold text-ink">Swap fee</span>
-                      <span className="font-mono text-[11px] text-ink-secondary tabular-nums">
-                        {formatBps(feeBreakdown.creatorBps)} to vault ·{' '}
-                        {formatBps(feeBreakdown.protocolBps)} protocol
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-4 gap-2">
-                      {LAUNCH_FEE_TIERS.map((tier) => {
-                        const active = totalFeeBps === tier;
+                {preparedIcon && (
+                  <button
+                    type="button"
+                    aria-label="Remove selected token icon"
+                    onClick={() => {
+                      setPreparedIcon(null);
+                      setIconError(null);
+                      if (fileInputRef.current) fileInputRef.current.value = '';
+                    }}
+                    className="inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-[var(--line)] bg-[var(--paper)] text-[var(--ink2)] hover:text-[var(--down)]"
+                  >
+                    <Trash2 className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+
+              {iconError && (
+                <p role="alert" className="mt-2 text-xs font-semibold text-[var(--down)]">
+                  {iconError}
+                </p>
+              )}
+
+              <div className="pour-f2-basics mt-3.5">
+                <div className="pour-fl">
+                  <label htmlFor="nm">Name</label>
+                  <input
+                    id="nm"
+                    type="text"
+                    maxLength={32}
+                    placeholder="Cat Fund"
+                    autoComplete="off"
+                    value={name}
+                    onChange={(event) => {
+                      setName(event.target.value);
+                      if (formError) setFormError(null);
+                    }}
+                  />
+                </div>
+                <div className="pour-fl">
+                  <label htmlFor="tk">Ticker</label>
+                  <input
+                    id="tk"
+                    type="text"
+                    maxLength={10}
+                    placeholder="CATF"
+                    autoComplete="off"
+                    value={symbol}
+                    onChange={(event) => {
+                      const next = event.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+                      setSymbol(next);
+                      if (formError) setFormError(null);
+                    }}
+                  />
+                </div>
+              </div>
+
+              <div className="pour-fl mt-3.5">
+                <label htmlFor="ds">Description</label>
+                <textarea
+                  id="ds"
+                  maxLength={280}
+                  placeholder="What's the meme?"
+                  value={description}
+                  onChange={(event) => setDescription(event.target.value)}
+                />
+              </div>
+
+              <div className="pour-f2">
+                <div className="pour-fl">
+                  <label htmlFor="sx">X account</label>
+                  <input
+                    id="sx"
+                    type="text"
+                    placeholder="@handle"
+                    value={socialX}
+                    onChange={(event) => setSocialX(event.target.value)}
+                  />
+                </div>
+                <div className="pour-fl">
+                  <label htmlFor="sw">Website or Telegram</label>
+                  <input
+                    id="sw"
+                    type="text"
+                    placeholder="https://"
+                    value={socialWebsite}
+                    onChange={(event) => setSocialWebsite(event.target.value)}
+                  />
+                </div>
+              </div>
+            </fieldset>
+
+            {/* b) Paired with */}
+            <fieldset className="pour-fs">
+              <legend>Paired with</legend>
+              <p className="pour-hint">
+                What people pay with when they buy your token. The pool trades against this asset
+                for good.
+              </p>
+
+              <div className="pour-pairs" role="radiogroup" aria-label="Pair asset">
+                {visiblePairGroups.map((group) => (
+                  <div key={group.label} className="pour-pairs-grp">
+                    <span>{group.label}</span>
+                    <div className="pour-opts">
+                      {group.items.map((asset) => {
+                        const addr = getAddress(asset.address);
+                        const checked = getAddress(quoteAsset) === addr;
+                        const display = resolveLaunchAssetDisplay(addr);
                         return (
-                          <button
-                            key={tier}
-                            type="button"
-                            aria-pressed={active}
-                            onClick={() => setTotalFeeBps(tier)}
-                            className={`cursor-pointer rounded-xl border py-2 text-center font-mono text-xs font-semibold transition-all ${
-                              active
-                                ? 'border-[var(--pour-accent)] bg-[var(--pour-accent-soft)] text-ink ring-1 ring-[var(--pour-accent)]/35'
-                                : 'border-hairline bg-[var(--pour-surface)] text-ink-secondary hover:border-[var(--pour-border-strong)] hover:text-ink'
-                            }`}
-                          >
-                            {formatBps(tier)}
-                          </button>
+                          <label key={addr} className="pour-opt">
+                            <input
+                              type="radio"
+                              name="pair"
+                              value={asset.symbol}
+                              checked={checked}
+                              onChange={() => handleSelectQuoteAsset(addr)}
+                            />
+                            <span>
+                              {display.label}
+                              {display.label !== asset.symbol && (
+                                <small className="font-mono">{asset.symbol}</small>
+                              )}
+                            </span>
+                          </label>
                         );
                       })}
                     </div>
                   </div>
+                ))}
+              </div>
+            </fieldset>
 
-                  {/* Collapsible Protections & First Buy */}
-                  <div className="space-y-2.5 border-t border-hairline pt-4">
-                    <button
-                      type="button"
-                      onClick={() => setShowAdvanced((prev) => !prev)}
-                      aria-expanded={showAdvanced}
-                      className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-hairline bg-[var(--pour-surface-secondary)]/55 px-4 py-3 text-left text-xs transition-colors hover:border-[var(--pour-border-strong)]"
-                    >
-                      <div className="min-w-0 truncate">
-                        <span className="font-semibold text-ink">
-                          Anti-snipe &amp; first buy
-                        </span>
-                        <span className="ml-2 font-mono text-[11px] text-ink-secondary">
-                          {antiSniperEnabled ? 'Shield On (15m)' : 'Shield Off'}
-                          {devBuyInput.trim().length > 0
-                            ? ` · First buy ${devBuyInput.trim()} ${selectedQuoteMeta.symbol}`
-                            : ''}
-                        </span>
-                      </div>
-                      <ChevronDown
-                        className={`h-4 w-4 shrink-0 text-ink-muted transition-transform ${
-                          showAdvanced ? 'rotate-180' : ''
-                        }`}
-                        aria-hidden="true"
-                      />
-                    </button>
+            {/* c) What's inside */}
+            <fieldset className="pour-fs">
+              <legend>What&apos;s inside</legend>
+              <p className="pour-hint">
+                Where the creator part of every trade fee goes. This can never be changed after
+                launch.
+              </p>
 
-                    <EditorialCollapse open={showAdvanced}>
-                      <div className="space-y-4 rounded-xl border border-hairline bg-[var(--pour-surface)] p-4">
-                        <div className="flex items-center justify-between gap-4">
-                          <div className="min-w-0">
-                            <p className="text-xs font-semibold text-ink">Anti-sniper shield</p>
-                            <p className="mt-0.5 text-[11px] leading-relaxed text-ink-secondary">
-                              Starts at {formatBps(SNIPER_START_FEE_BPS)} and decays linearly over{' '}
-                              {Math.round(Number(SNIPER_DECAY_DURATION) / 60)} minutes so bots can&apos;t
-                              front-run your pool.
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            role="switch"
-                            aria-checked={antiSniperEnabled}
-                            aria-label="Toggle anti-sniper decay"
-                            onClick={() => setAntiSniperEnabled((prev) => !prev)}
-                            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors ${
-                              antiSniperEnabled
-                                ? 'border-[var(--pour-accent)] bg-[var(--pour-accent)]'
-                                : 'border-hairline bg-[var(--pour-surface-secondary)]'
-                            }`}
-                          >
-                            <span
-                              className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
-                                antiSniperEnabled ? 'translate-x-5' : 'translate-x-1'
-                              }`}
-                            />
-                          </button>
-                        </div>
+              <VaultModeSelector
+                vaultMode={vaultMode}
+                onVaultModeChange={(nextMode) => {
+                  setVaultMode(nextMode);
+                  if (formError) setFormError(null);
+                }}
+                quoteAsset={quoteAsset}
+                dividendRewardAsset={dividendRewardAsset}
+                onDividendRewardAssetChange={setDividendRewardAsset}
+                rewardOptions={dividendRewardOptions}
+                enabledRewardAddresses={enabledRewardSet}
+                xHandle={xHandle}
+                onXHandleChange={(nextX) => {
+                  setXHandle(nextX);
+                  if (formError) setFormError(null);
+                }}
+                teamSplits={teamSplits}
+                onTeamSplitsChange={(nextSplits) => {
+                  setTeamSplits(nextSplits);
+                  if (formError) setFormError(null);
+                }}
+              />
+            </fieldset>
 
-                        <div className="border-t border-hairline pt-3.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <label htmlFor="launch-dev-buy" className="text-xs font-semibold text-ink">
-                              First buy ({selectedQuoteMeta.symbol}, optional)
-                            </label>
-                            <span className="font-mono text-[11px] text-ink-muted">
-                              Cap: {formatTokenAmount(MAX_DEV_BUY_TOKENS, 18, 0)} (10%)
-                            </span>
-                          </div>
-                          <p className="mt-0.5 text-[11px] text-ink-secondary">
-                            Lands inside your launch transaction itself so no bot gets in before you.
-                          </p>
-                          <div className="input-group-porcelain mt-2 flex items-center rounded-xl px-3.5">
-                            <input
-                              id="launch-dev-buy"
-                              type="text"
-                              inputMode="decimal"
-                              value={devBuyInput}
-                              onChange={(event) => setDevBuyInput(event.target.value)}
-                              placeholder="0.0"
-                              className="w-full py-2.5 font-mono text-sm text-ink placeholder:text-ink-muted"
-                            />
-                            <span className="select-none font-mono text-xs font-semibold text-ink-secondary">
-                              {selectedQuoteMeta.symbol}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-                    </EditorialCollapse>
+            {/* d) Trading */}
+            <fieldset className="pour-fs">
+              <legend>Trading</legend>
+              <p className="pour-hint">
+                0.40% of every trade is the protocol fee. The rest of your fee goes to what&apos;s
+                inside.
+              </p>
 
-                    {/* Collapsible Vanity Address Controls */}
-                    <button
-                      type="button"
-                      onClick={() => setShowVanityPanel((prev) => !prev)}
-                      aria-expanded={showVanityPanel}
-                      className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-hairline bg-[var(--pour-surface-secondary)]/55 px-4 py-3 text-left text-xs transition-colors hover:border-[var(--pour-border-strong)]"
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--pour-accent)]" aria-hidden="true" />
-                        <span className="truncate font-semibold text-ink">Vanity address (0x...901d)</span>
-                        {predictedParts && (
-                          <span className="shrink-0 font-mono text-[11px] text-ink-secondary">
-                            {shortenAddress(vanitySalt!.predictedAddress)}
-                          </span>
-                        )}
-                      </div>
-                      <ChevronDown
-                        className={`h-4 w-4 shrink-0 text-ink-muted transition-transform ${
-                          showVanityPanel ? 'rotate-180' : ''
-                        }`}
-                        aria-hidden="true"
-                      />
-                    </button>
+              <div className="pour-fl">
+                <span className="pour-lb" id="launch-swap-fee-label">
+                  Swap fee
+                </span>
+                <div
+                  className="pour-opts"
+                  role="radiogroup"
+                  aria-labelledby="launch-swap-fee-label"
+                >
+                  {LAUNCH_FEE_TIERS.map((tier) => {
+                    const pct = tier / 100;
+                    const checked = totalFeeBps === tier;
+                    return (
+                      <label key={tier} className="pour-opt">
+                        <input
+                          type="radio"
+                          name="fee"
+                          value={String(pct)}
+                          checked={checked}
+                          onChange={() => setTotalFeeBps(tier)}
+                        />
+                        <span>{pct}%</span>
+                      </label>
+                    );
+                  })}
+                </div>
+                <small>You can lower it later, down to 0.40%, never raise it.</small>
+              </div>
 
-                    <EditorialCollapse open={showVanityPanel}>
-                      <VanitySaltCard
-                        creator={address}
-                        launchFactory={launchFactoryAddress}
-                        memeTokenImpl={memeTokenImpl}
-                        value={vanitySalt}
-                        onChange={setVanitySalt}
-                        autoInit={false}
-                      />
-                    </EditorialCollapse>
-                  </div>
+              <div className="pour-sw">
+                <span>
+                  <b>Anti-sniper window</b>
+                  <small>
+                    Buys in the first 15 minutes pay a higher fee that falls from 99% to normal.
+                  </small>
+                </span>
+                <span className="pour-tg">
+                  <input
+                    type="checkbox"
+                    id="snipe"
+                    aria-label="Anti-sniper window"
+                    checked={antiSniperEnabled}
+                    onChange={(event) => setAntiSniperEnabled(event.target.checked)}
+                  />
+                  <i aria-hidden="true" />
+                </span>
+              </div>
 
-                  {formError && (
-                    <div
-                      role="alert"
-                      className="rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs font-medium text-[var(--pour-negative)]"
-                    >
-                      {formError}
-                    </div>
-                  )}
+              <div className="pour-sw">
+                <span>
+                  <b>Community takeover</b>
+                  <small>
+                    Relaunch a token that started on Montra. Gets a 1.2x Arena boost on day one.
+                  </small>
+                </span>
+                <span className="pour-tg">
+                  <input
+                    type="checkbox"
+                    id="cto"
+                    aria-label="Community takeover"
+                    checked={ctoEnabled}
+                    onChange={(event) => {
+                      setCtoEnabled(event.target.checked);
+                      if (!event.target.checked) {
+                        setCtoAddressInput('');
+                      }
+                      if (formError) setFormError(null);
+                    }}
+                  />
+                  <i aria-hidden="true" />
+                </span>
+              </div>
 
-                  {allowanceInsufficient && (
-                    <button
-                      type="button"
-                      disabled={txBusy}
-                      onClick={() => {
-                        void handleApproveQuote();
-                      }}
-                      className="btn-porcelain flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold disabled:opacity-55"
-                    >
-                      <span>
-                        {isApproving
-                          ? `Approving ${selectedQuoteMeta.symbol}...`
-                          : `Approve ${selectedQuoteMeta.symbol} for first buy`}
-                      </span>
-                    </button>
-                  )}
-
-                  {isApproveConfirmed && (
-                    <div
-                      role="status"
-                      className="flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2 text-xs font-medium text-[var(--pour-positive)]"
-                    >
-                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      <span>{selectedQuoteMeta.symbol} approved for first buy.</span>
-                    </div>
-                  )}
-
-                  {/* Footer Action Buttons */}
-                  <div className="flex items-center justify-between gap-3 pt-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setFormError(null);
-                        setStep(1);
-                      }}
-                      className="btn-porcelain inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-semibold"
-                    >
-                      <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Identity</span>
-                    </button>
-
-                    <button
-                      type="submit"
-                      disabled={txBusy || allowanceInsufficient}
-                      className="btn-molten inline-flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-sm disabled:cursor-not-allowed disabled:opacity-60 sm:flex-none"
-                    >
-                      <Rocket className="h-4 w-4" aria-hidden="true" />
-                      <span>
-                        {isLaunching
-                          ? 'Launching on Elysium...'
-                          : devBuyWei > 0n
-                            ? `Launch + Buy ${devBuyInput.trim()} ${selectedQuoteMeta.symbol}`
-                            : 'Launch Token · 0 HYPE'}
-                      </span>
-                    </button>
-                  </div>
-
-                  {/* Confirmation Banner */}
-                  {isConfirmed && launchedTokenAddress && (
-                    <div className="space-y-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 text-xs">
-                      <div className="flex items-center gap-2 font-semibold text-[var(--pour-positive)]">
-                        <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-                        <span>Live on Kinetiq Elysium</span>
-                      </div>
-                      <p className="break-all font-mono text-ink">{launchedTokenAddress}</p>
-                      {uploadStatus && <p className="text-ink-secondary">{uploadStatus}</p>}
-                      {uploadedImageUrl && (
-                        <p className="text-[var(--pour-positive)]">Token artwork uploaded.</p>
-                      )}
-                      <div className="flex flex-wrap gap-2 pt-1">
-                        <Link
-                          href={`/token/${launchedTokenAddress}`}
-                          className="btn-editorial-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs"
-                        >
-                          <span>Open Trading Terminal</span>
-                          <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                        </Link>
-                        {launchTxHash && (
-                          <a
-                            href={`${EXPLORER_BASE}/tx/${launchTxHash}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="btn-porcelain inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs"
-                          >
-                            <span>Explorer</span>
-                            <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                          </a>
-                        )}
-                        {preparedIcon && !uploadedImageUrl && webConfig.apiUrl && (
-                          <button
-                            type="button"
-                            disabled={isSigningImage}
-                            onClick={() => {
-                              void handleIconUploadForToken(launchedTokenAddress);
-                            }}
-                            className="btn-porcelain inline-flex cursor-pointer items-center rounded-lg px-3 py-1.5 text-xs"
-                          >
-                            {isSigningImage ? 'Signing...' : 'Retry artwork upload'}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </motion.div>
+              {ctoEnabled && (
+                <div className="pour-fl mt-2.5">
+                  <label htmlFor="ctoA">Original Montra token address</label>
+                  <input
+                    id="ctoA"
+                    type="text"
+                    placeholder="0x..."
+                    className="font-mono"
+                    value={ctoAddressInput}
+                    onChange={(event) => {
+                      setCtoAddressInput(event.target.value);
+                      if (formError) setFormError(null);
+                    }}
+                  />
+                </div>
               )}
-            </AnimatePresence>
+
+              <div className="pour-fl mt-3">
+                <label htmlFor="dev">Buy at launch ({selectedQuoteMeta.symbol})</label>
+                <input
+                  id="dev"
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="0"
+                  value={devBuyInput}
+                  onChange={(event) => {
+                    setDevBuyInput(event.target.value);
+                    if (formError) setFormError(null);
+                  }}
+                />
+                <small>
+                  Optional. Capped at 10% of supply. Skips the anti-sniper fee, still pays the swap
+                  fee.
+                </small>
+              </div>
+
+              {/* Vanity 0x...901d salt reservation & re-roll panel */}
+              <div className="mt-4 border-t border-[var(--line)] pt-3.5">
+                <button
+                  type="button"
+                  onClick={() => setShowVanityPanel((prev) => !prev)}
+                  aria-expanded={showVanityPanel}
+                  className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3.5 py-2.5 text-left text-xs font-semibold text-[var(--ink)] transition-colors hover:border-[var(--ink2)]"
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--m1)]" aria-hidden="true" />
+                    <span className="truncate">Vanity address (0x...901d)</span>
+                    {predictedParts && (
+                      <span className="shrink-0 font-mono text-[11px] font-medium text-[var(--ink2)]">
+                        {shortenAddress(vanitySalt!.predictedAddress)}
+                      </span>
+                    )}
+                  </span>
+                  <ChevronDown
+                    className={`h-4 w-4 shrink-0 text-[var(--ink2)] transition-transform ${
+                      showVanityPanel ? 'rotate-180' : ''
+                    }`}
+                    aria-hidden="true"
+                  />
+                </button>
+
+                {showVanityPanel && (
+                  <div className="mt-3">
+                    <VanitySaltCard
+                      creator={address}
+                      launchFactory={launchFactoryAddress}
+                      memeTokenImpl={memeTokenImpl}
+                      value={vanitySalt}
+                      onChange={setVanitySalt}
+                      autoInit={false}
+                    />
+                  </div>
+                )}
+              </div>
+            </fieldset>
           </div>
 
-          {/* Right Column: Sticky "On the board" Live Preview */}
-          <aside
-            aria-label="Live market preview"
-            className="space-y-4 lg:sticky lg:top-20 lg:col-span-5"
-          >
-            <div className="flex items-center justify-between px-1">
-              <span className="text-xs font-medium text-ink-muted">On the board</span>
-              {predictedParts && (
-                <span className="font-mono text-[11px] text-ink-secondary">
-                  {predictedParts.prefix.slice(0, 8)}...
-                  <span className="font-semibold text-[var(--pour-accent-text)]">
-                    {predictedParts.suffix}
-                  </span>
+          {/* Right column: Sticky preview card (goes below form on mobile) */}
+          <aside className="pour-prev" aria-label="Preview">
+            <div className="pour-pcard">
+              <div className="pour-tok">
+                <span className="pour-av" style={{ background: '#F0A81C', color: '#12100E' }}>
+                  {preparedIcon?.previewUrl ? (
+                    <img src={preparedIcon.previewUrl} alt={trimmedName || 'Token preview'} />
+                  ) : (
+                    avatarLetter
+                  )}
                 </span>
+                <span className="min-w-0">
+                  <b className="truncate">{trimmedName || 'Your token'}</b>
+                  <small className="font-mono">${trimmedSymbol || 'TICKER'}</small>
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="pour-badge pour-pcard-badge">
+                  <i style={{ background: previewBadge.dot }} aria-hidden="true" />
+                  <span>{previewBadge.label}</span>
+                </span>
+                {resolvedCtoOrigin && (
+                  <span className="pour-badge pour-pcard-badge">
+                    <i style={{ background: '#A78BFA' }} aria-hidden="true" />
+                    <span>Montra CTO · 1.2x Day-1 Boost</span>
+                  </span>
+                )}
+              </div>
+
+              <div className="pour-split" data-testid="launch-fee-split">
+                <div className="pour-split-row">
+                  <span>
+                    Every 100 {selectedQuoteMeta.symbol} traded pays {feePercentNumber}{' '}
+                    {selectedQuoteMeta.symbol}
+                  </span>
+                </div>
+                {splitRows.map((row) => (
+                  <div key={row.label} className="grid gap-1.5">
+                    <div className="pour-split-row">
+                      <span>{row.label}</span>
+                      <b className="pour-num">{row.value.toFixed(2)}</b>
+                    </div>
+                    <div className="pour-pipe">
+                      <i
+                        style={{
+                          width: `${Math.min(100, (row.value / maxSplitRowValue) * 100)}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <p className="pour-pcard-addr font-mono">
+                Address will end in 901d · pool locked forever
+              </p>
+
+              {/* ERC-20 approval gate for non-HYPE dev buys */}
+              {!isConfirmed && allowanceInsufficient && (
+                <button
+                  type="button"
+                  disabled={txBusy}
+                  onClick={() => {
+                    void handleApproveQuote();
+                  }}
+                  className="pour-btn pour-go border-[color-mix(in_srgb,var(--paper)_35%,transparent)] text-[var(--paper)] disabled:opacity-55"
+                >
+                  {isApproving
+                    ? `Approving ${selectedQuoteMeta.symbol}…`
+                    : `Approve ${selectedQuoteMeta.symbol} for first buy`}
+                </button>
+              )}
+
+              {!isConfirmed && isApproveConfirmed && (
+                <div
+                  role="status"
+                  className="flex items-center gap-2 rounded-xl border border-emerald-400/35 bg-emerald-500/15 px-3 py-2 text-xs font-medium text-emerald-200"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{selectedQuoteMeta.symbol} approved for first buy.</span>
+                </div>
+              )}
+
+              {/* Success state */}
+              {isConfirmed && launchedTokenAddress ? (
+                <div className="pour-done" aria-live="polite" data-testid="launch-success-state">
+                  <svg viewBox="0 0 100 100" role="img" aria-label="The Pour cat, awake">
+                    <path d={CAT_BODY_PATH} fill="#F0A81C" />
+                    <circle cx="36" cy="55" r="5.8" fill="#12100E" />
+                    <circle cx="64" cy="55" r="5.8" fill="#12100E" />
+                    <path d="M45.5 66 H54.5 L50 71.5 Z" fill="#12100E" />
+                  </svg>
+                  <p className="font-display text-[26px] font-[850] leading-tight">
+                    It&apos;s live.
+                  </p>
+                  <p
+                    className="mt-1.5 break-all font-mono text-xs opacity-80"
+                    title={launchedTokenAddress}
+                    data-testid="launched-token-address"
+                  >
+                    {shortenAddress(launchedTokenAddress)}
+                  </p>
+
+                  {uploadStatus && <p className="mt-2 text-xs opacity-80">{uploadStatus}</p>}
+                  {uploadedImageUrl && (
+                    <p className="mt-1 text-xs text-emerald-300">Token artwork uploaded.</p>
+                  )}
+
+                  <div className="mt-4 grid gap-2">
+                    <Link
+                      href={`/token/${launchedTokenAddress}`}
+                      className="pour-btn pour-go border-[var(--paper)] text-[var(--paper)]"
+                    >
+                      Open the token page
+                    </Link>
+
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      {launchTxHash && (
+                        <a
+                          href={`${EXPLORER_BASE}/tx/${launchTxHash}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 rounded-full border border-[color-mix(in_srgb,var(--paper)_30%,transparent)] px-3 py-1.5 text-xs font-semibold text-[var(--paper)]"
+                        >
+                          <span>Explorer</span>
+                          <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                        </a>
+                      )}
+                      {preparedIcon && !uploadedImageUrl && webConfig.apiUrl && (
+                        <button
+                          type="button"
+                          disabled={isSigningImage}
+                          onClick={() => {
+                            void handleIconUploadForToken(launchedTokenAddress);
+                          }}
+                          className="inline-flex cursor-pointer items-center rounded-full border border-[color-mix(in_srgb,var(--paper)_30%,transparent)] px-3 py-1.5 text-xs font-semibold text-[var(--paper)]"
+                        >
+                          {isSigningImage ? 'Signing…' : 'Retry artwork upload'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {formError && (
+                    <p className="pour-err" role="alert">
+                      {formError}
+                    </p>
+                  )}
+
+                  <button
+                    className="pour-btn pour-btn-solid pour-go disabled:cursor-not-allowed disabled:opacity-65"
+                    type="submit"
+                    disabled={txBusy || isSwitchingChain || allowanceInsufficient}
+                    style={{
+                      background: '#F0A81C',
+                      color: '#12100E',
+                      borderColor: '#F0A81C',
+                    }}
+                  >
+                    {submitLabel}
+                  </button>
+                </>
               )}
             </div>
-
-            <div className="card-porcelain space-y-5 rounded-2xl p-5 sm:p-6">
-              <div className="flex items-center gap-3.5">
-                {preparedIcon?.previewUrl ? (
-                  <img
-                    src={preparedIcon.previewUrl}
-                    alt={name || 'Token icon'}
-                    className="h-12 w-12 shrink-0 rounded-2xl border border-hairline object-cover"
-                  />
-                ) : (
-                  <TokenAvatar
-                    symbol={symbol.trim() || 'PR'}
-                    name={name.trim() || 'Your Token'}
-                    size={48}
-                  />
-                )}
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="truncate text-base font-semibold text-ink">
-                      {name.trim() || 'Your Token'}
-                    </h3>
-                    <span className="rounded-md border border-hairline bg-[var(--pour-surface-secondary)] px-2 py-0.5 font-mono text-[11px] font-medium text-ink-secondary">
-                      {selectedQuoteMeta.symbol} pair
-                    </span>
-                  </div>
-                  <p className="mt-0.5 font-mono text-xs text-ink-muted">
-                    ${symbol.trim() || 'TICKER'}
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-1.5">
-                {(vaultMode === 0 || vaultMode === 2) && (
-                  <AssetBadge address={dividendRewardAsset} size="sm" />
-                )}
-                {(vaultMode === 1 || vaultMode === 2) && (
-                  <AssetBadge
-                    tag="x-claimable"
-                    size="sm"
-                    label={xHandle.trim() ? `@${xHandle.trim().replace(/^@/, '')}` : 'X Vault'}
-                  />
-                )}
-                {vaultMode === 3 && <AssetBadge tag="buyback" size="sm" label="Buyback & Burn" />}
-                {vaultMode === 4 && <AssetBadge tag="team" size="sm" label="Team Split" />}
-                {vaultMode === 5 && (
-                  <>
-                    <AssetBadge tag="buyback" size="sm" label="POUR Split 50/20/15/15" />
-                    <AssetBadge address={zeroAddress} size="sm" />
-                  </>
-                )}
-                {ctoOriginAddress && <AssetBadge tag="cto" size="sm" />}
-              </div>
-
-              <dl className="grid grid-cols-2 gap-4 border-t border-hairline pt-4 text-xs">
-                <div>
-                  <dt className="text-ink-muted">Fixed supply</dt>
-                  <dd className="mt-0.5 font-mono font-semibold tabular-nums text-ink">
-                    1,000,000,000
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-ink-muted">Launch fee</dt>
-                  <dd className="mt-0.5 font-mono font-semibold tabular-nums text-[var(--pour-positive)]">
-                    0 HYPE
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-ink-muted">Swap fee</dt>
-                  <dd className="mt-0.5 font-mono font-semibold tabular-nums text-ink">
-                    {formatBps(totalFeeBps)}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-ink-muted">Vault route</dt>
-                  <dd className="mt-0.5 truncate font-medium text-ink">
-                    {vaultMode === 0
-                      ? `${rewardMeta.symbol} dividends`
-                      : vaultMode === 1
-                        ? 'X Creator Escrow'
-                        : vaultMode === 2
-                          ? `50% ${rewardMeta.symbol} / 50% X`
-                          : vaultMode === 3
-                            ? 'Buyback & Burn'
-                            : vaultMode === 4
-                              ? 'Team Split'
-                              : '50% Burn · 20% HYPE · 15/15'}
-                  </dd>
-                </div>
-              </dl>
-
-              <div className="flex items-start gap-2.5 rounded-xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-3.5 text-xs leading-relaxed text-ink-secondary">
-                <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--pour-accent)]" aria-hidden="true" />
-                <p>
-                  Liquidity locks permanently in Uniswap V4 on launch. No bonding-curve delay and no
-                  migration step.
-                </p>
-              </div>
-            </div>
           </aside>
-        </div>
-      </form>
+        </form>
+      </div>
 
       <WalletModal open={walletOpen} onClose={() => setWalletOpen(false)} />
     </>

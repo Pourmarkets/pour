@@ -2010,6 +2010,434 @@ a.pour-mrow:hover {
   }
 }
 
+/* Launch page (/launch) */
+.pour-lgrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.9fr);
+  gap: 28px;
+  margin-top: 36px;
+  align-items: start;
+}
+
+.pour-fs {
+  background: var(--raise);
+  border-radius: 24px;
+  padding: 26px;
+  border: 0;
+  margin: 0 0 18px;
+  min-width: 0;
+}
+
+.pour-fs legend {
+  float: left;
+  width: 100%;
+  font-family: var(--font-display), system-ui, sans-serif;
+  font-weight: 850;
+  font-size: 26px;
+  line-height: 1;
+  font-variation-settings: 'wdth' 80;
+  margin-bottom: 6px;
+  padding: 0;
+  color: var(--ink);
+}
+
+.pour-fs .pour-hint {
+  clear: both;
+  color: var(--ink2);
+  font-size: 14px;
+  line-height: 1.5;
+  margin: 0 0 16px;
+}
+
+.pour-f2,
+.pour-f2-basics {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.pour-fl {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 14px;
+  align-content: start;
+  min-width: 0;
+}
+
+.pour-fl:last-child {
+  margin-bottom: 0;
+}
+
+.pour-fl label,
+.pour-fl .pour-lb {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--ink2);
+  line-height: 1.3;
+}
+
+.pour-fl input,
+.pour-fl textarea,
+.pour-fl select {
+  font-family: var(--font-sans), system-ui, sans-serif;
+  font-weight: 500;
+  font-size: 16px;
+  line-height: 1.35;
+  border: 1.5px solid var(--line);
+  border-radius: 12px;
+  padding: 12px 14px;
+  background: var(--paper);
+  color: var(--ink);
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.pour-fl input:focus,
+.pour-fl textarea:focus,
+.pour-fl select:focus {
+  outline: none;
+  border-color: var(--m1);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--m1) 25%, transparent);
+}
+
+.pour-fl textarea {
+  min-height: 84px;
+  resize: vertical;
+}
+
+.pour-fl small {
+  font-size: 12px;
+  color: var(--ink2);
+  line-height: 1.45;
+}
+
+.pour-drop {
+  position: relative;
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  border: 1.5px dashed var(--line);
+  border-radius: 16px;
+  padding: 14px;
+  cursor: pointer;
+  background: var(--paper);
+  transition: border-color 0.2s;
+}
+
+.pour-drop:hover {
+  border-color: var(--ink2);
+}
+
+.pour-drop-pv {
+  width: 64px;
+  height: 64px;
+  border-radius: 18px;
+  background: var(--sand);
+  color: var(--ink);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  flex: none;
+  font-family: var(--font-display), system-ui, sans-serif;
+  font-weight: 900;
+  font-size: 24px;
+}
+
+.pour-drop-pv img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.pour-drop input[type='file'] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  overflow: hidden;
+}
+
+.pour-pairs {
+  display: grid;
+  gap: 14px;
+}
+
+.pour-pairs-grp {
+  display: grid;
+  gap: 8px;
+}
+
+.pour-pairs-grp > span {
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-weight: 600;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink2);
+}
+
+.pour-opts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.pour-opt {
+  position: relative;
+  display: block;
+}
+
+.pour-opt input {
+  position: absolute;
+  opacity: 0;
+  inset: 0;
+  margin: 0;
+  cursor: pointer;
+}
+
+.pour-opt span {
+  display: block;
+  border: 1.5px solid var(--line);
+  border-radius: 14px;
+  padding: 12px 14px;
+  background: var(--paper);
+  color: var(--ink);
+  font-weight: 650;
+  font-size: 15px;
+  min-height: 48px;
+  line-height: 1.3;
+  transition:
+    border-color 0.2s,
+    background 0.2s,
+    color 0.2s;
+}
+
+.pour-opt small {
+  display: block;
+  font-weight: 500;
+  color: var(--ink2);
+  font-size: 12px;
+  margin-top: 2px;
+}
+
+.pour-opt input:checked + span {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.pour-opt input:checked + span small {
+  color: inherit;
+  opacity: 0.75;
+}
+
+.pour-opt input:focus-visible + span {
+  outline: 3px solid var(--m1);
+  outline-offset: 2px;
+}
+
+.pour-sw {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  align-items: center;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+
+.pour-sw b {
+  display: block;
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.pour-sw small {
+  color: var(--ink2);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.pour-tg {
+  position: relative;
+  width: 52px;
+  height: 30px;
+  flex: none;
+  display: inline-block;
+}
+
+.pour-tg input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  margin: 0;
+  cursor: pointer;
+  z-index: 1;
+}
+
+.pour-tg i {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: var(--sand);
+  transition: background 0.25s;
+}
+
+.pour-tg i::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--paper);
+  transition: transform 0.4s var(--drop);
+}
+
+.pour-tg input:checked + i {
+  background: var(--ink);
+}
+
+.pour-tg input:checked + i::after {
+  transform: translateX(22px);
+}
+
+.pour-tg input:focus-visible + i {
+  outline: 3px solid var(--m1);
+  outline-offset: 2px;
+}
+
+.pour-prev {
+  position: sticky;
+  top: 90px;
+  display: grid;
+  gap: 16px;
+}
+
+.pour-pcard {
+  background: var(--ink);
+  color: var(--paper);
+  border-radius: 28px;
+  padding: 26px;
+  display: grid;
+  gap: 18px;
+}
+
+.pour-pcard .pour-tok b {
+  font-family: var(--font-display), system-ui, sans-serif;
+  font-weight: 850;
+  font-size: 28px;
+  line-height: 1;
+  font-variation-settings: 'wdth' 80;
+  color: var(--paper);
+}
+
+.pour-pcard .pour-tok small {
+  color: inherit;
+  opacity: 0.72;
+}
+
+.pour-pcard .pour-av {
+  width: 64px;
+  height: 64px;
+  border-radius: 18px;
+  font-size: 26px;
+  overflow: hidden;
+}
+
+.pour-pcard .pour-av img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.pour-pcard-badge {
+  border-color: color-mix(in srgb, var(--paper) 30%, transparent);
+  width: max-content;
+  max-width: 100%;
+  white-space: normal;
+  color: var(--paper);
+}
+
+.pour-split {
+  display: grid;
+  gap: 8px;
+  font-size: 14px;
+}
+
+.pour-split-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  align-items: baseline;
+}
+
+.pour-split .pour-pipe {
+  height: 12px;
+  background: color-mix(in srgb, var(--paper) 18%, transparent);
+}
+
+.pour-split .pour-pipe i {
+  transform: none;
+  display: block;
+  height: 100%;
+}
+
+.pour-pcard-addr {
+  font-size: 13px;
+  opacity: 0.8;
+  margin: 0;
+}
+
+.pour-go {
+  width: 100%;
+  justify-content: center;
+  min-height: 56px;
+  font-size: 17px;
+}
+
+.pour-done {
+  text-align: center;
+  padding: 10px 0;
+}
+
+.pour-done svg {
+  width: 120px;
+  margin: 0 auto 10px;
+  display: block;
+}
+
+.pour-err {
+  color: #FCA5A5;
+  font-size: 13px;
+  font-weight: 600;
+  margin: 0;
+}
+
+@media (max-width: 900px) {
+  .pour-lgrid {
+    grid-template-columns: 1fr;
+  }
+
+  .pour-prev {
+    position: static;
+  }
+
+  .pour-f2 {
+    grid-template-columns: 1fr;
+  }
+
+  .pour-fs {
+    padding: 20px;
+  }
+
+  .pour-f2-basics {
+    gap: 10px;
+  }
+}
+
 /* 7. Today's Arena (gold) */
 .pour-arena {
   padding: 120px 0 140px;
