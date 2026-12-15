@@ -168,99 +168,81 @@ describe('VanitySaltCard', () => {
 });
 
 describe('VaultModeSelector', () => {
-  it('switches across all 6 Vault Modes, hashes X handle, validates Team Split 10,000 bps rule, and previews POUR Split 50/20/15/15', () => {
+  it('switches across modes 0-4, validates X handle and team split textarea, and hides mode 5', () => {
     function Harness() {
       const [mode, setMode] = useState<VaultModeId>(0);
-      const [rewardAsset, setRewardAsset] = useState<Address>(ELYSIUM_ADDRESSES.EQSPCX);
+      const [rewardAsset, setRewardAsset] = useState<Address>(ELYSIUM_ADDRESSES.XAUT0);
       const [xHandle, setXHandle] = useState('');
       const [teamSplits, setTeamSplits] = useState<readonly TeamSplitRowInput[]>([
         { account: '0x1111111111111111111111111111111111111111', bps: '6000' },
         { account: '0x2222222222222222222222222222222222222222', bps: '3000' },
       ]);
-      const [marketingWallet, setMarketingWallet] = useState('');
-      const [treasuryWallet, setTreasuryWallet] = useState('');
 
       return (
         <VaultModeSelector
           vaultMode={mode}
           onVaultModeChange={setMode}
-          quoteAsset={zeroAddress}
+          quoteAsset={ELYSIUM_ADDRESSES.XAUT0}
           dividendRewardAsset={rewardAsset}
           onDividendRewardAssetChange={setRewardAsset}
           xHandle={xHandle}
           onXHandleChange={setXHandle}
           teamSplits={teamSplits}
           onTeamSplitsChange={setTeamSplits}
-          pourMarketingWallet={marketingWallet}
-          onPourMarketingWalletChange={setMarketingWallet}
-          pourTreasuryWallet={treasuryWallet}
-          onPourTreasuryWalletChange={setTreasuryWallet}
         />
       );
     }
 
     render(<Harness />);
 
-    // Mode 0: Hard-Asset Dividends picker
-    expect(screen.getByRole('button', { name: /Hard-Asset Dividends/i })).toHaveAttribute(
-      'aria-pressed',
-      'true',
+    // Mode 0: Holder dividends picker with pair-scoped reward options
+    expect(document.querySelector<HTMLInputElement>('input[name="mode"][value="0"]')?.checked).toBe(
+      true,
     );
-    expect(screen.getByRole('button', { name: /Tether Gold \(XAUt0\)/i })).toBeInTheDocument();
+    expect(screen.getByText('same as pair')).toBeInTheDocument();
+    expect(document.querySelector('input[name="mode"][value="5"]')).toBeNull();
 
-    // Mode 1: X Creator Vault
-    fireEvent.click(screen.getByRole('button', { name: /X Creator Vault/i }));
-    const handleInput = screen.getByLabelText(/Beneficiary X handle/i);
+    // Mode 1: X account vault
+    fireEvent.click(document.querySelector<HTMLInputElement>('input[name="mode"][value="1"]')!);
+    const handleInput = screen.getByLabelText(/X account that receives the fees/i);
     fireEvent.change(handleInput, { target: { value: '@PourMarkets' } });
-    expect(screen.getByText('@pourmarkets')).toBeInTheDocument();
+    expect(screen.getByText(/Locked for @pourmarkets/i)).toBeInTheDocument();
 
-    // Mode 2: 50/50 Combo shows both reward picker and X handle input
-    fireEvent.click(screen.getByRole('button', { name: /50\/50 Combo/i }));
-    expect(screen.getByLabelText(/Beneficiary X handle/i)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Wrapped NVIDIA/i })).toBeInTheDocument();
+    // Mode 2: Half and half shows both Pay holders in and X account input
+    fireEvent.click(document.querySelector<HTMLInputElement>('input[name="mode"][value="2"]')!);
+    expect(screen.getByLabelText(/X account that receives the fees/i)).toBeInTheDocument();
+    expect(screen.getByText('Pay holders in')).toBeInTheDocument();
 
-    // Mode 3: Buyback & Burn
-    fireEvent.click(screen.getByRole('button', { name: /Buyback & Burn/i }));
-    expect(screen.getByText(/0x000000000000000000000000000000000000dEaD/i)).toBeInTheDocument();
+    // Mode 3: Buy back and burn hides dividend and X inputs
+    fireEvent.click(document.querySelector<HTMLInputElement>('input[name="mode"][value="3"]')!);
+    expect(screen.queryByText('Pay holders in')).not.toBeInTheDocument();
 
-    // Mode 4: Team / CTO Split shows human-friendly % UI backed by 10,000 bps contract sum rule
-    fireEvent.click(screen.getByRole('button', { name: /Team \/ CTO Split/i }));
-    expect(screen.getByText(/90% \/ 100%/i)).toBeInTheDocument();
-    const secondPctInput = screen.getByLabelText(/Recipient #2 share percent/i);
-    fireEvent.change(secondPctInput, { target: { value: '40' } });
-    expect(screen.getByText(/100% \/ 100%/i)).toBeInTheDocument();
-
-    // Mode 5: POUR Split (50/20/15/15) previews split from economics.ts and validates immutable wallets
-    fireEvent.click(screen.getByRole('button', { name: /POUR Split \(50\/20\/15\/15\)/i }));
-    expect(screen.getByText('POUR Creator Fee Split')).toBeInTheDocument();
-    expect(screen.getByText('50%')).toBeInTheDocument();
-    expect(screen.getByText('20%')).toBeInTheDocument();
-    expect(screen.getAllByText('15%')).toHaveLength(2);
-    expect(screen.getByText('PourBuybackVault')).toBeInTheDocument();
-    expect(screen.getByText('HYPE Dividends')).toBeInTheDocument();
-
-    const mktgInput = screen.getByLabelText(/Marketing wallet address/i);
-    const trsyInput = screen.getByLabelText(/Treasury wallet address/i);
-    fireEvent.change(mktgInput, { target: { value: '0x1111111111111111111111111111111111111111' } });
-    expect(screen.getByRole('alert')).toHaveTextContent(/Treasury wallet needs a valid 0x address/i);
-    fireEvent.change(trsyInput, { target: { value: '0x2222222222222222222222222222222222222222' } });
+    // Mode 4: Team split textarea validates 100% sum rule
+    fireEvent.click(document.querySelector<HTMLInputElement>('input[name="mode"][value="4"]')!);
+    const teamInput = screen.getByLabelText(/Wallets and shares/i);
+    expect(screen.getByRole('alert')).toHaveTextContent(/100%/i);
+    fireEvent.change(teamInput, {
+      target: {
+        value:
+          '0x1111111111111111111111111111111111111111 60\n0x2222222222222222222222222222222222222222 40',
+      },
+    });
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });
 
-describe('LaunchForm (/launch 2-step wizard)', () => {
-  it('prefills ?cto=0x... provenance, updates live preview and fee splits across steps, and shows 0 HYPE launch CTA', async () => {
+describe('LaunchForm (/launch single-page redesign)', () => {
+  it('prefills ?cto=0x... provenance, updates live preview and fee splits, and renders vanity salt panel', async () => {
     const ctoOrigin = getAddress('0x7777000000000000000000000000000000000001');
     navigationMock.search = `cto=${ctoOrigin}`;
 
     renderWithProviders(<LaunchForm />);
 
-    // Verified Montra CTO prefill banner + sticky preview
+    // Verified Montra CTO prefill + sticky preview
     expect(screen.getByText(/Montra CTO · 1\.2x Day-1 Boost/i)).toBeInTheDocument();
-    expect(screen.getByText('0x7777...0001')).toBeInTheDocument();
-    expect(screen.getByText('On the board')).toBeInTheDocument();
+    expect(screen.getByLabelText(/Original Montra token address/i)).toHaveValue(ctoOrigin);
 
-    // Step 1: Fill identity and watch sticky preview update live
+    // Fill basics and watch sticky preview update live
     fireEvent.change(screen.getByLabelText(/^Name$/i), {
       target: { value: 'Aurelia Reserve' },
     });
@@ -270,17 +252,15 @@ describe('LaunchForm (/launch 2-step wizard)', () => {
     expect(screen.getByText('Aurelia Reserve')).toBeInTheDocument();
     expect(screen.getByText('$AURE')).toBeInTheDocument();
 
-    // Move to Step 2: Economics & Vault
-    fireEvent.click(screen.getByRole('button', { name: /Continue to Economics/i }));
+    // Default 1% fee tier -> Every 100 HYPE traded pays 1 HYPE (0.60 creator)
+    const splitBox = screen.getByTestId('launch-fee-split');
+    expect(splitBox).toHaveTextContent('Every 100 HYPE traded pays 1 HYPE');
+    expect(splitBox).toHaveTextContent('0.60');
 
-    // Default 2.00% fee tier -> 1.60% to vault · 0.40% protocol
-    await waitFor(() => {
-      expect(screen.getByText(/1\.60% to vault · 0\.40% protocol/i)).toBeInTheDocument();
-    });
-
-    // Switch to 5.00% tier -> 4.60% to vault · 0.40% protocol
-    fireEvent.click(screen.getByRole('button', { name: /5\.00%/i }));
-    expect(screen.getByText(/4\.60% to vault · 0\.40% protocol/i)).toBeInTheDocument();
+    // Switch to 5% tier -> 4.60 to What's inside
+    fireEvent.click(document.querySelector<HTMLInputElement>('input[name="fee"][value="5"]')!);
+    expect(splitBox).toHaveTextContent('Every 100 HYPE traded pays 5 HYPE');
+    expect(splitBox).toHaveTextContent('4.60');
 
     // Expand Vanity panel to inspect predicted 0x...901d address
     fireEvent.click(screen.getByRole('button', { name: /Vanity address \(0x\.\.\.901d\)/i }));
@@ -290,17 +270,14 @@ describe('LaunchForm (/launch 2-step wizard)', () => {
       );
     });
 
-    // Primary CTA and 10% dev buy cap inside advanced panel
-    expect(screen.getByRole('button', { name: /Launch Token · 0 HYPE/i })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /Anti-snipe & first buy/i }));
-    expect(screen.getByText(/10%/i)).toBeInTheDocument();
+    // Disconnected CTA and 10% dev buy note
+    expect(screen.getByRole('button', { name: 'Connect wallet to launch' })).toBeInTheDocument();
+    expect(screen.getByText(/Capped at 10% of supply/i)).toBeInTheDocument();
   });
 
   it('renders /launch page cleanly inside Suspense with zero data: URIs', () => {
     const { container } = renderWithProviders(<LaunchPage />);
-    expect(
-      screen.getByRole('heading', { name: /Launch a token on POUR/i }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /^Launch a token$/i })).toBeInTheDocument();
     expect(container.innerHTML).not.toContain('data:');
   });
 });
@@ -604,23 +581,13 @@ describe('On-chain writeContract parity & SSR safety', () => {
 
       renderWithProviders(<LaunchForm />);
 
-      // Step 1: Identity
       fireEvent.change(screen.getByLabelText(/^Name$/i), {
         target: { value: 'Sunlit Bullion' },
       });
       fireEvent.change(screen.getByLabelText(/^Ticker$/i), {
         target: { value: 'SUNL' },
       });
-      fireEvent.click(screen.getByRole('button', { name: /Continue to Economics/i }));
-
-      // Step 2: Expand First Buy and Vanity Address
-      await waitFor(() => {
-        expect(
-          screen.getByRole('button', { name: /Anti-snipe & first buy/i }),
-        ).toBeInTheDocument();
-      });
-      fireEvent.click(screen.getByRole('button', { name: /Anti-snipe & first buy/i }));
-      fireEvent.change(screen.getByLabelText(/First buy \(HYPE, optional\)/i), {
+      fireEvent.change(screen.getByLabelText(/Buy at launch \(HYPE\)/i), {
         target: { value: '0.5' },
       });
 
@@ -631,7 +598,7 @@ describe('On-chain writeContract parity & SSR safety', () => {
         );
       });
 
-      fireEvent.click(screen.getByRole('button', { name: /Launch \+ Buy 0\.5 HYPE/i }));
+      fireEvent.click(screen.getByRole('button', { name: 'Launch for gas only' }));
 
       await waitFor(() => {
         expect(wagmiMock.writeContractAsync).toHaveBeenCalledTimes(1);

@@ -326,7 +326,7 @@ describe('Whole-branch audit regressions', () => {
   });
 
   describe('[C4] Live Gold (XAUt0) dividend option without preview sentinels', () => {
-    it('exposes live Tether Gold (XAUt0) as a normal option in VaultModeSelector with zero Preview badge', () => {
+    it('exposes live Gold (XAUt0) as a normal option in VaultModeSelector with zero Preview badge', () => {
       function Harness() {
         const [mode, setMode] = useState<VaultModeId>(0);
         const [reward, setReward] = useState<Address>(ELYSIUM_ADDRESSES.XAUT0);
@@ -338,7 +338,7 @@ describe('Whole-branch audit regressions', () => {
           <VaultModeSelector
             vaultMode={mode}
             onVaultModeChange={setMode}
-            quoteAsset={zeroAddress}
+            quoteAsset={ELYSIUM_ADDRESSES.XAUT0}
             dividendRewardAsset={reward}
             onDividendRewardAssetChange={setReward}
             xHandle={xHandle}
@@ -350,11 +350,13 @@ describe('Whole-branch audit regressions', () => {
       }
 
       render(<Harness />);
-      expect(screen.getByRole('button', { name: /Tether Gold \(XAUt0\)/i })).toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: /Tokenized Gold Bullion/i })).not.toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: /Tokenized Silver Bullion/i })).not.toBeInTheDocument();
+      expect(
+        document.querySelector<HTMLInputElement>(
+          `input[name="asset"][value="${getAddress(ELYSIUM_ADDRESSES.XAUT0)}"]`,
+        )?.checked,
+      ).toBe(true);
       expect(screen.queryByText('Preview')).not.toBeInTheDocument();
-      expect(screen.getByRole('button', { name: /SpaceX Pre-IPO/i })).toBeInTheDocument();
+      expect(screen.getByText('same as pair')).toBeInTheDocument();
     });
 
     it('accepts live XAUt0 Gold in buildLaunchContractArgs for live launches', () => {
@@ -379,20 +381,34 @@ describe('Whole-branch audit regressions', () => {
       expect(built.params.dividendRewardAsset).toBe(ELYSIUM_ADDRESSES.XAUT0);
     });
 
-    it('defaults LaunchForm dividendRewardAsset to live XAUt0 Gold when contracts are configured', async () => {
+    it('defaults LaunchForm dividendRewardAsset to the active pair (HYPE native zeroAddress, or Gold XAUt0 when Gold pair selected)', async () => {
       await withConfiguredEnv(async () => {
         wagmiMock.isConnected = true;
         wagmiMock.address = getAddress('0x8888000000000000000000000000000000000001');
-        wagmiMock.readContractData = getAddress('0x3333000000000000000000000000000000000001');
+        wagmiMock.readContractHandler = ({ functionName }) =>
+          functionName === 'memeTokenImpl'
+            ? { data: getAddress('0x3333000000000000000000000000000000000001') }
+            : { data: undefined };
 
         renderWithProviders(<LaunchForm />);
 
-        // Move to Step 2 (Economics & Vault) and expand Vanity address panel
-        fireEvent.click(screen.getByRole('button', { name: /Economics & Vault/i }));
+        // Default pair is HYPE -> Pay holders in defaults to native HYPE (address(0))
+        expect(
+          document.querySelector<HTMLInputElement>(`input[name="asset"][value="${zeroAddress}"]`)
+            ?.checked,
+        ).toBe(true);
 
-        const goldBtn = await screen.findByRole('button', { name: /Tether Gold \(XAUt0\)/i });
-        expect(screen.queryByRole('button', { name: /Tokenized Gold Bullion/i })).not.toBeInTheDocument();
-        expect(goldBtn).toHaveAttribute('aria-pressed', 'true');
+        // Selecting Gold (XAUt0) pair defaults Pay holders in to XAUt0 with zero Preview badge
+        const goldPair = document.querySelector<HTMLInputElement>(
+          'input[name="pair"][value="XAUt0"]',
+        )!;
+        fireEvent.click(goldPair);
+        expect(
+          document.querySelector<HTMLInputElement>(
+            `input[name="asset"][value="${getAddress(ELYSIUM_ADDRESSES.XAUT0)}"]`,
+          )?.checked,
+        ).toBe(true);
+        expect(screen.queryByText('Preview')).not.toBeInTheDocument();
 
         fireEvent.click(screen.getByRole('button', { name: /Vanity address \(0x\.\.\.901d\)/i }));
         await waitFor(() => {
@@ -440,8 +456,8 @@ describe('Whole-branch audit regressions', () => {
 
           renderWithProviders(<LaunchForm />);
 
-          // Step 1: Select USDC quote pair & attach PNG artwork
-          fireEvent.click(screen.getByRole('button', { name: /^USDC$/i }));
+          // Select USDC quote pair & attach PNG artwork
+          fireEvent.click(document.querySelector<HTMLInputElement>('input[name="pair"][value="USDC"]')!);
 
           // Attach valid PNG token icon so any erroneous launch confirmation would invoke signMessageAsync
           const validPng = new Uint8Array(40);
@@ -462,11 +478,7 @@ describe('Whole-branch audit regressions', () => {
             expect(screen.getByText(/token\.png/i)).toBeInTheDocument();
           });
 
-          // Move to Step 2 and expand Anti-snipe & first buy accordion
-          fireEvent.click(screen.getByRole('button', { name: /Economics & Vault/i }));
-          const advancedBtn = await screen.findByRole('button', { name: /Anti-snipe & first buy/i });
-          fireEvent.click(advancedBtn);
-          fireEvent.change(screen.getByLabelText(/First buy \(USDC, optional\)/i), {
+          fireEvent.change(screen.getByLabelText(/Buy at launch \(USDC\)/i), {
             target: { value: '100' },
           });
 
@@ -492,8 +504,8 @@ describe('Whole-branch audit regressions', () => {
             expect(allowanceRefetch).toHaveBeenCalledTimes(1);
           });
 
-          expect(screen.queryByText(/Live on Kinetiq Elysium/i)).not.toBeInTheDocument();
-          expect(screen.queryByText(/Open Trading Terminal/i)).not.toBeInTheDocument();
+          expect(screen.queryByTestId('launch-success-state')).not.toBeInTheDocument();
+          expect(screen.queryByText(/Open the token page/i)).not.toBeInTheDocument();
           expect(wagmiMock.signMessageAsync).not.toHaveBeenCalled();
           expect(screen.getByText(/USDC approved for first buy\./i)).toBeInTheDocument();
         },
@@ -517,13 +529,7 @@ describe('Whole-branch audit regressions', () => {
         fireEvent.change(screen.getByLabelText(/^Ticker$/i), {
           target: { value: 'PSBK' },
         });
-        fireEvent.click(screen.getByRole('button', { name: /Continue to Economics/i }));
 
-        await waitFor(() => {
-          expect(
-            screen.getByRole('button', { name: /Vanity address \(0x\.\.\.901d\)/i }),
-          ).toBeInTheDocument();
-        });
         fireEvent.click(screen.getByRole('button', { name: /Vanity address \(0x\.\.\.901d\)/i }));
 
         await waitFor(() => {
@@ -532,7 +538,7 @@ describe('Whole-branch audit regressions', () => {
           );
         });
 
-        fireEvent.click(screen.getByRole('button', { name: /Launch Token · 0 HYPE/i }));
+        fireEvent.click(screen.getByRole('button', { name: 'Launch for gas only' }));
 
         await waitFor(() => {
           expect(screen.getByRole('alert')).toHaveTextContent(/901d/i);
@@ -586,20 +592,14 @@ describe('Whole-branch audit regressions', () => {
             fireEvent.change(screen.getByLabelText(/^Ticker$/i), {
               target: { value: 'EXPD' },
             });
-            fireEvent.click(screen.getByRole('button', { name: /Continue to Economics/i }));
 
-            await waitFor(() => {
-              expect(
-                screen.getByRole('button', { name: /Vanity address \(0x\.\.\.901d\)/i }),
-              ).toBeInTheDocument();
-            });
             fireEvent.click(screen.getByRole('button', { name: /Vanity address \(0x\.\.\.901d\)/i }));
             fireEvent.click(screen.getByRole('button', { name: /Reserve signed salt/i }));
             await waitFor(() => {
               expect(screen.getByText(/^Expired$/i)).toBeInTheDocument();
             });
 
-            fireEvent.click(screen.getByRole('button', { name: /Launch Token · 0 HYPE/i }));
+            fireEvent.click(screen.getByRole('button', { name: 'Launch for gas only' }));
 
             await waitFor(() => {
               expect(screen.getByRole('alert')).toHaveTextContent(/expired/i);
@@ -1285,13 +1285,17 @@ describe('Whole-branch audit regressions', () => {
       }
 
       render(<SplitHarness />);
-      const input = screen.getByLabelText(/Recipient #2 share percent/i) as HTMLInputElement;
-      fireEvent.change(input, { target: { value: '33.' } });
-      expect(input.value).toBe('33.');
+      const textarea = screen.getByLabelText(/Wallets and shares/i) as HTMLTextAreaElement;
+      const draftValue =
+        '0x1111111111111111111111111111111111111111 66.67\n0x2222222222222222222222222222222222222222 33.';
+      fireEvent.change(textarea, { target: { value: draftValue } });
+      expect(textarea.value).toBe(draftValue);
 
-      fireEvent.change(input, { target: { value: '33.33' } });
-      expect(input.value).toBe('33.33');
-      expect(screen.getByText(/100% \/ 100%/i)).toBeInTheDocument();
+      const finalValue =
+        '0x1111111111111111111111111111111111111111 66.67\n0x2222222222222222222222222222222222222222 33.33';
+      fireEvent.change(textarea, { target: { value: finalValue } });
+      expect(textarea.value).toBe(finalValue);
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     });
   });
 
