@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "next dev -p 3000",
     "build": "next build",
+    "build:og": "node scripts/build-og-image.mjs",
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src --max-warnings 0",
@@ -26,6 +27,9 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.20.0",
+    "@fontsource/anybody": "^5.3.1",
+    "@fontsource/instrument-sans": "^5.3.1",
+    "@fontsource/jetbrains-mono": "^5.3.1",
     "@tailwindcss/postcss": "^4.0.0",
     "@testing-library/jest-dom": "^6.6.3",
     "@testing-library/react": "^16.2.0",
