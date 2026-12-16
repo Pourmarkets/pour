@@ -1,15 +1,16 @@
 import { ELYSIUM_ADDRESSES } from '@pour/shared';
 import { describe, expect, it, vi } from 'vitest';
-import { type Hex, getAddress, parseEther, zeroAddress } from 'viem';
+import { type Address, type Hex, encodeAbiParameters, getAddress, parseEther, zeroAddress } from 'viem';
 import { runArenaLoop } from '../arenaLoop.js';
 import { runBuybackLoop } from '../buybackLoop.js';
 import { runDividendLoop } from '../dividendLoop.js';
+import * as quoterModule from '../quoter.js';
 import {
   Q96,
+  buildErc20SimulationStateOverride,
   computeV4PoolStateSlot,
   createOnChainQuoteProvider,
   decodeV4SqrtPriceX96,
-  quoteFromSqrtPriceX96,
 } from '../quoter.js';
 
 const TOK_A = getAddress('0x100000000000000000000000000000000000901d');
@@ -17,31 +18,29 @@ const REWARD_GOLD = getAddress('0x7777777777777777777777777777777777777777');
 const REF_2 = getAddress('0xcccccccccccccccccccccccccccccccccccccccc');
 const TX_HASH = `0x${'ff'.repeat(32)}` as Hex;
 
-describe('Keeper audit regressions (quoter, reward cooldown, WHYPE fast-path, dedup)', () => {
-  it('computes exact BigInt V3/V4 spot quotes and decodes packed V4 slot0 sqrtPriceX96', () => {
-    // At sqrtPriceX96 = 2 * Q96, price(token1/token0) = 4.0
-    const out0to1 = quoteFromSqrtPriceX96({
-      amountIn: parseEther('10'),
-      sqrtPriceX96: 2n * Q96,
-      zeroForOne: true,
-      feePips: 3_000n, // 0.30%
-    });
-    expect(out0to1).toBe((parseEther('10') * 997_000n * 4n) / 1_000_000n);
+function encodeUint256(value: bigint): Hex {
+  return encodeAbiParameters([{ type: 'uint256' }], [value]);
+}
 
-    const out1to0 = quoteFromSqrtPriceX96({
-      amountIn: parseEther('40'),
-      sqrtPriceX96: 2n * Q96,
-      zeroForOne: false,
-      feePips: 10_000n, // 1.00%
-    });
-    expect(out1to0).toBe((parseEther('40') * 990_000n) / (1_000_000n * 4n));
+describe('Keeper audit regressions (eth_call router quoter, reward cooldown, WHYPE fast-path, dedup)', () => {
+  it('deletes quoteFromSqrtPriceX96 and decodes packed V4 slot0 sqrtPriceX96 for filler reads', () => {
+    expect('quoteFromSqrtPriceX96' in quoterModule).toBe(false);
 
     const poolId = `0x${'12'.repeat(32)}` as Hex;
     expect(computeV4PoolStateSlot(poolId)).toMatch(/^0x[0-9a-f]{64}$/);
 
-    // Packed slot0 word: upper bits hold tick/fees, lower 160 bits hold sqrtPriceX96
     const packedWord = `0x${((12345n << 160n) | (2n * Q96)).toString(16).padStart(64, '0')}` as Hex;
     expect(decodeV4SqrtPriceX96(packedWord)).toBe(2n * Q96);
+
+    const override = buildErc20SimulationStateOverride({
+      token: ELYSIUM_ADDRESSES.USDC,
+      owner: REF_2,
+      spender: ELYSIUM_ADDRESSES.SwapRouter02,
+      amount: 1_000_000n,
+    });
+    expect(override).toHaveLength(1);
+    expect(override[0]?.address).toBe(getAddress(ELYSIUM_ADDRESSES.USDC));
+    expect(override[0]?.stateDiff?.length).toBe(10); // 5 standard ERC-20 (balance, allowance) slot pairs
   });
 
   it('enforces rewardAsset cooldownSeconds rather than quoteAsset cooldownSeconds in dividendLoop', async () => {
@@ -144,42 +143,73 @@ describe('Keeper audit regressions (quoter, reward cooldown, WHYPE fast-path, de
     expect(proposeRef).toHaveBeenCalledTimes(1);
   });
 
-  it('queries AssetRegistry.getPairRoute with raw zeroAddress for native HYPE and rejects zero v3FeeTier', async () => {
+  it('simulates SwapRouter02.exactInputSingle via eth_call with balance/ERC20 stateOverride and rejects zero v3FeeTier', async () => {
     const mockPool = getAddress('0x5555555555555555555555555555555555555555');
     const registry = getAddress('0x6666666666666666666666666666666666666666');
+    const hook = getAddress('0x777777777777777777777777777777777777901d');
+    const buybackVault = getAddress('0x8888888888888888888888888888888888888888');
     const seenPairArgs: unknown[] = [];
+    const seenEthCalls: Array<{ to?: Address; value?: bigint; stateOverride?: unknown[] }> = [];
 
     const readContract = vi.fn(async (req: { functionName: string; args?: readonly unknown[] }) => {
       if (req.functionName === 'getPairRoute') {
         seenPairArgs.push(req.args);
-        // Return feeTier=0 for USDC->HYPE to verify zero feeTier returns 0n
-        if (req.args?.[0] === ELYSIUM_ADDRESSES.USDC) {
+        if (req.args?.[0] === ELYSIUM_ADDRESSES.KNTQ) {
           return [mockPool, 0] as const;
         }
-        return [mockPool, 3_000] as const;
+        return [mockPool, 500] as const;
       }
-      if (req.functionName === 'token0') return ELYSIUM_ADDRESSES.WHYPE;
-      if (req.functionName === 'slot0') return [2n * Q96, 0, 0, 0, 0, 0, true] as const;
+      if (req.functionName === 'tokenToPoolId') {
+        return `0x${'ab'.repeat(32)}` as Hex;
+      }
       return 0n;
     });
 
-    const quoter = createOnChainQuoteProvider({
-      publicClient: { readContract } as never,
-      assetRegistry: registry,
-      launchHook: zeroAddress,
-      poolManager: zeroAddress,
+    const call = vi.fn(async (req: { to?: Address; value?: bigint; stateOverride?: unknown[] }) => {
+      seenEthCalls.push(req);
+      if (req.to === hook) {
+        return { data: encodeUint256(191_216_581n * 10n ** 18n) };
+      }
+      // Return realistic impact-adjusted swap outputs
+      if (req.value && req.value > 0n) {
+        return { data: encodeUint256(619_869_030n) }; // HYPE -> USDC
+      }
+      return { data: encodeUint256(1_566_836_000_000_000_000n) }; // USDC -> WHYPE
     });
 
-    const hypeToGold = await quoter.quoteDexSwap({
+    const quoter = createOnChainQuoteProvider({
+      publicClient: { readContract, call } as never,
+      assetRegistry: registry,
+      launchHook: hook,
+      poolManager: ELYSIUM_ADDRESSES.PoolManager,
+      swapRouter: ELYSIUM_ADDRESSES.SwapRouter02,
+      pourBuybackVault: buybackVault,
+    });
+
+    // Native HYPE -> USDC simulates SwapRouter02 with msg.value + native balance override
+    const hypeToUsdc = await quoter.quoteDexSwap({
       quoteAsset: zeroAddress,
-      rewardAsset: REWARD_GOLD,
+      rewardAsset: ELYSIUM_ADDRESSES.USDC,
       clipAmount: parseEther('10'),
     });
-    expect(seenPairArgs[0]).toEqual([zeroAddress, REWARD_GOLD]);
-    expect(hypeToGold).toBe((parseEther('10') * 997_000n * 4n) / 1_000_000n);
+    expect(seenPairArgs[0]).toEqual([zeroAddress, ELYSIUM_ADDRESSES.USDC]);
+    expect(hypeToUsdc).toBe(619_869_030n);
+    expect(seenEthCalls[0]?.to).toBe(getAddress(ELYSIUM_ADDRESSES.SwapRouter02));
+    expect(seenEthCalls[0]?.value).toBe(parseEther('10'));
 
-    const usdcToHypeZeroFee = await quoter.quoteErc20ToHypeOut(ELYSIUM_ADDRESSES.USDC, parseEther('10'));
-    expect(seenPairArgs[1]).toEqual([ELYSIUM_ADDRESSES.USDC, zeroAddress]);
-    expect(usdcToHypeZeroFee).toBe(0n);
+    // ERC-20 USDC -> HYPE simulates SwapRouter02 with ERC-20 stateDiff override (value = 0n)
+    const usdcToHype = await quoter.quoteErc20ToHypeOut(ELYSIUM_ADDRESSES.USDC, 100_000_000n);
+    expect(usdcToHype).toBe(1_566_836_000_000_000_000n);
+    expect(seenEthCalls[1]?.value).toBe(0n);
+    expect(seenEthCalls[1]?.stateOverride).toHaveLength(1);
+
+    // Zero feeTier returns 0n without calling SwapRouter02
+    const zeroFee = await quoter.quoteErc20ToHypeOut(ELYSIUM_ADDRESSES.KNTQ, parseEther('10'));
+    expect(zeroFee).toBe(0n);
+
+    // HYPE -> $POUR buyback simulates LaunchHook.executePourBuybackBurn with pourBuybackVault balance override
+    const pourOut = await quoter.quoteHypeToPourOut(TOK_A, parseEther('10'));
+    expect(pourOut).toBe(191_216_581n * 10n ** 18n);
+    expect(seenEthCalls[2]?.to).toBe(hook);
   });
 });

@@ -2,7 +2,7 @@ import {
   ASSET_REGISTRY_ABI,
   ELYSIUM_ADDRESSES,
   LAUNCH_HOOK_ABI,
-  POOL_MANAGER_ABI,
+  ZAP_ROUTER_ABI,
   createConcurrencyLimiter,
   withRetry,
 } from '@pour/shared';
@@ -10,9 +10,13 @@ import {
   type Address,
   type Hex,
   type PublicClient,
+  type StateOverride,
+  decodeFunctionResult,
   encodeAbiParameters,
+  encodeFunctionData,
   getAddress,
   keccak256,
+  toHex,
   zeroAddress,
 } from 'viem';
 import type { KeeperQuoteProvider } from './gateway.js';
@@ -21,59 +25,73 @@ const Q96 = 1n << 96n;
 const Q192 = 1n << 192n;
 const POOLS_MAPPING_SLOT = 6n; // Canonical Uniswap v4 PoolManager `mapping(PoolId => Pool.State) _pools`
 
-const UNISWAP_V3_POOL_MIN_ABI = [
+const SIM_CALLER: Address = getAddress('0x000000000000000000000000000000000000cAfE');
+const SIM_GAS_BUFFER_WEI = 10n * 10n ** 18n;
+const SIM_DEADLINE = (1n << 64n) - 1n;
+
+// Standard ERC-20 (balanceOfSlot, allowanceSlot) pairs: OZ v5 (0/1), WETH9/Solmate (3/4), FiatTokenV2 (9/10), OZ v4 Upgradeable (51/52), ERC-7201
+const ERC7201_ERC20_BALANCES_SLOT =
+  0x52c63247e1f47db19d5ce0460030c497f067ca4cebf71ba98eeadabe20bace00n;
+const STANDARD_ERC20_SLOT_PAIRS: readonly (readonly [bigint, bigint])[] = [
+  [0n, 1n],
+  [3n, 4n],
+  [9n, 10n],
+  [51n, 52n],
+  [ERC7201_ERC20_BALANCES_SLOT, ERC7201_ERC20_BALANCES_SLOT + 1n],
+];
+
+const SWAP_ROUTER_02_EXACT_INPUT_SINGLE_ABI = [
   {
     type: 'function',
-    name: 'token0',
-    inputs: [],
-    outputs: [{ name: '', type: 'address' }],
-    stateMutability: 'view',
-  },
-  {
-    type: 'function',
-    name: 'token1',
-    inputs: [],
-    outputs: [{ name: '', type: 'address' }],
-    stateMutability: 'view',
-  },
-  {
-    type: 'function',
-    name: 'slot0',
-    inputs: [],
-    outputs: [
-      { name: 'sqrtPriceX96', type: 'uint160' },
-      { name: 'tick', type: 'int24' },
-      { name: 'observationIndex', type: 'uint16' },
-      { name: 'observationCardinality', type: 'uint16' },
-      { name: 'observationCardinalityNext', type: 'uint16' },
-      { name: 'feeProtocol', type: 'uint8' },
-      { name: 'unlocked', type: 'bool' },
+    name: 'exactInputSingle',
+    inputs: [
+      {
+        name: 'params',
+        type: 'tuple',
+        components: [
+          { name: 'tokenIn', type: 'address' },
+          { name: 'tokenOut', type: 'address' },
+          { name: 'fee', type: 'uint24' },
+          { name: 'recipient', type: 'address' },
+          { name: 'amountIn', type: 'uint256' },
+          { name: 'amountOutMinimum', type: 'uint256' },
+          { name: 'sqrtPriceLimitX96', type: 'uint160' },
+        ],
+      },
     ],
-    stateMutability: 'view',
+    outputs: [{ name: 'amountOut', type: 'uint256' }],
+    stateMutability: 'payable',
   },
 ] as const;
 
-/** Computes exact BigInt swap output from `sqrtPriceX96` (token1/token0 * 2^96) with zero float drift. */
-export function quoteFromSqrtPriceX96(params: {
-  readonly amountIn: bigint;
-  readonly sqrtPriceX96: bigint;
-  readonly zeroForOne: boolean;
-  readonly feePips?: bigint;
-}): bigint {
-  if (params.amountIn <= 0n || params.sqrtPriceX96 <= 0n) return 0n;
-  const feePips = params.feePips ?? 3_000n;
-  if (feePips < 0n || feePips >= 1_000_000n) return 0n;
+/** Builds a multi-layout ERC-20 balance and allowance stateDiff for `eth_call` router simulation. */
+export function buildErc20SimulationStateOverride(params: {
+  readonly token: Address;
+  readonly owner: Address;
+  readonly spender: Address;
+  readonly amount: bigint;
+}): StateOverride {
+  const token = getAddress(params.token);
+  const owner = getAddress(params.owner);
+  const spender = getAddress(params.spender);
+  const encodedValue = toHex(params.amount, { size: 32 });
 
-  const netIn = (params.amountIn * (1_000_000n - feePips)) / 1_000_000n;
-  if (netIn <= 0n) return 0n;
-
-  const priceX192 = params.sqrtPriceX96 * params.sqrtPriceX96;
-  if (priceX192 === 0n) return 0n;
-
-  if (params.zeroForOne) {
-    return (netIn * priceX192) / Q192;
+  const stateDiff: Array<{ slot: Hex; value: Hex }> = [];
+  for (const [balSlot, allowSlot] of STANDARD_ERC20_SLOT_PAIRS) {
+    const balKey = keccak256(
+      encodeAbiParameters([{ type: 'address' }, { type: 'uint256' }], [owner, balSlot]),
+    );
+    const allowInner = keccak256(
+      encodeAbiParameters([{ type: 'address' }, { type: 'uint256' }], [owner, allowSlot]),
+    );
+    const allowKey = keccak256(
+      encodeAbiParameters([{ type: 'address' }, { type: 'bytes32' }], [spender, allowInner]),
+    );
+    stateDiff.push({ slot: balKey, value: encodedValue });
+    stateDiff.push({ slot: allowKey, value: encodedValue });
   }
-  return (netIn * Q192) / priceX192;
+
+  return [{ address: token, stateDiff }];
 }
 
 /** Computes the Uniswap V4 `PoolManager._pools[poolId].slot0` storage slot for `extsload`. */
@@ -97,17 +115,29 @@ export interface OnChainQuoterOptions {
   readonly assetRegistry: Address;
   readonly launchHook: Address;
   readonly poolManager: Address;
+  readonly swapRouter?: Address;
+  readonly zapRouter?: Address;
+  readonly pourBuybackVault?: Address;
   readonly whype?: Address;
 }
 
-/** On-chain Uniswap V3 (`AssetRegistry.getPairRoute` `slot0`) and V4 (`PoolManager.extsload`) spot quoter. */
+/**
+ * On-chain swap quoter that executes real router calls via `eth_call` with state overrides
+ * (`SwapRouter02.exactInputSingle`, `LaunchHook.executePourBuybackBurn`, `ZapRouter.buyExactHype`)
+ * so quotes reflect exact curve price impact and hook fees.
+ */
 export function createOnChainQuoteProvider(options: OnChainQuoterOptions): KeeperQuoteProvider {
   const readLimiter = createConcurrencyLimiter(3);
   const boundedRead = <T>(fn: () => Promise<T>): Promise<T> => readLimiter(() => withRetry(fn));
   const whype = getAddress(options.whype ?? ELYSIUM_ADDRESSES.WHYPE);
+  const swapRouter = getAddress(options.swapRouter ?? ELYSIUM_ADDRESSES.SwapRouter02);
+  const zapRouter = options.zapRouter ? getAddress(options.zapRouter) : zeroAddress;
+  const pourBuybackVault = options.pourBuybackVault ? getAddress(options.pourBuybackVault) : zeroAddress;
 
   async function quoteV3Pair(tokenInRaw: Address, tokenOutRaw: Address, amountIn: bigint): Promise<bigint> {
-    if (amountIn <= 0n || options.assetRegistry === zeroAddress) return 0n;
+    if (amountIn <= 0n || options.assetRegistry === zeroAddress || swapRouter === zeroAddress) {
+      return 0n;
+    }
     const rawIn = getAddress(tokenInRaw);
     const rawOut = getAddress(tokenOutRaw);
     const poolTokenIn = rawIn === zeroAddress ? whype : rawIn;
@@ -126,47 +156,120 @@ export function createOnChainQuoteProvider(options: OnChainQuoterOptions): Keepe
       );
       if (getAddress(twapPool) === zeroAddress || Number(feeTier) === 0) return 0n;
 
-      const [token0, slot0] = await Promise.all([
-        boundedRead(() =>
-          options.publicClient.readContract({
-            address: getAddress(twapPool),
-            abi: UNISWAP_V3_POOL_MIN_ABI,
-            functionName: 'token0',
-          }),
-        ),
-        boundedRead(() =>
-          options.publicClient.readContract({
-            address: getAddress(twapPool),
-            abi: UNISWAP_V3_POOL_MIN_ABI,
-            functionName: 'slot0',
-          }),
-        ),
-      ]);
+      const callData = encodeFunctionData({
+        abi: SWAP_ROUTER_02_EXACT_INPUT_SINGLE_ABI,
+        functionName: 'exactInputSingle',
+        args: [
+          {
+            tokenIn: poolTokenIn,
+            tokenOut: poolTokenOut,
+            fee: Number(feeTier),
+            recipient: SIM_CALLER,
+            amountIn,
+            amountOutMinimum: 1n,
+            sqrtPriceLimitX96: 0n,
+          },
+        ],
+      });
 
-      const sqrtPriceX96 = slot0[0];
-      if (sqrtPriceX96 === 0n) return 0n;
-      const zeroForOne = getAddress(token0) === poolTokenIn;
-      return quoteFromSqrtPriceX96({
-        amountIn,
-        sqrtPriceX96,
-        zeroForOne,
-        feePips: BigInt(feeTier),
+      const isNativeIn = rawIn === zeroAddress;
+      const stateOverride: StateOverride = isNativeIn
+        ? [{ address: SIM_CALLER, balance: amountIn + SIM_GAS_BUFFER_WEI }]
+        : buildErc20SimulationStateOverride({
+            token: poolTokenIn,
+            owner: SIM_CALLER,
+            spender: swapRouter,
+            amount: amountIn,
+          });
+
+      const res = await boundedRead(() =>
+        options.publicClient.call({
+          account: SIM_CALLER,
+          to: swapRouter,
+          data: callData,
+          value: isNativeIn ? amountIn : 0n,
+          stateOverride,
+        }),
+      );
+
+      if (!res.data || res.data === '0x') return 0n;
+      return decodeFunctionResult({
+        abi: SWAP_ROUTER_02_EXACT_INPUT_SINGLE_ABI,
+        functionName: 'exactInputSingle',
+        data: res.data,
       });
     } catch {
       return 0n;
     }
   }
 
-  async function quoteV4PoolBuy(tokenRaw: Address, clipAmount: bigint): Promise<bigint> {
-    if (
-      clipAmount <= 0n ||
-      options.launchHook === zeroAddress ||
-      options.poolManager === zeroAddress
-    ) {
-      return 0n;
+  async function simulateNativeHookBuyback(
+    poolId: Hex,
+    token: Address,
+    clipAmount: bigint,
+  ): Promise<bigint> {
+    if (pourBuybackVault !== zeroAddress && options.launchHook !== zeroAddress) {
+      const data = encodeFunctionData({
+        abi: LAUNCH_HOOK_ABI,
+        functionName: 'executePourBuybackBurn',
+        args: [poolId, token, 1n],
+      });
+      const res = await boundedRead(() =>
+        options.publicClient.call({
+          account: pourBuybackVault,
+          to: options.launchHook,
+          data,
+          value: clipAmount,
+          stateOverride: [{ address: pourBuybackVault, balance: clipAmount + SIM_GAS_BUFFER_WEI }],
+        }),
+      );
+      if (res.data && res.data !== '0x') {
+        return decodeFunctionResult({
+          abi: LAUNCH_HOOK_ABI,
+          functionName: 'executePourBuybackBurn',
+          data: res.data,
+        });
+      }
     }
 
-    const token = getAddress(tokenRaw);
+    if (zapRouter !== zeroAddress) {
+      const data = encodeFunctionData({
+        abi: ZAP_ROUTER_ABI,
+        functionName: 'buyExactHypeToDead',
+        args: [poolId, token, 1n],
+      });
+      const res = await boundedRead(() =>
+        options.publicClient.call({
+          account: SIM_CALLER,
+          to: zapRouter,
+          data,
+          value: clipAmount,
+          stateOverride: [{ address: SIM_CALLER, balance: clipAmount + SIM_GAS_BUFFER_WEI }],
+        }),
+      );
+      if (res.data && res.data !== '0x') {
+        return decodeFunctionResult({
+          abi: ZAP_ROUTER_ABI,
+          functionName: 'buyExactHypeToDead',
+          data: res.data,
+        });
+      }
+    }
+
+    return 0n;
+  }
+
+  async function quoteTokenBuyback(params: {
+    readonly token: Address;
+    readonly quoteAsset: Address;
+    readonly clipAmount: bigint;
+  }): Promise<bigint> {
+    if (params.clipAmount <= 0n || options.launchHook === zeroAddress) {
+      return 0n;
+    }
+    const token = getAddress(params.token);
+    const quoteAsset = getAddress(params.quoteAsset);
+
     try {
       const poolId = await boundedRead(() =>
         options.publicClient.readContract({
@@ -178,35 +281,63 @@ export function createOnChainQuoteProvider(options: OnChainQuoterOptions): Keepe
       );
       if (poolId === `0x${'00'.repeat(32)}`) return 0n;
 
-      const [cfg, slot0Word] = await Promise.all([
+      if (quoteAsset === zeroAddress) {
+        return await simulateNativeHookBuyback(poolId, token, params.clipAmount);
+      }
+
+      if (zapRouter === zeroAddress) return 0n;
+
+      const [poolKeyRaw, hypeEquiv, routeRaw] = await Promise.all([
         boundedRead(() =>
           options.publicClient.readContract({
             address: options.launchHook,
             abi: LAUNCH_HOOK_ABI,
-            functionName: 'poolConfigs',
+            functionName: 'poolKeys',
             args: [poolId],
           }),
         ),
-        boundedRead(() =>
-          options.publicClient.readContract({
-            address: options.poolManager,
-            abi: POOL_MANAGER_ABI,
-            functionName: 'extsload',
-            args: [computeV4PoolStateSlot(poolId)],
-          }),
-        ),
+        quoteV3Pair(quoteAsset, zeroAddress, params.clipAmount),
+        options.assetRegistry !== zeroAddress
+          ? boundedRead(() =>
+              options.publicClient.readContract({
+                address: options.assetRegistry,
+                abi: ASSET_REGISTRY_ABI,
+                functionName: 'getPairRoute',
+                args: [zeroAddress, quoteAsset],
+              }),
+            )
+          : Promise.resolve([zeroAddress, 0] as const),
       ]);
 
-      const sqrtPriceX96 = decodeV4SqrtPriceX96(slot0Word);
-      if (sqrtPriceX96 === 0n) return 0n;
-      const tokenIsCurrency0 = cfg[8];
-      const totalFeeBps = BigInt(cfg[4]);
-      // Buying meme token with quote asset: if token is currency0, we sell currency1 (zeroForOne = false)
-      return quoteFromSqrtPriceX96({
-        amountIn: clipAmount,
-        sqrtPriceX96,
-        zeroForOne: !tokenIsCurrency0,
-        feePips: totalFeeBps * 100n,
+      const v3FeeTier = Number(routeRaw[1]);
+      if (hypeEquiv <= 0n || v3FeeTier === 0) return 0n;
+
+      const poolKey = {
+        currency0: getAddress(poolKeyRaw[0]),
+        currency1: getAddress(poolKeyRaw[1]),
+        fee: Number(poolKeyRaw[2]),
+        tickSpacing: Number(poolKeyRaw[3]),
+        hooks: getAddress(poolKeyRaw[4]),
+      };
+      const data = encodeFunctionData({
+        abi: ZAP_ROUTER_ABI,
+        functionName: 'buyExactHype',
+        args: [poolKey, 1n, zeroAddress, v3FeeTier, SIM_DEADLINE],
+      });
+      const res = await boundedRead(() =>
+        options.publicClient.call({
+          account: SIM_CALLER,
+          to: zapRouter,
+          data,
+          value: hypeEquiv,
+          stateOverride: [{ address: SIM_CALLER, balance: hypeEquiv + SIM_GAS_BUFFER_WEI }],
+        }),
+      );
+      if (!res.data || res.data === '0x') return 0n;
+      return decodeFunctionResult({
+        abi: ZAP_ROUTER_ABI,
+        functionName: 'buyExactHype',
+        data: res.data,
       });
     } catch {
       return 0n;
@@ -216,9 +347,10 @@ export function createOnChainQuoteProvider(options: OnChainQuoterOptions): Keepe
   return {
     quoteDexSwap: ({ quoteAsset, rewardAsset, clipAmount }) =>
       quoteV3Pair(quoteAsset, rewardAsset, clipAmount),
-    quoteTokenBuybackOut: ({ token, clipAmount }) => quoteV4PoolBuy(token, clipAmount),
+    quoteTokenBuybackOut: (params) => quoteTokenBuyback(params),
     quoteErc20ToHypeOut: (asset, clipAmount) => quoteV3Pair(asset, zeroAddress, clipAmount),
-    quoteHypeToPourOut: (pourToken, clipAmount) => quoteV4PoolBuy(pourToken, clipAmount),
+    quoteHypeToPourOut: (pourToken, clipAmount) =>
+      quoteTokenBuyback({ token: pourToken, quoteAsset: zeroAddress, clipAmount }),
   };
 }
 

@@ -1,10 +1,8 @@
 'use client';
 
 import {
-  ELYSIUM_ADDRESSES,
   ERC20_ABI,
   LAUNCH_HOOK_ABI,
-  POOL_MANAGER_ABI,
   SNIPER_DECAY_DURATION,
   ZAP_ROUTER_ABI,
   computeEffectiveFeeBps,
@@ -17,7 +15,7 @@ import {
   ShieldCheck,
   Sparkles,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   type Address,
   type Hex,
@@ -30,6 +28,7 @@ import {
 import {
   useAccount,
   useChainId,
+  usePublicClient,
   useReadContract,
   useSwitchChain,
   useWaitForTransactionReceipt,
@@ -40,48 +39,27 @@ import { resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { useReferral } from '@/hooks/useReferral';
-import { fetchStats } from '@/lib/api';
 import { getWebConfig } from '@/lib/config';
 import { formatBps, formatTokenAmount, formatUsd, shortenAddress } from '@/lib/format';
 import { EXPLORER_BASE } from '@/lib/launch';
 import {
   type V4PoolKey,
   applySlippageMinOut,
-  computeV4PoolStateSlot,
-  decodeV4SqrtPriceX96,
-  deriveHypeUsdPrice,
   derivePoolKey,
-  estimateBuyMemeOut,
-  estimateSellQuoteOut,
+  formatPriceImpact,
   getAssetDecimals,
-  quoteFromSqrtPriceX96,
   resolveV3FeeTier,
+  simulateZapBuy,
+  simulateZapSell,
 } from '@/lib/pool';
 import type { TokenSummary } from '@/lib/schemas';
 import { formatWalletError } from '@/lib/walletError';
 
 const HYPE_PRESETS = ['0.1', '0.5', '1', '5'] as const;
 const SELL_PERCENT_PRESETS = [25, 50, 75, 100] as const;
+const QUOTE_DEBOUNCE_MS = 250;
+const HIGH_PRICE_IMPACT_PCT = 5;
 
-const FALLBACK_QUOTE_USD: Readonly<Record<string, number>> = {
-  USDC: 1,
-  XAUt0: 5_000,
-  UBTC: 95_000,
-  UETH: 2_500,
-  KNTQ: 0.2,
-  wNVDAx: 130,
-  EQSPCX: 200,
-  wSPYx: 600,
-  EQTSLA: 300,
-  wQQQx: 500,
-};
-
-function resolveFallbackQuoteUsd(symbol: string, hypeUsd: number): number {
-  if (symbol === 'HYPE' || symbol === 'kHYPE' || symbol === 'WHYPE') {
-    return hypeUsd > 0 ? hypeUsd : 25;
-  }
-  return FALLBACK_QUOTE_USD[symbol] ?? 0;
-}
 const SLIPPAGE_PRESETS = [
   { label: '0.5%', bps: 50 },
   { label: '1%', bps: 100 },
@@ -94,7 +72,7 @@ export interface ZapTradePanelProps {
   readonly className?: string;
 }
 
-/** 1-Click HYPE Zap Buy/Sell panel with PoolKey derivation, keepQuote, ERC-20 approval, and mobile quick-trade dock. */
+/** 1-Click HYPE Zap Buy/Sell panel with eth_call router simulation, price impact, keepQuote, and mobile quick-trade dock. */
 export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
   const mounted = useMounted();
   const queryClient = useQueryClient();
@@ -114,13 +92,6 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
   const [feedback, setFeedback] = useState<string | null>(null);
   const [nowSeconds, setNowSeconds] = useState<number | null>(null);
   const amountInputRef = useRef<HTMLInputElement | null>(null);
-
-  const { data: statsResult } = useQuery({
-    queryKey: pourQueryKeys.stats(),
-    queryFn: fetchStats,
-    retry: false,
-  });
-  const hypeUsdPrice = deriveHypeUsdPrice(statsResult?.data);
 
   const decayEndSeconds = token.launchedAt + Number(SNIPER_DECAY_DURATION);
 
@@ -150,6 +121,7 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
   }, [decayEndSeconds, mounted, token.antiSniperEnabled]);
 
   const webConfig = getWebConfig();
+  const publicClient = usePublicClient({ chainId: webConfig.chainId });
   const zapRouterAddress = webConfig.contracts.zapRouter;
   const launchHookAddress = webConfig.contracts.launchHook;
   const contractsReady =
@@ -187,17 +159,6 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
     abi: LAUNCH_HOOK_ABI,
     functionName: 'poolKeys',
     args: [poolId],
-    chainId: webConfig.chainId,
-    query: {
-      enabled: mounted && contractsReady,
-    },
-  });
-
-  const { data: slot0WordData, refetch: refetchSlot0 } = useReadContract({
-    address: ELYSIUM_ADDRESSES.PoolManager,
-    abi: POOL_MANAGER_ABI,
-    functionName: 'extsload',
-    args: [computeV4PoolStateSlot(poolId)] as const,
     chainId: webConfig.chainId,
     query: {
       enabled: mounted && contractsReady,
@@ -257,7 +218,7 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
     if (isConfirmed) {
       void refetchBalance();
       void refetchAllowance();
-      void refetchSlot0();
+      void queryClient.invalidateQueries({ queryKey: ['zap-quote', tokenAddress] });
       void queryClient.invalidateQueries({ queryKey: pourQueryKeys.tokenDetail(tokenAddress) });
       void queryClient.invalidateQueries({ queryKey: pourQueryKeys.tokenCandlesAll(tokenAddress) });
       void queryClient.invalidateQueries({ queryKey: pourQueryKeys.tokensAll() });
@@ -265,7 +226,7 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
       void queryClient.invalidateQueries({ queryKey: pourQueryKeys.arenaAll() });
       void queryClient.invalidateQueries({ queryKey: pourQueryKeys.unclaimedXAll() });
     }
-  }, [isConfirmed, queryClient, refetchAllowance, refetchBalance, refetchSlot0, tokenAddress]);
+  }, [isConfirmed, queryClient, refetchAllowance, refetchBalance, tokenAddress]);
 
   const resolvedPoolKey: V4PoolKey = useMemo(() => {
     if (Array.isArray(onChainPoolKeyData) && onChainPoolKeyData.length === 5) {
@@ -286,12 +247,6 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
     }
     return derivedPool.poolKey;
   }, [derivedPool.poolKey, onChainPoolKeyData]);
-
-  const slot0Raw: unknown = slot0WordData;
-  const liveSqrtPriceX96 =
-    typeof slot0Raw === 'string' && slot0Raw.startsWith('0x')
-      ? decodeV4SqrtPriceX96(slot0Raw as Hex)
-      : 0n;
 
   const tokenBalanceWei = typeof tokenBalanceData === 'bigint' ? tokenBalanceData : 0n;
   const currentAllowanceWei = typeof allowanceData === 'bigint' ? allowanceData : 0n;
@@ -319,6 +274,22 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
     }
   }, [sellAmountInput]);
 
+  const activeInputWei = side === 'buy' ? hypeInWei : memeSellWei;
+  const [debouncedWei, setDebouncedWei] = useState<bigint>(() => activeInputWei);
+
+  useEffect(() => {
+    if (activeInputWei === 0n) {
+      setDebouncedWei(0n);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setDebouncedWei(activeInputWei);
+    }, QUOTE_DEBOUNCE_MS);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [activeInputWei]);
+
   const effectiveBuyFeeBps = useMemo(() => {
     if (!mounted || nowSeconds === null) {
       return BigInt(token.totalFeeBps);
@@ -343,130 +314,70 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
     isAntiSniperActive && nowSeconds !== null ? Math.max(0, decayEndSeconds - nowSeconds) : 0;
   const sniperCountdownMmSs = `${String(Math.floor(sniperRemainingSeconds / 60)).padStart(2, '0')}:${String(sniperRemainingSeconds % 60).padStart(2, '0')}`;
 
-  const computeBuyMemeEstimate = useCallback(
-    (feeBps: bigint): bigint => {
-      if (hypeInWei <= 0n) return 0n;
-      if (isNativeQuote && liveSqrtPriceX96 > 0n) {
-        return quoteFromSqrtPriceX96({
-          amountIn: hypeInWei,
-          sqrtPriceX96: liveSqrtPriceX96,
-          zeroForOne: !derivedPool.tokenIsCurrency0,
-          feeBps,
-        });
-      }
-      const usdEstimate = estimateBuyMemeOut({
-        hypeInWei,
-        priceUsd: token.priceUsd,
-        hypeUsd: hypeUsdPrice,
-        feeBps: Number(feeBps),
-      });
-      if (usdEstimate > 0n) {
-        return usdEstimate;
-      }
-      if (liveSqrtPriceX96 > 0n) {
-        const refQuoteUsd = resolveFallbackQuoteUsd(quoteMeta.symbol, hypeUsdPrice);
-        if (refQuoteUsd > 0 && hypeUsdPrice > 0) {
-          const quoteUnitsFloat = (Number(formatUnits(hypeInWei, 18)) * hypeUsdPrice) / refQuoteUsd;
-          const approxQuoteIn = BigInt(Math.max(1, Math.floor(quoteUnitsFloat * 10 ** quoteDecimals)));
-          return quoteFromSqrtPriceX96({
-            amountIn: approxQuoteIn,
-            sqrtPriceX96: liveSqrtPriceX96,
-            zeroForOne: !derivedPool.tokenIsCurrency0,
-            feeBps,
-          });
-        }
-      }
-      return 0n;
-    },
-    [
-      derivedPool.tokenIsCurrency0,
-      hypeInWei,
-      hypeUsdPrice,
-      isNativeQuote,
-      liveSqrtPriceX96,
-      quoteDecimals,
-      quoteMeta.symbol,
-      token.priceUsd,
+  const quoteQuery = useQuery({
+    queryKey: [
+      'zap-quote',
+      tokenAddress,
+      webConfig.chainId,
+      zapRouterAddress,
+      resolvedPoolKey.currency0,
+      resolvedPoolKey.currency1,
+      resolvedPoolKey.hooks,
+      side,
+      debouncedWei.toString(),
+      keepQuote,
+      v3FeeTier,
+      effectiveReferrer,
+      isAntiSniperActive ? `sniper-${Math.floor(Number(effectiveBuyFeeBps) / 100)}` : 'base',
     ],
-  );
-
-  const estimatedMemeOut = useMemo(
-    () => computeBuyMemeEstimate(effectiveBuyFeeBps),
-    [computeBuyMemeEstimate, effectiveBuyFeeBps],
-  );
-
-  const estimatedSellOut = useMemo(() => {
-    if (memeSellWei <= 0n) return 0n;
-    if ((isNativeQuote || keepQuote) && liveSqrtPriceX96 > 0n) {
-      return quoteFromSqrtPriceX96({
-        amountIn: memeSellWei,
-        sqrtPriceX96: liveSqrtPriceX96,
-        zeroForOne: derivedPool.tokenIsCurrency0,
-        feeBps: BigInt(token.totalFeeBps),
-      });
-    }
-    if (keepQuote && !isNativeQuote && quoteMeta.symbol !== 'USDC' && quoteMeta.symbol !== 'kHYPE') {
-      return 0n;
-    }
-    const usdSellOut = estimateSellQuoteOut({
-      memeInWei: memeSellWei,
-      priceUsd: token.priceUsd,
-      quoteUsd: keepQuote && quoteMeta.symbol === 'USDC' ? 1 : hypeUsdPrice,
-      quoteDecimals: sellOutputDecimals,
-      feeBps: token.totalFeeBps,
-    });
-    if (usdSellOut > 0n) {
-      return usdSellOut;
-    }
-    if (liveSqrtPriceX96 > 0n && hypeUsdPrice > 0) {
-      const refQuoteUsd = resolveFallbackQuoteUsd(quoteMeta.symbol, hypeUsdPrice);
-      if (refQuoteUsd > 0) {
-        const quoteOut = quoteFromSqrtPriceX96({
-          amountIn: memeSellWei,
-          sqrtPriceX96: liveSqrtPriceX96,
-          zeroForOne: derivedPool.tokenIsCurrency0,
-          feeBps: BigInt(token.totalFeeBps),
-        });
-        if (quoteOut > 0n) {
-          const hypeOutFloat = (Number(formatUnits(quoteOut, quoteDecimals)) * refQuoteUsd) / hypeUsdPrice;
-          return BigInt(Math.max(1, Math.floor(hypeOutFloat * 1e18)));
-        }
+    enabled: mounted && contractsReady && Boolean(publicClient) && debouncedWei > 0n,
+    retry: false,
+    staleTime: 10_000,
+    queryFn: async () => {
+      if (!publicClient) {
+        return { amountOut: 0n, priceImpactPct: null };
       }
-    }
-    return 0n;
-  }, [
-    derivedPool.tokenIsCurrency0,
-    hypeUsdPrice,
-    isNativeQuote,
-    keepQuote,
-    liveSqrtPriceX96,
-    memeSellWei,
-    quoteDecimals,
-    quoteMeta.symbol,
-    sellOutputDecimals,
-    token.priceUsd,
-    token.totalFeeBps,
-  ]);
+      if (side === 'buy') {
+        return simulateZapBuy({
+          publicClient,
+          zapRouter: zapRouterAddress,
+          poolKey: resolvedPoolKey,
+          hypeInWei: debouncedWei,
+          referrer: effectiveReferrer,
+          v3FeeTier,
+          account: address,
+        });
+      }
+      return simulateZapSell({
+        publicClient,
+        zapRouter: zapRouterAddress,
+        tokenAddress,
+        poolKey: resolvedPoolKey,
+        memeInWei: debouncedWei,
+        referrer: effectiveReferrer,
+        keepQuote,
+        v3FeeTier,
+      });
+    },
+  });
 
+  const isDebouncing = activeInputWei !== debouncedWei;
+  const quoteLoading = activeInputWei > 0n && (isDebouncing || quoteQuery.isFetching);
+  const quoteFailed = activeInputWei > 0n && !quoteLoading && quoteQuery.isError;
+  const quotedOut =
+    activeInputWei > 0n && !isDebouncing && !quoteQuery.isError
+      ? (quoteQuery.data?.amountOut ?? 0n)
+      : 0n;
+  const priceImpactPct =
+    activeInputWei > 0n && !isDebouncing && !quoteQuery.isError
+      ? (quoteQuery.data?.priceImpactPct ?? null)
+      : null;
+
+  const estimatedMemeOut = side === 'buy' ? quotedOut : 0n;
+  const estimatedSellOut = side === 'sell' ? quotedOut : 0n;
   const minBuyOut = estimatedMemeOut > 0n ? applySlippageMinOut(estimatedMemeOut, slippageBps) : 0n;
   const minSellOut = estimatedSellOut > 0n ? applySlippageMinOut(estimatedSellOut, slippageBps) : 0n;
-
-  const estimatedOrderUsd =
-    side === 'buy'
-      ? Number(formatUnits(hypeInWei, 18)) * hypeUsdPrice
-      : Number.isFinite(Number(token.priceUsd)) && Number(token.priceUsd) > 0
-        ? Number(formatUnits(memeSellWei, 18)) * Number(token.priceUsd)
-        : 0;
-  const poolMarketCapUsd = Number(token.marketCapUsd);
-  const highPriceImpact =
-    estimatedOrderUsd > 0 &&
-    ((Number.isFinite(poolMarketCapUsd) &&
-      poolMarketCapUsd > 0 &&
-      estimatedOrderUsd / poolMarketCapUsd >= 0.01) ||
-      estimatedOrderUsd >= 1_000 ||
-      (Number.isFinite(poolMarketCapUsd) &&
-        poolMarketCapUsd > 0 &&
-        poolMarketCapUsd < 25_000));
+  const highPriceImpact = priceImpactPct !== null && priceImpactPct > HIGH_PRICE_IMPACT_PCT;
 
   const needsApproval =
     side === 'sell' &&
@@ -527,8 +438,8 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
       }
       return;
     }
-    if (!contractsReady) {
-      setFeedback('Preview mode — live trading opens once POUR contracts deploy on Elysium.');
+    if (!contractsReady || !publicClient) {
+      setFeedback('Live trading requires deployed POUR contracts on Elysium.');
       return;
     }
 
@@ -541,17 +452,22 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
           setFeedback('Enter a HYPE amount greater than zero.');
           return;
         }
-        const submitFeeBps = computeEffectiveFeeBps({
-          baseFeeBps: BigInt(token.totalFeeBps),
-          antiSniperEnabled: token.antiSniperEnabled,
-          isBuyingMeme: true,
-          launchedAt: BigInt(token.launchedAt),
-          timestamp: BigInt(submitTimestamp),
-        });
-        const submitEstimatedOut = computeBuyMemeEstimate(submitFeeBps);
+        let submitEstimatedOut = estimatedMemeOut;
+        if (submitEstimatedOut <= 0n || isDebouncing || isAntiSniperActive) {
+          const fresh = await simulateZapBuy({
+            publicClient,
+            zapRouter: zapRouterAddress,
+            poolKey: resolvedPoolKey,
+            hypeInWei,
+            referrer: effectiveReferrer,
+            v3FeeTier,
+            account: address,
+          }).catch(() => ({ amountOut: 0n, priceImpactPct: null }));
+          submitEstimatedOut = fresh.amountOut;
+        }
         const minMemeOut = applySlippageMinOut(submitEstimatedOut, slippageBps);
         if (submitEstimatedOut <= 0n || minMemeOut <= 0n) {
-          setFeedback('Live price quote unavailable — wait for pool state to load before swapping.');
+          setFeedback('Live price quote unavailable — wait for the quote to load before swapping.');
           return;
         }
         await writeSwapAsync({
@@ -570,9 +486,23 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
           setFeedback(`Approve $${token.symbol} before selling.`);
           return;
         }
-        const minOut = applySlippageMinOut(estimatedSellOut, slippageBps);
-        if (estimatedSellOut <= 0n || minOut <= 0n) {
-          setFeedback('Live price quote unavailable — wait for pool state to load before selling.');
+        let submitSellOut = estimatedSellOut;
+        if (submitSellOut <= 0n || isDebouncing) {
+          const fresh = await simulateZapSell({
+            publicClient,
+            zapRouter: zapRouterAddress,
+            tokenAddress,
+            poolKey: resolvedPoolKey,
+            memeInWei: memeSellWei,
+            referrer: effectiveReferrer,
+            keepQuote,
+            v3FeeTier,
+          }).catch(() => ({ amountOut: 0n, priceImpactPct: null }));
+          submitSellOut = fresh.amountOut;
+        }
+        const minOut = applySlippageMinOut(submitSellOut, slippageBps);
+        if (submitSellOut <= 0n || minOut <= 0n) {
+          setFeedback('Live price quote unavailable — wait for the quote to load before selling.');
           return;
         }
         await writeSwapAsync({
@@ -698,15 +628,31 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
 
             <div className="space-y-1.5 text-[14px] text-[var(--ink2)]">
               <p>
-                You get about{' '}
-                <strong data-testid="zap-estimated-out" className="font-mono text-[var(--ink)]">
-                  ~{formatTokenAmount(estimatedMemeOut, 18, 2)} ${token.symbol}
-                </strong>{' '}
-                (min{' '}
-                <span data-testid="zap-min-out" className="font-mono">
-                  {formatTokenAmount(minBuyOut, 18, 2)} ${token.symbol}
-                </span>
-                )
+                {quoteLoading ? (
+                  <span data-testid="zap-quote-loading">Quoting…</span>
+                ) : quoteFailed ? (
+                  <span data-testid="zap-quote-error">Quote unavailable</span>
+                ) : (
+                  <>
+                    You get about{' '}
+                    <strong data-testid="zap-estimated-out" className="font-mono text-[var(--ink)]">
+                      ~{formatTokenAmount(estimatedMemeOut, 18, 2)} ${token.symbol}
+                    </strong>{' '}
+                    (min{' '}
+                    <span data-testid="zap-min-out" className="font-mono">
+                      {formatTokenAmount(minBuyOut, 18, 2)} ${token.symbol}
+                    </span>
+                    )
+                  </>
+                )}
+              </p>
+              <p data-testid="zap-price-impact" className="text-[13px] text-[var(--ink2)]">
+                Price impact{' '}
+                <strong
+                  className={`font-mono ${highPriceImpact ? 'text-[var(--pour-negative)]' : 'text-[var(--ink)]'}`}
+                >
+                  {quoteLoading ? '…' : formatPriceImpact(priceImpactPct)}
+                </strong>
               </p>
               {!isNativeQuote && (
                 <p className="text-[13px] opacity-85">
@@ -782,19 +728,35 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
               </button>
             </div>
 
-            <div className="text-[14px] text-[var(--ink2)]">
+            <div className="space-y-1.5 text-[14px] text-[var(--ink2)]">
               <p>
-                You get about{' '}
-                <strong data-testid="zap-estimated-out" className="font-mono text-[var(--ink)]">
-                  ~{formatTokenAmount(estimatedSellOut, sellOutputDecimals, sellMaxFractionDigits)}{' '}
-                  {sellOutputSymbol}
-                </strong>{' '}
-                (min{' '}
-                <span data-testid="zap-min-out" className="font-mono">
-                  {formatTokenAmount(minSellOut, sellOutputDecimals, sellMaxFractionDigits)}{' '}
-                  {sellOutputSymbol}
-                </span>
-                )
+                {quoteLoading ? (
+                  <span data-testid="zap-quote-loading">Quoting…</span>
+                ) : quoteFailed ? (
+                  <span data-testid="zap-quote-error">Quote unavailable</span>
+                ) : (
+                  <>
+                    You get about{' '}
+                    <strong data-testid="zap-estimated-out" className="font-mono text-[var(--ink)]">
+                      ~{formatTokenAmount(estimatedSellOut, sellOutputDecimals, sellMaxFractionDigits)}{' '}
+                      {sellOutputSymbol}
+                    </strong>{' '}
+                    (min{' '}
+                    <span data-testid="zap-min-out" className="font-mono">
+                      {formatTokenAmount(minSellOut, sellOutputDecimals, sellMaxFractionDigits)}{' '}
+                      {sellOutputSymbol}
+                    </span>
+                    )
+                  </>
+                )}
+              </p>
+              <p data-testid="zap-price-impact" className="text-[13px] text-[var(--ink2)]">
+                Price impact{' '}
+                <strong
+                  className={`font-mono ${highPriceImpact ? 'text-[var(--pour-negative)]' : 'text-[var(--ink)]'}`}
+                >
+                  {quoteLoading ? '…' : formatPriceImpact(priceImpactPct)}
+                </strong>
               </p>
             </div>
           </div>
@@ -829,11 +791,12 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
           <div
             data-testid="zap-price-impact-warning"
             role="note"
-            className="flex items-start gap-2 rounded-[14px] border border-[var(--m1)]/40 bg-[color-mix(in_srgb,var(--m1)_12%,var(--paper))] px-3.5 py-2.5 text-[11px] font-medium text-[var(--ink)]"
+            className="flex items-start gap-2 rounded-[14px] border border-red-500/40 bg-red-500/10 px-3.5 py-2.5 text-[11px] font-semibold text-[var(--pour-negative)]"
           >
-            <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--m1)]" aria-hidden="true" />
+            <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>
-              Large order for this pool — price impact may be high. Consider 2%+ slippage.
+              High price impact ({priceImpactPct.toFixed(2)}%) — this trade moves the pool price
+              significantly. Consider a smaller size.
             </span>
           </div>
         )}
