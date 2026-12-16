@@ -57,6 +57,7 @@ export interface KeeperRunnerOptions {
   readonly dryRun: boolean;
   readonly enableEmergencyFallback?: boolean;
   readonly now?: () => number;
+  readonly getChainTimestamp?: () => Promise<number>;
   readonly onTickComplete?: (report: KeeperTickReport) => void;
 }
 
@@ -86,8 +87,22 @@ export class KeeperRunner {
     return promise;
   }
 
+  private async resolveTickNowSeconds(): Promise<number> {
+    if (this.options.getChainTimestamp) {
+      try {
+        const ts = await this.options.getChainTimestamp();
+        if (Number.isSafeInteger(ts) && ts > 0) {
+          return ts;
+        }
+      } catch {
+        // Fall back to local clock if latest block read transiently fails
+      }
+    }
+    return this.nowSeconds();
+  }
+
   private async executeTick(): Promise<KeeperTickReport> {
-    const startedAt = this.nowSeconds();
+    const startedAt = await this.resolveTickNowSeconds();
     const errors: string[] = [];
     let gasCheck: GasCheckResult | null = null;
     let hookActions: readonly HookActionReport[] = [];
@@ -132,7 +147,7 @@ export class KeeperRunner {
         candidateTokens: targets.arenaCandidateTokens,
         candidateReferrers: targets.arenaCandidateReferrers,
         dryRun: this.options.dryRun,
-        now: () => this.nowSeconds(),
+        now: () => startedAt,
       });
     } catch (error: unknown) {
       errors.push(`arena_loop: ${sanitizeErrorMessage(error)}`);
@@ -150,7 +165,7 @@ export class KeeperRunner {
         slippageBps: this.options.slippageBps,
         txDeadlineSeconds: this.options.txDeadlineSeconds,
         dryRun: this.options.dryRun,
-        now: () => this.nowSeconds(),
+        now: () => startedAt,
       });
     } catch (error: unknown) {
       errors.push(`hook_loop: ${sanitizeErrorMessage(error)}`);
@@ -164,7 +179,7 @@ export class KeeperRunner {
         txDeadlineSeconds: this.options.txDeadlineSeconds,
         dryRun: this.options.dryRun,
         enableEmergencyFallback: this.options.enableEmergencyFallback,
-        now: () => this.nowSeconds(),
+        now: () => startedAt,
       });
     } catch (error: unknown) {
       errors.push(`dividend_loop: ${sanitizeErrorMessage(error)}`);
@@ -178,7 +193,7 @@ export class KeeperRunner {
         slippageBps: this.options.slippageBps,
         txDeadlineSeconds: this.options.txDeadlineSeconds,
         dryRun: this.options.dryRun,
-        now: () => this.nowSeconds(),
+        now: () => startedAt,
       });
     } catch (error: unknown) {
       errors.push(`buyback_loop: ${sanitizeErrorMessage(error)}`);

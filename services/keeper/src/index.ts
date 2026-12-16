@@ -76,6 +76,7 @@ export function startKeeperService(env: NodeJS.ProcessEnv = process.env): Keeper
   const runner = new KeeperRunner({
     keeperAddress: config.keeperAddress,
     getKeeperBalance: gateways.getKeeperBalance,
+    getChainTimestamp: gateways.getChainTimestamp,
     lowGasAlerter,
     targetsProvider,
     hookGateway: gateways.hookGateway,
