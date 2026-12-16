@@ -771,7 +771,7 @@ describe('Footer', () => {
     expect(screen.getByRole('link', { name: 'Docs' })).toHaveAttribute('href', '/docs');
 
     const xLink = screen.getByRole('link', { name: 'X' });
-    expect(xLink).toHaveAttribute('href', 'https://x.com/pourmarkets');
+    expect(xLink).toHaveAttribute('href', 'https://x.com/pourmarketsxyz');
     expect(xLink).toHaveAttribute('rel', 'noopener noreferrer');
 
     expect(screen.getByText('pourmarkets.xyz · Built on Elysium')).toBeInTheDocument();

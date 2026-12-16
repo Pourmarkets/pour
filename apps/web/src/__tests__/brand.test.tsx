@@ -97,8 +97,15 @@ describe('RootLayout social share metadata', () => {
       alt: expectedAlt,
     });
 
-    const twitter = metadata.twitter as { card?: string; images?: unknown };
+    const twitter = metadata.twitter as {
+      card?: string;
+      site?: string;
+      creator?: string;
+      images?: unknown;
+    };
     expect(twitter?.card).toBe('summary_large_image');
+    expect(twitter?.site).toBe('@pourmarketsxyz');
+    expect(twitter?.creator).toBe('@pourmarketsxyz');
     const twImages = Array.isArray(twitter?.images) ? twitter.images : [twitter?.images];
     expect(twImages).toEqual([{ url: expectedUrl, alt: expectedAlt }]);
 
