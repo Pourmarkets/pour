@@ -9,6 +9,8 @@ import {
   CanonicalStatsSchema,
   type ClaimAttestationResponse,
   ClaimAttestationResponseSchema,
+  type ClaimsResponse,
+  ClaimsResponseSchema,
   type OAuthStartResponse,
   OAuthStartResponseSchema,
   type ReserveSaltResponse,
@@ -49,6 +51,12 @@ export interface UnclaimedXVaultsQuery {
   readonly q?: string;
   readonly includeExpired?: boolean;
   readonly sort?: 'amount' | 'expiring';
+}
+
+export interface ClaimsQuery {
+  readonly account?: Address | string;
+  readonly token?: Address | string;
+  readonly limit?: number;
 }
 
 const READ_TIMEOUT_MS = 8_000;
@@ -303,6 +311,25 @@ export function createApiClient(options: ApiClientOptions = {}) {
       return { data: result.data!, isPreview: false };
     },
 
+    async fetchClaims(query: ClaimsQuery = {}): Promise<ApiReadResult<ClaimsResponse>> {
+      const search = new URLSearchParams();
+      if (query.account) {
+        search.set('account', normalizeNonZeroAddress(query.account, 'account'));
+      }
+      if (query.token) {
+        search.set('token', normalizeNonZeroAddress(query.token, 'token'));
+      }
+      if (query.limit !== undefined) search.set('limit', String(query.limit));
+
+      const result = await readJson({
+        path: '/v1/claims',
+        search,
+        schema: ClaimsResponseSchema,
+        context: 'claim history',
+      });
+      return { data: result.data!, isPreview: false };
+    },
+
     async startSocialOAuth(recipient: Address | string): Promise<OAuthStartResponse> {
       const normalized = normalizeNonZeroAddress(recipient, 'recipient');
       const liveUrl = requireLiveBaseUrl();
@@ -396,6 +423,7 @@ export const fetchArenaLeaderboard = (epoch?: number) => defaultApiClient.fetchA
 export const fetchUnclaimedXVaults = (query?: UnclaimedXVaultsQuery) =>
   defaultApiClient.fetchUnclaimedXVaults(query);
 export const fetchSaltStats = () => defaultApiClient.fetchSaltStats();
+export const fetchClaims = (query?: ClaimsQuery) => defaultApiClient.fetchClaims(query);
 export const startSocialOAuth = (recipient: Address | string) => defaultApiClient.startSocialOAuth(recipient);
 export const requestClaimAttestation = (payload: ClaimAttestationInput) =>
   defaultApiClient.requestClaimAttestation(payload);

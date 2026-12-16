@@ -25,6 +25,7 @@ describe('getWebConfig and contract helpers', () => {
       referralVault: zeroAddress,
       dailyArena: zeroAddress,
       montraRegistry: zeroAddress,
+      pourLens: zeroAddress,
     });
   });
 
@@ -57,6 +58,7 @@ describe('getWebConfig and contract helpers', () => {
       NEXT_PUBLIC_REFERRAL_VAULT_ADDRESS: '0x6666666666666666666666666666666666666666',
       NEXT_PUBLIC_DAILY_ARENA_ADDRESS: '0x7777777777777777777777777777777777777777',
       NEXT_PUBLIC_MONTRA_REGISTRY_ADDRESS: '0xf1e2fa75422f889e565f3142bdbf60b28dce2aa7',
+      NEXT_PUBLIC_POUR_LENS_ADDRESS: '0x9999999999999999999999999999999999999999',
     };
 
     const cfg = getWebConfig(lowerAddrs);
@@ -74,6 +76,12 @@ describe('getWebConfig and contract helpers', () => {
       isContractsConfigured({
         ...cfg.contracts,
         zapRouter: zeroAddress,
+      }),
+    ).toBe(false);
+    expect(
+      isContractsConfigured({
+        ...cfg.contracts,
+        pourLens: zeroAddress,
       }),
     ).toBe(false);
   });

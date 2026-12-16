@@ -5,7 +5,7 @@ import { MotionConfig } from 'framer-motion';
 import { type ReactNode, useState } from 'react';
 import { type Config, type State, WagmiProvider } from 'wagmi';
 import { ThemeProvider } from '@/components/ThemeProvider';
-import { getWebConfig } from '@/lib/config';
+import { useBlockChainRefresh } from '@/hooks/useChainRefresh';
 import { wagmiConfig } from '@/lib/wagmi';
 
 export interface ProvidersProps {
@@ -16,18 +16,21 @@ export interface ProvidersProps {
 }
 
 function createDefaultQueryClient(): QueryClient {
-  const cfg = getWebConfig();
-  const hasLiveApi = cfg.appLive && Boolean(cfg.apiUrl);
   return new QueryClient({
     defaultOptions: {
       queries: {
-        staleTime: 10_000,
+        staleTime: 2_000,
         retry: 1,
-        refetchOnWindowFocus: hasLiveApi,
-        refetchInterval: hasLiveApi ? 15_000 : false,
+        refetchOnWindowFocus: true,
+        refetchInterval: false,
       },
     },
   });
+}
+
+function ChainBlockSync() {
+  useBlockChainRefresh();
+  return null;
 }
 
 /** Root Web3, TanStack Query, Motion, and Theme providers for `@pour/web`. */
@@ -39,7 +42,10 @@ export function Providers({ children, config, queryClient, initialState }: Provi
     <ThemeProvider>
       <MotionConfig reducedMotion="user">
         <WagmiProvider config={config ?? wagmiConfig} initialState={initialState}>
-          <QueryClientProvider client={resolvedClient}>{children}</QueryClientProvider>
+          <QueryClientProvider client={resolvedClient}>
+            <ChainBlockSync />
+            {children}
+          </QueryClientProvider>
         </WagmiProvider>
       </MotionConfig>
     </ThemeProvider>

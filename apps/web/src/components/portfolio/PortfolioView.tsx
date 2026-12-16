@@ -2,11 +2,13 @@
 
 import {
   DAILY_ARENA_ABI,
+  HARD_ASSET_DIVIDEND_VAULT_ABI,
   LAUNCH_HOOK_ABI,
+  POUR_LENS_ABI,
   REFERRAL_VAULT_ABI,
   getExplorerTxUrl,
 } from '@pour/shared';
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowUpRight,
   Check,
@@ -20,34 +22,48 @@ import {
   Wallet,
 } from 'lucide-react';
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
-import { type Address, zeroAddress } from 'viem';
+import { useEffect, useMemo, useState } from 'react';
+import { type Address, getAddress, zeroAddress } from 'viem';
 import {
   useAccount,
-  useBalance,
   useChainId,
   useReadContract,
-  useReadContracts,
   useWaitForTransactionReceipt,
   useWriteContract,
 } from 'wagmi';
 import { WalletModal } from '@/components/layout/WalletModal';
-import { AssetBadge } from '@/components/ui/AssetBadge';
+import { AssetBadge, resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { CopyAddress } from '@/components/ui/CopyAddress';
 import { TokenAvatar } from '@/components/ui/TokenAvatar';
-import { pourQueryKeys } from '@/hooks/useLiveStream';
+import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
-import { fetchStats, fetchTokens } from '@/lib/api';
+import { useOnChainHypeUsdSlot0 } from '@/hooks/usePourLens';
+import { fetchClaims, fetchStats, fetchTokens } from '@/lib/api';
 import { getWebConfig } from '@/lib/config';
 import { formatHypeFromWei, formatTokenAmount } from '@/lib/format';
 import { DIRECT_QUOTE_OPTIONS } from '@/lib/launch';
-import { formatUsdForAsset, resolveLiveHypeUsdPrice } from '@/lib/pool';
+import {
+  LENS_QUOTE_ASSETS,
+  type PourLensAccountPortfolio,
+  resolveEffectiveLiveHypeUsd,
+} from '@/lib/lens';
+import { formatUsdForAsset, getAssetDecimals } from '@/lib/pool';
 import { buildReferralUrl } from '@/lib/referral';
+import type { ClaimKind } from '@/lib/schemas';
 import { formatWalletError } from '@/lib/walletError';
+
+const CLAIM_KIND_LABELS: Record<ClaimKind, string> = {
+  dividend: 'Dividend',
+  social: 'X Escrow',
+  referral: 'Referral',
+  arena: 'Arena Prize',
+  team: 'Team Fee',
+};
 
 /** Dedicated Portfolio dashboard for wallet balances, token holdings, dividends, referrals, arena prizes, and team fees. */
 export function PortfolioView() {
   const mounted = useMounted();
+  const queryClient = useQueryClient();
   const { address, isConnected, chainId: accountChainId } = useAccount();
   const fallbackChainId = useChainId();
   const chainId = accountChainId ?? fallbackChainId;
@@ -59,109 +75,64 @@ export function PortfolioView() {
   const showConnected = mounted && isConnected && Boolean(address);
   const onConfiguredChain = chainId === webConfig.chainId;
   const contractsReady = webConfig.contractsConfigured;
+  const pourLensAddress = webConfig.contracts.pourLens;
+  const lensReady = pourLensAddress !== zeroAddress;
 
-  const { data: nativeBalance, refetch: refetchNative } = useBalance({
-    address,
-    chainId: webConfig.chainId,
-    query: { enabled: showConnected },
-  });
-
-  const { data: refClaimableRaw, refetch: refetchRef } = useReadContract({
-    address: webConfig.contracts.referralVault,
-    abi: REFERRAL_VAULT_ABI,
-    functionName: 'claimable',
-    args: address ? [address, zeroAddress] : undefined,
-    chainId: webConfig.chainId,
-    query: {
-      enabled:
-        showConnected &&
-        contractsReady &&
-        webConfig.contracts.referralVault !== zeroAddress,
-    },
-  });
-
-  const { data: arenaPrizeRaw, refetch: refetchArena } = useReadContract({
-    address: webConfig.contracts.dailyArena,
-    abi: DAILY_ARENA_ABI,
-    functionName: 'claimablePrizes',
-    args: address ? [address] : undefined,
-    chainId: webConfig.chainId,
-    query: {
-      enabled:
-        showConnected &&
-        contractsReady &&
-        webConfig.contracts.dailyArena !== zeroAddress,
-    },
-  });
-
-  const { data: teamClaimableRaw, refetch: refetchTeam } = useReadContract({
-    address: webConfig.contracts.launchHook,
-    abi: LAUNCH_HOOK_ABI,
-    functionName: 'teamClaimable',
-    args: address ? [address, zeroAddress] : undefined,
-    chainId: webConfig.chainId,
-    query: {
-      enabled:
-        showConnected &&
-        contractsReady &&
-        webConfig.contracts.launchHook !== zeroAddress,
-    },
-  });
-
-  const erc20QuoteAssets = DIRECT_QUOTE_OPTIONS.filter((opt) => opt.address !== zeroAddress);
-
-  const { data: erc20RefReads, refetch: refetchErc20Ref } = useReadContracts({
-    contracts: address
-      ? erc20QuoteAssets.map((asset) => ({
-          address: webConfig.contracts.referralVault,
-          abi: REFERRAL_VAULT_ABI,
-          functionName: 'claimable' as const,
-          args: [address, asset.address] as const,
-          chainId: webConfig.chainId,
-        }))
-      : [],
-    query: {
-      enabled:
-        showConnected &&
-        contractsReady &&
-        Boolean(address) &&
-        webConfig.contracts.referralVault !== zeroAddress,
-    },
-  });
-
-  const { data: erc20TeamReads, refetch: refetchErc20Team } = useReadContracts({
-    contracts: address
-      ? erc20QuoteAssets.map((asset) => ({
-          address: webConfig.contracts.launchHook,
-          abi: LAUNCH_HOOK_ABI,
-          functionName: 'teamClaimable' as const,
-          args: [address, asset.address] as const,
-          chainId: webConfig.chainId,
-        }))
-      : [],
-    query: {
-      enabled:
-        showConnected &&
-        contractsReady &&
-        Boolean(address) &&
-        webConfig.contracts.launchHook !== zeroAddress,
-    },
+  const { connected: streamConnected } = useLiveStream({
+    subscribeArena: false,
+    subscribeDividends: true,
+    subscribeClaims: true,
+    enabled: showConnected && webConfig.appLive,
   });
 
   const tokensQuery = useQuery({
     queryKey: pourQueryKeys.tokens({ filter: 'all', sort: 'trending', limit: 24 }),
     queryFn: () => fetchTokens({ filter: 'all', sort: 'trending', limit: 24 }),
     retry: false,
+    placeholderData: keepPreviousData,
+    refetchInterval: 15_000,
   });
   const tokensResult = tokensQuery.data;
+
+  const claimsQuery = useQuery({
+    queryKey: pourQueryKeys.claims(address ? { account: address, limit: 20 } : undefined),
+    queryFn: () => fetchClaims({ account: address!, limit: 20 }),
+    enabled: showConnected && Boolean(address) && webConfig.appLive,
+    retry: false,
+    placeholderData: keepPreviousData,
+    refetchInterval: streamConnected ? false : 15_000,
+  });
 
   const statsQuery = useQuery({
     queryKey: pourQueryKeys.stats(),
     queryFn: fetchStats,
     retry: false,
+    placeholderData: keepPreviousData,
     refetchInterval: 15_000,
   });
-  const livePrice = resolveLiveHypeUsdPrice(statsQuery.data?.data);
+  const { sqrtPriceX96: onChainHypeSqrtPriceX96 } = useOnChainHypeUsdSlot0(showConnected);
+  const livePrice = resolveEffectiveLiveHypeUsd({
+    stats: statsQuery.data?.data ?? null,
+    onChainSqrtPriceX96: onChainHypeSqrtPriceX96,
+  });
+
+  const indexedTokens = useMemo(() => tokensResult?.data.items ?? [], [tokensResult]);
+  const candidateTokenAddresses = useMemo(
+    () => indexedTokens.map((t) => getAddress(t.address)),
+    [indexedTokens],
+  );
+
+  const { data: portfolioData, refetch: refetchPortfolio } = useReadContract({
+    address: pourLensAddress,
+    abi: POUR_LENS_ABI,
+    functionName: 'getAccountPortfolio',
+    args: address ? [address, candidateTokenAddresses, LENS_QUOTE_ASSETS] : undefined,
+    chainId: webConfig.chainId,
+    query: {
+      enabled: showConnected && Boolean(address) && lensReady,
+      placeholderData: keepPreviousData,
+    },
+  });
 
   const { writeContractAsync, data: claimTxHash, isPending: isClaimWriting } = useWriteContract();
   const { isLoading: isClaimConfirming, isSuccess: isClaimConfirmed } =
@@ -169,46 +140,57 @@ export function PortfolioView() {
 
   useEffect(() => {
     if (!isClaimConfirmed) return;
-    void refetchNative();
-    void refetchRef();
-    void refetchArena();
-    void refetchTeam();
-    void refetchErc20Ref();
-    void refetchErc20Team();
-  }, [
-    isClaimConfirmed,
-    refetchArena,
-    refetchErc20Ref,
-    refetchErc20Team,
-    refetchNative,
-    refetchRef,
-    refetchTeam,
-  ]);
+    void refetchPortfolio();
+    void queryClient.invalidateQueries({ queryKey: pourQueryKeys.claimsAll() });
+  }, [isClaimConfirmed, queryClient, refetchPortfolio]);
 
-  const refClaimable = typeof refClaimableRaw === 'bigint' ? refClaimableRaw : 0n;
-  const arenaPrize = typeof arenaPrizeRaw === 'bigint' ? arenaPrizeRaw : 0n;
-  const teamClaimable = typeof teamClaimableRaw === 'bigint' ? teamClaimableRaw : 0n;
+  const lensPortfolio = portfolioData as PourLensAccountPortfolio | undefined;
+  const nativeBalanceWei = lensPortfolio?.nativeBalance ?? 0n;
+  const arenaPrize = lensPortfolio?.arenaClaimablePrize ?? 0n;
+  const nativeClaims = lensPortfolio?.assetClaims.find(
+    (entry) => entry.asset.toLowerCase() === zeroAddress,
+  );
+  const refClaimable = nativeClaims?.referralClaimable ?? 0n;
+  const teamClaimable = nativeClaims?.teamClaimable ?? 0n;
   const totalClaimableHype = refClaimable + arenaPrize + teamClaimable;
 
+  const erc20QuoteAssets = DIRECT_QUOTE_OPTIONS.filter((opt) => opt.address !== zeroAddress);
   const erc20Claimables = erc20QuoteAssets
-    .map((asset, idx) => {
-      const refRes = erc20RefReads?.[idx]?.result;
-      const teamRes = erc20TeamReads?.[idx]?.result;
+    .map((asset) => {
+      const matched = lensPortfolio?.assetClaims.find(
+        (entry) => entry.asset.toLowerCase() === asset.address.toLowerCase(),
+      );
       return {
         asset,
-        refWei: typeof refRes === 'bigint' ? refRes : 0n,
-        teamWei: typeof teamRes === 'bigint' ? teamRes : 0n,
+        refWei: matched?.referralClaimable ?? 0n,
+        teamWei: matched?.teamClaimable ?? 0n,
       };
     })
     .filter((entry) => entry.refWei > 0n || entry.teamWei > 0n);
 
+  const positionByToken = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        readonly balance: bigint;
+        readonly pendingDividend: bigint;
+        readonly dividendRewardAsset: Address;
+        readonly dividendExcluded: boolean;
+      }
+    >();
+    for (const pos of lensPortfolio?.tokenPositions ?? []) {
+      map.set(pos.token.toLowerCase(), pos);
+    }
+    return map;
+  }, [lensPortfolio]);
+
   const referralLink =
     showConnected && address ? buildReferralUrl(webConfig.siteUrl, '/', address) : null;
 
-  const myLaunchedTokens = (tokensResult?.data.items ?? []).filter(
+  const myLaunchedTokens = indexedTokens.filter(
     (t) => address && t.creator.toLowerCase() === address.toLowerCase(),
   );
-  const activeMarkets = tokensResult?.data.items.slice(0, 6) ?? [];
+  const activeMarkets = indexedTokens.slice(0, 12);
 
   async function handleCopyReferral(): Promise<void> {
     if (!referralLink || typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return;
@@ -222,7 +204,7 @@ export function PortfolioView() {
   }
 
   async function handleClaim(
-    kind: 'referral' | 'arena' | 'team',
+    kind: 'referral' | 'arena' | 'team' | 'dividend',
     assetAddress: Address = zeroAddress,
   ): Promise<void> {
     setClaimError(null);
@@ -232,7 +214,14 @@ export function PortfolioView() {
       return;
     }
     try {
-      if (kind === 'referral') {
+      if (kind === 'dividend') {
+        await writeContractAsync({
+          address: webConfig.contracts.dividendVault,
+          abi: HARD_ASSET_DIVIDEND_VAULT_ABI,
+          functionName: 'claim',
+          args: [assetAddress],
+        });
+      } else if (kind === 'referral') {
         await writeContractAsync({
           address: webConfig.contracts.referralVault,
           abi: REFERRAL_VAULT_ABI,
@@ -345,8 +334,8 @@ export function PortfolioView() {
             <div className="pour-stats">
               <div className="pour-stat border-[1.5px] border-[var(--line)]">
                 <span>Native HYPE Balance</span>
-                <b className="font-mono text-2xl">
-                  {nativeBalance ? `${formatHypeFromWei(nativeBalance.value, 3)} HYPE` : '0 HYPE'}
+                <b data-testid="portfolio-native-balance" className="font-mono text-2xl">
+                  {`${formatHypeFromWei(nativeBalanceWei, 3)} HYPE`}
                 </b>
               </div>
 
@@ -605,61 +594,171 @@ export function PortfolioView() {
                       <tr>
                         <th>Token</th>
                         <th>Reward</th>
+                        <th>Your Balance</th>
+                        <th>Claimable Dividend</th>
                         <th>Market cap</th>
-                        <th>Paid to holders</th>
                         <th className="text-right">Action</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {activeMarkets.map((token) => (
-                        <tr key={token.address}>
-                          <td>
-                            <Link
-                              href={`/token/${token.address}`}
-                              className="flex min-w-0 items-center gap-3"
+                      {activeMarkets.map((token) => {
+                        const pos = positionByToken.get(token.address.toLowerCase());
+                        const rewardAddr =
+                          pos && pos.dividendRewardAsset !== zeroAddress
+                            ? pos.dividendRewardAsset
+                            : token.dividendRewardAsset;
+                        const rewardMeta = resolveAssetMeta(rewardAddr);
+                        const rewardDecimals = getAssetDecimals(rewardAddr);
+                        const pendingDividendWei = pos?.pendingDividend ?? 0n;
+                        const holderBalanceWei = pos?.balance ?? 0n;
+                        return (
+                          <tr key={token.address}>
+                            <td>
+                              <Link
+                                href={`/token/${token.address}`}
+                                className="flex min-w-0 items-center gap-3"
+                              >
+                                <TokenAvatar
+                                  symbol={token.symbol}
+                                  name={token.name}
+                                  imageUrl={token.imageUrl}
+                                  size={34}
+                                />
+                                <div className="min-w-0">
+                                  <p className="truncate text-sm font-semibold text-[var(--ink)]">
+                                    {token.name}
+                                  </p>
+                                  <p className="font-mono text-[11px] text-[var(--ink2)]">
+                                    ${token.symbol}
+                                  </p>
+                                </div>
+                              </Link>
+                            </td>
+                            <td>
+                              {rewardAddr.toLowerCase() !== zeroAddress ? (
+                                <AssetBadge address={rewardAddr} size="sm" />
+                              ) : (
+                                <span className="font-mono text-xs text-[var(--ink2)]">HYPE</span>
+                              )}
+                            </td>
+                            <td
+                              data-testid={`portfolio-balance-${token.address.toLowerCase()}`}
+                              className="font-mono text-xs tabular-nums text-[var(--ink)]"
                             >
-                              <TokenAvatar
-                                symbol={token.symbol}
-                                name={token.name}
-                                imageUrl={token.imageUrl}
-                                size={34}
-                              />
-                              <div className="min-w-0">
-                                <p className="truncate text-sm font-semibold text-[var(--ink)]">
-                                  {token.name}
-                                </p>
-                                <p className="font-mono text-[11px] text-[var(--ink2)]">
-                                  ${token.symbol}
-                                </p>
+                              {formatTokenAmount(holderBalanceWei, 18, 2)} ${token.symbol}
+                            </td>
+                            <td
+                              data-testid={`portfolio-pending-dividend-${token.address.toLowerCase()}`}
+                              className="font-mono text-xs font-semibold tabular-nums text-[var(--up)]"
+                            >
+                              {formatTokenAmount(pendingDividendWei, rewardDecimals, 6)}{' '}
+                              {rewardMeta.symbol}
+                            </td>
+                            <td className="font-mono text-xs font-semibold tabular-nums">
+                              {formatUsdForAsset(token.marketCapUsd, token.quoteAsset, livePrice, {
+                                compact: true,
+                              })}{' '}
+                              MC
+                            </td>
+                            <td className="text-right">
+                              <div className="inline-flex items-center gap-2">
+                                {pendingDividendWei > 0n && (
+                                  <button
+                                    type="button"
+                                    data-testid={`portfolio-claim-dividend-${token.address.toLowerCase()}`}
+                                    disabled={
+                                      isClaimWriting ||
+                                      isClaimConfirming ||
+                                      !contractsReady ||
+                                      !onConfiguredChain
+                                    }
+                                    onClick={() => {
+                                      void handleClaim('dividend', getAddress(token.address));
+                                    }}
+                                    className="pour-btn pour-btn-solid pour-btn-sm text-xs disabled:opacity-45"
+                                  >
+                                    Claim
+                                  </button>
+                                )}
+                                <Link
+                                  href={`/token/${token.address}`}
+                                  className="pour-btn pour-btn-sm inline-flex items-center gap-1 text-xs"
+                                >
+                                  <span>Manage</span>
+                                  <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                                </Link>
                               </div>
-                            </Link>
-                          </td>
-                          <td>
-                            {token.dividendRewardAsset.toLowerCase() !== zeroAddress ? (
-                              <AssetBadge address={token.dividendRewardAsset} size="sm" />
-                            ) : (
-                              <span className="font-mono text-xs text-[var(--ink2)]">HYPE</span>
-                            )}
-                          </td>
-                          <td className="font-mono text-xs font-semibold tabular-nums">
-                            {formatUsdForAsset(token.marketCapUsd, token.quoteAsset, livePrice, { compact: true })}{' '}
-                            MC
-                          </td>
-                          <td className="font-mono text-xs tabular-nums text-[var(--up)]">
-                            {formatUsdForAsset(token.totalDividendsUsd, token.quoteAsset, livePrice)}{' '}
-                            paid
-                          </td>
-                          <td className="text-right">
-                            <Link
-                              href={`/token/${token.address}`}
-                              className="pour-btn pour-btn-sm inline-flex items-center gap-1 text-xs"
-                            >
-                              <span>Manage</span>
-                              <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
-                            </Link>
-                          </td>
-                        </tr>
-                      ))}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+
+            {/* Live Claim History */}
+            <section aria-label="Recent claims" className="space-y-3" data-testid="portfolio-claim-history">
+              <h2 className="font-display text-2xl text-[var(--ink)]">Recent Claims</h2>
+              {claimsQuery.isPending && !claimsQuery.data ? (
+                <div className="pour-card space-y-3 p-5" aria-label="Loading recent claims">
+                  {Array.from({ length: 2 }, (_, idx) => (
+                    <div
+                      key={idx}
+                      className="h-9 animate-pulse rounded-lg bg-[var(--pour-surface-secondary)]"
+                    />
+                  ))}
+                </div>
+              ) : claimsQuery.isError && !claimsQuery.data ? (
+                <div role="alert" className="pour-card p-6 text-center text-sm text-[var(--ink2)]">
+                  Claim history is unavailable right now.
+                </div>
+              ) : (claimsQuery.data?.data.items.length ?? 0) === 0 ? (
+                <div className="pour-card p-6 text-center text-sm text-[var(--ink2)]">
+                  No claims recorded yet.
+                </div>
+              ) : (
+                <div className="pour-dtable">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Type</th>
+                        <th>Amount</th>
+                        <th>Block</th>
+                        <th className="text-right">Receipt</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(claimsQuery.data?.data.items ?? []).map((claim) => {
+                        const assetMeta = resolveAssetMeta(claim.asset);
+                        const decimals = getAssetDecimals(claim.asset);
+                        const amountWei = BigInt(claim.amount);
+                        return (
+                          <tr key={claim.id} data-testid={`portfolio-claim-row-${claim.id}`}>
+                            <td className="text-xs font-semibold text-[var(--ink)]">
+                              {CLAIM_KIND_LABELS[claim.kind]}
+                            </td>
+                            <td className="font-mono text-xs font-semibold tabular-nums text-[var(--up)]">
+                              {formatTokenAmount(amountWei, decimals, 6)} {assetMeta.symbol}
+                            </td>
+                            <td className="font-mono text-xs tabular-nums text-[var(--ink2)]">
+                              #{claim.blockNumber}
+                            </td>
+                            <td className="text-right">
+                              <a
+                                href={getExplorerTxUrl(claim.txHash, webConfig.chainId)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 font-mono text-xs text-[var(--ink2)] underline hover:text-[var(--ink)]"
+                              >
+                                <span>Tx</span>
+                                <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                              </a>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

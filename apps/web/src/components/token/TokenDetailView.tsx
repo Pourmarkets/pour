@@ -1,10 +1,12 @@
 'use client';
 
-import { useQuery } from '@tanstack/react-query';
+import { ELYSIUM_V3_WHYPE_USDC_500, ERC20_ABI, POUR_LENS_ABI } from '@pour/shared';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { ShieldAlert } from 'lucide-react';
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
-import { getAddress, isAddress, zeroAddress } from 'viem';
+import { useEffect, useMemo, useState } from 'react';
+import { type Address, getAddress, isAddress, zeroAddress } from 'viem';
+import { useAccount, useReadContracts } from 'wagmi';
 import { PourMark } from '@/components/brand/PourMark';
 import { CandleChart } from '@/components/token/CandleChart';
 import { ClaimableDividendBox } from '@/components/token/ClaimableDividendBox';
@@ -18,8 +20,17 @@ import { TokenAvatar } from '@/components/ui/TokenAvatar';
 import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { fetchStats, fetchTokenCandles, fetchTokenDetail } from '@/lib/api';
+import { getWebConfig } from '@/lib/config';
 import { formatBps, formatUsd } from '@/lib/format';
-import { formatPriceAge, formatUsdForAsset, resolveLiveHypeUsdPrice } from '@/lib/pool';
+import {
+  LENS_QUOTE_ASSETS,
+  type PourLensAccountPortfolio,
+  type PourLensTokenOverview,
+  V3_SLOT0_ABI,
+  buildTokenSummaryFromLens,
+  resolveEffectiveLiveHypeUsd,
+} from '@/lib/lens';
+import { formatPriceAge, formatUsdForAsset } from '@/lib/pool';
 import type { TokenSummary } from '@/lib/schemas';
 
 const BADGE_DOT_COLORS: Record<string, string> = {
@@ -73,9 +84,13 @@ export interface TokenDetailViewProps {
   readonly className?: string;
 }
 
-/** Restyled Token page matching the reference #tokenView layout with gold line chart, trade box, and What's inside vault. */
+/** Restyled Token page using PourLens as on-chain source of truth and merging indexer history on top. */
 export function TokenDetailView({ address, className = '' }: TokenDetailViewProps) {
   const mounted = useMounted();
+  const { address: account, isConnected } = useAccount();
+  const webConfig = getWebConfig();
+  const pourLensAddress = webConfig.contracts.pourLens;
+  const lensConfigured = pourLensAddress !== zeroAddress;
   const [nowSeconds, setNowSeconds] = useState<number>(0);
   const trimmed = address.trim();
   const normalizedAddress =
@@ -101,16 +116,77 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
     enabled: normalizedAddress !== null,
   });
 
+  const lensContracts = useMemo(() => {
+    if (!normalizedAddress || !lensConfigured) return [];
+    const calls: Array<{
+      readonly address: Address;
+      readonly abi: readonly unknown[];
+      readonly functionName: string;
+      readonly args?: readonly unknown[];
+      readonly chainId: number;
+    }> = [
+      {
+        address: pourLensAddress,
+        abi: POUR_LENS_ABI,
+        functionName: 'getTokenOverview',
+        args: [normalizedAddress],
+        chainId: webConfig.chainId,
+      },
+      {
+        address: normalizedAddress,
+        abi: ERC20_ABI,
+        functionName: 'name',
+        chainId: webConfig.chainId,
+      },
+      {
+        address: normalizedAddress,
+        abi: ERC20_ABI,
+        functionName: 'symbol',
+        chainId: webConfig.chainId,
+      },
+      {
+        address: ELYSIUM_V3_WHYPE_USDC_500,
+        abi: V3_SLOT0_ABI,
+        functionName: 'slot0',
+        chainId: webConfig.chainId,
+      },
+    ];
+    if (mounted && isConnected && account) {
+      calls.push({
+        address: pourLensAddress,
+        abi: POUR_LENS_ABI,
+        functionName: 'getAccountPortfolio',
+        args: [account, [normalizedAddress], LENS_QUOTE_ASSETS],
+        chainId: webConfig.chainId,
+      });
+    }
+    return calls;
+  }, [account, isConnected, lensConfigured, mounted, normalizedAddress, pourLensAddress, webConfig.chainId]);
+
+  const lensBatchQuery = useReadContracts({
+    contracts: lensContracts as never,
+    query: {
+      enabled: mounted && normalizedAddress !== null && lensConfigured,
+      placeholderData: keepPreviousData,
+    },
+  });
+
   const detailQuery = useQuery({
     queryKey: pourQueryKeys.tokenDetail(normalizedAddress ?? 'invalid'),
     queryFn: () => fetchTokenDetail(normalizedAddress!),
     enabled: normalizedAddress !== null,
+    retry: false,
+    placeholderData: keepPreviousData,
+    refetchInterval: 15_000,
   });
 
   const candlesQuery = useQuery({
     queryKey: pourQueryKeys.tokenCandles(normalizedAddress ?? 'invalid', { limit: 240 }),
     queryFn: () => fetchTokenCandles(normalizedAddress!, { limit: 240 }),
     enabled: normalizedAddress !== null,
+    retry: false,
+    placeholderData: keepPreviousData,
+    refetchInterval: 15_000,
   });
 
   const statsQuery = useQuery({
@@ -118,6 +194,7 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
     queryFn: fetchStats,
     enabled: normalizedAddress !== null,
     retry: false,
+    placeholderData: keepPreviousData,
     refetchInterval: 15_000,
   });
 
@@ -140,7 +217,39 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
     );
   }
 
-  if (detailQuery.isPending) {
+  const lensBatch = lensBatchQuery.data as
+    | readonly { readonly status?: string; readonly result?: unknown }[]
+    | undefined;
+  const lensOverview =
+    lensBatch?.[0]?.status === 'success'
+      ? (lensBatch[0].result as PourLensTokenOverview)
+      : undefined;
+  const onChainName =
+    lensBatch?.[1]?.status === 'success' && typeof lensBatch[1].result === 'string'
+      ? lensBatch[1].result
+      : null;
+  const onChainSymbol =
+    lensBatch?.[2]?.status === 'success' && typeof lensBatch[2].result === 'string'
+      ? lensBatch[2].result
+      : null;
+  const onChainSlot0 =
+    lensBatch?.[3]?.status === 'success'
+      ? (lensBatch[3].result as readonly [bigint, ...unknown[]])
+      : undefined;
+  const onChainHypeSqrtPriceX96 =
+    onChainSlot0 && typeof onChainSlot0[0] === 'bigint' ? onChainSlot0[0] : null;
+  const lensPortfolio =
+    lensBatch?.[4]?.status === 'success'
+      ? (lensBatch[4].result as PourLensAccountPortfolio)
+      : undefined;
+
+  const indexerDetail = detailQuery.data?.data ?? null;
+  const lensConfirmedExists = lensOverview?.exists === true;
+  const lensConfirmedMissing = lensConfigured && lensOverview !== undefined && !lensOverview.exists;
+  const lensWaiting = lensConfigured && (!mounted || lensBatchQuery.isPending);
+
+  // Loading: wait for lens (when configured) or indexer (when lens is not configured)
+  if ((lensConfigured && lensWaiting && !indexerDetail) || (!lensConfigured && detailQuery.isPending)) {
     return (
       <div aria-label="Loading token terminal" className={`space-y-6 ${className}`.trim()}>
         <div className="pour-box h-28 animate-pulse" />
@@ -152,33 +261,8 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
     );
   }
 
-  if (detailQuery.isError) {
-    return (
-      <div className={`pour-box mx-auto max-w-xl text-center ${className}`.trim()}>
-        <h1 className="font-display text-3xl text-[var(--ink)]">Unable to Load Token Terminal</h1>
-        <p className="mt-2 text-sm text-[var(--ink2)]">
-          {detailQuery.error instanceof Error ? detailQuery.error.message : 'Please retry shortly.'}
-        </p>
-        <div className="mt-5 flex flex-wrap justify-center gap-3">
-          <button
-            type="button"
-            onClick={() => {
-              void detailQuery.refetch();
-            }}
-            className="pour-btn pour-btn-solid pour-btn-sm"
-          >
-            Retry
-          </button>
-          <Link href="/markets" className="pour-btn pour-btn-sm">
-            ← All markets
-          </Link>
-        </div>
-      </div>
-    );
-  }
-
-  const detail = detailQuery.data?.data ?? null;
-  if (!detail) {
+  // Authoritative "Token Not Found": only when PourLens confirms exists == false (or no lens and API returned 404)
+  if (lensConfirmedMissing || (!lensConfigured && !detailQuery.isError && !indexerDetail)) {
     return (
       <div className={`pour-box mx-auto max-w-xl text-center ${className}`.trim()}>
         <PourMark size={64} expression="sleep" title="Token not found" className="mx-auto" />
@@ -195,13 +279,68 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
     );
   }
 
-  const { token, recentSwaps, recentConversions } = detail;
-  const candles = candlesQuery.data?.data?.candles ?? [];
-  const badgeSummary = buildTokenBadgeSummary(token);
+  // Both chain lens and indexer unavailable
+  if (!lensConfirmedExists && !indexerDetail) {
+    return (
+      <div className={`pour-box mx-auto max-w-xl text-center ${className}`.trim()}>
+        <h1 className="font-display text-3xl text-[var(--ink)]">Unable to Load Token Terminal</h1>
+        <p className="mt-2 text-sm text-[var(--ink2)]">
+          {detailQuery.error instanceof Error ? detailQuery.error.message : 'Please retry shortly.'}
+        </p>
+        <div className="mt-5 flex flex-wrap justify-center gap-3">
+          <button
+            type="button"
+            onClick={() => {
+              void lensBatchQuery.refetch();
+              void detailQuery.refetch();
+            }}
+            className="pour-btn pour-btn-solid pour-btn-sm"
+          >
+            Retry
+          </button>
+          <Link href="/markets" className="pour-btn pour-btn-sm">
+            ← All markets
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
   const stats = statsQuery.data?.data ?? null;
   const effectiveNow = nowSeconds > 0 ? nowSeconds : Math.floor(Date.now() / 1000);
-  const livePrice = resolveLiveHypeUsdPrice(stats, effectiveNow);
+  const livePrice = resolveEffectiveLiveHypeUsd({
+    stats,
+    onChainSqrtPriceX96: onChainHypeSqrtPriceX96,
+    nowSeconds: effectiveNow,
+  });
   const priceAge = formatPriceAge(livePrice.ageSeconds);
+
+  const token: TokenSummary = lensConfirmedExists
+    ? buildTokenSummaryFromLens({
+        overview: lensOverview,
+        onChainName,
+        onChainSymbol,
+        livePrice,
+        indexerToken: indexerDetail?.token ?? null,
+      })
+    : indexerDetail!.token;
+
+  const recentSwaps = indexerDetail?.recentSwaps ?? [];
+  const recentConversions = indexerDetail?.recentConversions ?? [];
+  const historyUnavailable =
+    lensConfirmedExists && (detailQuery.isError || (!detailQuery.isPending && indexerDetail === null));
+  const candles = candlesQuery.data?.data?.candles ?? [];
+  const badgeSummary = buildTokenBadgeSummary(token);
+
+  const userTokenPosition = lensPortfolio?.tokenPositions.find(
+    (pos) => pos.token.toLowerCase() === token.address.toLowerCase(),
+  );
+  const userNativeReferralClaim = lensPortfolio?.assetClaims.find(
+    (c) => c.asset.toLowerCase() === zeroAddress,
+  );
+  const userQuoteReferralClaim = lensPortfolio?.assetClaims.find(
+    (c) => c.asset.toLowerCase() === token.quoteAsset.toLowerCase(),
+  );
 
   const firstOpen = candles.length > 0 ? Number.parseFloat(candles[0]!.open) : null;
   const lastClose =
@@ -222,7 +361,7 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
         </Link>
 
         <div className="flex flex-wrap items-center gap-3">
-          {stats && (
+          {(stats || livePrice.isFresh) && (
             <span
               data-testid="live-hype-price"
               className="pour-mono text-xs font-medium text-[var(--ink2)]"
@@ -234,10 +373,23 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
           <span className="pour-mono text-xs font-semibold text-[var(--ink2)]">
             {formatBps(token.totalFeeBps)} swap fee · MC{' '}
             {formatUsdForAsset(token.marketCapUsd, token.quoteAsset, livePrice, { compact: true })}{' '}
-            · 24h {formatUsdForAsset(token.volume24hUsd, token.quoteAsset, livePrice, { compact: true })}
+            · 24h{' '}
+            {historyUnavailable
+              ? '—'
+              : formatUsdForAsset(token.volume24hUsd, token.quoteAsset, livePrice, { compact: true })}
           </span>
         </div>
       </div>
+
+      {historyUnavailable && (
+        <div
+          role="status"
+          data-testid="history-unavailable-note"
+          className="mt-4 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs font-medium text-[var(--ink)]"
+        >
+          Trade history and candles are temporarily unavailable. Live on-chain data is shown.
+        </div>
+      )}
 
       {/* Reference token header (.th) */}
       <header className="pour-th">
@@ -280,7 +432,7 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
           <CandleChart
             candles={candles}
             symbol={token.symbol}
-            isLoading={candlesQuery.isPending}
+            isLoading={candlesQuery.isPending && !historyUnavailable}
             className="mt-4"
           />
 
@@ -298,9 +450,22 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
             token={token}
             recentConversions={recentConversions}
             livePrice={livePrice}
+            lensDividend={lensConfirmedExists ? lensOverview.dividend : undefined}
+            lensPendingReward={userTokenPosition?.pendingDividend}
+            onRefetchLens={() => {
+              void lensBatchQuery.refetch();
+            }}
           />
           <XBeneficiaryCard token={token} />
-          <ReferralShareBox tokenAddress={token.address} quoteAsset={token.quoteAsset} />
+          <ReferralShareBox
+            tokenAddress={token.address}
+            quoteAsset={token.quoteAsset}
+            lensNativeClaimable={userNativeReferralClaim?.referralClaimable}
+            lensQuoteClaimable={userQuoteReferralClaim?.referralClaimable}
+            onRefetchLens={() => {
+              void lensBatchQuery.refetch();
+            }}
+          />
         </div>
       </div>
     </div>

@@ -23,6 +23,7 @@ export function createWagmiConfig(webConfig: WebConfig = getWebConfig()) {
       }),
     ],
     multiInjectedProviderDiscovery: true,
+    pollingInterval: 2_000,
     ssr: true,
     storage: createStorage({
       storage: typeof window !== 'undefined' ? window.localStorage : noopStorage,

@@ -1,14 +1,17 @@
 'use client';
 
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
 import { FreshnessPill } from '@/components/ui/FreshnessPill';
 import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
+import { useOnChainHypeUsdSlot0, useProtocolSnapshot } from '@/hooks/usePourLens';
 import { useUtcCountdown } from '@/hooks/useUtcCountdown';
 import { fetchStats, fetchTokens } from '@/lib/api';
 import { getWebConfig } from '@/lib/config';
 import { formatCompactUsd, formatHypeFromWei, formatUsd } from '@/lib/format';
-import { formatPriceAge, resolveLiveHypeUsdPrice } from '@/lib/pool';
+import { computeAssetAmountUsd, resolveEffectiveLiveHypeUsd } from '@/lib/lens';
+import { formatPriceAge } from '@/lib/pool';
+import { zeroAddress } from 'viem';
 
 export interface TopLiveStripProps {
   readonly className?: string;
@@ -25,6 +28,8 @@ export function TopLiveStrip({ className = '' }: TopLiveStripProps) {
     queryFn: fetchStats,
     enabled: appLive,
     retry: false,
+    placeholderData: keepPreviousData,
+    refetchInterval: 15_000,
   });
 
   const { data: tickerResult } = useQuery({
@@ -32,15 +37,27 @@ export function TopLiveStrip({ className = '' }: TopLiveStripProps) {
     queryFn: () => fetchTokens({ filter: 'all', sort: 'trending', limit: 8 }),
     enabled: appLive,
     retry: false,
+    placeholderData: keepPreviousData,
+    refetchInterval: 15_000,
   });
 
+  const { snapshot: protocolSnapshot } = useProtocolSnapshot(appLive);
+  const { sqrtPriceX96: onChainSqrtPriceX96 } = useOnChainHypeUsdSlot0(appLive);
+
   const stats = statsResult?.data ?? null;
-  if (!appLive || !stats) {
+  if (!appLive || (!stats && !protocolSnapshot)) {
     return null;
   }
 
-  const livePrice = resolveLiveHypeUsdPrice(stats);
+  const livePrice = resolveEffectiveLiveHypeUsd({
+    stats,
+    onChainSqrtPriceX96,
+  });
   const priceAge = formatPriceAge(livePrice.ageSeconds);
+  const effectivePotHype = protocolSnapshot
+    ? protocolSnapshot.currentEpochPot.toString()
+    : (stats?.dailyPotHype ?? '0');
+  const livePotUsd = computeAssetAmountUsd(BigInt(effectivePotHype), zeroAddress, livePrice);
   const tickerTokens = tickerResult?.data.items ?? [];
   const marqueeItems = tickerTokens.length > 0 ? [...tickerTokens, ...tickerTokens] : [];
 
@@ -60,10 +77,10 @@ export function TopLiveStrip({ className = '' }: TopLiveStripProps) {
           </span>
           <span className="font-medium tracking-wide uppercase">Buyback Pot</span>
           <span className="font-mono font-semibold tabular-nums text-ink">
-            {livePrice.isFresh ? formatUsd(stats.dailyPotUsd) : '—'}
+            {livePotUsd !== null ? formatUsd(livePotUsd) : stats && livePrice.isFresh ? formatUsd(stats.dailyPotUsd) : '—'}
           </span>
           <span className="hidden font-mono text-ink-muted tabular-nums sm:inline">
-            ({formatHypeFromWei(stats.dailyPotHype, 1)} HYPE · {countdown.formatted})
+            ({formatHypeFromWei(effectivePotHype, 1)} HYPE · {countdown.formatted})
           </span>
           <span
             data-testid="live-hype-price"
@@ -102,11 +119,13 @@ export function TopLiveStrip({ className = '' }: TopLiveStripProps) {
           </div>
         </div>
 
-        <FreshnessPill
-          state={stats.freshnessState}
-          indexedBlock={stats.indexedBlock}
-          className="shrink-0 py-0.5 text-[10px]"
-        />
+        {stats && (
+          <FreshnessPill
+            state={stats.freshnessState}
+            indexedBlock={stats.indexedBlock}
+            className="shrink-0 py-0.5 text-[10px]"
+          />
+        )}
       </div>
     </div>
   );

@@ -2,6 +2,7 @@ import type {} from '@fastify/rate-limit';
 import {
   AddressSchema,
   Candle1mSchema,
+  ClaimsResponseSchema,
   CursorPageQuerySchema,
   TokenFilterSchema,
   TokenSortSchema,
@@ -46,6 +47,12 @@ const CandlesQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(1000).default(240),
 });
 
+const ClaimsQuerySchema = z.object({
+  account: AddressSchema.optional(),
+  token: AddressSchema.optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(30),
+});
+
 const TokenPageResponseSchema = createCursorPageSchema(TokenSummarySchema);
 const UINT_HEADER_PATTERN = /^\d+$/;
 
@@ -86,6 +93,16 @@ function extractBinaryBody(body: unknown): Buffer {
 
 /** Registers token discovery, detail, 1m OHLCV candles, and hardened image routes. */
 export function registerTokenRoutes(app: FastifyInstance, deps: TokenRouteDeps): void {
+  app.get('/v1/claims', async (request, reply) => {
+    const query = ClaimsQuerySchema.parse(request.query);
+    const items = await deps.repo.listRecentClaims({
+      account: query.account ? getAddress(query.account) : undefined,
+      token: query.token ? getAddress(query.token) : undefined,
+      limit: query.limit,
+    });
+    return reply.code(200).send(ClaimsResponseSchema.parse({ items }));
+  });
+
   app.get('/v1/tokens', async (request, reply) => {
     const query = ListTokensQuerySchema.parse(request.query);
     const page = await deps.repo.listTokens(query);

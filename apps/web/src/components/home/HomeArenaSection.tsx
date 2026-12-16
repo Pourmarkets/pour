@@ -1,12 +1,13 @@
 'use client';
 
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatUnits } from 'viem';
 import { GoldWaveTop } from '@/components/home/GoldWaveTop';
 import { WordReveal } from '@/components/motion/MotionPrimitives';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
+import { useProtocolSnapshot } from '@/hooks/usePourLens';
 import { useUtcCountdown } from '@/hooks/useUtcCountdown';
 import { fetchArenaLeaderboard, fetchStats } from '@/lib/api';
 import { getWebConfig } from '@/lib/config';
@@ -42,6 +43,8 @@ export function HomeArenaSection() {
     queryFn: () => fetchArenaLeaderboard(),
     enabled: appLive,
     retry: false,
+    placeholderData: keepPreviousData,
+    refetchInterval: 15_000,
   });
 
   const statsQuery = useQuery({
@@ -49,17 +52,27 @@ export function HomeArenaSection() {
     queryFn: fetchStats,
     enabled: appLive,
     retry: false,
+    placeholderData: keepPreviousData,
+    refetchInterval: 15_000,
   });
 
-  const isLoading = arenaQuery.isPending && statsQuery.isPending;
-  const hasData = Boolean(arenaQuery.data?.data || statsQuery.data?.data);
-  const isError = !isLoading && !hasData && (arenaQuery.isError || statsQuery.isError);
+  const { snapshot: protocolSnapshot, isPending: protocolPending } = useProtocolSnapshot(appLive);
+
+  const isLoading = arenaQuery.isPending && statsQuery.isPending && protocolPending;
+  const hasData = Boolean(
+    protocolSnapshot || arenaQuery.data?.data || statsQuery.data?.data,
+  );
+  const isError =
+    !isLoading && !hasData && (arenaQuery.isError || statsQuery.isError);
 
   const targetPot = useMemo(() => {
+    if (protocolSnapshot) {
+      return parseHypePot(protocolSnapshot.currentEpochPot.toString());
+    }
     const fromArena = parseHypePot(arenaQuery.data?.data.potHype);
     if (fromArena > 0) return fromArena;
     return parseHypePot(statsQuery.data?.data.dailyPotHype);
-  }, [arenaQuery.data, statsQuery.data]);
+  }, [arenaQuery.data, protocolSnapshot, statsQuery.data]);
 
   const isEmpty = hasData && targetPot === 0 && (arenaQuery.data?.data.tokens.length ?? 0) === 0;
 

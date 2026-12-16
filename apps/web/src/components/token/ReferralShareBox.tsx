@@ -1,6 +1,7 @@
 'use client';
 
 import { REFERRAL_VAULT_ABI, getExplorerTxUrl } from '@pour/shared';
+import { keepPreviousData } from '@tanstack/react-query';
 import { Check, CheckCircle2, Copy, ExternalLink, Gift, Share2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { type Address, getAddress, isAddress, zeroAddress } from 'viem';
@@ -22,6 +23,9 @@ import { formatWalletError } from '@/lib/walletError';
 export interface ReferralShareBoxProps {
   readonly tokenAddress: string;
   readonly quoteAsset?: Address | string;
+  readonly lensNativeClaimable?: bigint;
+  readonly lensQuoteClaimable?: bigint;
+  readonly onRefetchLens?: () => void;
   readonly className?: string;
 }
 
@@ -29,6 +33,9 @@ export interface ReferralShareBoxProps {
 export function ReferralShareBox({
   tokenAddress,
   quoteAsset = zeroAddress,
+  lensNativeClaimable,
+  lensQuoteClaimable,
+  onRefetchLens,
   className = '',
 }: ReferralShareBoxProps) {
   const mounted = useMounted();
@@ -58,6 +65,9 @@ export function ReferralShareBox({
   const quoteDecimals = getAssetDecimals(normalizedQuoteAsset);
   const quoteMaxFractionDigits = quoteDecimals === 8 ? 6 : 4;
 
+  const hasLensNative = lensNativeClaimable !== undefined;
+  const hasLensQuote = lensQuoteClaimable !== undefined;
+
   const { data: claimableData, refetch: refetchNative } = useReadContract({
     address: referralVaultAddress,
     abi: REFERRAL_VAULT_ABI,
@@ -65,7 +75,8 @@ export function ReferralShareBox({
     args: address ? [address, zeroAddress] : undefined,
     chainId: webConfig.chainId,
     query: {
-      enabled: mounted && isConnected && Boolean(address) && contractsReady,
+      enabled: !hasLensNative && mounted && isConnected && Boolean(address) && contractsReady,
+      placeholderData: keepPreviousData,
     },
   });
 
@@ -77,11 +88,13 @@ export function ReferralShareBox({
     chainId: webConfig.chainId,
     query: {
       enabled:
+        !hasLensQuote &&
         mounted &&
         isConnected &&
         Boolean(address) &&
         contractsReady &&
         hasNonNativeQuote,
+      placeholderData: keepPreviousData,
     },
   });
 
@@ -92,16 +105,30 @@ export function ReferralShareBox({
 
   useEffect(() => {
     if (isConfirmed) {
-      void refetchNative();
-      if (hasNonNativeQuote) {
-        void refetchQuote();
+      if (onRefetchLens) {
+        onRefetchLens();
+      } else {
+        void refetchNative();
+        if (hasNonNativeQuote) {
+          void refetchQuote();
+        }
       }
     }
-  }, [hasNonNativeQuote, isConfirmed, refetchNative, refetchQuote]);
+  }, [hasNonNativeQuote, isConfirmed, onRefetchLens, refetchNative, refetchQuote]);
 
-  const nativeClaimableWei = typeof claimableData === 'bigint' ? claimableData : 0n;
-  const quoteClaimableWei =
-    hasNonNativeQuote && typeof quoteClaimableData === 'bigint' ? quoteClaimableData : 0n;
+  const nativeClaimableWei =
+    lensNativeClaimable !== undefined
+      ? lensNativeClaimable
+      : typeof claimableData === 'bigint'
+        ? claimableData
+        : 0n;
+  const quoteClaimableWei = hasNonNativeQuote
+    ? lensQuoteClaimable !== undefined
+      ? lensQuoteClaimable
+      : typeof quoteClaimableData === 'bigint'
+        ? quoteClaimableData
+        : 0n
+    : 0n;
   const claimableAssets: Address[] = [];
   if (nativeClaimableWei > 0n) {
     claimableAssets.push(zeroAddress);

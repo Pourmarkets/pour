@@ -1,7 +1,7 @@
 'use client';
 
 import { HARD_ASSET_DIVIDEND_VAULT_ABI, getExplorerTxUrl } from '@pour/shared';
-import { useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, ExternalLink } from 'lucide-react';
 import { useEffect, useId, useMemo, useState } from 'react';
 import { getAddress, zeroAddress } from 'viem';
@@ -17,6 +17,7 @@ import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { getWebConfig } from '@/lib/config';
 import { formatTokenAmount, formatUsd } from '@/lib/format';
+import type { PourLensTokenDividendView } from '@/lib/lens';
 import { type LiveHypeUsdStatus, formatUsdForAsset, getAssetDecimals } from '@/lib/pool';
 import type { TokenDividendItem, TokenSummary } from '@/lib/schemas';
 import { formatWalletError } from '@/lib/walletError';
@@ -65,6 +66,9 @@ export interface ClaimableDividendBoxProps {
   readonly token: TokenSummary;
   readonly recentConversions?: readonly TokenDividendItem[];
   readonly livePrice?: LiveHypeUsdStatus;
+  readonly lensDividend?: PourLensTokenDividendView;
+  readonly lensPendingReward?: bigint;
+  readonly onRefetchLens?: () => void;
   readonly className?: string;
 }
 
@@ -73,6 +77,9 @@ export function ClaimableDividendBox({
   token,
   recentConversions = [],
   livePrice,
+  lensDividend,
+  lensPendingReward,
+  onRefetchLens,
   className = '',
 }: ClaimableDividendBoxProps) {
   const clipId = useId();
@@ -87,6 +94,7 @@ export function ClaimableDividendBox({
   const onConfiguredChain = chainId === webConfig.chainId;
   const supportsDividends = token.vaultMode === 0 || token.vaultMode === 2 || token.vaultMode === 5;
 
+  const hasLensPending = lensPendingReward !== undefined;
   const { data: pendingData, refetch } = useReadContract({
     address: dividendVaultAddress,
     abi: HARD_ASSET_DIVIDEND_VAULT_ABI,
@@ -95,11 +103,13 @@ export function ClaimableDividendBox({
     chainId: webConfig.chainId,
     query: {
       enabled:
+        !hasLensPending &&
         mounted &&
         isConnected &&
         Boolean(address) &&
         contractsReady &&
         supportsDividends,
+      placeholderData: keepPreviousData,
     },
   });
 
@@ -125,22 +135,36 @@ export function ClaimableDividendBox({
 
   useEffect(() => {
     if (isConfirmed) {
-      void refetch();
+      if (onRefetchLens) {
+        onRefetchLens();
+      } else {
+        void refetch();
+      }
       void queryClient.invalidateQueries({ queryKey: pourQueryKeys.tokenDetail(token.address) });
       void queryClient.invalidateQueries({ queryKey: pourQueryKeys.stats() });
     }
-  }, [isConfirmed, queryClient, refetch, token.address]);
+  }, [isConfirmed, onRefetchLens, queryClient, refetch, token.address]);
 
   const rewardMeta = resolveAssetMeta(token.dividendRewardAsset);
   const rewardDecimals = getAssetDecimals(token.dividendRewardAsset);
-  const pendingWei = typeof pendingData === 'bigint' ? pendingData : 0n;
+  const quoteMeta = resolveAssetMeta(token.quoteAsset);
+  const quoteDecimals = getAssetDecimals(token.quoteAsset);
+  const pendingWei =
+    lensPendingReward !== undefined
+      ? lensPendingReward
+      : typeof pendingData === 'bigint'
+        ? pendingData
+        : 0n;
   const walletReady = mounted && isConnected && Boolean(address);
   const txBusy = isWriting || isConfirming;
   const fillColor = REWARD_FILL_COLORS[rewardMeta.label] ?? '#E9B10C';
 
+  const latestConvertTs =
+    recentConversions[0]?.blockTimestamp ??
+    (lensDividend && lensDividend.lastConvertAt > 0 ? lensDividend.lastConvertAt : undefined);
   const streamInfo = useMemo(
-    () => computeStreamRemaining(recentConversions[0]?.blockTimestamp, nowSeconds),
-    [nowSeconds, recentConversions],
+    () => computeStreamRemaining(latestConvertTs, nowSeconds),
+    [latestConvertTs, nowSeconds],
   );
   const translateY = Math.round(92 - (streamInfo.fillPercent / 100) * 62);
 
@@ -230,6 +254,20 @@ export function ClaimableDividendBox({
                 Paid to holders so far in {rewardMeta.label}. Next drip is streaming,{' '}
                 {streamInfo.label} left.
               </p>
+              {lensDividend && (lensDividend.totalConverted > 0n || lensDividend.pendingQuote > 0n) && (
+                <p
+                  data-testid="lens-dividend-stats"
+                  className="mt-1 font-mono text-[11px] font-medium text-[var(--ink2)]"
+                >
+                  {lensDividend.totalConverted > 0n
+                    ? `${formatTokenAmount(lensDividend.totalConverted, rewardDecimals, 4)} ${rewardMeta.symbol} distributed`
+                    : ''}
+                  {lensDividend.totalConverted > 0n && lensDividend.pendingQuote > 0n ? ' · ' : ''}
+                  {lensDividend.pendingQuote > 0n
+                    ? `${formatTokenAmount(lensDividend.pendingQuote, quoteDecimals, 4)} ${quoteMeta.symbol} queued`
+                    : ''}
+                </p>
+              )}
             </div>
           </div>
 

@@ -11,14 +11,17 @@ import {
   recordTokenLaunchEnter,
   recordTokenTradeUpdate,
 } from '@/lib/liveFeed';
-import type { CandlesQuery, TokensQuery, UnclaimedXVaultsQuery } from '@/lib/api';
+import type { CandlesQuery, ClaimsQuery, TokensQuery, UnclaimedXVaultsQuery } from '@/lib/api';
 import type { TokenSummary } from '@/lib/schemas';
 import {
   PourWsClient,
+  type WsClaimData,
   type WsConnectionStatus,
   type WsConstructor,
+  type WsDividendData,
   type WsTradeData,
 } from '@/lib/ws';
+import { invalidateOnChainQueries } from './useChainRefresh';
 import { useMounted } from './useMounted';
 
 interface TokenCursorPage {
@@ -46,6 +49,8 @@ export const pourQueryKeys = {
   unclaimedXAll: () => ['pour', 'social', 'unclaimed'] as const,
   unclaimedX: (query?: UnclaimedXVaultsQuery) => ['pour', 'social', 'unclaimed', query ?? {}] as const,
   saltStats: () => ['pour', 'salts', 'stats'] as const,
+  claimsAll: () => ['pour', 'claims'] as const,
+  claims: (query?: ClaimsQuery) => ['pour', 'claims', query ?? {}] as const,
 } as const;
 
 interface SharedWsEntry {
@@ -282,8 +287,33 @@ export interface UseLiveStreamOptions {
   readonly tokenAddress?: string | null;
   readonly subscribeArena?: boolean;
   readonly subscribeTrades?: boolean;
+  readonly subscribeDividends?: boolean;
+  readonly subscribeClaims?: boolean;
   readonly enabled?: boolean;
   readonly WebSocketImpl?: WsConstructor;
+}
+
+/** Invalidates dividend-dependent indexer and active on-chain queries when a dividend conversion lands. */
+export function applyDividendWsEvent(queryClient: QueryClient, data: WsDividendData): void {
+  void queryClient.invalidateQueries({ queryKey: pourQueryKeys.tokenDetail(data.token) });
+  void queryClient.invalidateQueries({ queryKey: pourQueryKeys.tokensAll() });
+  void queryClient.invalidateQueries({ queryKey: pourQueryKeys.stats() });
+  void invalidateOnChainQueries(queryClient);
+}
+
+/** Invalidates claim history, vault totals, and active on-chain balances when a claim confirms. */
+export function applyClaimWsEvent(queryClient: QueryClient, data: WsClaimData): void {
+  void queryClient.invalidateQueries({ queryKey: pourQueryKeys.claimsAll() });
+  if (data.token) {
+    void queryClient.invalidateQueries({ queryKey: pourQueryKeys.tokenDetail(data.token) });
+  }
+  if (data.kind === 'social') {
+    void queryClient.invalidateQueries({ queryKey: pourQueryKeys.unclaimedXAll() });
+  } else if (data.kind === 'arena') {
+    void queryClient.invalidateQueries({ queryKey: pourQueryKeys.arenaAll() });
+  }
+  void queryClient.invalidateQueries({ queryKey: pourQueryKeys.stats() });
+  void invalidateOnChainQueries(queryClient);
 }
 
 export interface UseLiveStreamResult {
@@ -299,6 +329,8 @@ export function useLiveStream(options: UseLiveStreamOptions = {}): UseLiveStream
   const enabled = (options.enabled ?? true) && (options.wsUrl !== undefined || cfg.appLive);
   const subscribeArena = options.subscribeArena ?? true;
   const subscribeTrades = options.subscribeTrades ?? false;
+  const subscribeDividends = options.subscribeDividends ?? false;
+  const subscribeClaims = options.subscribeClaims ?? false;
   const resolvedWsUrl = options.wsUrl !== undefined ? options.wsUrl : cfg.wsUrl;
   const normalizedToken =
     options.tokenAddress && isAddress(options.tokenAddress)
@@ -373,6 +405,22 @@ export function useLiveStream(options: UseLiveStreamOptions = {}): UseLiveStream
         })
       : () => {};
 
+    const unsubDividends = subscribeDividends
+      ? client.subscribe('dividend', (msg) => {
+          if (msg.type === 'dividend') {
+            applyDividendWsEvent(queryClient, msg.data);
+          }
+        })
+      : () => {};
+
+    const unsubClaims = subscribeClaims
+      ? client.subscribe('claim', (msg) => {
+          if (msg.type === 'claim') {
+            applyClaimWsEvent(queryClient, msg.data);
+          }
+        })
+      : () => {};
+
     const unsubToken = normalizedToken
       ? client.subscribe(`token:${normalizedToken}`, (msg) => {
           if (msg.type === 'swap') {
@@ -385,12 +433,19 @@ export function useLiveStream(options: UseLiveStreamOptions = {}): UseLiveStream
             void queryClient.invalidateQueries({ queryKey: pourQueryKeys.tokensAll() });
             void queryClient.invalidateQueries({ queryKey: pourQueryKeys.stats() });
             void queryClient.invalidateQueries({ queryKey: pourQueryKeys.unclaimedXAll() });
+            void invalidateOnChainQueries(queryClient);
+          } else if (msg.type === 'dividend') {
+            applyDividendWsEvent(queryClient, msg.data);
+          } else if (msg.type === 'claim') {
+            applyClaimWsEvent(queryClient, msg.data);
           }
         })
       : () => {};
 
     return () => {
       unsubToken();
+      unsubClaims();
+      unsubDividends();
       unsubTrades();
       unsubLaunches();
       unsubArena();
@@ -409,6 +464,8 @@ export function useLiveStream(options: UseLiveStreamOptions = {}): UseLiveStream
     queryClient,
     resolvedWsUrl,
     subscribeArena,
+    subscribeClaims,
+    subscribeDividends,
     subscribeTrades,
   ]);
 
