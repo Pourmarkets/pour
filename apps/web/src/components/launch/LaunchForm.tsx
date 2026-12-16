@@ -7,6 +7,7 @@ import {
   HARD_ASSET_DIVIDEND_VAULT_ABI,
   HARD_ASSET_FILLER_ABI,
   LAUNCH_FACTORY_ABI,
+  MULTICALL3_ABI,
   hashXHandle,
   normalizeXHandle,
 } from '@pour/shared';
@@ -63,6 +64,7 @@ import {
   LAUNCH_FEE_TIERS,
   LAUNCH_PAIR_GROUPS,
   type LaunchFeeTier,
+  REWARD_UNAVAILABLE_MESSAGE,
   type TeamSplitRowInput,
   type VaultModeId,
   buildImageUploadMessage,
@@ -73,9 +75,9 @@ import {
   formatLaunchRewardPhrase,
   getLaunchDividendRewardOptions,
   getLaunchRewardRouteCandidates,
+  isDividendAssetPayable,
   isFillerRateFresh,
   isGoldAssetAddress,
-  isGoldAssetLive,
   resolveLaunchAssetDisplay,
   validateTeamSplits,
   validateTokenImageBuffer,
@@ -84,6 +86,7 @@ import { recordTokenLaunchEnter } from '@/lib/liveFeed';
 import { formatWalletError } from '@/lib/walletError';
 
 const EMPTY_ADDRESS_SET: ReadonlySet<string> = new Set<string>();
+const MULTICALL3_ADDRESS: Address = getAddress(ELYSIUM_ADDRESSES.Multicall3);
 const USDC_ADDRESS: Address = getAddress(ELYSIUM_ADDRESSES.USDC);
 
 function parseFillerRateTuple(result: unknown): FillerRateSnapshot | null {
@@ -154,7 +157,8 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
 
   // c) What's inside
   const [vaultMode, setVaultMode] = useState<VaultModeId>(0);
-  const [dividendRewardAsset, setDividendRewardAsset] = useState<Address>(zeroAddress);
+  const [dividendRewardAsset, setDividendRewardAsset] = useState<Address | null>(zeroAddress);
+  const [rewardUnavailableMessage, setRewardUnavailableMessage] = useState<string | null>(null);
   const [xHandle, setXHandle] = useState('');
   const [teamSplits, setTeamSplits] = useState<readonly TeamSplitRowInput[]>([]);
 
@@ -175,6 +179,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
   const prependedTokenRef = useRef<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const lastSaltScopeRef = useRef<string | null>(null);
+  const prevQuoteAssetRef = useRef<Address>(zeroAddress);
 
   useEffect(() => {
     if (initialCtoAddress) {
@@ -253,11 +258,18 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     [rewardRouteCandidates],
   );
 
-  // Read quote flags, reward flags, pair routes, filler bounds, and live gold supply/pricing in one multicall.
+  // Read chain timestamp, quote/reward flags, pair routes, filler stock + rates, and gold supply in one multicall.
   const registryContracts = useMemo(() => {
     if (!assetRegistryAddress) return [];
     const normalizedPair = getAddress(quoteAsset);
     return [
+      {
+        address: MULTICALL3_ADDRESS,
+        abi: MULTICALL3_ABI,
+        functionName: 'getCurrentBlockTimestamp' as const,
+        args: [] as const,
+        chainId: webConfig.chainId,
+      },
       ...DIRECT_QUOTE_OPTIONS.map((asset) => ({
         address: assetRegistryAddress,
         abi: ASSET_REGISTRY_ABI,
@@ -280,13 +292,22 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
         chainId: webConfig.chainId,
       })),
       ...(fillerAddress
-        ? fillerRouteCandidates.map((asset) => ({
-            address: fillerAddress,
-            abi: HARD_ASSET_FILLER_ABI,
-            functionName: 'rateBounds' as const,
-            args: [normalizedPair, getAddress(asset.address)] as const,
-            chainId: webConfig.chainId,
-          }))
+        ? [
+            ...fillerRouteCandidates.map((asset) => ({
+              address: getAddress(asset.address),
+              abi: ERC20_ABI,
+              functionName: 'balanceOf' as const,
+              args: [fillerAddress] as const,
+              chainId: webConfig.chainId,
+            })),
+            ...fillerRouteCandidates.map((asset) => ({
+              address: fillerAddress,
+              abi: HARD_ASSET_FILLER_ABI,
+              functionName: 'rates' as const,
+              args: [normalizedPair, getAddress(asset.address)] as const,
+              chainId: webConfig.chainId,
+            })),
+          ]
         : []),
       ...GOLD_ASSET_ADDRESSES.map((goldAddr) => ({
         address: goldAddr,
@@ -316,13 +337,6 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
               abi: ERC20_ABI,
               functionName: 'balanceOf' as const,
               args: [fillerAddress] as const,
-              chainId: webConfig.chainId,
-            })),
-            ...GOLD_ASSET_ADDRESSES.map((goldAddr) => ({
-              address: fillerAddress,
-              abi: HARD_ASSET_FILLER_ABI,
-              functionName: 'rates' as const,
-              args: [normalizedPair, goldAddr] as const,
               chainId: webConfig.chainId,
             })),
             ...GOLD_ASSET_ADDRESSES.map((goldAddr) => ({
@@ -361,18 +375,17 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
   const {
     enabledQuoteSet,
     enabledRewardSet,
-    routableRewardSet,
+    payableRewardSet,
     liveGoldPairSet,
-    liveGoldRewardSet,
   } = useMemo(() => {
     const quoteCount = DIRECT_QUOTE_OPTIONS.length;
     const rewardCount = DIVIDEND_REWARD_OPTIONS.length;
     const routeCount = rewardRouteCandidates.length;
     const fillerCount = fillerAddress ? fillerRouteCandidates.length : 0;
     const goldCount = GOLD_ASSET_ADDRESSES.length;
-    const goldFillerChecks = fillerAddress ? goldCount * 4 : 0;
+    const goldFillerChecks = fillerAddress ? goldCount * 3 : 0;
     const expectedCount =
-      quoteCount + rewardCount + routeCount + fillerCount + goldCount * 3 + goldFillerChecks;
+      1 + quoteCount + rewardCount + routeCount + fillerCount * 2 + goldCount * 3 + goldFillerChecks;
 
     if (
       !contractsReady ||
@@ -383,20 +396,22 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
       return {
         enabledQuoteSet: null as ReadonlySet<string> | null,
         enabledRewardSet: null as ReadonlySet<string> | null,
-        routableRewardSet: null as ReadonlySet<string> | null,
+        payableRewardSet: null as ReadonlySet<string> | null,
         liveGoldPairSet: EMPTY_ADDRESS_SET,
-        liveGoldRewardSet: EMPTY_ADDRESS_SET,
       };
     }
 
     let cursor = 0;
+    const timestampResult = registryMulticallData[cursor++];
     const quoteResults = registryMulticallData.slice(cursor, cursor + quoteCount);
     cursor += quoteCount;
     const rewardResults = registryMulticallData.slice(cursor, cursor + rewardCount);
     cursor += rewardCount;
     const routeResults = registryMulticallData.slice(cursor, cursor + routeCount);
     cursor += routeCount;
-    const fillerResults = registryMulticallData.slice(cursor, cursor + fillerCount);
+    const fillerBalResults = registryMulticallData.slice(cursor, cursor + fillerCount);
+    cursor += fillerCount;
+    const fillerRateResults = registryMulticallData.slice(cursor, cursor + fillerCount);
     cursor += fillerCount;
     const goldSupplyResults = registryMulticallData.slice(cursor, cursor + goldCount);
     cursor += goldCount;
@@ -405,10 +420,6 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     const goldUsdcRouteResults = registryMulticallData.slice(cursor, cursor + goldCount);
     cursor += goldCount;
     const goldFillerBalResults = fillerAddress
-      ? registryMulticallData.slice(cursor, cursor + goldCount)
-      : [];
-    cursor += fillerAddress ? goldCount : 0;
-    const goldActivePairRateResults = fillerAddress
       ? registryMulticallData.slice(cursor, cursor + goldCount)
       : [];
     cursor += fillerAddress ? goldCount : 0;
@@ -423,17 +434,23 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     const hasQuoteSuccess = quoteResults.some((item) => item?.status === 'success');
     const hasRewardSuccess = rewardResults.some((item) => item?.status === 'success');
     const hasRouteSuccess = routeResults.some((item) => item?.status === 'success');
-    const hasFillerSuccess = fillerResults.some((item) => item?.status === 'success');
+    const hasFillerSuccess =
+      fillerBalResults.some((item) => item?.status === 'success') ||
+      fillerRateResults.some((item) => item?.status === 'success');
 
     if (!hasQuoteSuccess && !hasRewardSuccess && !hasRouteSuccess && !hasFillerSuccess) {
       return {
         enabledQuoteSet: null as ReadonlySet<string> | null,
         enabledRewardSet: null as ReadonlySet<string> | null,
-        routableRewardSet: null as ReadonlySet<string> | null,
+        payableRewardSet: null as ReadonlySet<string> | null,
         liveGoldPairSet: EMPTY_ADDRESS_SET,
-        liveGoldRewardSet: EMPTY_ADDRESS_SET,
       };
     }
+
+    const blockTimestamp =
+      timestampResult?.status === 'success' && typeof timestampResult.result === 'bigint'
+        ? Number(timestampResult.result)
+        : 0;
 
     const quotes = new Set<string>();
     for (let i = 0; i < quoteCount; i += 1) {
@@ -452,41 +469,29 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     }
 
     const v3Routable = new Set<string>();
-    const fillerBounded = new Set<string>();
-    const routable = new Set<string>();
     for (let i = 0; i < routeCount; i += 1) {
       const item = routeResults[i];
-      if (item?.status !== 'success') continue;
-      if (hasNonZeroRoutePool(item.result)) {
-        const lower = getAddress(rewardRouteCandidates[i]!.address).toLowerCase();
-        v3Routable.add(lower);
-        routable.add(lower);
+      if (item?.status === 'success' && hasNonZeroRoutePool(item.result)) {
+        v3Routable.add(getAddress(rewardRouteCandidates[i]!.address).toLowerCase());
       }
     }
 
+    const fillerBalanceByAddr = new Map<string, bigint>();
+    const fillerRateByAddr = new Map<string, FillerRateSnapshot | null>();
     for (let i = 0; i < fillerCount; i += 1) {
-      const item = fillerResults[i];
-      if (item?.status !== 'success') continue;
-      const result = item.result;
-      const minRateE18 = Array.isArray(result) ? result[0] : undefined;
-      const maxRateE18 = Array.isArray(result) ? result[1] : undefined;
-      if (
-        typeof minRateE18 === 'bigint' &&
-        typeof maxRateE18 === 'bigint' &&
-        minRateE18 > 0n &&
-        maxRateE18 >= minRateE18
-      ) {
-        const lower = getAddress(fillerRouteCandidates[i]!.address).toLowerCase();
-        fillerBounded.add(lower);
-        routable.add(lower);
-      }
+      const lower = getAddress(fillerRouteCandidates[i]!.address).toLowerCase();
+      const balItem = fillerBalResults[i];
+      const bal = balItem?.status === 'success' && typeof balItem.result === 'bigint' ? balItem.result : 0n;
+      fillerBalanceByAddr.set(lower, bal);
+      const rateItem = fillerRateResults[i];
+      fillerRateByAddr.set(
+        lower,
+        rateItem?.status === 'success' ? parseFillerRateTuple(rateItem.result) : null,
+      );
     }
 
-    const nowSec = Math.floor(Date.now() / 1000);
-    const normalizedPair = getAddress(quoteAsset);
+    const goldSupplyByAddr = new Map<string, bigint>();
     const liveGoldPairs = new Set<string>();
-    const liveGoldRewards = new Set<string>();
-
     for (let i = 0; i < goldCount; i += 1) {
       const goldAddr = GOLD_ASSET_ADDRESSES[i]!;
       const goldLower = goldAddr.toLowerCase();
@@ -495,6 +500,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
         supplyItem?.status === 'success' && typeof supplyItem.result === 'bigint'
           ? supplyItem.result
           : 0n;
+      goldSupplyByAddr.set(goldLower, totalSupply);
 
       const hasHypeRoute =
         goldHypeRouteResults[i]?.status === 'success' &&
@@ -515,48 +521,58 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
         goldUsdcRateResults[i]?.status === 'success'
           ? parseFillerRateTuple(goldUsdcRateResults[i]?.result)
           : null;
-      const activePairRate =
-        goldActivePairRateResults[i]?.status === 'success'
-          ? parseFillerRateTuple(goldActivePairRateResults[i]?.result)
-          : null;
 
-      const pairFillerRate = isFillerRateFresh(hypeRate, nowSec) ? hypeRate : usdcRate;
-      const pairLive = isGoldAssetLive(
+      const pairFillerRate = isFillerRateFresh(hypeRate, blockTimestamp) ? hypeRate : usdcRate;
+      const pairLive = isDividendAssetPayable(
         {
-          totalSupply,
+          isSameAsPair: false,
           hasPairRoute: hasHypeRoute || hasUsdcRoute,
           fillerBalance,
           fillerRate: pairFillerRate,
+          totalSupply,
         },
-        nowSec,
+        blockTimestamp,
       );
       if (pairLive) {
         liveGoldPairs.add(goldLower);
       }
+    }
 
-      const rewardLive =
-        normalizedPair === goldAddr
-          ? pairLive
-          : isGoldAssetLive(
-              {
-                totalSupply,
-                hasPairRoute: v3Routable.has(goldLower),
-                fillerBalance: fillerBounded.has(goldLower) ? fillerBalance : 0n,
-                fillerRate: activePairRate,
-              },
-              nowSec,
-            );
-      if (rewardLive) {
-        liveGoldRewards.add(goldLower);
+    const normalizedPair = getAddress(quoteAsset);
+    const pairLower = normalizedPair.toLowerCase();
+    const payable = new Set<string>();
+
+    // Rule 1: pair asset itself always pays (gold pairs also require live gold availability).
+    if (!isGoldAssetAddress(normalizedPair) || liveGoldPairs.has(pairLower)) {
+      payable.add(pairLower);
+    }
+
+    // Unified Rules 2 & 3 for every non-pair candidate (+ totalSupply > 0 for gold).
+    for (const candidate of rewardRouteCandidates) {
+      const addr = getAddress(candidate.address);
+      const lower = addr.toLowerCase();
+      const totalSupply = goldSupplyByAddr.has(lower) ? goldSupplyByAddr.get(lower) : undefined;
+      if (
+        isDividendAssetPayable(
+          {
+            isSameAsPair: false,
+            hasPairRoute: v3Routable.has(lower),
+            fillerBalance: fillerBalanceByAddr.get(lower) ?? 0n,
+            fillerRate: fillerRateByAddr.get(lower) ?? null,
+            totalSupply,
+          },
+          blockTimestamp,
+        )
+      ) {
+        payable.add(lower);
       }
     }
 
     return {
       enabledQuoteSet: hasQuoteSuccess ? quotes : null,
       enabledRewardSet: hasRewardSuccess ? rewards : null,
-      routableRewardSet: hasRouteSuccess || hasFillerSuccess ? routable : null,
+      payableRewardSet: hasRouteSuccess || hasFillerSuccess ? payable : null,
       liveGoldPairSet: liveGoldPairs,
-      liveGoldRewardSet: liveGoldRewards,
     };
   }, [
     assetRegistryAddress,
@@ -610,31 +626,65 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
       getLaunchDividendRewardOptions(
         quoteAsset,
         enabledRewardSet,
-        routableRewardSet,
-        liveGoldRewardSet,
+        payableRewardSet,
       ),
-    [enabledRewardSet, liveGoldRewardSet, quoteAsset, routableRewardSet],
+    [enabledRewardSet, payableRewardSet, quoteAsset],
   );
 
-  // Keep selected dividend reward aligned with offered options (resetting to the pair asset if no longer offered).
+  // Reset to pair asset on pair switch; clear selection + show warning if an open selection stops passing.
   useEffect(() => {
-    if (dividendRewardOptions.length === 0) return;
+    const pairChanged =
+      getAddress(prevQuoteAssetRef.current).toLowerCase() !==
+      getAddress(quoteAsset).toLowerCase();
+    prevQuoteAssetRef.current = quoteAsset;
+
+    if (dividendRewardOptions.length === 0) {
+      if (dividendRewardAsset !== null) {
+        setDividendRewardAsset(null);
+        setRewardUnavailableMessage(REWARD_UNAVAILABLE_MESSAGE);
+      }
+      return;
+    }
+
+    if (dividendRewardAsset === null) {
+      if (pairChanged) {
+        setDividendRewardAsset(getAddress(dividendRewardOptions[0]!.address));
+        setRewardUnavailableMessage(null);
+      }
+      return;
+    }
+
     const currentLower = getAddress(dividendRewardAsset).toLowerCase();
     const stillValid = dividendRewardOptions.some(
       (opt) => getAddress(opt.address).toLowerCase() === currentLower,
     );
     if (!stillValid) {
-      setDividendRewardAsset(getAddress(dividendRewardOptions[0]!.address));
+      if (pairChanged) {
+        setDividendRewardAsset(getAddress(dividendRewardOptions[0]!.address));
+        setRewardUnavailableMessage(null);
+      } else {
+        setDividendRewardAsset(null);
+        setRewardUnavailableMessage(REWARD_UNAVAILABLE_MESSAGE);
+      }
     }
-  }, [dividendRewardAsset, dividendRewardOptions]);
+  }, [dividendRewardAsset, dividendRewardOptions, quoteAsset]);
 
   function handleSelectQuoteAsset(nextQuote: Address): void {
     const normalized = getAddress(nextQuote);
-    const wasSameAsPair = getAddress(dividendRewardAsset) === getAddress(quoteAsset);
+    const wasSameAsPair =
+      dividendRewardAsset !== null &&
+      getAddress(dividendRewardAsset) === getAddress(quoteAsset);
     setQuoteAsset(normalized);
+    setRewardUnavailableMessage(null);
     if (wasSameAsPair) {
       setDividendRewardAsset(normalized);
     }
+  }
+
+  function handleSelectDividendRewardAsset(nextReward: Address): void {
+    setDividendRewardAsset(getAddress(nextReward));
+    setRewardUnavailableMessage(null);
+    if (formError) setFormError(null);
   }
 
   // Initialize local 0x...901d vanity salt once per scope without mounting a duplicate VanitySaltCard.
@@ -678,7 +728,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
   );
 
   const selectedRewardDisplay = useMemo(
-    () => resolveLaunchAssetDisplay(dividendRewardAsset),
+    () => (dividendRewardAsset ? resolveLaunchAssetDisplay(dividendRewardAsset) : null),
     [dividendRewardAsset],
   );
 
@@ -841,7 +891,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
         quoteAsset: getAddress(quoteAsset),
         vaultMode,
         dividendRewardAsset:
-          vaultMode === 0 || vaultMode === 2
+          (vaultMode === 0 || vaultMode === 2) && dividendRewardAsset
             ? getAddress(dividendRewardAsset)
             : zeroAddress,
         xHandleHash: cleanXHandle ? hashXHandle(cleanXHandle) : zeroHash,
@@ -942,14 +992,16 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
   const formattedXHandle = xHandle.trim()
     ? `@${xHandle.trim().replace(/^@/, '')}`
     : '';
-  const rewardPhrase = formatLaunchRewardPhrase(selectedRewardDisplay.label);
+  const rewardPhrase = selectedRewardDisplay
+    ? formatLaunchRewardPhrase(selectedRewardDisplay.label)
+    : null;
 
   const previewBadge = useMemo(() => {
     switch (vaultMode) {
       case 0:
         return {
-          label: `Pays holders in ${rewardPhrase}`,
-          dot: selectedRewardDisplay.dot,
+          label: rewardPhrase ? `Pays holders in ${rewardPhrase}` : 'Pick a reward asset',
+          dot: selectedRewardDisplay?.dot ?? '#BDB4A6',
         };
       case 1:
         return {
@@ -958,8 +1010,10 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
         };
       case 2:
         return {
-          label: `Half to holders in ${rewardPhrase}, half to ${formattedXHandle || 'an X account'}`,
-          dot: selectedRewardDisplay.dot,
+          label: rewardPhrase
+            ? `Half to holders in ${rewardPhrase}, half to ${formattedXHandle || 'an X account'}`
+            : `Pick a reward asset, half to ${formattedXHandle || 'an X account'}`,
+          dot: selectedRewardDisplay?.dot ?? '#BDB4A6',
         };
       case 3:
         return {
@@ -973,11 +1027,11 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
         };
       default:
         return {
-          label: `Pays holders in ${rewardPhrase}`,
-          dot: selectedRewardDisplay.dot,
+          label: rewardPhrase ? `Pays holders in ${rewardPhrase}` : 'Pick a reward asset',
+          dot: selectedRewardDisplay?.dot ?? '#BDB4A6',
         };
     }
-  }, [formattedXHandle, rewardPhrase, selectedRewardDisplay.dot, trimmedSymbol, vaultMode]);
+  }, [formattedXHandle, rewardPhrase, selectedRewardDisplay?.dot, trimmedSymbol, vaultMode]);
 
   async function handleFileSelect(event: ChangeEvent<HTMLInputElement>): Promise<void> {
     setIconError(null);
@@ -1064,6 +1118,11 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
       return;
     }
 
+    if ((vaultMode === 0 || vaultMode === 2) && !dividendRewardAsset) {
+      setFormError(rewardUnavailableMessage ?? REWARD_UNAVAILABLE_MESSAGE);
+      return;
+    }
+
     if (trimmedName.length > 64) {
       setFormError('Token name must be 64 characters or fewer.');
       return;
@@ -1128,7 +1187,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
         totalFeeBps,
         antiSniperEnabled,
         vaultMode,
-        dividendRewardAsset,
+        dividendRewardAsset: dividendRewardAsset ?? zeroAddress,
         xHandle,
         teamSplits: normalizedSplits,
         ctoOriginAddress: resolvedCtoOrigin,
@@ -1367,11 +1426,11 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                 }}
                 quoteAsset={quoteAsset}
                 dividendRewardAsset={dividendRewardAsset}
-                onDividendRewardAssetChange={setDividendRewardAsset}
+                onDividendRewardAssetChange={handleSelectDividendRewardAsset}
                 rewardOptions={dividendRewardOptions}
                 enabledRewardAddresses={enabledRewardSet}
-                routableRewardAddresses={routableRewardSet}
-                liveGoldAddresses={liveGoldRewardSet}
+                payableRewardAddresses={payableRewardSet}
+                rewardUnavailableMessage={rewardUnavailableMessage}
                 xHandle={xHandle}
                 onXHandleChange={(nextX) => {
                   setXHandle(nextX);

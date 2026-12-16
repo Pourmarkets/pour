@@ -55,6 +55,9 @@ export interface HardAssetOption {
   readonly accentColor: `#${string}`;
 }
 
+export const REWARD_UNAVAILABLE_MESSAGE =
+  "This asset can't pay holders right now. Pick another.";
+
 export const GOLD_ASSET_ADDRESSES: readonly Address[] = HARD_ASSET_CATALOG.filter(
   (asset) => asset.category === 'metal' && /gold|xaut|gld/i.test(asset.symbol),
 ).map((asset) => getAddress(asset.address));
@@ -74,37 +77,52 @@ export interface FillerRateSnapshot {
   readonly maxAge: number;
 }
 
-/** Returns true when a HardAssetFiller rate is non-zero and not older than `maxAge`. */
+/** Returns true when a HardAssetFiller rate is non-zero and fresh against `blockTimestamp`. */
 export function isFillerRateFresh(
   rate: FillerRateSnapshot | null | undefined,
-  nowSeconds: number,
+  blockTimestamp: number,
 ): boolean {
   if (!rate) return false;
-  if (rate.rewardPerQuoteE18 <= 0n || rate.maxAge <= 0 || rate.updatedAt <= 0) {
+  if (
+    rate.rewardPerQuoteE18 <= 0n ||
+    rate.maxAge <= 0 ||
+    rate.updatedAt <= 0 ||
+    blockTimestamp <= 0
+  ) {
     return false;
   }
-  return nowSeconds <= rate.updatedAt + rate.maxAge;
+  return rate.updatedAt + rate.maxAge >= blockTimestamp;
 }
 
-export interface GoldAvailabilitySnapshot {
-  readonly totalSupply: bigint;
+export interface DividendPayabilitySnapshot {
+  readonly isSameAsPair: boolean;
   readonly hasPairRoute: boolean;
   readonly fillerBalance: bigint;
   readonly fillerRate: FillerRateSnapshot | null;
+  readonly totalSupply?: bigint;
 }
 
 /**
- * Gold pairs and gold dividend rewards are offered only when the gold token has
- * non-zero supply and a live price source (a registry pair route, or HardAssetFiller
- * holding stock with a fresh rate).
+ * Unified payability rule for every dividend option (pair P, candidate A):
+ * offer A only when (if gold, totalSupply > 0) AND at least one holds:
+ * 1. A == P (pair asset pays directly without conversion)
+ * 2. AssetRegistry.getPairRoute(P, A).twapPool != 0 (live V3 swap route)
+ * 3. HardAssetFiller holds balanceOf(A) > 0 AND rates(P, A) is non-zero and fresh
+ *    against the latest chain block timestamp.
  */
-export function isGoldAssetLive(
-  snapshot: GoldAvailabilitySnapshot | null | undefined,
-  nowSeconds: number,
+export function isDividendAssetPayable(
+  snapshot: DividendPayabilitySnapshot | null | undefined,
+  blockTimestamp: number,
 ): boolean {
-  if (!snapshot || snapshot.totalSupply <= 0n) return false;
+  if (!snapshot) return false;
+  if (snapshot.totalSupply !== undefined && snapshot.totalSupply <= 0n) {
+    return false;
+  }
+  if (snapshot.isSameAsPair) return true;
   if (snapshot.hasPairRoute) return true;
-  return snapshot.fillerBalance > 0n && isFillerRateFresh(snapshot.fillerRate, nowSeconds);
+  return (
+    snapshot.fillerBalance > 0n && isFillerRateFresh(snapshot.fillerRate, blockTimestamp)
+  );
 }
 
 export const HARD_ASSET_LAUNCH_OPTIONS: readonly HardAssetOption[] = HARD_ASSET_CATALOG.filter(
@@ -292,17 +310,15 @@ export function formatLaunchRewardPhrase(label: string): string {
  * Returns the deduplicated dividend reward options for the given pair asset:
  * first the pair asset itself ("same as pair", when reward-enabled), followed by every
  * active reward asset in canonical order (HYPE, KNTQ, Gold, Bitcoin, Ether, remaining crypto,
- * then stocks in registry order) that is both reward-enabled and has a live conversion route
- * (`AssetRegistry.getPairRoute` or `HardAssetFiller.rateBounds`).
- * Gold assets are hidden unless explicitly listed in `liveGoldAddresses` (non-zero supply
- * and a live price source).
+ * then stocks in registry order) that is both reward-enabled and payable today
+ * (A == P, live V3 route, or stocked HardAssetFiller with a fresh chain-time rate;
+ * gold additionally requires non-zero totalSupply).
  * Native HYPE is always represented as `zeroAddress` (never WHYPE).
  */
 export function getLaunchDividendRewardOptions(
   pairAddress: Address,
   enabledRewardAddresses?: ReadonlySet<string> | null,
-  routableRewardAddresses?: ReadonlySet<string> | null,
-  liveGoldAddresses?: ReadonlySet<string> | null,
+  payableRewardAddresses?: ReadonlySet<string> | null,
 ): readonly LaunchDividendRewardOption[] {
   const normalizedPair = getAddress(pairAddress);
   const rawCandidates: Address[] = [
@@ -318,14 +334,14 @@ export function getLaunchDividendRewardOptions(
     const lower = addr.toLowerCase();
     if (seen.has(lower)) continue;
     if (isBlockedHypeWhypeCombo(normalizedPair, addr)) continue;
-    if (isGoldAssetAddress(addr) && !liveGoldAddresses?.has(lower)) {
+    if (isGoldAssetAddress(addr) && !payableRewardAddresses?.has(lower)) {
       continue;
     }
     if (enabledRewardAddresses && !enabledRewardAddresses.has(lower)) {
       continue;
     }
     const isSameAsPair = addr === normalizedPair;
-    if (!isSameAsPair && routableRewardAddresses && !routableRewardAddresses.has(lower)) {
+    if (!isSameAsPair && payableRewardAddresses && !payableRewardAddresses.has(lower)) {
       continue;
     }
     seen.add(lower);
