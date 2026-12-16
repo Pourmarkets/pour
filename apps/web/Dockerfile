@@ -6,7 +6,8 @@ RUN corepack enable && corepack prepare pnpm@10.33.4 --activate
 WORKDIR /app
 
 FROM base AS builder
-ARG NEXT_PUBLIC_API_URL=http://localhost:4000
+ARG NEXT_PUBLIC_APP_LIVE=false
+ARG NEXT_PUBLIC_API_URL=
 ARG NEXT_PUBLIC_WS_URL=
 ARG NEXT_PUBLIC_CHAIN_ID=99901
 ARG NEXT_PUBLIC_RPC_URL=
@@ -20,7 +21,8 @@ ARG NEXT_PUBLIC_REFERRAL_VAULT_ADDRESS=0x000000000000000000000000000000000000000
 ARG NEXT_PUBLIC_DAILY_ARENA_ADDRESS=0x0000000000000000000000000000000000000000
 ARG NEXT_PUBLIC_MONTRA_REGISTRY_ADDRESS=0x0000000000000000000000000000000000000000
 
-ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL \
+ENV NEXT_PUBLIC_APP_LIVE=$NEXT_PUBLIC_APP_LIVE \
+    NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL \
     NEXT_PUBLIC_WS_URL=$NEXT_PUBLIC_WS_URL \
     NEXT_PUBLIC_CHAIN_ID=$NEXT_PUBLIC_CHAIN_ID \
     NEXT_PUBLIC_RPC_URL=$NEXT_PUBLIC_RPC_URL \
@@ -55,5 +57,5 @@ COPY --from=builder --chown=pour:pour /app/apps/web/public ./apps/web/public
 USER pour
 EXPOSE 3000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=15s --retries=3 \
-  CMD node -e "fetch('http://127.0.0.1:3000/').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+  CMD node -e "const p = process.env.PORT || 3000; fetch('http://127.0.0.1:' + p + '/').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
 CMD ["node", "apps/web/server.js"]
