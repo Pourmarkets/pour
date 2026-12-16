@@ -2,6 +2,7 @@ import {
   ASSET_REGISTRY_ABI,
   ELYSIUM_ADDRESSES,
   LAUNCH_HOOK_ABI,
+  V4_QUOTER_ABI,
   ZAP_ROUTER_ABI,
   createConcurrencyLimiter,
   withRetry,
@@ -115,24 +116,260 @@ export interface OnChainQuoterOptions {
   readonly assetRegistry: Address;
   readonly launchHook: Address;
   readonly poolManager: Address;
+  readonly v4Quoter?: Address;
   readonly swapRouter?: Address;
   readonly zapRouter?: Address;
   readonly pourBuybackVault?: Address;
   readonly whype?: Address;
 }
 
+interface V4PoolKeyLike {
+  readonly currency0: Address;
+  readonly currency1: Address;
+  readonly fee: number;
+  readonly tickSpacing: number;
+  readonly hooks: Address;
+}
+
+interface PairRouteStructLike {
+  readonly venue: number;
+  readonly hop1: V4PoolKeyLike;
+  readonly hasHop2: boolean;
+  readonly hop2: V4PoolKeyLike;
+  readonly twapPool: Address;
+  readonly v3FeeTier: number;
+}
+
+const MAX_UINT128 = (1n << 128n) - 1n;
+
 /**
- * On-chain swap quoter that executes real router calls via `eth_call` with state overrides
- * (`SwapRouter02.exactInputSingle`, `LaunchHook.executePourBuybackBurn`, `ZapRouter.buyExactHype`)
- * so quotes reflect exact curve price impact and hook fees.
+ * On-chain swap quoter that executes real Uniswap V4 Quoter and router calls via `eth_call`
+ * (`V4Quoter.quoteExactInputSingle` / `quoteExactInput`, `SwapRouter02.exactInputSingle`,
+ * `LaunchHook.executePourBuybackBurn`, `ZapRouter.buyExactHype`) so quotes reflect exact curve
+ * price impact and hook fees.
  */
 export function createOnChainQuoteProvider(options: OnChainQuoterOptions): KeeperQuoteProvider {
   const readLimiter = createConcurrencyLimiter(3);
   const boundedRead = <T>(fn: () => Promise<T>): Promise<T> => readLimiter(() => withRetry(fn));
   const whype = getAddress(options.whype ?? ELYSIUM_ADDRESSES.WHYPE);
+  const v4Quoter = getAddress(options.v4Quoter ?? ELYSIUM_ADDRESSES.V4Quoter);
   const swapRouter = getAddress(options.swapRouter ?? ELYSIUM_ADDRESSES.SwapRouter02);
   const zapRouter = options.zapRouter ? getAddress(options.zapRouter) : zeroAddress;
   const pourBuybackVault = options.pourBuybackVault ? getAddress(options.pourBuybackVault) : zeroAddress;
+
+  async function quoteV4Route(
+    quoteAsset: Address,
+    rewardAsset: Address,
+    route: PairRouteStructLike,
+    amountIn: bigint,
+  ): Promise<bigint> {
+    if (amountIn <= 0n || amountIn > MAX_UINT128 || v4Quoter === zeroAddress) {
+      return 0n;
+    }
+
+    const hop1 = {
+      currency0: getAddress(route.hop1.currency0),
+      currency1: getAddress(route.hop1.currency1),
+      fee: Number(route.hop1.fee),
+      tickSpacing: Number(route.hop1.tickSpacing),
+      hooks: getAddress(route.hop1.hooks),
+    };
+
+    if (!route.hasHop2) {
+      let zeroForOne: boolean;
+      if (quoteAsset === hop1.currency0 && rewardAsset === hop1.currency1) {
+        zeroForOne = true;
+      } else if (quoteAsset === hop1.currency1 && rewardAsset === hop1.currency0) {
+        zeroForOne = false;
+      } else {
+        return 0n;
+      }
+
+      const callData = encodeFunctionData({
+        abi: V4_QUOTER_ABI,
+        functionName: 'quoteExactInputSingle',
+        args: [
+          {
+            poolKey: hop1,
+            zeroForOne,
+            exactAmount: amountIn,
+            hookData: '0x',
+          },
+        ],
+      });
+      const res = await boundedRead(() =>
+        options.publicClient.call({
+          to: v4Quoter,
+          data: callData,
+        }),
+      );
+      if (!res.data || res.data === '0x') return 0n;
+      const [amountOut] = decodeFunctionResult({
+        abi: V4_QUOTER_ABI,
+        functionName: 'quoteExactInputSingle',
+        data: res.data,
+      });
+      return amountOut;
+    }
+
+    const hop2 = {
+      currency0: getAddress(route.hop2.currency0),
+      currency1: getAddress(route.hop2.currency1),
+      fee: Number(route.hop2.fee),
+      tickSpacing: Number(route.hop2.tickSpacing),
+      hooks: getAddress(route.hop2.hooks),
+    };
+
+    let midAsset: Address;
+    if (quoteAsset === hop1.currency0) {
+      midAsset = hop1.currency1;
+    } else if (quoteAsset === hop1.currency1) {
+      midAsset = hop1.currency0;
+    } else {
+      return 0n;
+    }
+
+    let finalAsset: Address;
+    if (midAsset === hop2.currency0) {
+      finalAsset = hop2.currency1;
+    } else if (midAsset === hop2.currency1) {
+      finalAsset = hop2.currency0;
+    } else {
+      return 0n;
+    }
+    if (finalAsset !== rewardAsset) return 0n;
+
+    const callData = encodeFunctionData({
+      abi: V4_QUOTER_ABI,
+      functionName: 'quoteExactInput',
+      args: [
+        {
+          exactCurrency: quoteAsset,
+          path: [
+            {
+              intermediateCurrency: midAsset,
+              fee: hop1.fee,
+              tickSpacing: hop1.tickSpacing,
+              hooks: hop1.hooks,
+              hookData: '0x',
+            },
+            {
+              intermediateCurrency: finalAsset,
+              fee: hop2.fee,
+              tickSpacing: hop2.tickSpacing,
+              hooks: hop2.hooks,
+              hookData: '0x',
+            },
+          ],
+          exactAmount: amountIn,
+        },
+      ],
+    });
+    const res = await boundedRead(() =>
+      options.publicClient.call({
+        to: v4Quoter,
+        data: callData,
+      }),
+    );
+    if (!res.data || res.data === '0x') return 0n;
+    const [amountOut] = decodeFunctionResult({
+      abi: V4_QUOTER_ABI,
+      functionName: 'quoteExactInput',
+      data: res.data,
+    });
+    return amountOut;
+  }
+
+  async function quoteV3Swap(
+    rawIn: Address,
+    rawOut: Address,
+    feeTier: number,
+    amountIn: bigint,
+  ): Promise<bigint> {
+    if (amountIn <= 0n || swapRouter === zeroAddress || feeTier === 0) {
+      return 0n;
+    }
+    const poolTokenIn = rawIn === zeroAddress ? whype : rawIn;
+    const poolTokenOut = rawOut === zeroAddress ? whype : rawOut;
+    if (poolTokenIn === poolTokenOut) return amountIn;
+
+    const callData = encodeFunctionData({
+      abi: SWAP_ROUTER_02_EXACT_INPUT_SINGLE_ABI,
+      functionName: 'exactInputSingle',
+      args: [
+        {
+          tokenIn: poolTokenIn,
+          tokenOut: poolTokenOut,
+          fee: feeTier,
+          recipient: SIM_CALLER,
+          amountIn,
+          amountOutMinimum: 1n,
+          sqrtPriceLimitX96: 0n,
+        },
+      ],
+    });
+
+    const isNativeIn = rawIn === zeroAddress;
+    const stateOverride: StateOverride = isNativeIn
+      ? [{ address: SIM_CALLER, balance: amountIn + SIM_GAS_BUFFER_WEI }]
+      : buildErc20SimulationStateOverride({
+          token: poolTokenIn,
+          owner: SIM_CALLER,
+          spender: swapRouter,
+          amount: amountIn,
+        });
+
+    const res = await boundedRead(() =>
+      options.publicClient.call({
+        account: SIM_CALLER,
+        to: swapRouter,
+        data: callData,
+        value: isNativeIn ? amountIn : 0n,
+        stateOverride,
+      }),
+    );
+
+    if (!res.data || res.data === '0x') return 0n;
+    return decodeFunctionResult({
+      abi: SWAP_ROUTER_02_EXACT_INPUT_SINGLE_ABI,
+      functionName: 'exactInputSingle',
+      data: res.data,
+    });
+  }
+
+  async function quoteDexPair(tokenInRaw: Address, tokenOutRaw: Address, amountIn: bigint): Promise<bigint> {
+    if (amountIn <= 0n || options.assetRegistry === zeroAddress) {
+      return 0n;
+    }
+    const rawIn = getAddress(tokenInRaw);
+    const rawOut = getAddress(tokenOutRaw);
+    if (rawIn === rawOut) return amountIn;
+
+    try {
+      const route = (await boundedRead(() =>
+        options.publicClient.readContract({
+          address: options.assetRegistry,
+          abi: ASSET_REGISTRY_ABI,
+          functionName: 'getPairRoute',
+          args: [rawIn, rawOut],
+        }),
+      )) as unknown as PairRouteStructLike;
+
+      const venue = Number(route.venue);
+      if (venue === 2) {
+        return await quoteV4Route(rawIn, rawOut, route, amountIn);
+      }
+      if (venue === 1) {
+        const v3Pool = getAddress(route.twapPool);
+        const feeTier = Number(route.v3FeeTier);
+        if (v3Pool === zeroAddress || feeTier === 0) return 0n;
+        return await quoteV3Swap(rawIn, rawOut, feeTier, amountIn);
+      }
+      return 0n;
+    } catch {
+      return 0n;
+    }
+  }
 
   async function quoteV3Pair(tokenInRaw: Address, tokenOutRaw: Address, amountIn: bigint): Promise<bigint> {
     if (amountIn <= 0n || options.assetRegistry === zeroAddress || swapRouter === zeroAddress) {
@@ -145,7 +382,7 @@ export function createOnChainQuoteProvider(options: OnChainQuoterOptions): Keepe
     if (poolTokenIn === poolTokenOut) return amountIn;
 
     try {
-      // AssetRegistry keys native HYPE routes under address(0) (not WHYPE)
+      // Matches PourBuybackVault.convertErc20ToHype: prefers V3 pair route feeTier, falling back to assetCfg.v3FeeTier.
       const route = await boundedRead(() =>
         options.publicClient.readContract({
           address: options.assetRegistry,
@@ -154,52 +391,21 @@ export function createOnChainQuoteProvider(options: OnChainQuoterOptions): Keepe
           args: [rawIn, rawOut],
         }),
       );
-      const v3Pool = getAddress(route.twapPool);
-      const feeTier = Number(route.v3FeeTier);
-      if (Number(route.venue) !== 1 || v3Pool === zeroAddress || feeTier === 0) return 0n;
-
-      const callData = encodeFunctionData({
-        abi: SWAP_ROUTER_02_EXACT_INPUT_SINGLE_ABI,
-        functionName: 'exactInputSingle',
-        args: [
-          {
-            tokenIn: poolTokenIn,
-            tokenOut: poolTokenOut,
-            fee: Number(feeTier),
-            recipient: SIM_CALLER,
-            amountIn,
-            amountOutMinimum: 1n,
-            sqrtPriceLimitX96: 0n,
-          },
-        ],
-      });
-
-      const isNativeIn = rawIn === zeroAddress;
-      const stateOverride: StateOverride = isNativeIn
-        ? [{ address: SIM_CALLER, balance: amountIn + SIM_GAS_BUFFER_WEI }]
-        : buildErc20SimulationStateOverride({
-            token: poolTokenIn,
-            owner: SIM_CALLER,
-            spender: swapRouter,
-            amount: amountIn,
-          });
-
-      const res = await boundedRead(() =>
-        options.publicClient.call({
-          account: SIM_CALLER,
-          to: swapRouter,
-          data: callData,
-          value: isNativeIn ? amountIn : 0n,
-          stateOverride,
-        }),
-      );
-
-      if (!res.data || res.data === '0x') return 0n;
-      return decodeFunctionResult({
-        abi: SWAP_ROUTER_02_EXACT_INPUT_SINGLE_ABI,
-        functionName: 'exactInputSingle',
-        data: res.data,
-      });
+      let feeTier = Number(route.venue) === 1 ? Number(route.v3FeeTier) : 0;
+      if (feeTier === 0 && Number(route.venue) !== 1) {
+        const lookupAsset = rawIn !== zeroAddress ? rawIn : rawOut;
+        const assetCfg = await boundedRead(() =>
+          options.publicClient.readContract({
+            address: options.assetRegistry,
+            abi: ASSET_REGISTRY_ABI,
+            functionName: 'getAssetConfig',
+            args: [lookupAsset],
+          }),
+        );
+        feeTier = Number(assetCfg.v3FeeTier);
+      }
+      if (feeTier === 0) return 0n;
+      return await quoteV3Swap(rawIn, rawOut, feeTier, amountIn);
     } catch {
       return 0n;
     }
@@ -311,7 +517,18 @@ export function createOnChainQuoteProvider(options: OnChainQuoterOptions): Keepe
           : Promise.resolve({ venue: 0, v3FeeTier: 0 }),
       ]);
 
-      const v3FeeTier = Number(routeRaw.venue) === 1 ? Number(routeRaw.v3FeeTier) : 0;
+      let v3FeeTier = Number(routeRaw.venue) === 1 ? Number(routeRaw.v3FeeTier) : 0;
+      if (v3FeeTier === 0 && options.assetRegistry !== zeroAddress) {
+        const cfg = await boundedRead(() =>
+          options.publicClient.readContract({
+            address: options.assetRegistry,
+            abi: ASSET_REGISTRY_ABI,
+            functionName: 'getAssetConfig',
+            args: [quoteAsset],
+          }),
+        );
+        v3FeeTier = Number(cfg.v3FeeTier);
+      }
       if (hypeEquiv <= 0n || v3FeeTier === 0) return 0n;
 
       const poolKey = {
@@ -348,7 +565,7 @@ export function createOnChainQuoteProvider(options: OnChainQuoterOptions): Keepe
 
   return {
     quoteDexSwap: ({ quoteAsset, rewardAsset, clipAmount }) =>
-      quoteV3Pair(quoteAsset, rewardAsset, clipAmount),
+      quoteDexPair(quoteAsset, rewardAsset, clipAmount),
     quoteTokenBuybackOut: (params) => quoteTokenBuyback(params),
     quoteErc20ToHypeOut: (asset, clipAmount) => quoteV3Pair(asset, zeroAddress, clipAmount),
     quoteHypeToPourOut: (pourToken, clipAmount) =>

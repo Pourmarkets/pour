@@ -1,4 +1,4 @@
-import { ELYSIUM_ADDRESSES, FILLER_ASSET_SPECS } from '@pour/shared';
+import { ELYSIUM_ADDRESSES, FILLER_ONLY_ASSET_ADDRESSES, V4_DIVIDEND_POOLS } from '@pour/shared';
 import { QueryClient } from '@tanstack/react-query';
 import { render, screen } from '@testing-library/react';
 import { type ReactElement } from 'react';
@@ -9,7 +9,10 @@ import { DocsView } from '@/components/docs/DocsView';
 import { ClaimableDividendBox } from '@/components/token/ClaimableDividendBox';
 import {
   formatFillerConversionSummary,
+  formatV4RouteSummary,
   getFillerOnlyDividendAssets,
+  hasNonZeroPairRoute,
+  isDividendAssetPayable,
   isFillerOnlyDividendAsset,
 } from '@/lib/launch';
 import type { TokenDividendItem, TokenSummary } from '@/lib/schemas';
@@ -135,34 +138,64 @@ describe('H12 — Honest filler-only dividend limits and live rate transparency'
     envBackup.clear();
   });
 
-  it('derives the filler-only dividend asset list from the shared UI routing catalog and responds to live V3 route sets', () => {
+  it('derives the filler-only dividend asset list excluding live V4-routed assets and marks V4 routes payable with zero filler stock', () => {
     const assets = getFillerOnlyDividendAssets();
     const symbols = assets.map((asset) => asset.symbol);
 
-    // Every asset in FILLER_ASSET_SPECS must appear, including UBTC, UETH, KNTQ, kHYPE, and equities.
-    expect(assets).toHaveLength(FILLER_ASSET_SPECS.length);
-    for (const spec of FILLER_ASSET_SPECS) {
-      expect(symbols).toContain(spec.symbol);
+    // Only UETH, XAUt0, and the Tier-3 equities without live hookless V4 HYPE pools are filler-only.
+    expect(assets).toHaveLength(FILLER_ONLY_ASSET_ADDRESSES.size);
+    for (const expectedFillerOnly of ['UETH', 'XAUt0', 'EQAAPL', 'EQAMZN', 'EQGOOG', 'EQMETA', 'EQMSFT', 'EQMU', 'EQNVDA', 'EQANT', 'EQSPY', 'EQQQQ']) {
+      expect(symbols).toContain(expectedFillerOnly);
     }
-    // Native HYPE and V3-routed USDC are not filler-only.
+    // Native HYPE and all 9 V4-routed assets are NOT filler-only.
     expect(symbols).not.toContain('HYPE');
-    expect(symbols).not.toContain('USDC');
+    for (const v4Pool of V4_DIVIDEND_POOLS) {
+      expect(symbols).not.toContain(v4Pool.symbol);
+      expect(isFillerOnlyDividendAsset(v4Pool.address)).toBe(false);
+    }
     expect(isFillerOnlyDividendAsset(zeroAddress)).toBe(false);
-    expect(isFillerOnlyDividendAsset(ELYSIUM_ADDRESSES.USDC)).toBe(false);
-    expect(isFillerOnlyDividendAsset(ELYSIUM_ADDRESSES.UBTC)).toBe(true);
+    expect(isFillerOnlyDividendAsset(ELYSIUM_ADDRESSES.UETH)).toBe(true);
 
-    // When on-chain getPairRoute reports a live V3 pool for UBTC and USDC, UBTC drops off the filler-only list.
-    const customV3Set = new Set<string>([
-      ELYSIUM_ADDRESSES.USDC.toLowerCase(),
-      ELYSIUM_ADDRESSES.UBTC.toLowerCase(),
+    // A live V4 PairRoute (venue === 2) counts as payable with zero filler stock and no filler rate.
+    const v4Route = {
+      venue: 2,
+      hop1: {
+        currency0: zeroAddress,
+        currency1: ELYSIUM_ADDRESSES.UBTC,
+        fee: 3000,
+        tickSpacing: 60,
+        hooks: zeroAddress,
+      },
+      hasHop2: false,
+      hop2: { currency0: zeroAddress, currency1: zeroAddress, fee: 0, tickSpacing: 0, hooks: zeroAddress },
+      twapPool: zeroAddress,
+      v3FeeTier: 0,
+      maxClipQuote: 8_000_000_000_000_000_000n,
+    };
+    expect(hasNonZeroPairRoute(v4Route)).toBe(true);
+    expect(
+      isDividendAssetPayable(
+        {
+          isSameAsPair: false,
+          hasPairRoute: hasNonZeroPairRoute(v4Route),
+          fillerBalance: 0n,
+          fillerRate: null,
+        },
+        1_750_000_000,
+      ),
+    ).toBe(true);
+
+    // When on-chain getPairRoute reports a live route for UETH too, UETH drops off the filler-only list.
+    const customDexSet = new Set<string>([
+      ...V4_DIVIDEND_POOLS.map((p) => p.address.toLowerCase()),
+      ELYSIUM_ADDRESSES.UETH.toLowerCase(),
     ]);
-    const liveAssets = getFillerOnlyDividendAssets(customV3Set);
-    expect(liveAssets.map((a) => a.symbol)).not.toContain('UBTC');
-    expect(liveAssets.map((a) => a.symbol)).toContain('UETH');
-    expect(liveAssets.map((a) => a.symbol)).toContain('EQTSLA');
+    const liveAssets = getFillerOnlyDividendAssets(customDexSet);
+    expect(liveAssets.map((a) => a.symbol)).not.toContain('UETH');
+    expect(liveAssets.map((a) => a.symbol)).toContain('EQNVDA');
   });
 
-  it('lists every filler-only asset dynamically in DocsView Known limits without listing USDC', () => {
+  it('lists only UETH, XAUt0, and Tier-3 equities in DocsView Known limits and excludes V4-routed assets', () => {
     render(<DocsView />);
     const limitsItem = screen.getByTestId('docs-filler-only-limits');
     const assetsSpan = screen.getByTestId('docs-filler-only-assets');
@@ -173,12 +206,13 @@ describe('H12 — Honest filler-only dividend limits and live rate transparency'
     expect(limitsItem).toHaveTextContent(/HardAssetFiller/i);
     expect(limitsItem).toHaveTextContent(/no emergency TWAP backup/i);
     expect(assetsSpan.textContent).toBe(expectedList);
-    expect(assetsSpan.textContent).toContain('UBTC');
     expect(assetsSpan.textContent).toContain('UETH');
-    expect(assetsSpan.textContent).toContain('KNTQ');
-    expect(assetsSpan.textContent).toContain('kHYPE');
-    expect(assetsSpan.textContent).toContain('EQTSLA');
-    expect(assetsSpan.textContent).not.toContain('USDC');
+    expect(assetsSpan.textContent).toContain('XAUt0');
+    expect(assetsSpan.textContent).toContain('EQNVDA');
+    expect(assetsSpan.textContent).toContain('EQAAPL');
+    for (const v4Pool of V4_DIVIDEND_POOLS) {
+      expect(assetsSpan.textContent).not.toContain(v4Pool.symbol);
+    }
   });
 
   it('formats filler conversion rate, age, spread, and delta vs previous conversion in plain words', () => {
@@ -255,7 +289,7 @@ describe('H12 — Honest filler-only dividend limits and live rate transparency'
     expect(stale.text).toContain('(stale)');
   });
 
-  it('shows filler rate, age, and spread on ClaimableDividendBox for filler-paid tokens and omits it for V3/direct tokens', () => {
+  it('shows Uniswap V4 pool info for V4-routed tokens and filler rate only for filler-paid tokens', () => {
     process.env.NEXT_PUBLIC_APP_LIVE = 'true';
     process.env.NEXT_PUBLIC_LAUNCH_FACTORY_ADDRESS = '0x1111000000000000000000000000000000000001';
     process.env.NEXT_PUBLIC_LAUNCH_HOOK_ADDRESS = '0x1111000000000000000000000000000000000002';
@@ -266,24 +300,43 @@ describe('H12 — Honest filler-only dividend limits and live rate transparency'
     process.env.NEXT_PUBLIC_DAILY_ARENA_ADDRESS = '0x1111000000000000000000000000000000000007';
     process.env.NEXT_PUBLIC_POUR_LENS_ADDRESS = '0x1111000000000000000000000000000000000009';
 
+    expect(
+      formatV4RouteSummary({
+        quoteAsset: zeroAddress,
+        rewardAsset: ELYSIUM_ADDRESSES.UBTC,
+        quoteSymbol: 'HYPE',
+        rewardSymbol: 'UBTC',
+      }),
+    ).toBe('Converted on Uniswap V4, HYPE/UBTC 0.30%');
+    expect(
+      formatV4RouteSummary({
+        quoteAsset: ELYSIUM_ADDRESSES.USDC,
+        rewardAsset: ELYSIUM_ADDRESSES.WSPYX,
+        quoteSymbol: 'USDC',
+        rewardSymbol: 'wSPYx',
+      }),
+    ).toBe('Converted on Uniswap V4, USDC/HYPE 0.30% -> HYPE/wSPYx 0.30%');
+
     const now = Math.floor(Date.now() / 1000);
     wagmiMock.readContractByFn.set(
       'filler',
       '0x5555000000000000000000000000000000000001',
     );
-    wagmiMock.readContractByFn.set('rates', [66_138n, now - 240, 3600, 50]);
+    wagmiMock.readContractByFn.set('rates', [40_000_000_000_000_000n, now - 240, 3600, 50]);
 
-    const ubtcToken = makeToken({ dividendRewardAsset: ELYSIUM_ADDRESSES.UBTC });
+    // 1. Filler-paid UETH token shows filler rate, age, and spread — and NO V4 pool summary.
+    const uethToken = makeToken({ dividendRewardAsset: ELYSIUM_ADDRESSES.UETH });
     const recentConversions: TokenDividendItem[] = [
       {
         id: 'conv-latest',
         blockNumber: 500,
         blockTimestamp: now - 180,
         quoteAsset: zeroAddress,
-        rewardAsset: ELYSIUM_ADDRESSES.UBTC,
-        quoteSpent: (15_120_000_000_000_000_000n).toString(),
-        rewardReceived: (1_000_000n).toString(),
-        amountUsd: '950.00',
+        rewardAsset: ELYSIUM_ADDRESSES.UETH,
+        // 25 HYPE -> 1 UETH => 1 UETH = 25 HYPE
+        quoteSpent: (25_000_000_000_000_000_000n).toString(),
+        rewardReceived: (1_000_000_000_000_000_000n).toString(),
+        amountUsd: '1500.00',
         viaFiller: true,
         isEmergency: false,
         txHash: '0x00000000000000000000000000000000000000000000000000000000000000cc',
@@ -291,24 +344,28 @@ describe('H12 — Honest filler-only dividend limits and live rate transparency'
     ];
 
     const { rerender } = renderWithProviders(
-      <ClaimableDividendBox token={ubtcToken} recentConversions={recentConversions} />,
+      <ClaimableDividendBox token={uethToken} recentConversions={recentConversions} />,
     );
 
     const fillerSummaryEl = screen.getByTestId('filler-rate-summary');
-    expect(fillerSummaryEl).toHaveTextContent('Converted at 1 UBTC = 1,512 HYPE');
+    expect(fillerSummaryEl).toHaveTextContent('Converted at 1 UETH = 25 HYPE');
     expect(fillerSummaryEl).toHaveTextContent(/rate updated \d+ min ago/i);
     expect(fillerSummaryEl).toHaveTextContent('0.50% spread');
+    expect(screen.queryByTestId('v4-route-summary')).not.toBeInTheDocument();
 
-    // V3-routed USDC token must not display a filler-rate summary.
-    const usdcToken = makeToken({ dividendRewardAsset: ELYSIUM_ADDRESSES.USDC });
+    // 2. V4-routed UBTC token shows the Uniswap V4 pool instead of filler rate.
+    const ubtcToken = makeToken({ dividendRewardAsset: ELYSIUM_ADDRESSES.UBTC });
     rerender(
       <Providers>
-        <ClaimableDividendBox token={usdcToken} recentConversions={[]} />
+        <ClaimableDividendBox token={ubtcToken} recentConversions={[]} />
       </Providers>,
     );
     expect(screen.queryByTestId('filler-rate-summary')).not.toBeInTheDocument();
+    expect(screen.getByTestId('v4-route-summary')).toHaveTextContent(
+      'Converted on Uniswap V4, HYPE/UBTC 0.30%',
+    );
 
-    // Direct pair HYPE token must not display a filler-rate summary.
+    // 3. Direct pair HYPE token displays neither filler rate nor V4 pool summary.
     const hypeToken = makeToken({ dividendRewardAsset: zeroAddress });
     rerender(
       <Providers>
@@ -316,5 +373,6 @@ describe('H12 — Honest filler-only dividend limits and live rate transparency'
       </Providers>,
     );
     expect(screen.queryByTestId('filler-rate-summary')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('v4-route-summary')).not.toBeInTheDocument();
   });
 });

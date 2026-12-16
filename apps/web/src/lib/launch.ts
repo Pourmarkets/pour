@@ -5,13 +5,14 @@ import {
   DEFAULT_VANITY_MASK,
   DEFAULT_VANITY_SUFFIX,
   ELYSIUM_ADDRESSES,
-  FILLER_ASSET_SPECS,
+  FILLER_ONLY_ASSET_ADDRESSES,
   HARD_ASSET_CATALOG,
   POUR_SPLIT_BURN_BPS,
   POUR_SPLIT_DIVIDEND_BPS,
   POUR_SPLIT_MARKETING_BPS,
   POUR_SPLIT_TREASURY_BPS,
   PROTOCOL_FEE_BPS,
+  V4_DIVIDEND_POOLS,
   computeFeeSplits,
   hashXHandle,
   mineVanitySalt,
@@ -139,9 +140,87 @@ export function hasNonZeroPairRoute(raw: unknown): boolean {
   return false;
 }
 
-const FILLER_CATALOG_ADDRESS_SET = new Set<string>(
-  FILLER_ASSET_SPECS.map((spec) => getAddress(spec.address).toLowerCase()),
+export interface ParsedPairRouteInfo {
+  readonly venue: 0 | 1 | 2;
+  readonly hasHop2: boolean;
+  readonly hop1Fee: number;
+  readonly hop2Fee: number;
+}
+
+/** Parses an `AssetRegistry.getPairRoute` struct into its venue and V4 hop fee tiers. */
+export function parsePairRouteInfo(raw: unknown): ParsedPairRouteInfo | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const route = raw as {
+    venue?: unknown;
+    hasHop2?: unknown;
+    hop1?: { fee?: unknown };
+    hop2?: { fee?: unknown };
+  };
+  const venueNum = Number(route.venue ?? 0);
+  if (venueNum !== 0 && venueNum !== 1 && venueNum !== 2) return null;
+  return {
+    venue: venueNum,
+    hasHop2: Boolean(route.hasHop2),
+    hop1Fee: Number(route.hop1?.fee ?? 0),
+    hop2Fee: Number(route.hop2?.fee ?? 0),
+  };
+}
+
+const V4_DIVIDEND_POOL_BY_LOWER_ADDR = new Map(
+  V4_DIVIDEND_POOLS.map((pool) => [getAddress(pool.address).toLowerCase(), pool] as const),
 );
+
+function formatV4FeePercent(fee: number): string {
+  return `${(fee / 10_000).toFixed(2)}%`;
+}
+
+/**
+ * Formats the plain-language Uniswap V4 route label shown on token pages for V4-routed dividends,
+ * e.g. `"Converted on Uniswap V4, HYPE/UBTC 0.30%"` or `"Converted on Uniswap V4, USDC/HYPE 0.30% -> HYPE/wSPYx 0.30%"`.
+ * Returns `null` when the pair is not V4-routed.
+ */
+export function formatV4RouteSummary(params: {
+  readonly quoteAsset: Address;
+  readonly rewardAsset: Address;
+  readonly quoteSymbol: string;
+  readonly rewardSymbol: string;
+  readonly onChainRoute?: ParsedPairRouteInfo | null;
+}): string | null {
+  const quote = getAddress(params.quoteAsset);
+  const reward = getAddress(params.rewardAsset);
+  if (quote === reward) return null;
+
+  if (params.onChainRoute) {
+    if (params.onChainRoute.venue !== 2) return null;
+    const hop1Fee = formatV4FeePercent(params.onChainRoute.hop1Fee);
+    if (params.onChainRoute.hasHop2) {
+      const hop2Fee = formatV4FeePercent(params.onChainRoute.hop2Fee);
+      return `Converted on Uniswap V4, ${params.quoteSymbol}/HYPE ${hop1Fee} -> HYPE/${params.rewardSymbol} ${hop2Fee}`;
+    }
+    return `Converted on Uniswap V4, ${params.quoteSymbol}/${params.rewardSymbol} ${hop1Fee}`;
+  }
+
+  // Fallback to canonical Elysium V4 route registry before contracts are live or while loading.
+  const usdcAddr = getAddress(ELYSIUM_ADDRESSES.USDC);
+  const usdcPool = V4_DIVIDEND_POOL_BY_LOWER_ADDR.get(usdcAddr.toLowerCase());
+
+  if (quote === zeroAddress) {
+    const rewardPool = V4_DIVIDEND_POOL_BY_LOWER_ADDR.get(reward.toLowerCase());
+    if (!rewardPool) return null;
+    return `Converted on Uniswap V4, HYPE/${params.rewardSymbol} ${formatV4FeePercent(rewardPool.fee)}`;
+  }
+
+  if (quote === usdcAddr && usdcPool) {
+    if (reward === zeroAddress) {
+      return `Converted on Uniswap V4, USDC/HYPE ${formatV4FeePercent(usdcPool.fee)}`;
+    }
+    const rewardPool = V4_DIVIDEND_POOL_BY_LOWER_ADDR.get(reward.toLowerCase());
+    if (!rewardPool) return null;
+    return `Converted on Uniswap V4, USDC/HYPE ${formatV4FeePercent(usdcPool.fee)} -> HYPE/${params.rewardSymbol} ${formatV4FeePercent(rewardPool.fee)}`;
+  }
+
+  return null;
+}
 
 export interface FillerOnlyAssetInfo {
   readonly address: Address;
@@ -150,29 +229,29 @@ export interface FillerOnlyAssetInfo {
 }
 
 /**
- * Returns true when `rewardAsset` converts only through `HardAssetFiller` (no V3 TWAP backup route).
- * Uses live `v3RoutableAddresses` from `AssetRegistry.getPairRoute` when available, otherwise falls
- * back to the shared `FILLER_ASSET_SPECS` catalog.
+ * Returns true when `rewardAsset` converts only through `HardAssetFiller` (no live V4 or V3 pool route).
+ * Uses live `dexRoutableAddresses` from `AssetRegistry.getPairRoute` when available, otherwise falls
+ * back to `FILLER_ONLY_ASSET_ADDRESSES` (UETH, XAUt0, and Tier-3 equities without hookless V4 HYPE pools).
  */
 export function isFillerOnlyDividendAsset(
   rewardAsset: Address,
-  v3RoutableAddresses?: ReadonlySet<string> | null,
+  dexRoutableAddresses?: ReadonlySet<string> | null,
 ): boolean {
   const normalized = getAddress(rewardAsset);
   if (normalized === zeroAddress) return false;
   const lower = normalized.toLowerCase();
-  if (v3RoutableAddresses) {
-    return !v3RoutableAddresses.has(lower);
+  if (dexRoutableAddresses) {
+    return !dexRoutableAddresses.has(lower);
   }
-  return FILLER_CATALOG_ADDRESS_SET.has(lower);
+  return FILLER_ONLY_ASSET_ADDRESSES.has(lower);
 }
 
 /**
- * Returns every dividend asset that converts only through `HardAssetFiller` (no emergency TWAP path),
+ * Returns every dividend asset that converts only through `HardAssetFiller` (no live V4/V3 route),
  * derived from `DIVIDEND_REWARD_OPTIONS` using the same route-availability check the launch UI uses.
  */
 export function getFillerOnlyDividendAssets(
-  v3RoutableAddresses?: ReadonlySet<string> | null,
+  dexRoutableAddresses?: ReadonlySet<string> | null,
 ): readonly FillerOnlyAssetInfo[] {
   const seen = new Set<string>();
   const out: FillerOnlyAssetInfo[] = [];
@@ -180,7 +259,7 @@ export function getFillerOnlyDividendAssets(
     const addr = getAddress(asset.address);
     const lower = addr.toLowerCase();
     if (seen.has(lower)) continue;
-    if (!isFillerOnlyDividendAsset(addr, v3RoutableAddresses)) continue;
+    if (!isFillerOnlyDividendAsset(addr, dexRoutableAddresses)) continue;
     seen.add(lower);
     const display = resolveLaunchAssetDisplay(addr);
     out.push({

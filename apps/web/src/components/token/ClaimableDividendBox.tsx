@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  ASSET_REGISTRY_ABI,
   HARD_ASSET_DIVIDEND_VAULT_ABI,
   HARD_ASSET_FILLER_ABI,
   getExplorerTxUrl,
@@ -23,8 +24,10 @@ import { getWebConfig } from '@/lib/config';
 import { formatTokenAmount, formatUsd } from '@/lib/format';
 import {
   formatFillerConversionSummary,
+  formatV4RouteSummary,
   isFillerOnlyDividendAsset,
   parseFillerRateConfig,
+  parsePairRouteInfo,
 } from '@/lib/launch';
 import type { PourLensTokenDividendView } from '@/lib/lens';
 import { type LiveHypeUsdStatus, formatUsdForAsset, getAssetDecimals } from '@/lib/pool';
@@ -104,10 +107,45 @@ export function ClaimableDividendBox({
   const supportsDividends = token.vaultMode === 0 || token.vaultMode === 2 || token.vaultMode === 5;
   const normalizedQuote = getAddress(token.quoteAsset);
   const normalizedReward = getAddress(token.dividendRewardAsset);
+  const needsConversion = supportsDividends && normalizedReward !== normalizedQuote;
+
+  const { data: registryAddressData } = useReadContract({
+    address: dividendVaultAddress,
+    abi: HARD_ASSET_DIVIDEND_VAULT_ABI,
+    functionName: 'assetRegistry',
+    chainId: webConfig.chainId,
+    query: {
+      enabled: mounted && contractsReady && needsConversion,
+      placeholderData: keepPreviousData,
+    },
+  });
+
+  const resolvedRegistryAddress =
+    typeof registryAddressData === 'string' &&
+    isAddress(registryAddressData) &&
+    getAddress(registryAddressData) !== zeroAddress
+      ? getAddress(registryAddressData)
+      : undefined;
+
+  const { data: pairRouteData } = useReadContract({
+    address: resolvedRegistryAddress ?? zeroAddress,
+    abi: ASSET_REGISTRY_ABI,
+    functionName: 'getPairRoute',
+    args: [normalizedQuote, normalizedReward],
+    chainId: webConfig.chainId,
+    query: {
+      enabled: mounted && contractsReady && needsConversion && Boolean(resolvedRegistryAddress),
+      placeholderData: keepPreviousData,
+    },
+  });
+
+  const onChainPairRoute = useMemo(() => parsePairRouteInfo(pairRouteData), [pairRouteData]);
+  const latestUsedFiller = recentConversions[0]?.viaFiller === true;
   const isFillerPaid =
-    supportsDividends &&
-    normalizedReward !== normalizedQuote &&
-    (isFillerOnlyDividendAsset(normalizedReward) || recentConversions.some((c) => c.viaFiller));
+    needsConversion &&
+    (onChainPairRoute
+      ? onChainPairRoute.venue === 0 || latestUsedFiller
+      : isFillerOnlyDividendAsset(normalizedReward) || latestUsedFiller);
 
   const hasLensPending = lensPendingReward !== undefined;
   const { data: pendingData, refetch } = useReadContract({
@@ -211,6 +249,24 @@ export function ClaimableDividendBox({
     () => computeStreamRemaining(latestConvertTs, nowSeconds),
     [latestConvertTs, nowSeconds],
   );
+  const v4RouteSummary = useMemo(() => {
+    if (!needsConversion || isFillerPaid) return null;
+    return formatV4RouteSummary({
+      quoteAsset: normalizedQuote,
+      rewardAsset: normalizedReward,
+      quoteSymbol: quoteMeta.symbol,
+      rewardSymbol: rewardMeta.symbol,
+      onChainRoute: onChainPairRoute,
+    });
+  }, [
+    isFillerPaid,
+    needsConversion,
+    normalizedQuote,
+    normalizedReward,
+    onChainPairRoute,
+    quoteMeta.symbol,
+    rewardMeta.symbol,
+  ]);
   const fillerRate = useMemo(() => parseFillerRateConfig(fillerRateData), [fillerRateData]);
   const fillerSummary = useMemo(() => {
     if (!isFillerPaid) return null;
@@ -333,6 +389,14 @@ export function ClaimableDividendBox({
                   {lensDividend.pendingQuote > 0n
                     ? `${formatTokenAmount(lensDividend.pendingQuote, quoteDecimals, 4)} ${quoteMeta.symbol} queued`
                     : ''}
+                </p>
+              )}
+              {v4RouteSummary && (
+                <p
+                  data-testid="v4-route-summary"
+                  className="mt-1.5 text-xs leading-snug text-[var(--ink2)]"
+                >
+                  {v4RouteSummary}
                 </p>
               )}
               {fillerSummary && (

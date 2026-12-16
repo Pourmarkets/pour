@@ -183,31 +183,46 @@ export async function runDividendLoop(options: DividendLoopOptions): Promise<rea
 
       let minRewardOut = 0n;
 
-      if (getAddress(state.quoteAsset) === getAddress(state.rewardAsset)) {
+      if (sameAsset) {
         // Direct pass-through: quote asset IS the dividend reward asset (no swap needed)
         minRewardOut = clipAmount;
-      } else {
-        const [dexOut, fillerState] = await Promise.all([
-          options.gateway
+      } else if (pairRoute !== null) {
+        // Follow the on-chain AssetRegistry route venue strictly (no manual filler selection or silent fallback).
+        if (pairRoute.venue === 2 || pairRoute.venue === 1) {
+          const dexOut = await options.gateway
             .quoteDexSwap({
               quoteAsset: state.quoteAsset,
               rewardAsset: state.rewardAsset,
               clipAmount,
             })
-            .catch(() => 0n),
-          state.rewardAsset !== zeroAddress
-            ? options.gateway.getFillerQuoteState(state.quoteAsset, state.rewardAsset).catch(() => null)
-            : Promise.resolve(null),
-        ]);
-
-        const fillerOut = fillerState ? computeFillerRewardOut(clipAmount, fillerState, nowSeconds) : 0n;
+            .catch(() => 0n);
+          minRewardOut = applySlippageBps(dexOut, options.slippageBps);
+        } else {
+          const fillerState =
+            state.rewardAsset !== zeroAddress
+              ? await options.gateway.getFillerQuoteState(state.quoteAsset, state.rewardAsset).catch(() => null)
+              : null;
+          const fillerOut = fillerState ? computeFillerRewardOut(clipAmount, fillerState, nowSeconds) : 0n;
+          minRewardOut = applySlippageBps(fillerOut, options.slippageBps);
+        }
+      } else {
+        // Fallback when gateway does not expose getPairRoute: quote DEX first, else filler.
+        const dexOut = await options.gateway
+          .quoteDexSwap({
+            quoteAsset: state.quoteAsset,
+            rewardAsset: state.rewardAsset,
+            clipAmount,
+          })
+          .catch(() => 0n);
         const dexMinOut = applySlippageBps(dexOut, options.slippageBps);
-        const fillerMinOut = applySlippageBps(fillerOut, options.slippageBps);
-
         if (dexMinOut > 0n) {
           minRewardOut = dexMinOut;
-        } else if (fillerMinOut > 0n) {
-          minRewardOut = fillerMinOut;
+        } else if (state.rewardAsset !== zeroAddress) {
+          const fillerState = await options.gateway
+            .getFillerQuoteState(state.quoteAsset, state.rewardAsset)
+            .catch(() => null);
+          const fillerOut = fillerState ? computeFillerRewardOut(clipAmount, fillerState, nowSeconds) : 0n;
+          minRewardOut = applySlippageBps(fillerOut, options.slippageBps);
         }
       }
 

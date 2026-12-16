@@ -54,6 +54,12 @@ contract MockMontraDirectory {
     }
 }
 
+contract MockLiveV4PoolManager {
+    function extsload(bytes32) external pure returns (bytes32) {
+        return bytes32(uint256(1));
+    }
+}
+
 contract DeployPourTest is Test {
     // Canonical Arachnid Deterministic Deployment Proxy runtime bytecode.
     bytes internal constant ARACHNID_RUNTIME =
@@ -69,8 +75,9 @@ contract DeployPourTest is Test {
         vm.chainId(99_901);
 
         // Etch canonical Arachnid CREATE2 proxy and minimal external dependency stubs at Elysium 99901 addresses.
+        MockLiveV4PoolManager mockPm = new MockLiveV4PoolManager();
         vm.etch(script.ARACHNID_CREATE2(), ARACHNID_RUNTIME);
-        vm.etch(script.ELYSIUM_POOL_MANAGER(), hex"00");
+        vm.etch(script.ELYSIUM_POOL_MANAGER(), address(mockPm).code);
         vm.etch(script.ELYSIUM_SWAP_ROUTER_02(), hex"00");
         vm.etch(script.ELYSIUM_WHYPE(), hex"00");
         // Explicitly set dependency env vars so parallel script tests cannot pollute process env.
@@ -137,16 +144,39 @@ contract DeployPourTest is Test {
         assertEq(LaunchFactory(payable(d.launchFactory)).governance(), deployer);
         assertEq(LaunchFactory(payable(d.launchFactory)).saltSigner(), keeper);
 
-        // Verify HYPE <-> USDC V3 pair routes and all 6 first-wave filler bounds (HYPE + USDC) were applied directly.
-        PairRoute memory hypeToUsdc = AssetRegistry(d.assetRegistry).getPairRoute(address(0), script.ELYSIUM_USDC());
-        assertEq(uint8(hypeToUsdc.venue), uint8(RouteVenue.V3));
-        assertEq(hypeToUsdc.twapPool, script.ELYSIUM_V3_WHYPE_USDC_500());
-        assertEq(hypeToUsdc.v3FeeTier, script.ELYSIUM_V3_WHYPE_USDC_FEE());
+        // Verify HYPE <-> USDC and all 8 HYPE/USDC -> V4 dividend routes + per-route maxClipQuote caps were applied directly.
+        AssetRegistry reg = AssetRegistry(d.assetRegistry);
+        PairRoute memory hypeToUsdc = reg.getPairRoute(address(0), script.ELYSIUM_USDC());
+        assertEq(uint8(hypeToUsdc.venue), uint8(RouteVenue.V4));
+        assertFalse(hypeToUsdc.hasHop2);
+        assertEq(hypeToUsdc.hop1.fee, script.ELYSIUM_V4_STD_FEE());
+        assertEq(hypeToUsdc.maxClipQuote, script.MAX_CLIP_HYPE_USDC());
 
-        PairRoute memory usdcToHype = AssetRegistry(d.assetRegistry).getPairRoute(script.ELYSIUM_USDC(), address(0));
-        assertEq(uint8(usdcToHype.venue), uint8(RouteVenue.V3));
-        assertEq(usdcToHype.twapPool, script.ELYSIUM_V3_WHYPE_USDC_500());
-        assertEq(usdcToHype.v3FeeTier, script.ELYSIUM_V3_WHYPE_USDC_FEE());
+        PairRoute memory usdcToHype = reg.getPairRoute(script.ELYSIUM_USDC(), address(0));
+        assertEq(uint8(usdcToHype.venue), uint8(RouteVenue.V4));
+        assertFalse(usdcToHype.hasHop2);
+        assertEq(usdcToHype.maxClipQuote, script.MAX_CLIP_USDC_HYPE());
+
+        PairRoute memory hypeToUbtc = reg.getPairRoute(address(0), script.ELYSIUM_UBTC());
+        assertEq(uint8(hypeToUbtc.venue), uint8(RouteVenue.V4));
+        assertFalse(hypeToUbtc.hasHop2);
+        assertEq(hypeToUbtc.maxClipQuote, script.MAX_CLIP_HYPE_UBTC());
+
+        PairRoute memory usdcToWSpyx = reg.getPairRoute(script.ELYSIUM_USDC(), script.ELYSIUM_WSPYX());
+        assertEq(uint8(usdcToWSpyx.venue), uint8(RouteVenue.V4));
+        assertTrue(usdcToWSpyx.hasHop2);
+        assertEq(usdcToWSpyx.maxClipQuote, script.MAX_CLIP_USDC_WSPYX());
+
+        PairRoute memory hypeToKhype = reg.getPairRoute(address(0), script.ELYSIUM_KHYPE());
+        assertEq(uint8(hypeToKhype.venue), uint8(RouteVenue.V4));
+        assertEq(hypeToKhype.hop1.fee, script.ELYSIUM_V4_KHYPE_FEE());
+        assertEq(hypeToKhype.hop1.tickSpacing, script.ELYSIUM_V4_KHYPE_TICK_SPACING());
+
+        // Filler-only assets (UETH, XAUt0, Tier-3 equities) resolve strictly to RouteVenue.NONE.
+        assertEq(uint8(reg.getPairRoute(address(0), script.ELYSIUM_UETH()).venue), uint8(RouteVenue.NONE));
+        assertEq(uint8(reg.getPairRoute(address(0), script.ELYSIUM_XAUT0()).venue), uint8(RouteVenue.NONE));
+        assertEq(uint8(reg.getPairRoute(address(0), script.ELYSIUM_EQAAPL()).venue), uint8(RouteVenue.NONE));
+        assertEq(uint8(reg.getPairRoute(script.ELYSIUM_USDC(), script.ELYSIUM_UETH()).venue), uint8(RouteVenue.NONE));
 
         address[6] memory firstWave = [
             script.ELYSIUM_UBTC(),

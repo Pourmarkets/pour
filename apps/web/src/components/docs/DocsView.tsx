@@ -113,17 +113,17 @@ const NON_HYPE_REWARD_CANDIDATES = DIVIDEND_REWARD_OPTIONS.filter(
 const USDC_QUOTE_ADDRESS = getAddress(ELYSIUM_ADDRESSES.USDC);
 
 function DocsFillerLimitsContent({
-  v3RoutableAddresses,
+  dexRoutableAddresses,
 }: {
-  readonly v3RoutableAddresses?: ReadonlySet<string> | null;
+  readonly dexRoutableAddresses?: ReadonlySet<string> | null;
 }) {
   const fillerOnlyAssets = useMemo(
-    () => getFillerOnlyDividendAssets(v3RoutableAddresses),
-    [v3RoutableAddresses],
+    () => getFillerOnlyDividendAssets(dexRoutableAddresses),
+    [dexRoutableAddresses],
   );
   return (
     <li data-testid="docs-filler-only-limits">
-      Assets without a Uniswap V3 price pool on Elysium convert only through{' '}
+      Assets without an active Uniswap V4 or V3 route on Elysium convert only through{' '}
       <code>HardAssetFiller</code> at the keeper&apos;s published rate inside governance bounds,
       and have no emergency TWAP backup if the keeper stops:{' '}
       <span data-testid="docs-filler-only-assets">
@@ -183,7 +183,7 @@ function DocsFillerLimitsLive() {
     },
   });
 
-  const v3RoutableAddresses = useMemo(() => {
+  const dexRoutableAddresses = useMemo(() => {
     const count = NON_HYPE_REWARD_CANDIDATES.length;
     if (!Array.isArray(routeResults) || routeResults.length !== count * 2) {
       return null;
@@ -200,7 +200,7 @@ function DocsFillerLimitsLive() {
     return routable;
   }, [routeResults]);
 
-  return <DocsFillerLimitsContent v3RoutableAddresses={v3RoutableAddresses} />;
+  return <DocsFillerLimitsContent dexRoutableAddresses={dexRoutableAddresses} />;
 }
 
 function DocsFillerLimitsItem() {
