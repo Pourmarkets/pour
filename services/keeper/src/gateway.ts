@@ -1,6 +1,6 @@
 import { type IndexerDbHandle, createIndexerDb } from '@pour/indexer/db';
 import * as schema from '@pour/indexer/schema';
-import { dailyArenaEntries, dailyArenaEpochs, swaps, tokens } from '@pour/indexer/schema';
+import { dailyArenaEntries, dailyArenaEpochs, fillerFills, swaps, tokens } from '@pour/indexer/schema';
 import {
   ASSET_REGISTRY_ABI,
   DAILY_ARENA_ABI,
@@ -12,11 +12,12 @@ import {
   HARD_ASSET_DIVIDEND_VAULT_ABI,
   HARD_ASSET_FILLER_ABI,
   LAUNCH_HOOK_ABI,
+  POOL_MANAGER_ABI,
   POUR_BUYBACK_VAULT_ABI,
   createConcurrencyLimiter,
   withRetry,
 } from '@pour/shared';
-import { and, desc, eq, gt, isNotNull } from 'drizzle-orm';
+import { and, desc, eq, gt, gte, isNotNull } from 'drizzle-orm';
 import type { PgDatabase, PgQueryResultHKT } from 'drizzle-orm/pg-core';
 import type { PostgresJsQueryResultHKT } from 'drizzle-orm/postgres-js';
 import {
@@ -40,8 +41,9 @@ import type {
   FillerPairQuoteState,
   QuoteAssetClipConfig,
 } from './dividendLoop.js';
+import type { FillerLoopGateway, FillerRecentFillsStats } from './fillerLoop.js';
 import type { HookLoopGateway, ReferralBucketTarget, TokenBuybackCandidate } from './hookLoop.js';
-import { createOnChainQuoteProvider } from './quoter.js';
+import { computeV4PoolStateSlot, createOnChainQuoteProvider, decodeV4SqrtPriceX96 } from './quoter.js';
 import type { KeeperTargetsProvider, KeeperTargetsSnapshot } from './runner.js';
 
 export interface KeeperQuoteProvider {
@@ -84,6 +86,7 @@ export interface ViemKeeperGatewayBundle {
   readonly hookGateway: HookLoopGateway;
   readonly arenaGateway: ArenaLoopGateway;
   readonly buybackGateway: BuybackLoopGateway;
+  readonly fillerGateway: FillerLoopGateway;
 }
 
 /** Aborts keeper tx submission if current chain gas price exceeds the configured gwei ceiling. */
@@ -104,6 +107,7 @@ export async function assertGasPriceWithinCeiling(
 export function createViemKeeperGateway(
   config: KeeperConfig,
   quoteProvider?: KeeperQuoteProvider,
+  getRecentFillsSummary?: (windowStartTimestamp: number) => Promise<ReadonlyMap<Address, FillerRecentFillsStats>>,
 ): ViemKeeperGatewayBundle {
   const chain = config.chainId === 99801 ? ELYSIUM_TESTNET : ELYSIUM_MAINNET;
   const publicClient: PublicClient = createPublicClient({
@@ -636,6 +640,85 @@ export function createViemKeeperGateway(
       }),
   };
 
+  const fillerGateway: FillerLoopGateway = {
+    async getV4SqrtPriceX96(poolId: Hex): Promise<bigint> {
+      const slot0Word = await boundedRead(() =>
+        publicClient.readContract({
+          address: ELYSIUM_ADDRESSES.PoolManager,
+          abi: POOL_MANAGER_ABI,
+          functionName: 'extsload',
+          args: [computeV4PoolStateSlot(poolId)],
+        }),
+      );
+      return decodeV4SqrtPriceX96(slot0Word);
+    },
+    async getInventoryBalance(rewardAsset: Address): Promise<bigint> {
+      if (config.contracts.hardAssetFiller === zeroAddress || rewardAsset === zeroAddress) return 0n;
+      return boundedRead(() =>
+        publicClient.readContract({
+          address: getAddress(rewardAsset),
+          abi: ERC20_ABI,
+          functionName: 'balanceOf',
+          args: [config.contracts.hardAssetFiller],
+        }),
+      );
+    },
+    async getRateBounds(quoteAsset: Address, rewardAsset: Address) {
+      if (config.contracts.hardAssetFiller === zeroAddress) {
+        return { minRateE18: 0n, maxRateE18: 0n };
+      }
+      const res = await boundedRead(() =>
+        publicClient.readContract({
+          address: config.contracts.hardAssetFiller,
+          abi: HARD_ASSET_FILLER_ABI,
+          functionName: 'rateBounds',
+          args: [getAddress(quoteAsset), getAddress(rewardAsset)],
+        }),
+      );
+      return { minRateE18: res[0], maxRateE18: res[1] };
+    },
+    async getRate(quoteAsset: Address, rewardAsset: Address) {
+      if (config.contracts.hardAssetFiller === zeroAddress) {
+        return { rewardPerQuoteE18: 0n, updatedAt: 0, maxAge: 0, spreadBps: 0 };
+      }
+      const res = await boundedRead(() =>
+        publicClient.readContract({
+          address: config.contracts.hardAssetFiller,
+          abi: HARD_ASSET_FILLER_ABI,
+          functionName: 'rates',
+          args: [getAddress(quoteAsset), getAddress(rewardAsset)],
+        }),
+      );
+      return {
+        rewardPerQuoteE18: res[0],
+        updatedAt: Number(res[1]),
+        maxAge: Number(res[2]),
+        spreadBps: Number(res[3]),
+      };
+    },
+    async getRecentFillsSummary(windowStartTimestamp: number) {
+      if (!getRecentFillsSummary) return new Map();
+      return getRecentFillsSummary(windowStartTimestamp);
+    },
+    sendSetRate: (params) =>
+      sendTx(async (client) => {
+        const { request } = await publicClient.simulateContract({
+          account: account!,
+          address: config.contracts.hardAssetFiller,
+          abi: HARD_ASSET_FILLER_ABI,
+          functionName: 'setRate',
+          args: [
+            getAddress(params.quoteAsset),
+            getAddress(params.rewardAsset),
+            params.rewardPerQuoteE18,
+            params.maxAge,
+            params.spreadBps,
+          ],
+        });
+        return client.writeContract(request);
+      }),
+  };
+
   return {
     getKeeperBalance: (address) => boundedRead(() => publicClient.getBalance({ address: getAddress(address) })),
     getChainTimestamp: () =>
@@ -647,7 +730,35 @@ export function createViemKeeperGateway(
     hookGateway,
     arenaGateway,
     buybackGateway,
+    fillerGateway,
   };
+}
+
+/** Aggregates recent indexed `HardAssetFiller.Filled` rows per reward asset from Postgres. */
+export async function queryRecentFillerFillsSummary<
+  TQueryResult extends PgQueryResultHKT = PostgresJsQueryResultHKT,
+>(
+  db: PgDatabase<TQueryResult, typeof schema>,
+  windowStartTimestamp: number,
+): Promise<Map<Address, FillerRecentFillsStats>> {
+  const rows = await db
+    .select({
+      rewardAsset: fillerFills.rewardAsset,
+      rewardOut: fillerFills.rewardOut,
+    })
+    .from(fillerFills)
+    .where(gte(fillerFills.blockTimestamp, windowStartTimestamp));
+
+  const summary = new Map<Address, { count: number; totalRewardOut: bigint }>();
+  for (const row of rows) {
+    const addr = getAddress(row.rewardAsset);
+    const prev = summary.get(addr) ?? { count: 0, totalRewardOut: 0n };
+    summary.set(addr, {
+      count: prev.count + 1,
+      totalRewardOut: prev.totalRewardOut + BigInt(row.rewardOut),
+    });
+  }
+  return summary;
 }
 
 /** Reads active pools, tokens, referrers, and unfinalized arena epochs from the indexed PostgreSQL database. */

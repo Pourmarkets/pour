@@ -7,6 +7,12 @@ import {
 import { type Address, type Hex, getAddress, parseEther, parseGwei, zeroAddress } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { z } from 'zod';
+import {
+  DEFAULT_FILLER_RATE_MAX_AGE,
+  DEFAULT_FILLER_RATE_MOVE_BPS,
+  DEFAULT_FILLER_SPREAD_BPS,
+} from './fillerLoop.js';
+import { DEFAULT_FILLER_LOW_STOCK_DAYS } from '@pour/shared';
 
 const PUBLIC_ELYSIUM_RPC_HOSTS: ReadonlySet<string> = new Set([
   'rpc.elysium.kinetiq.xyz',
@@ -95,6 +101,10 @@ const RawKeeperEnvSchema = z.object({
     .min(60_000)
     .max(86_400_000)
     .default(DEFAULT_LOW_GAS_ALERT_COOLDOWN_MS),
+  FILLER_RATE_MAX_AGE: z.coerce.number().int().min(60).max(86_400).default(DEFAULT_FILLER_RATE_MAX_AGE),
+  FILLER_SPREAD_BPS: z.coerce.number().int().min(0).max(300).default(DEFAULT_FILLER_SPREAD_BPS),
+  FILLER_RATE_MOVE_BPS: z.coerce.number().int().min(1).max(5_000).default(DEFAULT_FILLER_RATE_MOVE_BPS),
+  FILLER_LOW_STOCK_DAYS: z.coerce.number().int().min(1).max(365).default(DEFAULT_FILLER_LOW_STOCK_DAYS),
   TELEGRAM_OPS_BOT_TOKEN: z.string().optional(),
   TELEGRAM_OPS_CHAT_ID: z.string().optional(),
   LAUNCH_HOOK_ADDRESS: AddressSchema.default(zeroAddress),
@@ -134,6 +144,10 @@ export interface KeeperConfig {
   readonly maxFeePerGasWei: bigint;
   readonly lowGasThresholdWei: bigint;
   readonly lowGasAlertCooldownMs: number;
+  readonly fillerRateMaxAge: number;
+  readonly fillerSpreadBps: number;
+  readonly fillerRateMoveBps: number;
+  readonly fillerLowStockDays: number;
   readonly telegramBotToken: string | null;
   readonly telegramChatId: string | null;
   readonly contracts: KeeperContractAddresses;
@@ -242,6 +256,10 @@ export function loadKeeperConfig(env: NodeJS.ProcessEnv = process.env): KeeperCo
     maxFeePerGasWei,
     lowGasThresholdWei,
     lowGasAlertCooldownMs: parsed.LOW_GAS_ALERT_COOLDOWN_MS,
+    fillerRateMaxAge: parsed.FILLER_RATE_MAX_AGE,
+    fillerSpreadBps: parsed.FILLER_SPREAD_BPS,
+    fillerRateMoveBps: parsed.FILLER_RATE_MOVE_BPS,
+    fillerLowStockDays: parsed.FILLER_LOW_STOCK_DAYS,
     telegramBotToken,
     telegramChatId,
     contracts,
