@@ -22,7 +22,7 @@ RUN pnpm --filter @pour/shared build \
   && pnpm --filter @pour/keeper build \
   && pnpm --filter @pour/api build \
   && pnpm --filter @pour/backend build
-RUN pnpm prune --prod
+RUN CI=true pnpm prune --prod
 
 FROM node:22-alpine AS runner
 ENV NODE_ENV=production
