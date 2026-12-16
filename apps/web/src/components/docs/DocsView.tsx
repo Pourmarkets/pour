@@ -1,10 +1,30 @@
 'use client';
 
-import { ELYSIUM_ADDRESSES, getExplorerAddressUrl } from '@pour/shared';
+import {
+  ASSET_REGISTRY_ABI,
+  ELYSIUM_ADDRESSES,
+  HARD_ASSET_DIVIDEND_VAULT_ABI,
+  getExplorerAddressUrl,
+} from '@pour/shared';
 import Link from 'next/link';
-import { type CSSProperties, type KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react';
-import { type Address, zeroAddress } from 'viem';
+import {
+  type CSSProperties,
+  type KeyboardEvent,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { type Address, getAddress, isAddress, zeroAddress } from 'viem';
+import { WagmiContext, useReadContract, useReadContracts } from 'wagmi';
+import { useMounted } from '@/hooks/useMounted';
 import { getWebConfig } from '@/lib/config';
+import {
+  DIVIDEND_REWARD_OPTIONS,
+  getFillerOnlyDividendAssets,
+  hasNonZeroPairRoute,
+} from '@/lib/launch';
 
 const CAT_BODY_PATH =
   'M50 90 C29 90 14 78 14 59 C14 51 16 45 19 40 L22 9 L45 27 C47 26.6 48.5 26.5 50 26.5 C51.5 26.5 53 26.6 55 27 L78 9 L81 40 C84 45 86 51 86 59 C86 78 71 90 50 90 Z';
@@ -86,6 +106,117 @@ function shortRefAddress(addr: Address): string {
 }
 
 /** Verbatim 22-section Pour documentation with sticky sidebar, scroll spy, live search, and explorer-linked contracts. */
+const NON_HYPE_REWARD_CANDIDATES = DIVIDEND_REWARD_OPTIONS.filter(
+  (asset) => getAddress(asset.address) !== zeroAddress,
+);
+
+const USDC_QUOTE_ADDRESS = getAddress(ELYSIUM_ADDRESSES.USDC);
+
+function DocsFillerLimitsContent({
+  v3RoutableAddresses,
+}: {
+  readonly v3RoutableAddresses?: ReadonlySet<string> | null;
+}) {
+  const fillerOnlyAssets = useMemo(
+    () => getFillerOnlyDividendAssets(v3RoutableAddresses),
+    [v3RoutableAddresses],
+  );
+  return (
+    <li data-testid="docs-filler-only-limits">
+      Assets without a Uniswap V3 price pool on Elysium convert only through{' '}
+      <code>HardAssetFiller</code> at the keeper&apos;s published rate inside governance bounds,
+      and have no emergency TWAP backup if the keeper stops:{' '}
+      <span data-testid="docs-filler-only-assets">
+        {fillerOnlyAssets.map((asset) => asset.symbol).join(', ')}
+      </span>
+      .
+    </li>
+  );
+}
+
+function DocsFillerLimitsLive() {
+  const mounted = useMounted();
+  const webConfig = getWebConfig();
+  const dividendVault = webConfig.contracts.dividendVault;
+  const liveReadsEnabled =
+    mounted && webConfig.appLive && webConfig.contractsConfigured && dividendVault !== zeroAddress;
+
+  const { data: registryData } = useReadContract({
+    address: dividendVault,
+    abi: HARD_ASSET_DIVIDEND_VAULT_ABI,
+    functionName: 'assetRegistry',
+    chainId: webConfig.chainId,
+    query: { enabled: liveReadsEnabled },
+  });
+
+  const assetRegistryAddress =
+    typeof registryData === 'string' &&
+    isAddress(registryData) &&
+    getAddress(registryData) !== zeroAddress
+      ? getAddress(registryData)
+      : undefined;
+
+  const routeContracts = useMemo(() => {
+    if (!assetRegistryAddress) return [];
+    return [
+      ...NON_HYPE_REWARD_CANDIDATES.map((asset) => ({
+        address: assetRegistryAddress,
+        abi: ASSET_REGISTRY_ABI,
+        functionName: 'getPairRoute' as const,
+        args: [zeroAddress, getAddress(asset.address)] as const,
+        chainId: webConfig.chainId,
+      })),
+      ...NON_HYPE_REWARD_CANDIDATES.map((asset) => ({
+        address: assetRegistryAddress,
+        abi: ASSET_REGISTRY_ABI,
+        functionName: 'getPairRoute' as const,
+        args: [USDC_QUOTE_ADDRESS, getAddress(asset.address)] as const,
+        chainId: webConfig.chainId,
+      })),
+    ];
+  }, [assetRegistryAddress, webConfig.chainId]);
+
+  const { data: routeResults } = useReadContracts({
+    contracts: routeContracts,
+    query: {
+      enabled: liveReadsEnabled && Boolean(assetRegistryAddress) && routeContracts.length > 0,
+    },
+  });
+
+  const v3RoutableAddresses = useMemo(() => {
+    const count = NON_HYPE_REWARD_CANDIDATES.length;
+    if (!Array.isArray(routeResults) || routeResults.length !== count * 2) {
+      return null;
+    }
+    if (!routeResults.every((entry) => entry?.status === 'success')) {
+      return null;
+    }
+    const routable = new Set<string>();
+    for (let i = 0; i < count; i += 1) {
+      if (hasNonZeroPairRoute(routeResults[i]?.result) || hasNonZeroPairRoute(routeResults[count + i]?.result)) {
+        routable.add(getAddress(NON_HYPE_REWARD_CANDIDATES[i]!.address).toLowerCase());
+      }
+    }
+    return routable;
+  }, [routeResults]);
+
+  return <DocsFillerLimitsContent v3RoutableAddresses={v3RoutableAddresses} />;
+}
+
+function DocsFillerLimitsItem() {
+  const wagmiConfig = useContext(WagmiContext);
+  const webConfig = getWebConfig();
+  if (
+    !wagmiConfig ||
+    !webConfig.appLive ||
+    !webConfig.contractsConfigured ||
+    webConfig.contracts.dividendVault === zeroAddress
+  ) {
+    return <DocsFillerLimitsContent />;
+  }
+  return <DocsFillerLimitsLive />;
+}
+
 export function DocsView() {
   const [query, setQuery] = useState('');
   const [activeId, setActiveId] = useState<string>('d-what');
@@ -838,10 +969,7 @@ export function DocsView() {
               Gold (XAUt0) currently has zero live supply and no active pool on Elysium, so gold
               pairs and gold dividends stay hidden until live supply and pricing exist.
             </li>
-            <li>
-              Assets paid through the filler have no public backup conversion, so they wait if the
-              keeper stops.
-            </li>
+            <DocsFillerLimitsItem />
             <li>
               Normal conversions take their minimum price from the keeper, inside batch size and
               cooldown limits.

@@ -1,10 +1,14 @@
 'use client';
 
-import { HARD_ASSET_DIVIDEND_VAULT_ABI, getExplorerTxUrl } from '@pour/shared';
+import {
+  HARD_ASSET_DIVIDEND_VAULT_ABI,
+  HARD_ASSET_FILLER_ABI,
+  getExplorerTxUrl,
+} from '@pour/shared';
 import { keepPreviousData, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, ExternalLink } from 'lucide-react';
 import { useEffect, useId, useMemo, useState } from 'react';
-import { getAddress, zeroAddress } from 'viem';
+import { getAddress, isAddress, zeroAddress } from 'viem';
 import {
   useAccount,
   useChainId,
@@ -17,6 +21,11 @@ import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { getWebConfig } from '@/lib/config';
 import { formatTokenAmount, formatUsd } from '@/lib/format';
+import {
+  formatFillerConversionSummary,
+  isFillerOnlyDividendAsset,
+  parseFillerRateConfig,
+} from '@/lib/launch';
 import type { PourLensTokenDividendView } from '@/lib/lens';
 import { type LiveHypeUsdStatus, formatUsdForAsset, getAssetDecimals } from '@/lib/pool';
 import type { TokenDividendItem, TokenSummary } from '@/lib/schemas';
@@ -93,6 +102,12 @@ export function ClaimableDividendBox({
   const contractsReady = webConfig.contractsConfigured && dividendVaultAddress !== zeroAddress;
   const onConfiguredChain = chainId === webConfig.chainId;
   const supportsDividends = token.vaultMode === 0 || token.vaultMode === 2 || token.vaultMode === 5;
+  const normalizedQuote = getAddress(token.quoteAsset);
+  const normalizedReward = getAddress(token.dividendRewardAsset);
+  const isFillerPaid =
+    supportsDividends &&
+    normalizedReward !== normalizedQuote &&
+    (isFillerOnlyDividendAsset(normalizedReward) || recentConversions.some((c) => c.viaFiller));
 
   const hasLensPending = lensPendingReward !== undefined;
   const { data: pendingData, refetch } = useReadContract({
@@ -109,6 +124,36 @@ export function ClaimableDividendBox({
         Boolean(address) &&
         contractsReady &&
         supportsDividends,
+      placeholderData: keepPreviousData,
+    },
+  });
+
+  const { data: fillerAddressData } = useReadContract({
+    address: dividendVaultAddress,
+    abi: HARD_ASSET_DIVIDEND_VAULT_ABI,
+    functionName: 'filler',
+    chainId: webConfig.chainId,
+    query: {
+      enabled: mounted && contractsReady && isFillerPaid,
+      placeholderData: keepPreviousData,
+    },
+  });
+
+  const resolvedFillerAddress =
+    typeof fillerAddressData === 'string' &&
+    isAddress(fillerAddressData) &&
+    getAddress(fillerAddressData) !== zeroAddress
+      ? getAddress(fillerAddressData)
+      : undefined;
+
+  const { data: fillerRateData } = useReadContract({
+    address: resolvedFillerAddress ?? zeroAddress,
+    abi: HARD_ASSET_FILLER_ABI,
+    functionName: 'rates',
+    args: [normalizedQuote, normalizedReward],
+    chainId: webConfig.chainId,
+    query: {
+      enabled: mounted && contractsReady && isFillerPaid && Boolean(resolvedFillerAddress),
       placeholderData: keepPreviousData,
     },
   });
@@ -166,6 +211,28 @@ export function ClaimableDividendBox({
     () => computeStreamRemaining(latestConvertTs, nowSeconds),
     [latestConvertTs, nowSeconds],
   );
+  const fillerRate = useMemo(() => parseFillerRateConfig(fillerRateData), [fillerRateData]);
+  const fillerSummary = useMemo(() => {
+    if (!isFillerPaid) return null;
+    return formatFillerConversionSummary({
+      quoteSymbol: quoteMeta.symbol,
+      quoteDecimals,
+      rewardSymbol: rewardMeta.symbol,
+      rewardDecimals,
+      fillerRate,
+      recentConversions,
+      nowSeconds: nowSeconds ?? 0,
+    });
+  }, [
+    fillerRate,
+    isFillerPaid,
+    nowSeconds,
+    quoteDecimals,
+    quoteMeta.symbol,
+    recentConversions,
+    rewardDecimals,
+    rewardMeta.symbol,
+  ]);
   const translateY = Math.round(92 - (streamInfo.fillPercent / 100) * 62);
 
   async function handleClaimDividends(): Promise<void> {
@@ -266,6 +333,16 @@ export function ClaimableDividendBox({
                   {lensDividend.pendingQuote > 0n
                     ? `${formatTokenAmount(lensDividend.pendingQuote, quoteDecimals, 4)} ${quoteMeta.symbol} queued`
                     : ''}
+                </p>
+              )}
+              {fillerSummary && (
+                <p
+                  data-testid="filler-rate-summary"
+                  className={`mt-1.5 text-xs leading-snug ${
+                    fillerSummary.isStale ? 'font-medium text-[var(--down)]' : 'text-[var(--ink2)]'
+                  }`}
+                >
+                  {fillerSummary.text}
                 </p>
               )}
             </div>

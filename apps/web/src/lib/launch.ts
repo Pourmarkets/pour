@@ -5,6 +5,7 @@ import {
   DEFAULT_VANITY_MASK,
   DEFAULT_VANITY_SUFFIX,
   ELYSIUM_ADDRESSES,
+  FILLER_ASSET_SPECS,
   HARD_ASSET_CATALOG,
   POUR_SPLIT_BURN_BPS,
   POUR_SPLIT_DIVIDEND_BPS,
@@ -18,6 +19,7 @@ import {
 import {
   type Address,
   type Hex,
+  formatUnits,
   getAddress,
   isAddress,
   zeroAddress,
@@ -74,6 +76,267 @@ export interface FillerRateSnapshot {
   readonly rewardPerQuoteE18: bigint;
   readonly updatedAt: number;
   readonly maxAge: number;
+}
+
+export interface FillerRateDetail extends FillerRateSnapshot {
+  readonly spreadBps: number;
+}
+
+/** Parses a `HardAssetFiller.rates(quote, reward)` tuple or struct result into a typed detail object. */
+export function parseFillerRateConfig(raw: unknown): FillerRateDetail | null {
+  if (!raw || typeof raw !== 'object') return null;
+  if (Array.isArray(raw)) {
+    const rewardPerQuoteE18 = typeof raw[0] === 'bigint' ? raw[0] : 0n;
+    const updatedAt = Number(raw[1] ?? 0);
+    const maxAge = Number(raw[2] ?? 0);
+    const spreadBps = Number(raw[3] ?? 0);
+    if (
+      !Number.isFinite(updatedAt) ||
+      !Number.isFinite(maxAge) ||
+      !Number.isFinite(spreadBps)
+    ) {
+      return null;
+    }
+    return { rewardPerQuoteE18, updatedAt, maxAge, spreadBps };
+  }
+  const obj = raw as {
+    rewardPerQuoteE18?: unknown;
+    updatedAt?: unknown;
+    maxAge?: unknown;
+    spreadBps?: unknown;
+  };
+  if (typeof obj.rewardPerQuoteE18 !== 'bigint') return null;
+  const updatedAt = Number(obj.updatedAt ?? 0);
+  const maxAge = Number(obj.maxAge ?? 0);
+  const spreadBps = Number(obj.spreadBps ?? 0);
+  if (!Number.isFinite(updatedAt) || !Number.isFinite(maxAge) || !Number.isFinite(spreadBps)) {
+    return null;
+  }
+  return { rewardPerQuoteE18: obj.rewardPerQuoteE18, updatedAt, maxAge, spreadBps };
+}
+
+/** Returns true when an `AssetRegistry.getPairRoute` result contains a non-zero Uniswap V3 pool. */
+export function hasNonZeroPairRoute(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object') return false;
+  const twapPool = Array.isArray(raw)
+    ? raw[0]
+    : (raw as { twapPool?: unknown }).twapPool;
+  return (
+    typeof twapPool === 'string' &&
+    isAddress(twapPool) &&
+    getAddress(twapPool) !== zeroAddress
+  );
+}
+
+const FILLER_CATALOG_ADDRESS_SET = new Set<string>(
+  FILLER_ASSET_SPECS.map((spec) => getAddress(spec.address).toLowerCase()),
+);
+
+export interface FillerOnlyAssetInfo {
+  readonly address: Address;
+  readonly symbol: string;
+  readonly label: string;
+}
+
+/**
+ * Returns true when `rewardAsset` converts only through `HardAssetFiller` (no V3 TWAP backup route).
+ * Uses live `v3RoutableAddresses` from `AssetRegistry.getPairRoute` when available, otherwise falls
+ * back to the shared `FILLER_ASSET_SPECS` catalog.
+ */
+export function isFillerOnlyDividendAsset(
+  rewardAsset: Address,
+  v3RoutableAddresses?: ReadonlySet<string> | null,
+): boolean {
+  const normalized = getAddress(rewardAsset);
+  if (normalized === zeroAddress) return false;
+  const lower = normalized.toLowerCase();
+  if (v3RoutableAddresses) {
+    return !v3RoutableAddresses.has(lower);
+  }
+  return FILLER_CATALOG_ADDRESS_SET.has(lower);
+}
+
+/**
+ * Returns every dividend asset that converts only through `HardAssetFiller` (no emergency TWAP path),
+ * derived from `DIVIDEND_REWARD_OPTIONS` using the same route-availability check the launch UI uses.
+ */
+export function getFillerOnlyDividendAssets(
+  v3RoutableAddresses?: ReadonlySet<string> | null,
+): readonly FillerOnlyAssetInfo[] {
+  const seen = new Set<string>();
+  const out: FillerOnlyAssetInfo[] = [];
+  for (const asset of DIVIDEND_REWARD_OPTIONS) {
+    const addr = getAddress(asset.address);
+    const lower = addr.toLowerCase();
+    if (seen.has(lower)) continue;
+    if (!isFillerOnlyDividendAsset(addr, v3RoutableAddresses)) continue;
+    seen.add(lower);
+    const display = resolveLaunchAssetDisplay(addr);
+    out.push({
+      address: addr,
+      symbol: display.symbol,
+      label: display.label,
+    });
+  }
+  return out;
+}
+
+export interface FillerConversionSample {
+  readonly quoteSpent: string;
+  readonly rewardReceived: string;
+  readonly blockTimestamp: number;
+  readonly viaFiller: boolean;
+}
+
+export interface FillerConversionSummary {
+  readonly text: string;
+  readonly isStale: boolean;
+}
+
+function formatExchangeRateValue(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return '—';
+  if (value >= 100) {
+    return Math.round(value).toLocaleString('en-US');
+  }
+  if (value >= 1) {
+    return value.toLocaleString('en-US', { maximumFractionDigits: 2 });
+  }
+  return value.toLocaleString('en-US', { maximumFractionDigits: 4 });
+}
+
+function formatAgePlain(ageSeconds: number): string {
+  const safe = Math.max(0, Math.floor(ageSeconds));
+  if (safe < 60) return `${safe}s ago`;
+  if (safe < 3_600) return `${Math.floor(safe / 60)} min ago`;
+  if (safe < 86_400) return `${Math.floor(safe / 3_600)}h ago`;
+  return `${Math.floor(safe / 86_400)}d ago`;
+}
+
+function computeQuotePerRewardFromConversion(
+  sample: FillerConversionSample,
+  quoteDecimals: number,
+  rewardDecimals: number,
+): number | null {
+  try {
+    const qSpent = BigInt(sample.quoteSpent);
+    const rReceived = BigInt(sample.rewardReceived);
+    if (qSpent <= 0n || rReceived <= 0n) return null;
+    const quoteHuman = Number.parseFloat(formatUnits(qSpent, quoteDecimals));
+    const rewardHuman = Number.parseFloat(formatUnits(rReceived, rewardDecimals));
+    if (!Number.isFinite(quoteHuman) || !Number.isFinite(rewardHuman) || rewardHuman <= 0) {
+      return null;
+    }
+    return quoteHuman / rewardHuman;
+  } catch {
+    return null;
+  }
+}
+
+function computeQuotePerRewardFromFillerRate(
+  rate: FillerRateDetail,
+  quoteDecimals: number,
+  rewardDecimals: number,
+): number | null {
+  if (rate.rewardPerQuoteE18 <= 0n) return null;
+  const grossRewardPerQuote =
+    (Number(rate.rewardPerQuoteE18) / 1e18) * 10 ** (quoteDecimals - rewardDecimals);
+  const netFactor = Math.max(0, 1 - rate.spreadBps / 10_000);
+  const netRewardPerQuote = grossRewardPerQuote * netFactor;
+  if (!Number.isFinite(netRewardPerQuote) || netRewardPerQuote <= 0) return null;
+  return 1 / netRewardPerQuote;
+}
+
+/**
+ * Formats the plain-language filler rate, age, and spread/delta summary shown next to dividend
+ * stats for tokens whose rewards convert through `HardAssetFiller`.
+ */
+export function formatFillerConversionSummary(params: {
+  readonly quoteSymbol: string;
+  readonly quoteDecimals: number;
+  readonly rewardSymbol: string;
+  readonly rewardDecimals: number;
+  readonly fillerRate: FillerRateDetail | null;
+  readonly recentConversions: readonly FillerConversionSample[];
+  readonly nowSeconds: number;
+}): FillerConversionSummary {
+  const {
+    quoteSymbol,
+    quoteDecimals,
+    rewardSymbol,
+    rewardDecimals,
+    fillerRate,
+    recentConversions,
+    nowSeconds,
+  } = params;
+
+  const fillerConversions = recentConversions.filter((item) => item.viaFiller);
+  const latestConv = fillerConversions[0];
+  const prevConv = fillerConversions[1];
+
+  const latestRate = latestConv
+    ? computeQuotePerRewardFromConversion(latestConv, quoteDecimals, rewardDecimals)
+    : null;
+  const prevRate = prevConv
+    ? computeQuotePerRewardFromConversion(prevConv, quoteDecimals, rewardDecimals)
+    : null;
+  const publishedNetRate = fillerRate
+    ? computeQuotePerRewardFromFillerRate(fillerRate, quoteDecimals, rewardDecimals)
+    : null;
+
+  const hasRateUpdatedAt = fillerRate !== null && fillerRate.updatedAt > 0 && nowSeconds > 0;
+  const rateAgeSec = hasRateUpdatedAt ? Math.max(0, nowSeconds - fillerRate.updatedAt) : null;
+  const isStale =
+    fillerRate !== null &&
+    fillerRate.rewardPerQuoteE18 > 0n &&
+    hasRateUpdatedAt &&
+    fillerRate.maxAge > 0 &&
+    rateAgeSec !== null &&
+    rateAgeSec > fillerRate.maxAge;
+
+  const spreadParts: string[] = [];
+  if (fillerRate && fillerRate.rewardPerQuoteE18 > 0n) {
+    spreadParts.push(`${(fillerRate.spreadBps / 100).toFixed(2)}% spread`);
+  }
+
+  if (latestRate !== null) {
+    let lead = `Converted at 1 ${rewardSymbol} = ${formatExchangeRateValue(latestRate)} ${quoteSymbol}`;
+    if (rateAgeSec !== null) {
+      lead += `, rate updated ${formatAgePlain(rateAgeSec)}${isStale ? ' (stale)' : ''}`;
+    } else if (latestConv && latestConv.blockTimestamp > 0 && nowSeconds > 0) {
+      lead += `, filled ${formatAgePlain(nowSeconds - latestConv.blockTimestamp)}`;
+    }
+
+    if (prevRate !== null && prevRate > 0) {
+      const deltaPct = ((latestRate - prevRate) / prevRate) * 100;
+      const sign = deltaPct >= 0 ? '+' : '';
+      spreadParts.push(`${sign}${deltaPct.toFixed(2)}% vs last rate`);
+    } else if (publishedNetRate !== null && publishedNetRate > 0) {
+      const deltaPct = ((latestRate - publishedNetRate) / publishedNetRate) * 100;
+      const sign = deltaPct >= 0 ? '+' : '';
+      spreadParts.push(`${sign}${deltaPct.toFixed(2)}% vs current rate`);
+    }
+
+    return {
+      text: spreadParts.length > 0 ? `${lead} · ${spreadParts.join(' · ')}` : lead,
+      isStale,
+    };
+  }
+
+  if (publishedNetRate !== null) {
+    let lead = `Filler rate 1 ${rewardSymbol} = ${formatExchangeRateValue(publishedNetRate)} ${quoteSymbol}`;
+    if (rateAgeSec !== null) {
+      lead += `, rate updated ${formatAgePlain(rateAgeSec)}${isStale ? ' (stale)' : ''}`;
+    }
+    return {
+      text: spreadParts.length > 0 ? `${lead} · ${spreadParts.join(' · ')}` : lead,
+      isStale,
+    };
+  }
+
+  return {
+    text: 'Converted via HardAssetFiller · filler rate not published yet',
+    isStale: false,
+  };
 }
 
 /** Returns true when a HardAssetFiller rate is non-zero and fresh against `blockTimestamp`. */
