@@ -126,16 +126,13 @@ export function StepsSection({ sampleTokenAddress }: StepsSectionProps) {
           <article className="pour-step-card">
             <h3>Pair it, then fill it.</h3>
             <p>
-              Pair it with HYPE, USDC, bitcoin or a stock. Pay holders in the pair asset or any
-              active asset Pour can convert the fees into, or send fees to an X account, a burn or
-              your team. Swap fee 1, 2, 3 or 5%.
+              Pair it with HYPE or USDC. Pay holders in the pair asset, bitcoin, or stocks, or send
+              fees to an X account, a burn, or your team. Swap fee 1, 2, 3 or 5%.
             </p>
             <div className="pour-step-ui">
               <div className="pour-step-chips">
                 <span className="pour-step-chip on">HYPE pair</span>
-                <span className="pour-step-chip">Bitcoin</span>
-                <span className="pour-step-chip">NVIDIA</span>
-                <span className="pour-step-chip">USDC</span>
+                <span className="pour-step-chip">USDC pair</span>
               </div>
               <div className="pour-step-chips">
                 <span className="pour-step-chip on">Pay in Bitcoin</span>

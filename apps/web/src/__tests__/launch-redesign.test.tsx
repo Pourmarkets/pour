@@ -285,12 +285,14 @@ function createMulticallMock(config: {
     Record<string, Readonly<Record<string, readonly [bigint, number, number, number]>>>
   >;
   readonly goldTotalSupply?: bigint;
+  readonly livePairMarkets?: readonly string[];
 }) {
   const symbolByAddr = new Map<string, string>(
     DIVIDEND_REWARD_OPTIONS.map((opt) => [getAddress(opt.address).toLowerCase(), opt.symbol]),
   );
   const quoteSet = new Set(config.enabledQuoteSymbols);
   const rewardSet = new Set(config.enabledRewardSymbols);
+  const liveMarkets = new Set(config.livePairMarkets ?? config.enabledQuoteSymbols);
   const blockTimestamp = config.blockTimestamp ?? DEFAULT_CHAIN_TIMESTAMP;
 
   return (
@@ -338,6 +340,22 @@ function createMulticallMock(config: {
         const rate = config.fillerRates?.[pairSym]?.[rewardSym] ?? ([0n, 0, 0, 0] as const);
         return { status: 'success' as const, result: rate };
       }
+      if (call.functionName === 'extsload') {
+        return { status: 'success' as const, result: `0x${'00'.repeat(32)}` };
+      }
+      if (call.functionName === 'slot0') {
+        const hasLiveUsdc = liveMarkets.has('USDC');
+        return {
+          status: 'success' as const,
+          result: hasLiveUsdc
+            ? ([1n << 96n, 0, 0, 0, 0, 0, true] as const)
+            : ([0n, 0, 0, 0, 0, 0, false] as const),
+        };
+      }
+      if (call.functionName === 'liquidity') {
+        const hasLiveUsdc = liveMarkets.has('USDC');
+        return { status: 'success' as const, result: hasLiveUsdc ? 10_000_000n : 0n };
+      }
       return { status: 'failure' as const };
     });
 }
@@ -362,23 +380,11 @@ beforeEach(() => {
 });
 
 describe('Launch params builder — dynamic reward options & LaunchFactory._validate parity', () => {
-  it('includes XAUt0 and UETH in DIRECT_QUOTE_OPTIONS covering all 12 pairs across Crypto, Gold, and Stocks', () => {
+  it('restricts DIRECT_QUOTE_OPTIONS to HYPE and USDC while keeping all 22 dividend assets separate', () => {
     const symbols = DIRECT_QUOTE_OPTIONS.map((opt) => opt.symbol);
-    expect(symbols).toEqual([
-      'HYPE',
-      'kHYPE',
-      'KNTQ',
-      'USDC',
-      'UBTC',
-      'UETH',
-      'XAUt0',
-      'wNVDAx',
-      'EQSPCX',
-      'wSPYx',
-      'EQTSLA',
-      'wQQQx',
-    ]);
-    expect(LAUNCH_PAIR_GROUPS.map((g) => g.label)).toEqual(['Crypto', 'Gold', 'Stocks']);
+    expect(symbols).toEqual(['HYPE', 'USDC']);
+    expect(LAUNCH_PAIR_GROUPS.map((g) => g.label)).toEqual(['Crypto']);
+    expect(DIVIDEND_REWARD_OPTIONS).toHaveLength(22);
   });
 
   it('orders HYPE-pair rewards as pair first then KNTQ, Gold, Bitcoin, Ether, stocks and enforces enabled + routed gating', () => {
@@ -584,7 +590,7 @@ describe('LaunchForm redesign — registry filtering, preview card, validation, 
         expect(screen.queryByText('Stocks')).not.toBeInTheDocument();
       });
 
-      // Verify all lookup types (including on-chain block timestamp) were bundled into one multicall batch
+      // Verify all lookup types (including block timestamp and pair market checks) were bundled into one multicall batch
       const batchFnNames = new Set(
         (wagmiMock.lastReadContractsBatch ?? []).map((call) => call.functionName),
       );
@@ -597,11 +603,20 @@ describe('LaunchForm redesign — registry filtering, preview card, validation, 
           'totalSupply',
           'balanceOf',
           'rates',
+          'extsload',
+          'slot0',
+          'liquidity',
         ]),
       );
 
-      const pairRadios = document.querySelectorAll<HTMLInputElement>('input[name="pair"]');
-      expect(Array.from(pairRadios).map((r) => r.value)).toEqual(['HYPE']);
+      const pairRadios = Array.from(
+        document.querySelectorAll<HTMLInputElement>('input[name="pair"]'),
+      );
+      expect(pairRadios.map((r) => r.value)).toEqual(['HYPE', 'USDC']);
+      // HYPE is enabled, while USDC has no live market on testnet and shows disabled with "No Elysium market yet"
+      expect(pairRadios.find((r) => r.value === 'HYPE')?.disabled).toBe(false);
+      expect(pairRadios.find((r) => r.value === 'USDC')?.disabled).toBe(true);
+      expect(screen.getByText('No Elysium market yet')).toBeInTheDocument();
 
       // EQAAPL is enabled but unrouted -> hidden
       const rewardRadios = document.querySelectorAll<HTMLInputElement>('input[name="asset"]');
@@ -632,11 +647,12 @@ describe('LaunchForm redesign — registry filtering, preview card, validation, 
       const chainTs = Number(DEFAULT_CHAIN_TIMESTAMP);
       wagmiMock.readContractsHandler = createMulticallMock({
         blockTimestamp: DEFAULT_CHAIN_TIMESTAMP,
-        enabledQuoteSymbols: ['HYPE', 'XAUt0'],
-        enabledRewardSymbols: ['HYPE', 'KNTQ', 'XAUt0', 'UBTC', 'UETH', 'EQNVDA', 'EQAAPL'],
+        enabledQuoteSymbols: ['HYPE', 'USDC'],
+        livePairMarkets: ['HYPE', 'USDC'],
+        enabledRewardSymbols: ['HYPE', 'USDC', 'KNTQ', 'XAUt0', 'UBTC', 'UETH', 'EQNVDA', 'EQAAPL'],
         pairRoutes: {
           HYPE: ['KNTQ', 'UBTC', 'EQMU'],
-          XAUt0: [],
+          USDC: [],
         },
         fillerBalances: {
           XAUt0: 5_000_000n,
@@ -686,24 +702,24 @@ describe('LaunchForm redesign — registry filtering, preview card, validation, 
         screen.getByText('The fees buy NVIDIA first, then it goes to holders.'),
       ).toBeInTheDocument();
 
-      // Switch pair to Gold (XAUt0), which has no route to EQNVDA -> resets reward to XAUt0
-      const goldPairRadio = document.querySelector<HTMLInputElement>(
-        'input[name="pair"][value="XAUt0"]',
+      // Switch pair to USDC, which has no route to EQNVDA -> resets reward to USDC
+      const usdcPairRadio = document.querySelector<HTMLInputElement>(
+        'input[name="pair"][value="USDC"]',
       )!;
-      fireEvent.click(goldPairRadio);
+      fireEvent.click(usdcPairRadio);
 
       await waitFor(() => {
-        const xautRewardRadio = document.querySelector<HTMLInputElement>(
-          `input[name="asset"][value="${getAddress(ELYSIUM_ADDRESSES.XAUT0)}"]`,
+        const usdcRewardRadio = document.querySelector<HTMLInputElement>(
+          `input[name="asset"][value="${getAddress(ELYSIUM_ADDRESSES.USDC)}"]`,
         );
-        expect(xautRewardRadio?.checked).toBe(true);
+        expect(usdcRewardRadio?.checked).toBe(true);
       });
       expect(
         screen.getByText(
           'Paid in the pair asset, so the fees go straight to holders with no swap.',
         ),
       ).toBeInTheDocument();
-      expect(screen.getByText('Pays holders in gold')).toBeInTheDocument();
+      expect(screen.getByText('Pays holders in USDC')).toBeInTheDocument();
     });
   });
 
@@ -895,7 +911,7 @@ describe('LaunchForm redesign — registry filtering, preview card, validation, 
     });
   });
 
-  it('switches to a stock pair (NVIDIA wNVDAx), updates helper copy, and uses non-HYPE computeLaunchFeeBreakdown (no Arena row)', () => {
+  it('switches to USDC pair, updates helper copy, and uses non-HYPE computeLaunchFeeBreakdown (no Arena row)', () => {
     renderWithProviders(<LaunchForm />);
 
     // Default HYPE pair shows Arena row 0.06 and $POUR burn 0.14
@@ -905,12 +921,12 @@ describe('LaunchForm redesign — registry filtering, preview card, validation, 
     expect(splitBox).toHaveTextContent('0.14');
     expect(splitBox).toHaveTextContent('0.06');
 
-    // Select NVIDIA (wNVDAx) pair
-    const nvdaRadio = document.querySelector<HTMLInputElement>('input[name="pair"][value="wNVDAx"]')!;
-    fireEvent.click(nvdaRadio);
+    // Select USDC pair
+    const usdcRadio = document.querySelector<HTMLInputElement>('input[name="pair"][value="USDC"]')!;
+    fireEvent.click(usdcRadio);
 
-    expect(screen.getByLabelText('Buy at launch (wNVDAx)')).toBeInTheDocument();
-    expect(splitBox).toHaveTextContent('Every 100 wNVDAx traded pays 1 wNVDAx');
+    expect(screen.getByLabelText('Buy at launch (USDC)')).toBeInTheDocument();
+    expect(splitBox).toHaveTextContent('Every 100 USDC traded pays 1 USDC');
     expect(splitBox).toHaveTextContent('0.20');
     expect(splitBox).not.toHaveTextContent('Arena');
 
@@ -922,6 +938,33 @@ describe('LaunchForm redesign — registry filtering, preview card, validation, 
     expect(
       screen.getByText('The fees buy HYPE first, then it goes to holders.'),
     ).toBeInTheDocument();
+  });
+
+  it('disables USDC pair with "No Elysium market yet" when AssetRegistry enables USDC but neither V4 nor V3 pool has liquidity', async () => {
+    await withConfiguredContracts(async () => {
+      const registryAddr = getAddress('0x2222000000000000000000000000000000000001');
+      const implAddr = getAddress('0x3333000000000000000000000000000000000001');
+      wagmiMock.readContractHandler = ({ functionName }) => {
+        if (functionName === 'assetRegistry') return { data: registryAddr };
+        if (functionName === 'memeTokenImpl') return { data: implAddr };
+        return { data: undefined };
+      };
+      wagmiMock.readContractsHandler = createMulticallMock({
+        enabledQuoteSymbols: ['HYPE', 'USDC'],
+        livePairMarkets: ['HYPE'], // USDC pool has 0 liquidity
+        enabledRewardSymbols: ['HYPE', 'USDC'],
+      });
+
+      renderWithProviders(<LaunchForm />);
+
+      await waitFor(() => {
+        const usdcRadio = document.querySelector<HTMLInputElement>(
+          'input[name="pair"][value="USDC"]',
+        );
+        expect(usdcRadio?.disabled).toBe(true);
+      });
+      expect(screen.getByText('No Elysium market yet')).toBeInTheDocument();
+    });
   });
 
   it('enforces uppercase alphanumeric ticker, wallet CTA states, inline missing-fields error, pending, success state, and cache prepend', async () => {

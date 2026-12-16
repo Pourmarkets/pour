@@ -137,10 +137,10 @@ export const HARD_ASSET_LAUNCH_OPTIONS: readonly HardAssetOption[] = HARD_ASSET_
   accentColor: asset.accentColor,
 }));
 
+export const PAIR_UNAVAILABLE_REASON = 'No Elysium market yet';
+
 export const LAUNCH_PAIR_GROUPS = [
-  { label: 'Crypto', symbols: ['HYPE', 'kHYPE', 'KNTQ', 'USDC', 'UBTC', 'UETH'] },
-  { label: 'Gold', symbols: ['XAUt0'] },
-  { label: 'Stocks', symbols: ['wNVDAx', 'EQSPCX', 'wSPYx', 'EQTSLA', 'wQQQx'] },
+  { label: 'Crypto', symbols: ['HYPE', 'USDC'] },
 ] as const;
 
 export const LAUNCH_PAIR_DISPLAY: Readonly<

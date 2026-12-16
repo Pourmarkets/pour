@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  ELYSIUM_ADDRESSES,
   ERC20_ABI,
   LAUNCH_HOOK_ABI,
   SNIPER_DECAY_DURATION,
@@ -30,6 +31,7 @@ import {
   useChainId,
   usePublicClient,
   useReadContract,
+  useReadContracts,
   useSwitchChain,
   useWaitForTransactionReceipt,
   useWriteContract,
@@ -45,7 +47,9 @@ import { EXPLORER_BASE } from '@/lib/launch';
 import {
   type V4PoolKey,
   applySlippageMinOut,
+  buildPairRouteMulticallContracts,
   derivePoolKey,
+  evaluatePairRouteMulticallResults,
   formatPriceImpact,
   getAssetDecimals,
   resolveV3FeeTier,
@@ -164,6 +168,37 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
       enabled: mounted && contractsReady,
     },
   });
+
+  const pairRouteContracts = useMemo(
+    () =>
+      isNativeQuote || quoteAddress === getAddress(ELYSIUM_ADDRESSES.WHYPE)
+        ? []
+        : buildPairRouteMulticallContracts(quoteAddress, webConfig.chainId),
+    [isNativeQuote, quoteAddress, webConfig.chainId],
+  );
+
+  const { data: pairRouteData } = useReadContracts({
+    contracts: pairRouteContracts,
+    query: {
+      enabled: mounted && contractsReady && pairRouteContracts.length > 0,
+    },
+  });
+
+  const pairHasNoMarket = useMemo(() => {
+    if (isNativeQuote || quoteAddress === getAddress(ELYSIUM_ADDRESSES.WHYPE)) {
+      return false;
+    }
+    if (!contractsReady) {
+      return false;
+    }
+    if (pairRouteContracts.length === 0) {
+      return true;
+    }
+    if (!Array.isArray(pairRouteData) || pairRouteData.length < pairRouteContracts.length) {
+      return false;
+    }
+    return !evaluatePairRouteMulticallResults(quoteAddress, pairRouteData);
+  }, [contractsReady, isNativeQuote, pairRouteContracts.length, pairRouteData, quoteAddress]);
 
   const { data: tokenBalanceData, refetch: refetchBalance } = useReadContract({
     address: tokenAddress,
@@ -330,7 +365,7 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
       effectiveReferrer,
       isAntiSniperActive ? `sniper-${Math.floor(Number(effectiveBuyFeeBps) / 100)}` : 'base',
     ],
-    enabled: mounted && contractsReady && Boolean(publicClient) && debouncedWei > 0n,
+    enabled: mounted && contractsReady && Boolean(publicClient) && debouncedWei > 0n && !pairHasNoMarket,
     retry: false,
     staleTime: 10_000,
     queryFn: async () => {
@@ -440,6 +475,10 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
     }
     if (!contractsReady || !publicClient) {
       setFeedback('Live trading requires deployed POUR contracts on Elysium.');
+      return;
+    }
+    if (pairHasNoMarket) {
+      setFeedback('This pair has no Elysium market');
       return;
     }
 
@@ -787,7 +826,18 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
           </div>
         </div>
 
-        {highPriceImpact && (
+        {pairHasNoMarket && (
+          <div
+            data-testid="zap-pair-no-market"
+            role="alert"
+            className="flex items-start gap-2 rounded-[14px] border border-red-500/40 bg-red-500/10 px-3.5 py-2.5 text-xs font-semibold text-[var(--pour-negative)]"
+          >
+            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>This pair has no Elysium market</span>
+          </div>
+        )}
+
+        {highPriceImpact && !pairHasNoMarket && (
           <div
             data-testid="zap-price-impact-warning"
             role="note"
@@ -871,6 +921,7 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
         <button
           type="button"
           disabled={
+            pairHasNoMarket ||
             isSwitchingChain ||
             (walletReady && onConfiguredChain && (txBusy || needsApproval))
           }

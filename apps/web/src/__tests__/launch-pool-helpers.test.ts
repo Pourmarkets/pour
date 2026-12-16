@@ -95,7 +95,7 @@ describe('Solidity-parity PoolKey & quoting helpers', () => {
     expect(highDerived.poolKey.currency1).toBe(highToken);
   });
 
-  it('resolves exact V3 fee tiers from DeployPour.s.sol canonical Elysium config', () => {
+  it('resolves exact V3 fee tiers from DeployPour.s.sol canonical Elysium config and restricts DIRECT_QUOTE_OPTIONS to HYPE and USDC', () => {
     expect(resolveV3FeeTier(zeroAddress)).toBe(0);
     expect(resolveV3FeeTier(ELYSIUM_ADDRESSES.WHYPE)).toBe(0);
     expect(resolveV3FeeTier(ELYSIUM_ADDRESSES.USDC)).toBe(500);
@@ -103,7 +103,7 @@ describe('Solidity-parity PoolKey & quoting helpers', () => {
     expect(resolveV3FeeTier(ELYSIUM_ADDRESSES.KNTQ)).toBe(3000);
     expect(resolveV3FeeTier(ELYSIUM_ADDRESSES.UBTC)).toBe(3000);
     expect(resolveV3FeeTier(ELYSIUM_ADDRESSES.EQSPCX)).toBe(3000);
-    expect(DIRECT_QUOTE_OPTIONS.some((q) => q.symbol === 'KNTQ' && q.address === ELYSIUM_ADDRESSES.KNTQ)).toBe(true);
+    expect(DIRECT_QUOTE_OPTIONS.map((q) => q.symbol)).toEqual(['HYPE', 'USDC']);
   });
 
   it('deletes quoteFromSqrtPriceX96, computes price impact from simulated router calls, and enforces >= 1n slippage floor', async () => {

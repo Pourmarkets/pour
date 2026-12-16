@@ -90,7 +90,7 @@ describe('Elysium chain configuration & canonical addresses', () => {
       expect(getAddress(asset.address)).toBe(asset.address);
       expect(asset.decimals).toBe(decimalsBySymbol[asset.symbol]);
       expect(asset.dividendDefault).toBe(true);
-      expect(asset.directQuoteDefault).toBe(asset.tier !== 3);
+      expect(asset.directQuoteDefault).toBe(asset.symbol === 'HYPE' || asset.symbol === 'USDC');
       expect(asset.accentColor).toMatch(/^#[0-9A-Fa-f]{6}$/);
     }
   });

@@ -28,6 +28,8 @@ import {PourLens} from "../../src/periphery/PourLens.sol";
 import {
     AssetConfig,
     IMontraRegistry,
+    ISwapRouter02,
+    IWHYPE,
     LaunchParams,
     SplitRecipient,
     VaultMode
@@ -1178,6 +1180,66 @@ contract ElysiumForkTest is Test {
         assertLe(spotHypeRateE18, c.hypeMaxRateE18, "live HYPE spot above DeployPour max bound");
         assertGe(spotUsdcRateE18, c.usdcMinRateE18, "live USDC spot below DeployPour min bound");
         assertLe(spotUsdcRateE18, c.usdcMaxRateE18, "live USDC spot above DeployPour max bound");
+    }
+
+    /// @notice Verifies every asset with `directQuoteEnabled == true` in `DeployPour.s.sol` has a live executable route on Elysium 99901.
+    function test_fork_everyDirectQuoteAssetInDeployPourHasExecutableRoute() public {
+        DeployPour deploy = new DeployPour();
+        (address[] memory assets, AssetConfig[] memory configs) = deploy.canonicalElysiumAssetConfigs();
+        assertEq(assets.length, 22, "expected 22 canonical Elysium assets");
+
+        uint256 enabledCount;
+        address routeTrader = makeAddr("directQuoteRouteTrader");
+        vm.deal(routeTrader, 5 ether);
+
+        for (uint256 i; i < assets.length; ++i) {
+            if (!configs[i].directQuoteEnabled) continue;
+            ++enabledCount;
+
+            address quoteAsset = assets[i];
+            if (quoteAsset == address(0)) {
+                continue;
+            }
+
+            // Execute a real HYPE -> quoteAsset -> HYPE round trip via WHYPE + SwapRouter02 at the configured V3 fee tier.
+            uint24 feeTier = configs[i].v3FeeTier;
+            assertGt(feeTier, 0, "direct quote asset missing V3 fee tier");
+
+            vm.startPrank(routeTrader);
+            IWHYPE(WHYPE).deposit{value: 0.1 ether}();
+            IERC20(WHYPE).approve(SWAP_ROUTER_02, 0.1 ether);
+            uint256 quoteOut = ISwapRouter02(SWAP_ROUTER_02)
+                .exactInputSingle(
+                    ISwapRouter02.ExactInputSingleParams({
+                        tokenIn: WHYPE,
+                        tokenOut: quoteAsset,
+                        fee: feeTier,
+                        recipient: routeTrader,
+                        amountIn: 0.1 ether,
+                        amountOutMinimum: 1,
+                        sqrtPriceLimitX96: 0
+                    })
+                );
+            assertGt(quoteOut, 0, "direct quote asset failed HYPE -> asset swap");
+
+            IERC20(quoteAsset).approve(SWAP_ROUTER_02, quoteOut);
+            uint256 whypeBack = ISwapRouter02(SWAP_ROUTER_02)
+                .exactInputSingle(
+                    ISwapRouter02.ExactInputSingleParams({
+                        tokenIn: quoteAsset,
+                        tokenOut: WHYPE,
+                        fee: feeTier,
+                        recipient: routeTrader,
+                        amountIn: quoteOut,
+                        amountOutMinimum: 1,
+                        sqrtPriceLimitX96: 0
+                    })
+                );
+            assertGt(whypeBack, 0, "direct quote asset failed asset -> HYPE swap");
+            vm.stopPrank();
+        }
+
+        assertEq(enabledCount, 2, "expected only HYPE and USDC enabled as direct quotes");
     }
 
     function _deployForkStack() internal returns (ForkStack memory s) {

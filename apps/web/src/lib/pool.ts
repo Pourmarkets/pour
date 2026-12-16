@@ -3,6 +3,7 @@ import {
   DEAD_ADDRESS,
   ELYSIUM_ADDRESSES,
   HARD_ASSET_CATALOG,
+  POOL_MANAGER_ABI,
   ZAP_ROUTER_ABI,
 } from '@pour/shared';
 import {
@@ -13,6 +14,7 @@ import {
   decodeFunctionResult,
   encodeAbiParameters,
   encodeFunctionData,
+  encodePacked,
   formatUnits,
   getAddress,
   keccak256,
@@ -25,6 +27,37 @@ export const POOL_SWAP_FEE = 0;
 
 const POOLS_MAPPING_SLOT = 6n;
 const MASK_160 = (1n << 160n) - 1n;
+const MASK_128 = (1n << 128n) - 1n;
+
+export const UNISWAP_V3_POOL_INIT_CODE_HASH =
+  '0xe34f199b19b2b4f47f68442619d555527d244f78a3297ea89325f843f87b8b54' as const;
+
+export const UNISWAP_V3_POOL_ROUTE_ABI = [
+  {
+    type: 'function',
+    name: 'slot0',
+    inputs: [],
+    outputs: [
+      { name: 'sqrtPriceX96', type: 'uint160' },
+      { name: 'tick', type: 'int24' },
+      { name: 'observationIndex', type: 'uint16' },
+      { name: 'observationCardinality', type: 'uint16' },
+      { name: 'observationCardinalityNext', type: 'uint16' },
+      { name: 'feeProtocol', type: 'uint8' },
+      { name: 'unlocked', type: 'bool' },
+    ],
+    stateMutability: 'view',
+  },
+  {
+    type: 'function',
+    name: 'liquidity',
+    inputs: [],
+    outputs: [{ name: '', type: 'uint128' }],
+    stateMutability: 'view',
+  },
+] as const;
+
+export const PAIR_ROUTE_CALLS_PER_ASSET = 4;
 
 // OpenZeppelin v5 ERC20 storage layout verified via `forge inspect MemeToken storageLayout`.
 const MEME_TOKEN_BALANCES_SLOT = 0n;
@@ -186,6 +219,176 @@ export function resolveV3FeeTier(quoteAsset: Address | string): number {
     return 0;
   }
   return V3_FEE_TIER_BY_ASSET.get(normalized) ?? 3_000;
+}
+
+/** Maps standard Uniswap V4 fee tiers to canonical hookless tick spacing (matches `ZapRouter._v4TickSpacing`). */
+export function resolveHooklessV4TickSpacing(fee: number): number {
+  if (fee === 100) return 1;
+  if (fee === 500) return 10;
+  if (fee === 3_000) return 60;
+  if (fee === 10_000) return 200;
+  return 0;
+}
+
+/** Computes the deterministic Uniswap V3 `CREATE2` pool address for `(tokenA, tokenB, fee)`. */
+export function computeUniswapV3PoolAddress(
+  tokenA: Address,
+  tokenB: Address,
+  fee: number,
+  factory: Address = ELYSIUM_ADDRESSES.UniswapV3Factory,
+): Address {
+  const a = getAddress(tokenA);
+  const b = getAddress(tokenB);
+  const [token0, token1] = BigInt(a) < BigInt(b) ? [a, b] : [b, a];
+  const salt = keccak256(
+    encodeAbiParameters(
+      [{ type: 'address' }, { type: 'address' }, { type: 'uint24' }],
+      [token0, token1, fee],
+    ),
+  );
+  const hash = keccak256(
+    encodePacked(
+      ['bytes1', 'address', 'bytes32', 'bytes32'],
+      ['0xff', getAddress(factory), salt, UNISWAP_V3_POOL_INIT_CODE_HASH],
+    ),
+  );
+  return getAddress(`0x${hash.slice(-40)}`);
+}
+
+/** Computes `PoolManager` state (`slot0`) and `liquidity` slots for a hookless native `HYPE / quoteAsset` V4 pool. */
+export function computeHooklessV4HypePoolSlots(
+  quoteAsset: Address,
+  fee: number,
+): { readonly stateSlot: Hex; readonly liquiditySlot: Hex } | null {
+  const tickSpacing = resolveHooklessV4TickSpacing(fee);
+  const normalized = getAddress(quoteAsset);
+  if (
+    tickSpacing === 0 ||
+    normalized === zeroAddress ||
+    normalized === getAddress(ELYSIUM_ADDRESSES.WHYPE)
+  ) {
+    return null;
+  }
+  const poolId = computePoolId({
+    currency0: zeroAddress,
+    currency1: normalized,
+    fee,
+    tickSpacing,
+    hooks: zeroAddress,
+  });
+  const stateSlot = computeV4PoolStateSlot(poolId);
+  const liquiditySlot = toHex(BigInt(stateSlot) + 3n, { size: 32 });
+  return { stateSlot, liquiditySlot };
+}
+
+export interface PairRouteMulticallContract {
+  readonly address: Address;
+  readonly abi: typeof POOL_MANAGER_ABI | typeof UNISWAP_V3_POOL_ROUTE_ABI;
+  readonly functionName: 'extsload' | 'slot0' | 'liquidity';
+  readonly args: readonly Hex[] | readonly [];
+  readonly chainId: number;
+}
+
+/**
+ * Builds the 4 static multicall reads verifying whether a non-HYPE pair asset has an active Elysium route:
+ * 1-2) hookless V4 native `HYPE / quoteAsset` pool `slot0` + `liquidity` via `PoolManager.extsload`,
+ * 3-4) Uniswap V3 `WHYPE / quoteAsset` pool `slot0` + `liquidity` at its deterministic CREATE2 pool address.
+ */
+export function buildPairRouteMulticallContracts(
+  quoteAsset: Address,
+  chainId: number,
+): readonly PairRouteMulticallContract[] {
+  const normalized = getAddress(quoteAsset);
+  if (normalized === zeroAddress || normalized === getAddress(ELYSIUM_ADDRESSES.WHYPE)) {
+    return [];
+  }
+  const feeTier = resolveV3FeeTier(normalized);
+  const v4Slots = computeHooklessV4HypePoolSlots(normalized, feeTier);
+  if (feeTier === 0 || !v4Slots) {
+    return [];
+  }
+  const v3Pool = computeUniswapV3PoolAddress(ELYSIUM_ADDRESSES.WHYPE, normalized, feeTier);
+  return [
+    {
+      address: ELYSIUM_ADDRESSES.PoolManager,
+      abi: POOL_MANAGER_ABI,
+      functionName: 'extsload',
+      args: [v4Slots.stateSlot],
+      chainId,
+    },
+    {
+      address: ELYSIUM_ADDRESSES.PoolManager,
+      abi: POOL_MANAGER_ABI,
+      functionName: 'extsload',
+      args: [v4Slots.liquiditySlot],
+      chainId,
+    },
+    {
+      address: v3Pool,
+      abi: UNISWAP_V3_POOL_ROUTE_ABI,
+      functionName: 'slot0',
+      args: [],
+      chainId,
+    },
+    {
+      address: v3Pool,
+      abi: UNISWAP_V3_POOL_ROUTE_ABI,
+      functionName: 'liquidity',
+      args: [],
+      chainId,
+    },
+  ];
+}
+
+export interface MulticallEntryResult {
+  readonly status?: string;
+  readonly result?: unknown;
+}
+
+/** Evaluates the 4 multicall results from `buildPairRouteMulticallContracts` to check if a live trade route exists. */
+export function evaluatePairRouteMulticallResults(
+  quoteAsset: Address,
+  results: readonly (MulticallEntryResult | undefined)[],
+): boolean {
+  const normalized = getAddress(quoteAsset);
+  if (normalized === zeroAddress || normalized === getAddress(ELYSIUM_ADDRESSES.WHYPE)) {
+    return true;
+  }
+  if (results.length < PAIR_ROUTE_CALLS_PER_ASSET) {
+    return false;
+  }
+  const [v4Slot0Res, v4LiqRes, v3Slot0Res, v3LiqRes] = results;
+
+  // Check initialized hookless V4 HYPE pool with active liquidity
+  if (
+    v4Slot0Res?.status === 'success' &&
+    typeof v4Slot0Res.result === 'string' &&
+    v4Slot0Res.result.startsWith('0x') &&
+    v4LiqRes?.status === 'success' &&
+    typeof v4LiqRes.result === 'string' &&
+    v4LiqRes.result.startsWith('0x')
+  ) {
+    const v4SqrtPrice = decodeV4SqrtPriceX96(v4Slot0Res.result as Hex);
+    const v4Liq = BigInt(v4LiqRes.result) & MASK_128;
+    if (v4SqrtPrice > 0n && v4Liq > 0n) {
+      return true;
+    }
+  }
+
+  // Check initialized Uniswap V3 WHYPE / quoteAsset pool with active in-range liquidity (quotes non-zero)
+  if (
+    v3Slot0Res?.status === 'success' &&
+    Array.isArray(v3Slot0Res.result) &&
+    typeof v3Slot0Res.result[0] === 'bigint' &&
+    v3Slot0Res.result[0] > 0n &&
+    v3LiqRes?.status === 'success' &&
+    typeof v3LiqRes.result === 'bigint' &&
+    v3LiqRes.result > 0n
+  ) {
+    return true;
+  }
+
+  return false;
 }
 
 /** Computes the Uniswap V4 `PoolManager._pools[poolId].slot0` storage slot for `extsload`. */

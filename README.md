@@ -55,7 +55,7 @@ Every token locks its creator fee route immutably at launch across one of six no
 
 | Mode | Vault | Creator Fee Routing | Claim / Settlement |
 | :--- | :--- | :--- | :--- |
-| **0** | **Hard-Asset Dividends** | Pays holders in the token's own pair asset (10 direct quotes: `HYPE`, `KNTQ`, `USDC`, `kHYPE`, `UBTC`, `wNVDAx`, `EQSPCX`, `wSPYx`, `EQTSLA`, `wQQQx`), `HYPE <-> USDC` via Uniswap V3, or any stocked `HardAssetFiller` asset with a fresh live rate (first wave: `UBTC`, `EQTSLA`, `EQSPCX`, `wNVDAx`, `wSPYx`, `wQQQx`). Additional pre-registered assets (`UETH`, `XAUt0`, `EQANT`, `EQNVDA`, `EQSPY`, `EQQQQ`, `EQAAPL`, `EQAMZN`, `EQGOOG`, `EQMETA`, `EQMSFT`, `EQMU`) stay hidden on `/launch` until stocked with a fresh rate or given a live swap route | Linearly streamed pro-rata `O(1)` pull claims (`HardAssetDividendVault`) |
+| **0** | **Hard-Asset Dividends** | Pays holders in the token's own pair asset (`HYPE` or `USDC`), `HYPE <-> USDC` via Uniswap V3, or any stocked `HardAssetFiller` asset with a fresh live rate (first wave: `UBTC`, `EQTSLA`, `EQSPCX`, `wNVDAx`, `wSPYx`, `wQQQx`). Additional pre-registered assets (`UETH`, `XAUt0`, `EQANT`, `EQNVDA`, `EQSPY`, `EQQQQ`, `EQAAPL`, `EQAMZN`, `EQGOOG`, `EQMETA`, `EQMSFT`, `EQMU`) stay hidden on `/launch` until stocked with a fresh rate or given a live swap route | Linearly streamed pro-rata `O(1)` pull claims (`HardAssetDividendVault`) |
 | **1** | **X Creator Vault** | Escrows creator fees to any `@handle` on X | Self-custodial wallet binding via EIP-712 attestation; 60-day unclaimed burn fallback |
 | **2** | **50/50 Combo** | Splits creator fees `50%` to holder hard-asset dividends and `50%` to an X `@handle` | Both pull-claim vaults settle independently |
 | **3** | **Buyback & Burn** | Uses `100%` of creator fees to buy the token from its own V4 pool and burn to `0x...dEaD` | Permissionless fee-exempt execution on `LaunchHook` |
@@ -88,7 +88,7 @@ Every token locks its creator fee route immutably at launch across one of six no
 | :--- | :--- |
 | `LaunchFactory.sol` | Deterministic `0x...901d` CREATE2 deployment, single-sided V4 LP minting, optional dev buy |
 | `LaunchHook.sol` | Uniswap V4 hook enforcing swap fees, anti-sniper decay, ERC-6909 deferrals, fee-exempt buybacks, and on-chain Team/CTO & `POUR_SPLIT` fee splits (`claimTeamFees`) |
-| `ZapRouter.sol` | Single-transaction native `HYPE` buy/sell router across all 10 direct quote assets |
+| `ZapRouter.sol` | Single-transaction native `HYPE` buy/sell router across active Elysium direct quote assets (`HYPE`, `USDC`) |
 | `MemeToken.sol` | Minimal EIP-1167 ERC-20 clone wired to `HardAssetDividendVault` balance hooks |
 | `HardAssetDividendVault.sol` | Non-custodial streamed pro-rata hard-asset dividend accumulator & 24-hour emergency TWAP fallback converter |
 | `HardAssetFiller.sol` | Treasury-funded, rate-bounded hard-asset liquidity filler for thin-pool dividend conversions |
@@ -96,7 +96,7 @@ Every token locks its creator fee route immutably at launch across one of six no
 | `ReferralVault.sol` | Same-block `25%` protocol fee kickback pull vault |
 | `DailyArena.sol` | Trustless 24h UTC leaderboard, 15-minute challenge window, and anti-wash payout caps |
 | `PourBuybackVault.sol` | Automated `$POUR` buyback-and-burn treasury vault |
-| `AssetRegistry.sol` | Governance registry for the 22 canonical Elysium assets (10 direct quotes, 22 dividend rewards including `XAUt0` Gold, `UETH`, and `EQANT`) and V3 emergency TWAP routes |
+| `AssetRegistry.sol` | Governance registry for the 22 canonical Elysium assets (2 direct quotes: `HYPE`, `USDC`; 22 dividend rewards including `XAUt0` Gold, `UETH`, and `EQANT`) and V3 emergency TWAP routes |
 | `adapters/MontraRegistryAdapter.sol` | Trustless on-chain verification of Montra origin tokens for CTO migrations |
 | `periphery/PourLens.sol` | Stateless single-RPC view aggregator for markets, dividends, portfolios, X vaults, and Arena state |
 

@@ -56,6 +56,7 @@ const wagmiMock = vi.hoisted(() => ({
   readContractLoading: false,
   readContractError: false,
   readContractRefetch: vi.fn().mockResolvedValue({ data: undefined }),
+  readContractsData: undefined as unknown,
   writeContractAsync: vi.fn(),
   signMessageAsync: vi.fn(),
   receiptByHash: new Map<
@@ -108,6 +109,12 @@ vi.mock('wagmi', async (importOriginal) => {
         refetch: wagmiMock.readContractRefetch,
       };
     },
+    useReadContracts: () => ({
+      data: wagmiMock.readContractsData,
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
+    }),
     useWriteContract: function useMockWriteContract() {
       const [data, setData] = useState<`0x${string}` | undefined>(undefined);
       const [isPending, setIsPending] = useState(false);
@@ -242,6 +249,7 @@ beforeEach(() => {
   wagmiMock.readContractLoading = false;
   wagmiMock.readContractError = false;
   wagmiMock.readContractRefetch = vi.fn().mockResolvedValue({ data: undefined });
+  wagmiMock.readContractsData = undefined;
   wagmiMock.writeContractAsync.mockReset();
   wagmiMock.signMessageAsync.mockReset();
   wagmiMock.receiptByHash.clear();
@@ -410,14 +418,14 @@ describe('Whole-branch audit regressions', () => {
           ),
         ).toBeNull();
 
-        // Selecting Bitcoin (UBTC) pair defaults Pay holders in to UBTC with zero Preview badge
-        const ubtcPair = document.querySelector<HTMLInputElement>(
-          'input[name="pair"][value="UBTC"]',
+        // Selecting USDC pair defaults Pay holders in to USDC with zero Preview badge
+        const usdcPair = document.querySelector<HTMLInputElement>(
+          'input[name="pair"][value="USDC"]',
         )!;
-        fireEvent.click(ubtcPair);
+        fireEvent.click(usdcPair);
         expect(
           document.querySelector<HTMLInputElement>(
-            `input[name="asset"][value="${getAddress(ELYSIUM_ADDRESSES.UBTC)}"]`,
+            `input[name="asset"][value="${getAddress(ELYSIUM_ADDRESSES.USDC)}"]`,
           )?.checked,
         ).toBe(true);
         expect(screen.queryByText('Preview')).not.toBeInTheDocument();
@@ -866,6 +874,34 @@ describe('Whole-branch audit regressions', () => {
           expect(screen.getByTestId('zap-price-impact')).toHaveTextContent('Price impact 20.00%');
           expect(screen.getByTestId('zap-price-impact-warning')).toHaveTextContent(/20\.00%/);
         });
+      });
+    });
+
+    it('blocks ZapTradePanel with "This pair has no Elysium market" when an existing pool pair asset has no live V4/V3 route', async () => {
+      await withConfiguredEnv(async () => {
+        wagmiMock.isConnected = true;
+        wagmiMock.address = getAddress('0x8888000000000000000000000000000000000001');
+        // All 4 route checks return zero/uninitialized
+        wagmiMock.readContractsData = [
+          { status: 'success', result: `0x${'00'.repeat(32)}` },
+          { status: 'success', result: `0x${'00'.repeat(32)}` },
+          { status: 'failure' },
+          { status: 'failure' },
+        ];
+
+        const unroutedPairToken = {
+          ...PREVIEW_TOKENS[3]!,
+          quoteAsset: getAddress(ELYSIUM_ADDRESSES.UBTC),
+        };
+
+        renderWithProviders(<ZapTradePanel token={unroutedPairToken} />);
+
+        expect(screen.getByTestId('zap-pair-no-market')).toHaveTextContent(
+          'This pair has no Elysium market',
+        );
+        const buyBtn = screen.getByRole('button', { name: /^Buy \$SLVRX$/i });
+        expect(buyBtn).toBeDisabled();
+        expect(wagmiMock.writeContractAsync).not.toHaveBeenCalled();
       });
     });
   });

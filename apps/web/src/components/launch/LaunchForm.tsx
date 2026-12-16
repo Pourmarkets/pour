@@ -64,6 +64,7 @@ import {
   LAUNCH_FEE_TIERS,
   LAUNCH_PAIR_GROUPS,
   type LaunchFeeTier,
+  PAIR_UNAVAILABLE_REASON,
   REWARD_UNAVAILABLE_MESSAGE,
   type TeamSplitRowInput,
   type VaultModeId,
@@ -83,6 +84,11 @@ import {
   validateTokenImageBuffer,
 } from '@/lib/launch';
 import { recordTokenLaunchEnter } from '@/lib/liveFeed';
+import {
+  PAIR_ROUTE_CALLS_PER_ASSET,
+  buildPairRouteMulticallContracts,
+  evaluatePairRouteMulticallResults,
+} from '@/lib/pool';
 import { formatWalletError } from '@/lib/walletError';
 
 const EMPTY_ADDRESS_SET: ReadonlySet<string> = new Set<string>();
@@ -258,7 +264,12 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     [rewardRouteCandidates],
   );
 
-  // Read chain timestamp, quote/reward flags, pair routes, filler stock + rates, and gold supply in one multicall.
+  const nonNativeQuoteOptions = useMemo(
+    () => DIRECT_QUOTE_OPTIONS.filter((asset) => getAddress(asset.address) !== zeroAddress),
+    [],
+  );
+
+  // Read chain timestamp, quote/reward flags, pair routes, filler stock + rates, gold supply, and live pair market routes in one multicall.
   const registryContracts = useMemo(() => {
     if (!assetRegistryAddress) return [];
     const normalizedPair = getAddress(quoteAsset);
@@ -355,11 +366,15 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
             })),
           ]
         : []),
+      ...nonNativeQuoteOptions.flatMap((asset) =>
+        buildPairRouteMulticallContracts(getAddress(asset.address), webConfig.chainId),
+      ),
     ];
   }, [
     assetRegistryAddress,
     fillerAddress,
     fillerRouteCandidates,
+    nonNativeQuoteOptions,
     quoteAsset,
     rewardRouteCandidates,
     webConfig.chainId,
@@ -377,6 +392,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     enabledRewardSet,
     payableRewardSet,
     liveGoldPairSet,
+    livePairRouteSet,
   } = useMemo(() => {
     const quoteCount = DIRECT_QUOTE_OPTIONS.length;
     const rewardCount = DIVIDEND_REWARD_OPTIONS.length;
@@ -384,8 +400,16 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     const fillerCount = fillerAddress ? fillerRouteCandidates.length : 0;
     const goldCount = GOLD_ASSET_ADDRESSES.length;
     const goldFillerChecks = fillerAddress ? goldCount * 3 : 0;
+    const pairMarketChecks = nonNativeQuoteOptions.length * PAIR_ROUTE_CALLS_PER_ASSET;
     const expectedCount =
-      1 + quoteCount + rewardCount + routeCount + fillerCount * 2 + goldCount * 3 + goldFillerChecks;
+      1 +
+      quoteCount +
+      rewardCount +
+      routeCount +
+      fillerCount * 2 +
+      goldCount * 3 +
+      goldFillerChecks +
+      pairMarketChecks;
 
     if (
       !contractsReady ||
@@ -398,6 +422,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
         enabledRewardSet: null as ReadonlySet<string> | null,
         payableRewardSet: null as ReadonlySet<string> | null,
         liveGoldPairSet: EMPTY_ADDRESS_SET,
+        livePairRouteSet: null as ReadonlySet<string> | null,
       };
     }
 
@@ -430,6 +455,8 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     const goldUsdcRateResults = fillerAddress
       ? registryMulticallData.slice(cursor, cursor + goldCount)
       : [];
+    cursor += fillerAddress ? goldCount : 0;
+    const pairMarketResults = registryMulticallData.slice(cursor, cursor + pairMarketChecks);
 
     const hasQuoteSuccess = quoteResults.some((item) => item?.status === 'success');
     const hasRewardSuccess = rewardResults.some((item) => item?.status === 'success');
@@ -444,7 +471,20 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
         enabledRewardSet: null as ReadonlySet<string> | null,
         payableRewardSet: null as ReadonlySet<string> | null,
         liveGoldPairSet: EMPTY_ADDRESS_SET,
+        livePairRouteSet: null as ReadonlySet<string> | null,
       };
+    }
+
+    const livePairRoutes = new Set<string>([zeroAddress.toLowerCase()]);
+    for (let i = 0; i < nonNativeQuoteOptions.length; i += 1) {
+      const addr = getAddress(nonNativeQuoteOptions[i]!.address);
+      const slice = pairMarketResults.slice(
+        i * PAIR_ROUTE_CALLS_PER_ASSET,
+        (i + 1) * PAIR_ROUTE_CALLS_PER_ASSET,
+      );
+      if (evaluatePairRouteMulticallResults(addr, slice)) {
+        livePairRoutes.add(addr.toLowerCase());
+      }
     }
 
     const blockTimestamp =
@@ -573,12 +613,14 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
       enabledRewardSet: hasRewardSuccess ? rewards : null,
       payableRewardSet: hasRouteSuccess || hasFillerSuccess ? payable : null,
       liveGoldPairSet: liveGoldPairs,
+      livePairRouteSet: livePairRoutes,
     };
   }, [
     assetRegistryAddress,
     contractsReady,
     fillerAddress,
     fillerRouteCandidates,
+    nonNativeQuoteOptions,
     quoteAsset,
     registryMulticallData,
     rewardRouteCandidates,
@@ -589,21 +631,29 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
       const items = group.symbols
         .map((sym) => DIRECT_QUOTE_OPTIONS.find((opt) => opt.symbol === sym))
         .filter((opt): opt is (typeof DIRECT_QUOTE_OPTIONS)[number] => Boolean(opt))
-        .filter((opt) => {
+        .map((opt) => {
           const addr = getAddress(opt.address);
           const addrLower = addr.toLowerCase();
-          if (isGoldAssetAddress(addr) && !liveGoldPairSet.has(addrLower)) {
-            return false;
-          }
-          if (!enabledQuoteSet) return true;
-          return enabledQuoteSet.has(addrLower);
+          const registryAllows = !enabledQuoteSet || enabledQuoteSet.has(addrLower);
+          const routeLive = !livePairRouteSet || livePairRouteSet.has(addrLower);
+          const goldLive = !isGoldAssetAddress(addr) || liveGoldPairSet.has(addrLower);
+          const available = registryAllows && routeLive && goldLive;
+          return {
+            asset: opt,
+            available,
+            disabledReason: available ? null : PAIR_UNAVAILABLE_REASON,
+          };
         });
       return { label: group.label, items };
     }).filter((group) => group.items.length > 0);
-  }, [enabledQuoteSet, liveGoldPairSet]);
+  }, [enabledQuoteSet, liveGoldPairSet, livePairRouteSet]);
 
   const enabledQuoteOptions = useMemo(
-    () => visiblePairGroups.flatMap((group) => group.items),
+    () =>
+      visiblePairGroups
+        .flatMap((group) => group.items)
+        .filter((entry) => entry.available)
+        .map((entry) => entry.asset),
     [visiblePairGroups],
   );
 
@@ -1382,23 +1432,36 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                   <div key={group.label} className="pour-pairs-grp">
                     <span>{group.label}</span>
                     <div className="pour-opts">
-                      {group.items.map((asset) => {
+                      {group.items.map(({ asset, available, disabledReason }) => {
                         const addr = getAddress(asset.address);
-                        const checked = getAddress(quoteAsset) === addr;
+                        const checked = available && getAddress(quoteAsset) === addr;
                         const display = resolveLaunchAssetDisplay(addr);
                         return (
-                          <label key={addr} className="pour-opt">
+                          <label
+                            key={addr}
+                            aria-disabled={!available}
+                            title={disabledReason ?? undefined}
+                            className={`pour-opt ${!available ? 'cursor-not-allowed opacity-55' : ''}`.trim()}
+                          >
                             <input
                               type="radio"
                               name="pair"
                               value={asset.symbol}
                               checked={checked}
-                              onChange={() => handleSelectQuoteAsset(addr)}
+                              disabled={!available}
+                              onChange={() => {
+                                if (available) handleSelectQuoteAsset(addr);
+                              }}
                             />
                             <span>
                               {display.label}
                               {display.label !== asset.symbol && (
                                 <small className="font-mono">{asset.symbol}</small>
+                              )}
+                              {disabledReason && (
+                                <small className="block text-[11px] font-normal opacity-80">
+                                  {disabledReason}
+                                </small>
                               )}
                             </span>
                           </label>
