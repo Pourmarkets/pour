@@ -45,6 +45,10 @@ contract DeployPour is Script {
     address public constant ELYSIUM_SWAP_ROUTER_02 = 0x2d01411773c8C24805306E89A41F7855C3c4Fe65;
     address public constant ELYSIUM_WHYPE = 0xbA876237B0F021A6c6D852d6c26E107997cC5E81;
     address public constant ELYSIUM_MONTRA_DIRECTORY = 0xF1E2FA75422F889e565F3142bdbf60B28dce2aa7;
+    // Canonical liquid Uniswap V3 WHYPE/USDC (fee=500) pool on SwapRouter02's factory (0x1707...a9f).
+    // Verified live on Elysium 99901 block 25,616,821 (liquidity = 17,099,945,022,683,186).
+    address public constant ELYSIUM_V3_WHYPE_USDC_500 = 0xDa1D723b149736fD1D33373D5596612070c9eFBc;
+    uint24 public constant ELYSIUM_V3_WHYPE_USDC_FEE = 500;
 
     // Canonical Elysium Mainnet (99901) Tier 1 / Tier 2 / Tier 3 hard assets.
     address public constant ELYSIUM_KNTQ = 0xe45a355d9e9cAd2aD85F2d03E3eE3102A036acF0;
@@ -123,6 +127,100 @@ contract DeployPour is Script {
     // Spot ~= 1.5678e17 raw EQQQQ per 1e18 raw USDC; collar 6e16 ($1,667/share) to 6.3e17 ($159/share).
     uint256 public constant EQQQQ_USDC_MIN_RATE_E18 = 6e16;
     uint256 public constant EQQQQ_USDC_MAX_RATE_E18 = 63e16;
+
+    // Governance safety collars for HardAssetFiller conversions of Bitcoin (UBTC), core V4-liquid crypto (KNTQ, kHYPE),
+    // and all Tier-2/Tier-3 tokenized equities whose live Elysium liquidity sits on Uniswap V4 PoolManager (`0xE2e1...23F1`)
+    // rather than canonical Uniswap V3 (`0x1707...a9f`).
+    // Reference spot rates derived on Elysium 99901 block 25,618,135 using live V4 HYPE/USDC (`0xb303...65cc`, HYPE = $62.29)
+    // and each asset's live active Uniswap V4 pool on PoolManager.
+    //
+    // UBTC (8 dec): $44,811.85 via V4 UBTC/USDC (`0xbad8...af6c`, cross-checked V4 UBTC/HYPE `0xf842...bd75` = $44,823.62).
+    // HYPE -> UBTC spot ~= 138,993 (0.00139 BTC/HYPE); collar 10,000 (0.0001) to 2,000,000 (0.02 BTC/HYPE).
+    // USDC -> UBTC spot ~= 2.2316e15; collar 4e14 ($250k/BTC) to 1e16 ($10k/BTC).
+    uint256 public constant UBTC_HYPE_MIN_RATE_E18 = 10_000;
+    uint256 public constant UBTC_HYPE_MAX_RATE_E18 = 2_000_000;
+    uint256 public constant UBTC_USDC_MIN_RATE_E18 = 4e14;
+    uint256 public constant UBTC_USDC_MAX_RATE_E18 = 1e16;
+    // KNTQ (18 dec): $0.1659 via V4 KNTQ/USDC (`0xc22f...fd59`, cross-checked V4 KNTQ/HYPE `0xf9b8...6c8a` = $0.1663).
+    // HYPE -> KNTQ spot ~= 375.45 KNTQ/HYPE; collar 20 to 5,000 KNTQ/HYPE.
+    // USDC -> KNTQ spot ~= 6.028e30; collar 5e29 ($2.00) to 5e31 ($0.02).
+    uint256 public constant KNTQ_HYPE_MIN_RATE_E18 = 20 ether;
+    uint256 public constant KNTQ_HYPE_MAX_RATE_E18 = 5_000 ether;
+    uint256 public constant KNTQ_USDC_MIN_RATE_E18 = 5e29;
+    uint256 public constant KNTQ_USDC_MAX_RATE_E18 = 5e31;
+    // kHYPE (18 dec): $64.06 via V4 kHYPE/WHYPE (`0x890f...740c`, 0.9724 kHYPE/HYPE).
+    // HYPE -> kHYPE spot ~= 0.9724 kHYPE/HYPE; collar 0.5 to 1.5 kHYPE/HYPE.
+    // USDC -> kHYPE spot ~= 1.561e28; collar 2e27 ($500) to 1e29 ($10).
+    uint256 public constant KHYPE_HYPE_MIN_RATE_E18 = 0.5 ether;
+    uint256 public constant KHYPE_HYPE_MAX_RATE_E18 = 1.5 ether;
+    uint256 public constant KHYPE_USDC_MIN_RATE_E18 = 2e27;
+    uint256 public constant KHYPE_USDC_MAX_RATE_E18 = 1e29;
+    // wNVDAx (18 dec): $118.74 via V4 wNVDAx/USDC (`0x6547...f7bc`).
+    // HYPE -> wNVDAx spot ~= 0.5246; collar 0.02 to 5.0. USDC -> wNVDAx spot ~= 8.422e27; collar 3e27 ($333) to 3.2e28 ($31.25).
+    uint256 public constant WNVDAX_HYPE_MIN_RATE_E18 = 0.02 ether;
+    uint256 public constant WNVDAX_HYPE_MAX_RATE_E18 = 5 ether;
+    uint256 public constant WNVDAX_USDC_MIN_RATE_E18 = 3e27;
+    uint256 public constant WNVDAX_USDC_MAX_RATE_E18 = 32e27;
+    // EQSPCX (8 dec): $148.35 via V4 EQSPCX/USDC (`0x8933...5eea`).
+    // HYPE -> EQSPCX spot ~= 41,985,429; collar 0.02 to 5.0. USDC -> EQSPCX spot ~= 6.741e17; collar 2.5e17 ($400) to 2.8e18 ($35.71).
+    uint256 public constant EQSPCX_HYPE_MIN_RATE_E18 = 2_000_000;
+    uint256 public constant EQSPCX_HYPE_MAX_RATE_E18 = 500_000_000;
+    uint256 public constant EQSPCX_USDC_MIN_RATE_E18 = 25e16;
+    uint256 public constant EQSPCX_USDC_MAX_RATE_E18 = 28e17;
+    // wSPYx (18 dec): $690.38 via V4 wSPYx/USDC (`0x2bd3...7d43`).
+    // HYPE -> wSPYx spot ~= 0.0902; collar 0.005 to 1.0. USDC -> wSPYx spot ~= 1.448e27; collar 5.5e26 ($1,818) to 5.7e27 ($175).
+    uint256 public constant WSPYX_HYPE_MIN_RATE_E18 = 0.005 ether;
+    uint256 public constant WSPYX_HYPE_MAX_RATE_E18 = 1 ether;
+    uint256 public constant WSPYX_USDC_MIN_RATE_E18 = 55e25;
+    uint256 public constant WSPYX_USDC_MAX_RATE_E18 = 57e26;
+    // EQTSLA (8 dec): $365.31 via V4 EQTSLA/USDC (`0xef31...85cb`).
+    // HYPE -> EQTSLA spot ~= 17,050,133; collar 0.01 to 2.0. USDC -> EQTSLA spot ~= 2.737e17; collar 1e17 ($1,000) to 1.1e18 ($90.91).
+    uint256 public constant EQTSLA_HYPE_MIN_RATE_E18 = 1_000_000;
+    uint256 public constant EQTSLA_HYPE_MAX_RATE_E18 = 200_000_000;
+    uint256 public constant EQTSLA_USDC_MIN_RATE_E18 = 1e17;
+    uint256 public constant EQTSLA_USDC_MAX_RATE_E18 = 11e17;
+    // wQQQx (18 dec): $628.78 via V4 wQQQx/USDC (`0xa5b5...880b`).
+    // HYPE -> wQQQx spot ~= 0.0991; collar 0.005 to 1.0. USDC -> wQQQx spot ~= 1.590e27; collar 6e26 ($1,667) to 6.3e27 ($159).
+    uint256 public constant WQQQX_HYPE_MIN_RATE_E18 = 0.005 ether;
+    uint256 public constant WQQQX_HYPE_MAX_RATE_E18 = 1 ether;
+    uint256 public constant WQQQX_USDC_MIN_RATE_E18 = 6e26;
+    uint256 public constant WQQQX_USDC_MAX_RATE_E18 = 63e26;
+    // EQAAPL (8 dec): $330.52 via V4 EQAAPL/USDC (`0x4fba...8a99`).
+    // HYPE -> EQAAPL spot ~= 18,844,494; collar 0.01 to 2.0. USDC -> EQAAPL spot ~= 3.025e17; collar 1.1e17 ($909) to 1.2e18 ($83.33).
+    uint256 public constant EQAAPL_HYPE_MIN_RATE_E18 = 1_000_000;
+    uint256 public constant EQAAPL_HYPE_MAX_RATE_E18 = 200_000_000;
+    uint256 public constant EQAAPL_USDC_MIN_RATE_E18 = 11e16;
+    uint256 public constant EQAAPL_USDC_MAX_RATE_E18 = 12e17;
+    // EQAMZN (8 dec): $252.78 via V4 EQAMZN/USDC (`0x14b3...2b5d`).
+    // HYPE -> EQAMZN spot ~= 24,640,647; collar 0.01 to 3.0. USDC -> EQAMZN spot ~= 3.956e17; collar 1.5e17 ($667) to 1.6e18 ($62.50).
+    uint256 public constant EQAMZN_HYPE_MIN_RATE_E18 = 1_000_000;
+    uint256 public constant EQAMZN_HYPE_MAX_RATE_E18 = 300_000_000;
+    uint256 public constant EQAMZN_USDC_MIN_RATE_E18 = 15e16;
+    uint256 public constant EQAMZN_USDC_MAX_RATE_E18 = 16e17;
+    // EQGOOG (8 dec): $264.58 via V4 EQGOOG/USDC (`0xc006...7d49`).
+    // HYPE -> EQGOOG spot ~= 23,541,113; collar 0.01 to 3.0. USDC -> EQGOOG spot ~= 3.780e17; collar 1.4e17 ($714) to 1.5e18 ($66.67).
+    uint256 public constant EQGOOG_HYPE_MIN_RATE_E18 = 1_000_000;
+    uint256 public constant EQGOOG_HYPE_MAX_RATE_E18 = 300_000_000;
+    uint256 public constant EQGOOG_USDC_MIN_RATE_E18 = 14e16;
+    uint256 public constant EQGOOG_USDC_MAX_RATE_E18 = 15e17;
+    // EQMETA (8 dec): $659.92 via V4 EQMETA/USDC (`0x2b9e...3f0d`).
+    // HYPE -> EQMETA spot ~= 9,438,359; collar 0.005 to 1.0. USDC -> EQMETA spot ~= 1.515e17; collar 5.5e16 ($1,818) to 6e17 ($167).
+    uint256 public constant EQMETA_HYPE_MIN_RATE_E18 = 500_000;
+    uint256 public constant EQMETA_HYPE_MAX_RATE_E18 = 100_000_000;
+    uint256 public constant EQMETA_USDC_MIN_RATE_E18 = 55e15;
+    uint256 public constant EQMETA_USDC_MAX_RATE_E18 = 6e17;
+    // EQMSFT (8 dec): $425.75 via V4 EQMSFT/USDC (`0x6c51...9938`).
+    // HYPE -> EQMSFT spot ~= 14,629,487; collar 0.008 to 2.0. USDC -> EQMSFT spot ~= 2.349e17; collar 9e16 ($1,111) to 9.5e17 ($105).
+    uint256 public constant EQMSFT_HYPE_MIN_RATE_E18 = 800_000;
+    uint256 public constant EQMSFT_HYPE_MAX_RATE_E18 = 200_000_000;
+    uint256 public constant EQMSFT_USDC_MIN_RATE_E18 = 9e16;
+    uint256 public constant EQMSFT_USDC_MAX_RATE_E18 = 95e16;
+    // EQMU (8 dec): $754.65 via V4 EQMU/USDC (`0xf695...e9e5`).
+    // HYPE -> EQMU spot ~= 8,253,554; collar 0.004 to 1.0. USDC -> EQMU spot ~= 1.325e17; collar 5e16 ($2,000) to 5.5e17 ($182).
+    uint256 public constant EQMU_HYPE_MIN_RATE_E18 = 400_000;
+    uint256 public constant EQMU_HYPE_MAX_RATE_E18 = 100_000_000;
+    uint256 public constant EQMU_USDC_MIN_RATE_E18 = 5e16;
+    uint256 public constant EQMU_USDC_MAX_RATE_E18 = 55e16;
 
     uint128 public constant DEFAULT_POUR_BUYBACK_MAX_CLIP_HYPE = 50 ether;
     uint32 public constant DEFAULT_POUR_BUYBACK_COOLDOWN = 300;
@@ -478,6 +576,7 @@ contract DeployPour is Script {
                 filler.setRateBounds(ELYSIUM_USDC, ELYSIUM_EQANT, EQANT_USDC_MIN_RATE_E18, EQANT_USDC_MAX_RATE_E18);
                 filler.setRateBounds(ELYSIUM_USDC, ELYSIUM_EQSPY, EQSPY_USDC_MIN_RATE_E18, EQSPY_USDC_MAX_RATE_E18);
                 filler.setRateBounds(ELYSIUM_USDC, ELYSIUM_EQQQQ, EQQQQ_USDC_MIN_RATE_E18, EQQQQ_USDC_MAX_RATE_E18);
+                _applyExtendedMainnetRoutes(registry, filler);
             }
             require(registry.configuredAssets().length == assets.length, "ASSET_SEED_MISMATCH");
             require(pourBuybackVault.buybackRouter() == zapRouter, "BUYBACK_ROUTER_UNWIRED");
@@ -587,6 +686,7 @@ contract DeployPour is Script {
                     EQQQQ_USDC_MIN_RATE_E18,
                     EQQQQ_USDC_MAX_RATE_E18
                 );
+                _logExtendedMainnetRouteTxs(address(registry), address(filler));
             }
         }
 
@@ -596,15 +696,100 @@ contract DeployPour is Script {
 
         console2.log("=== Post-Deploy Governance Safe Checklist ===");
         console2.log(
-            "  1. Call AssetRegistry.setPairRoute(quote, reward, twapPool, v3FeeTier) on",
-            address(registry),
-            "for each active Uniswap V3 TWAP pool."
+            "  1. Execute Safe Tx 1 through Tx 44 above to seed AssetRegistry configs, HYPE<->USDC V3 routes, and HardAssetFiller bounds for all 20 filler-routed assets on",
+            address(registry)
         );
         console2.log(
-            "  2. Fund HardAssetFiller with inventory for XAUt0, UETH, EQNVDA, EQANT, EQSPY, and EQQQQ and publish keeper setRate() on",
+            "  2. Fund HardAssetFiller with inventory for UBTC, KNTQ, kHYPE, XAUt0, UETH, and all tokenized stocks, and publish keeper setRate() on",
             address(filler),
             "(Silver SLVon 0xa201...F9d2 stays gated until its first HyperEVM bridge deploys L2 bytecode)."
         );
+    }
+
+    struct ExtendedRateBound {
+        address quote;
+        address reward;
+        uint256 minRateE18;
+        uint256 maxRateE18;
+        string label;
+    }
+
+    function _extendedMainnetRateBounds() internal pure returns (ExtendedRateBound[28] memory bounds) {
+        bounds[0] = ExtendedRateBound(address(0), ELYSIUM_UBTC, UBTC_HYPE_MIN_RATE_E18, UBTC_HYPE_MAX_RATE_E18, "  Tx 17 target (HardAssetFiller HYPE->UBTC bounds):");
+        bounds[1] = ExtendedRateBound(ELYSIUM_USDC, ELYSIUM_UBTC, UBTC_USDC_MIN_RATE_E18, UBTC_USDC_MAX_RATE_E18, "  Tx 18 target (HardAssetFiller USDC->UBTC bounds):");
+        bounds[2] = ExtendedRateBound(address(0), ELYSIUM_KNTQ, KNTQ_HYPE_MIN_RATE_E18, KNTQ_HYPE_MAX_RATE_E18, "  Tx 19 target (HardAssetFiller HYPE->KNTQ bounds):");
+        bounds[3] = ExtendedRateBound(ELYSIUM_USDC, ELYSIUM_KNTQ, KNTQ_USDC_MIN_RATE_E18, KNTQ_USDC_MAX_RATE_E18, "  Tx 20 target (HardAssetFiller USDC->KNTQ bounds):");
+        bounds[4] = ExtendedRateBound(address(0), ELYSIUM_KHYPE, KHYPE_HYPE_MIN_RATE_E18, KHYPE_HYPE_MAX_RATE_E18, "  Tx 21 target (HardAssetFiller HYPE->kHYPE bounds):");
+        bounds[5] = ExtendedRateBound(ELYSIUM_USDC, ELYSIUM_KHYPE, KHYPE_USDC_MIN_RATE_E18, KHYPE_USDC_MAX_RATE_E18, "  Tx 22 target (HardAssetFiller USDC->kHYPE bounds):");
+        bounds[6] = ExtendedRateBound(address(0), ELYSIUM_WNVDAX, WNVDAX_HYPE_MIN_RATE_E18, WNVDAX_HYPE_MAX_RATE_E18, "  Tx 23 target (HardAssetFiller HYPE->wNVDAx bounds):");
+        bounds[7] = ExtendedRateBound(ELYSIUM_USDC, ELYSIUM_WNVDAX, WNVDAX_USDC_MIN_RATE_E18, WNVDAX_USDC_MAX_RATE_E18, "  Tx 24 target (HardAssetFiller USDC->wNVDAx bounds):");
+        bounds[8] = ExtendedRateBound(address(0), ELYSIUM_EQSPCX, EQSPCX_HYPE_MIN_RATE_E18, EQSPCX_HYPE_MAX_RATE_E18, "  Tx 25 target (HardAssetFiller HYPE->EQSPCX bounds):");
+        bounds[9] = ExtendedRateBound(ELYSIUM_USDC, ELYSIUM_EQSPCX, EQSPCX_USDC_MIN_RATE_E18, EQSPCX_USDC_MAX_RATE_E18, "  Tx 26 target (HardAssetFiller USDC->EQSPCX bounds):");
+        bounds[10] = ExtendedRateBound(address(0), ELYSIUM_WSPYX, WSPYX_HYPE_MIN_RATE_E18, WSPYX_HYPE_MAX_RATE_E18, "  Tx 27 target (HardAssetFiller HYPE->wSPYx bounds):");
+        bounds[11] = ExtendedRateBound(ELYSIUM_USDC, ELYSIUM_WSPYX, WSPYX_USDC_MIN_RATE_E18, WSPYX_USDC_MAX_RATE_E18, "  Tx 28 target (HardAssetFiller USDC->wSPYx bounds):");
+        bounds[12] = ExtendedRateBound(address(0), ELYSIUM_EQTSLA, EQTSLA_HYPE_MIN_RATE_E18, EQTSLA_HYPE_MAX_RATE_E18, "  Tx 29 target (HardAssetFiller HYPE->EQTSLA bounds):");
+        bounds[13] = ExtendedRateBound(ELYSIUM_USDC, ELYSIUM_EQTSLA, EQTSLA_USDC_MIN_RATE_E18, EQTSLA_USDC_MAX_RATE_E18, "  Tx 30 target (HardAssetFiller USDC->EQTSLA bounds):");
+        bounds[14] = ExtendedRateBound(address(0), ELYSIUM_WQQQX, WQQQX_HYPE_MIN_RATE_E18, WQQQX_HYPE_MAX_RATE_E18, "  Tx 31 target (HardAssetFiller HYPE->wQQQx bounds):");
+        bounds[15] = ExtendedRateBound(ELYSIUM_USDC, ELYSIUM_WQQQX, WQQQX_USDC_MIN_RATE_E18, WQQQX_USDC_MAX_RATE_E18, "  Tx 32 target (HardAssetFiller USDC->wQQQx bounds):");
+        bounds[16] = ExtendedRateBound(address(0), ELYSIUM_EQAAPL, EQAAPL_HYPE_MIN_RATE_E18, EQAAPL_HYPE_MAX_RATE_E18, "  Tx 33 target (HardAssetFiller HYPE->EQAAPL bounds):");
+        bounds[17] = ExtendedRateBound(ELYSIUM_USDC, ELYSIUM_EQAAPL, EQAAPL_USDC_MIN_RATE_E18, EQAAPL_USDC_MAX_RATE_E18, "  Tx 34 target (HardAssetFiller USDC->EQAAPL bounds):");
+        bounds[18] = ExtendedRateBound(address(0), ELYSIUM_EQAMZN, EQAMZN_HYPE_MIN_RATE_E18, EQAMZN_HYPE_MAX_RATE_E18, "  Tx 35 target (HardAssetFiller HYPE->EQAMZN bounds):");
+        bounds[19] = ExtendedRateBound(ELYSIUM_USDC, ELYSIUM_EQAMZN, EQAMZN_USDC_MIN_RATE_E18, EQAMZN_USDC_MAX_RATE_E18, "  Tx 36 target (HardAssetFiller USDC->EQAMZN bounds):");
+        bounds[20] = ExtendedRateBound(address(0), ELYSIUM_EQGOOG, EQGOOG_HYPE_MIN_RATE_E18, EQGOOG_HYPE_MAX_RATE_E18, "  Tx 37 target (HardAssetFiller HYPE->EQGOOG bounds):");
+        bounds[21] = ExtendedRateBound(ELYSIUM_USDC, ELYSIUM_EQGOOG, EQGOOG_USDC_MIN_RATE_E18, EQGOOG_USDC_MAX_RATE_E18, "  Tx 38 target (HardAssetFiller USDC->EQGOOG bounds):");
+        bounds[22] = ExtendedRateBound(address(0), ELYSIUM_EQMETA, EQMETA_HYPE_MIN_RATE_E18, EQMETA_HYPE_MAX_RATE_E18, "  Tx 39 target (HardAssetFiller HYPE->EQMETA bounds):");
+        bounds[23] = ExtendedRateBound(ELYSIUM_USDC, ELYSIUM_EQMETA, EQMETA_USDC_MIN_RATE_E18, EQMETA_USDC_MAX_RATE_E18, "  Tx 40 target (HardAssetFiller USDC->EQMETA bounds):");
+        bounds[24] = ExtendedRateBound(address(0), ELYSIUM_EQMSFT, EQMSFT_HYPE_MIN_RATE_E18, EQMSFT_HYPE_MAX_RATE_E18, "  Tx 41 target (HardAssetFiller HYPE->EQMSFT bounds):");
+        bounds[25] = ExtendedRateBound(ELYSIUM_USDC, ELYSIUM_EQMSFT, EQMSFT_USDC_MIN_RATE_E18, EQMSFT_USDC_MAX_RATE_E18, "  Tx 42 target (HardAssetFiller USDC->EQMSFT bounds):");
+        bounds[26] = ExtendedRateBound(address(0), ELYSIUM_EQMU, EQMU_HYPE_MIN_RATE_E18, EQMU_HYPE_MAX_RATE_E18, "  Tx 43 target (HardAssetFiller HYPE->EQMU bounds):");
+        bounds[27] = ExtendedRateBound(ELYSIUM_USDC, ELYSIUM_EQMU, EQMU_USDC_MIN_RATE_E18, EQMU_USDC_MAX_RATE_E18, "  Tx 44 target (HardAssetFiller USDC->EQMU bounds):");
+    }
+
+    function _applyExtendedMainnetRoutes(AssetRegistry registry, HardAssetFiller filler) internal {
+        registry.setPairRoute(address(0), ELYSIUM_USDC, ELYSIUM_V3_WHYPE_USDC_500, ELYSIUM_V3_WHYPE_USDC_FEE);
+        registry.setPairRoute(ELYSIUM_USDC, address(0), ELYSIUM_V3_WHYPE_USDC_500, ELYSIUM_V3_WHYPE_USDC_FEE);
+        ExtendedRateBound[28] memory bounds = _extendedMainnetRateBounds();
+        for (uint256 i; i < bounds.length; ++i) {
+            filler.setRateBounds(bounds[i].quote, bounds[i].reward, bounds[i].minRateE18, bounds[i].maxRateE18);
+        }
+    }
+
+    function _logExtendedMainnetRouteTxs(address registryAddr, address fillerAddr) internal pure {
+        _logPairRouteTx(
+            registryAddr,
+            "  Tx 15 target (AssetRegistry HYPE->USDC V3 route):",
+            address(0),
+            ELYSIUM_USDC,
+            ELYSIUM_V3_WHYPE_USDC_500,
+            ELYSIUM_V3_WHYPE_USDC_FEE
+        );
+        _logPairRouteTx(
+            registryAddr,
+            "  Tx 16 target (AssetRegistry USDC->HYPE V3 route):",
+            ELYSIUM_USDC,
+            address(0),
+            ELYSIUM_V3_WHYPE_USDC_500,
+            ELYSIUM_V3_WHYPE_USDC_FEE
+        );
+        ExtendedRateBound[28] memory bounds = _extendedMainnetRateBounds();
+        for (uint256 i; i < bounds.length; ++i) {
+            _logRateBoundsTx(
+                fillerAddr, bounds[i].label, bounds[i].quote, bounds[i].reward, bounds[i].minRateE18, bounds[i].maxRateE18
+            );
+        }
+    }
+
+    function _logPairRouteTx(
+        address registryAddr,
+        string memory label,
+        address quoteAsset,
+        address rewardAsset,
+        address twapPool,
+        uint24 v3FeeTier
+    ) internal pure {
+        bytes memory data = abi.encodeCall(AssetRegistry.setPairRoute, (quoteAsset, rewardAsset, twapPool, v3FeeTier));
+        console2.log(label, registryAddr);
+        console2.logBytes(data);
     }
 
     function _logRateBoundsTx(
