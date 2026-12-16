@@ -79,6 +79,7 @@ export function createZeroQuoteProvider(): KeeperQuoteProvider {
 
 export interface ViemKeeperGatewayBundle {
   readonly getKeeperBalance: (address: Address) => Promise<bigint>;
+  readonly getChainTimestamp: () => Promise<number>;
   readonly dividendGateway: DividendLoopGateway;
   readonly hookGateway: HookLoopGateway;
   readonly arenaGateway: ArenaLoopGateway;
@@ -637,6 +638,11 @@ export function createViemKeeperGateway(
 
   return {
     getKeeperBalance: (address) => boundedRead(() => publicClient.getBalance({ address: getAddress(address) })),
+    getChainTimestamp: () =>
+      boundedRead(async () => {
+        const block = await publicClient.getBlock({ blockTag: 'latest' });
+        return Number(block.timestamp);
+      }),
     dividendGateway,
     hookGateway,
     arenaGateway,

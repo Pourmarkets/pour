@@ -15,13 +15,15 @@ const securityHeaders = [
     key: 'Content-Security-Policy',
     value: [
       "default-src 'self'",
-      "script-src 'self' 'unsafe-inline'",
+      isProduction
+        ? "script-src 'self' 'unsafe-inline'"
+        : "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
       "style-src 'self' 'unsafe-inline'",
       "img-src 'self' https: blob: data:",
       "font-src 'self'",
       isProduction
         ? "connect-src 'self' https: wss:"
-        : "connect-src 'self' https: wss: ws:",
+        : "connect-src 'self' http://127.0.0.1:* http://localhost:* https: wss: ws:",
       "object-src 'none'",
       "base-uri 'self'",
       "form-action 'self'",

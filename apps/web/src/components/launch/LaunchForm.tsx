@@ -334,11 +334,21 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     const scopeKey = `${address ?? 'none'}:${launchFactoryAddress}:${memeTokenImpl ?? 'none'}`;
     if (lastSaltScopeRef.current === scopeKey) return;
     lastSaltScopeRef.current = scopeKey;
+    let startNonce = 0n;
+    if (typeof process === 'undefined' || process.env?.NODE_ENV !== 'test') {
+      if (typeof globalThis !== 'undefined' && globalThis.crypto?.getRandomValues) {
+        const buf = new Uint32Array(2);
+        globalThis.crypto.getRandomValues(buf);
+        startNonce = (BigInt(buf[0] ?? 0) << 32n) | BigInt(buf[1] ?? 0);
+      } else {
+        startNonce = BigInt(Date.now());
+      }
+    }
     const preview = createSaltPreview({
       creator: address,
       launchFactory: launchFactoryAddress,
       memeTokenImpl,
-      startNonce: 0n,
+      startNonce,
     });
     setVanitySalt({
       userSalt: preview.userSalt,

@@ -316,6 +316,7 @@ describe('Launch params builder — exhaustive pair x reward parity with LaunchF
         expect(rewardOptions.map((r) => r.address)).toEqual([
           zeroAddress,
           getAddress(ELYSIUM_ADDRESSES.KNTQ),
+          getAddress(ELYSIUM_ADDRESSES.XAUT0),
         ]);
         expect(rewardOptions[0]!.address).toBe(zeroAddress);
       }
@@ -355,8 +356,8 @@ describe('Launch params builder — exhaustive pair x reward parity with LaunchF
       }
     }
 
-    // 12 pairs: HYPE has 2 options, KNTQ has 2 options, other 10 have 3 options = 34 reward combos * 2 modes = 68
-    expect(totalCombinationsTested).toBe(68);
+    // 12 pairs: KNTQ has 2 options, HYPE/USDC/other 9 have 3 options (36 reward combos * 2 modes = 72)
+    expect(totalCombinationsTested).toBe(72);
   });
 
   it('rejects native HYPE pair with WHYPE dividend reward and parses team wallets textarea accurately', () => {
