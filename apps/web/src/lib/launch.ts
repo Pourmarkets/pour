@@ -135,8 +135,8 @@ export function formatLaunchRewardPhrase(label: string): string {
 }
 
 /**
- * Returns the deduplicated `[pair, HYPE, KNTQ]` dividend reward options for the given pair asset,
- * optionally filtered by on-chain `AssetRegistry.isDividendRewardEnabled` results.
+ * Returns the deduplicated `[pair, HYPE, KNTQ, XAUt0 (for HYPE/USDC pairs)]` dividend reward options
+ * for the given pair asset, optionally filtered by on-chain `AssetRegistry.isDividendRewardEnabled` results.
  * Native HYPE is always represented as `zeroAddress` (never WHYPE).
  */
 export function getLaunchDividendRewardOptions(
@@ -145,11 +145,15 @@ export function getLaunchDividendRewardOptions(
 ): readonly LaunchDividendRewardOption[] {
   const normalizedPair = getAddress(pairAddress);
   const whype = getAddress(ELYSIUM_ADDRESSES.WHYPE);
-  const rawCandidates: readonly Address[] = [
+  const usdc = getAddress(ELYSIUM_ADDRESSES.USDC);
+  const rawCandidates: Address[] = [
     normalizedPair,
     zeroAddress,
     getAddress(ELYSIUM_ADDRESSES.KNTQ),
   ];
+  if (normalizedPair === zeroAddress || normalizedPair === usdc) {
+    rawCandidates.push(getAddress(ELYSIUM_ADDRESSES.XAUT0));
+  }
 
   const seen = new Set<string>();
   const out: LaunchDividendRewardOption[] = [];

@@ -43,6 +43,7 @@ const wagmiMock = vi.hoisted(() => ({
   isConnected: false,
   chainId: 99901,
   readContractData: undefined as unknown,
+  readContractByFn: {} as Record<string, unknown>,
   writeContractAsync: vi.fn(),
   signMessageAsync: vi.fn(),
   txHash: undefined as `0x${string}` | undefined,
@@ -62,8 +63,11 @@ vi.mock('wagmi', async (importOriginal) => {
       chainId: wagmiMock.chainId,
     }),
     useChainId: () => wagmiMock.chainId,
-    useReadContract: () => ({
-      data: wagmiMock.readContractData,
+    useReadContract: (params?: { functionName?: string }) => ({
+      data:
+        params?.functionName && params.functionName in wagmiMock.readContractByFn
+          ? wagmiMock.readContractByFn[params.functionName]
+          : wagmiMock.readContractData,
       isLoading: false,
       refetch: vi.fn(),
     }),
@@ -119,6 +123,7 @@ beforeEach(() => {
   wagmiMock.isConnected = false;
   wagmiMock.chainId = 99901;
   wagmiMock.readContractData = undefined;
+  wagmiMock.readContractByFn = {};
   wagmiMock.writeContractAsync.mockReset();
   wagmiMock.signMessageAsync.mockReset();
   wagmiMock.txHash = undefined;
@@ -671,6 +676,109 @@ describe('On-chain writeContract parity & SSR safety', () => {
       expect(sellCall.args[3]).toBe(refAddr);
       expect(sellCall.args[4]).toBe(true);
       expect(sellCall.args[5]).toBe(500);
+    });
+  });
+
+  it('uses a randomized initial vanity salt nonce outside test mode so repeat launches do not collide', async () => {
+    await withConfiguredContracts(async () => {
+      wagmiMock.isConnected = true;
+      wagmiMock.address = getAddress('0x8888000000000000000000000000000000000001');
+      wagmiMock.readContractData = getAddress('0x3333000000000000000000000000000000000001');
+
+      const { unmount } = renderWithProviders(<LaunchForm />);
+      fireEvent.click(screen.getByRole('button', { name: /Vanity address \(0x\.\.\.901d\)/i }));
+      let testModeAddress = '';
+      await waitFor(() => {
+        testModeAddress = (screen.getByTestId('vanity-predicted-address').textContent ?? '').toLowerCase();
+        expect(testModeAddress).toMatch(/^0x[0-9a-f]{36}901d$/);
+      });
+      unmount();
+
+      vi.stubEnv('NODE_ENV', 'development');
+      const randomSpy = vi
+        .spyOn(globalThis.crypto, 'getRandomValues')
+        .mockImplementation(<T extends ArrayBufferView | null>(arr: T): T => {
+          if (arr instanceof Uint32Array) {
+            arr[0] = 0x00000005;
+            arr[1] = 0x12345678;
+          }
+          return arr;
+        });
+
+      try {
+        renderWithProviders(<LaunchForm />);
+        fireEvent.click(screen.getByRole('button', { name: /Vanity address \(0x\.\.\.901d\)/i }));
+        await waitFor(() => {
+          const devAddress = (screen.getByTestId('vanity-predicted-address').textContent ?? '').toLowerCase();
+          expect(devAddress).toMatch(/^0x[0-9a-f]{36}901d$/);
+          expect(devAddress).not.toBe(testModeAddress);
+        });
+        expect(randomSpy).toHaveBeenCalled();
+      } finally {
+        randomSpy.mockRestore();
+        vi.unstubAllEnvs();
+      }
+    });
+  });
+
+  it('quotes and submits buy/sell on a freshly launched XAUt0 pool when priceUsd is 0 via liveSqrtPriceX96 fallback', async () => {
+    await withConfiguredContracts(async () => {
+      const freshGoldToken = {
+        ...PREVIEW_TOKENS[0]!,
+        address: getAddress('0xcE40a8a0e9b85939F6446C303E572F9C14bc901D'),
+        name: 'Bar Cat',
+        symbol: 'BCAT',
+        quoteAsset: getAddress(ELYSIUM_ADDRESSES.XAUT0),
+        rewardAsset: getAddress(ELYSIUM_ADDRESSES.XAUT0),
+        priceUsd: '0',
+      };
+
+      // Encodes sqrtPriceX96 = 2^96 * 10^10 inside slot0 low 160 bits (typical 6-dec quote vs 18-dec meme initial tick)
+      const sqrtPriceX96Hex = `0x${(1n << 96n).toString(16).padStart(64, '0')}`;
+
+      wagmiMock.isConnected = true;
+      wagmiMock.address = getAddress('0x8888000000000000000000000000000000000001');
+      wagmiMock.readContractData = 10n ** 26n;
+      wagmiMock.readContractByFn = {
+        extsload: sqrtPriceX96Hex,
+        poolKeys: undefined,
+      };
+      wagmiMock.writeContractAsync.mockResolvedValue(`0x${'ef'.repeat(32)}`);
+
+      renderWithProviders(<ZapTradePanel token={freshGoldToken} />);
+
+      fireEvent.click(screen.getByRole('button', { name: '1 HYPE' }));
+      fireEvent.click(screen.getByRole('button', { name: /^Buy \$BCAT$/i }));
+
+      await waitFor(() => {
+        expect(wagmiMock.writeContractAsync).toHaveBeenCalledTimes(1);
+      });
+
+      const buyCall = wagmiMock.writeContractAsync.mock.calls[0]?.[0] as {
+        functionName: string;
+        value: bigint;
+        args: [unknown, bigint, Address, number, bigint];
+      };
+      expect(buyCall.functionName).toBe('buyExactHype');
+      expect(buyCall.value).toBe(parseEther('1'));
+      expect(buyCall.args[1]).toBeGreaterThan(0n);
+
+      fireEvent.click(screen.getByRole('tab', { name: /Sell/i }));
+      fireEvent.change(screen.getByLabelText(/You sell \(\$BCAT\)/i), {
+        target: { value: '1000000' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: /^Sell \$BCAT$/i }));
+
+      await waitFor(() => {
+        expect(wagmiMock.writeContractAsync).toHaveBeenCalledTimes(2);
+      });
+
+      const sellCall = wagmiMock.writeContractAsync.mock.calls[1]?.[0] as {
+        functionName: string;
+        args: [unknown, bigint, bigint, Address, boolean, number, bigint];
+      };
+      expect(sellCall.functionName).toBe('sellExactMeme');
+      expect(sellCall.args[2]).toBeGreaterThan(0n);
     });
   });
 

@@ -63,6 +63,26 @@ import { formatWalletError } from '@/lib/walletError';
 
 const HYPE_PRESETS = ['0.1', '0.5', '1', '5'] as const;
 const SELL_PERCENT_PRESETS = [25, 50, 75, 100] as const;
+
+const FALLBACK_QUOTE_USD: Readonly<Record<string, number>> = {
+  USDC: 1,
+  XAUt0: 5_000,
+  UBTC: 95_000,
+  UETH: 2_500,
+  KNTQ: 0.2,
+  wNVDAx: 130,
+  EQSPCX: 200,
+  wSPYx: 600,
+  EQTSLA: 300,
+  wQQQx: 500,
+};
+
+function resolveFallbackQuoteUsd(symbol: string, hypeUsd: number): number {
+  if (symbol === 'HYPE' || symbol === 'kHYPE' || symbol === 'WHYPE') {
+    return hypeUsd > 0 ? hypeUsd : 25;
+  }
+  return FALLBACK_QUOTE_USD[symbol] ?? 0;
+}
 const SLIPPAGE_PRESETS = [
   { label: '0.5%', bps: 50 },
   { label: '1%', bps: 100 },
@@ -335,12 +355,29 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
           feeBps,
         });
       }
-      return estimateBuyMemeOut({
+      const usdEstimate = estimateBuyMemeOut({
         hypeInWei,
         priceUsd: token.priceUsd,
         hypeUsd: hypeUsdPrice,
         feeBps: Number(feeBps),
       });
+      if (usdEstimate > 0n) {
+        return usdEstimate;
+      }
+      if (liveSqrtPriceX96 > 0n) {
+        const refQuoteUsd = resolveFallbackQuoteUsd(quoteMeta.symbol, hypeUsdPrice);
+        if (refQuoteUsd > 0 && hypeUsdPrice > 0) {
+          const quoteUnitsFloat = (Number(formatUnits(hypeInWei, 18)) * hypeUsdPrice) / refQuoteUsd;
+          const approxQuoteIn = BigInt(Math.max(1, Math.floor(quoteUnitsFloat * 10 ** quoteDecimals)));
+          return quoteFromSqrtPriceX96({
+            amountIn: approxQuoteIn,
+            sqrtPriceX96: liveSqrtPriceX96,
+            zeroForOne: !derivedPool.tokenIsCurrency0,
+            feeBps,
+          });
+        }
+      }
+      return 0n;
     },
     [
       derivedPool.tokenIsCurrency0,
@@ -348,6 +385,8 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
       hypeUsdPrice,
       isNativeQuote,
       liveSqrtPriceX96,
+      quoteDecimals,
+      quoteMeta.symbol,
       token.priceUsd,
     ],
   );
@@ -370,13 +409,32 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
     if (keepQuote && !isNativeQuote && quoteMeta.symbol !== 'USDC' && quoteMeta.symbol !== 'kHYPE') {
       return 0n;
     }
-    return estimateSellQuoteOut({
+    const usdSellOut = estimateSellQuoteOut({
       memeInWei: memeSellWei,
       priceUsd: token.priceUsd,
       quoteUsd: keepQuote && quoteMeta.symbol === 'USDC' ? 1 : hypeUsdPrice,
       quoteDecimals: sellOutputDecimals,
       feeBps: token.totalFeeBps,
     });
+    if (usdSellOut > 0n) {
+      return usdSellOut;
+    }
+    if (liveSqrtPriceX96 > 0n && hypeUsdPrice > 0) {
+      const refQuoteUsd = resolveFallbackQuoteUsd(quoteMeta.symbol, hypeUsdPrice);
+      if (refQuoteUsd > 0) {
+        const quoteOut = quoteFromSqrtPriceX96({
+          amountIn: memeSellWei,
+          sqrtPriceX96: liveSqrtPriceX96,
+          zeroForOne: derivedPool.tokenIsCurrency0,
+          feeBps: BigInt(token.totalFeeBps),
+        });
+        if (quoteOut > 0n) {
+          const hypeOutFloat = (Number(formatUnits(quoteOut, quoteDecimals)) * refQuoteUsd) / hypeUsdPrice;
+          return BigInt(Math.max(1, Math.floor(hypeOutFloat * 1e18)));
+        }
+      }
+    }
+    return 0n;
   }, [
     derivedPool.tokenIsCurrency0,
     hypeUsdPrice,
@@ -384,6 +442,7 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
     keepQuote,
     liveSqrtPriceX96,
     memeSellWei,
+    quoteDecimals,
     quoteMeta.symbol,
     sellOutputDecimals,
     token.priceUsd,
