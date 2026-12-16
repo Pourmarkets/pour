@@ -1,6 +1,7 @@
 import {
   DAILY_ARENA_ABI,
   HARD_ASSET_DIVIDEND_VAULT_ABI,
+  HARD_ASSET_FILLER_ABI,
   LAUNCH_FACTORY_ABI,
   LAUNCH_HOOK_ABI,
   POOL_MANAGER_ABI,
@@ -21,6 +22,7 @@ export interface DecoderContracts {
   readonly pourBuybackVault: Address;
   readonly poolManager: Address;
   readonly zapRouter?: Address | null;
+  readonly hardAssetFiller?: Address | null;
 }
 
 export interface RawRpcLog {
@@ -368,6 +370,15 @@ export type DecodedPourEvent = EventEnvelope &
           readonly pourBurned: bigint;
         };
       }
+    | {
+        readonly kind: 'FillerFilled';
+        readonly args: {
+          readonly quoteAsset: Address;
+          readonly rewardAsset: Address;
+          readonly quoteIn: bigint;
+          readonly rewardOut: bigint;
+        };
+      }
   );
 
 type ContractRole =
@@ -379,7 +390,8 @@ type ContractRole =
   | 'socialFeeVault'
   | 'referralVault'
   | 'dailyArena'
-  | 'pourBuybackVault';
+  | 'pourBuybackVault'
+  | 'hardAssetFiller';
 
 function resolveRole(address: Address, contracts: DecoderContracts): ContractRole | null {
   const normalized = getAddress(address);
@@ -392,6 +404,7 @@ function resolveRole(address: Address, contracts: DecoderContracts): ContractRol
   if (normalized === getAddress(contracts.referralVault)) return 'referralVault';
   if (normalized === getAddress(contracts.dailyArena)) return 'dailyArena';
   if (normalized === getAddress(contracts.pourBuybackVault)) return 'pourBuybackVault';
+  if (contracts.hardAssetFiller && normalized === getAddress(contracts.hardAssetFiller)) return 'hardAssetFiller';
   return null;
 }
 
@@ -409,6 +422,9 @@ export function getWatchedAddresses(contracts: DecoderContracts): Address[] {
   ]);
   if (contracts.zapRouter) {
     unique.add(getAddress(contracts.zapRouter));
+  }
+  if (contracts.hardAssetFiller) {
+    unique.add(getAddress(contracts.hardAssetFiller));
   }
   return [...unique];
 }
@@ -934,6 +950,21 @@ export function decodePourLog(
         default:
           return null;
       }
+    }
+
+    case 'hardAssetFiller': {
+      const d = tryDecode(HARD_ASSET_FILLER_ABI, log);
+      if (!d || d.eventName !== 'Filled') return null;
+      return {
+        ...envelope,
+        kind: 'FillerFilled',
+        args: {
+          quoteAsset: getAddress(d.args.quoteAsset as Address),
+          rewardAsset: getAddress(d.args.rewardAsset as Address),
+          quoteIn: d.args.quoteIn as bigint,
+          rewardOut: d.args.rewardOut as bigint,
+        },
+      };
     }
   }
 }

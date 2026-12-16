@@ -62,7 +62,19 @@ Complete operational checklist for deploying, verifying, and launching **POUR** 
    - **Tx 23–Tx 32:** `HardAssetFiller.setRateBounds` for Tier-2 stocks from `HYPE` and `USDC` (`wNVDAx`, `EQSPCX`, `wSPYx`, `EQTSLA`, `wQQQx`).
    - **Tx 33–Tx 44:** `HardAssetFiller.setRateBounds` for Tier-3 stocks from `HYPE` and `USDC` (`EQAAPL`, `EQAMZN`, `EQGOOG`, `EQMETA`, `EQMSFT`, `EQMU`).
 5. Configure any additional future Uniswap V3 TWAP/swap routes on `AssetRegistry.setPairRoute(quote, reward, twapPool, v3FeeTier)` if deep V3 pools launch for additional pairs.
-6. Fund `HardAssetFiller` with Treasury inventory for all **20** filler-routed assets (`UBTC`, `KNTQ`, `kHYPE`, `XAUt0`, `UETH`, `wNVDAx`, `EQSPCX`, `wSPYx`, `EQTSLA`, `wQQQx`, `EQAAPL`, `EQAMZN`, `EQGOOG`, `EQMETA`, `EQMSFT`, `EQMU`, `EQNVDA`, `EQANT`, `EQSPY`, `EQQQQ`), and publish initial keeper `setRate()` quotes within the Tx 3–Tx 14 and Tx 17–Tx 44 governance collars.
+6. Fund `HardAssetFiller` with Treasury inventory for the first-wave main assets (see **Section 2b** below) so `services/keeper` automatically begins publishing live Uniswap V4 rates within the Tx 3–Tx 14 and Tx 17–Tx 44 governance collars.
+
+### 2b. `HardAssetFiller` Inventory Operations
+- **First-Wave Stocking (`contracts/script/FundFiller.s.sol`):** Stock the 7 day-one main dividend assets (`UBTC`, `XAUt0`, `EQTSLA`, `EQSPCX`, `wNVDAx`, `wSPYx`, `wQQQx`) by setting `POUR_HARD_ASSET_FILLER` and per-asset token amounts (`FUND_UBTC`, `FUND_XAUT0`, `FUND_EQTSLA`, `FUND_EQSPCX`, `FUND_WNVDAX`, `FUND_WSPYX`, `FUND_WQQQX` in human token units, e.g. `0.05`, `2.5`):
+  ```bash
+  # Mainnet Treasury Safe mode (prints numbered Safe transfer transactions + live HYPE valuation):
+  FUND_FILLER_PRINT_SAFE_TXS=true \
+  forge script script/FundFiller.s.sol:FundFiller --rpc-url "$ELYSIUM_RPC_URL" -vv
+  ```
+  Execute the printed ERC-20 `transfer(hardAssetFiller, rawAmount)` calls from the Treasury Safe. Unstocked assets (0 balance) are automatically skipped by the keeper and never receive a published rate until funded.
+- **Monitoring & Top-Ups:** `services/keeper` logs a low-stock warning whenever an asset's balance covers fewer than `FILLER_LOW_STOCK_DAYS` (default `3`) days of indexed `HardAssetFiller.Filled` volume (or when a main asset sits at `0` balance with no fills yet). The same figures are exposed read-only at `GET /v1/filler/status`. To top up any asset, re-run `FundFiller.s.sol` with only the target `FUND_*` variables set and execute the generated Treasury Safe transfers.
+- **Quote Proceeds Go Directly to Treasury:** `HardAssetFiller` never retains `HYPE` or `USDC` paid in by dividend fills — `fillQuoteToAsset` forwards every quote payment directly to `POUR_TREASURY` atomically inside the fill transaction.
+- **Withdrawing Idle Inventory:** To pull excess or idle stock back to `POUR_TREASURY` (or disable an asset), execute `HardAssetFiller.withdrawInventory(tokenAddress, amount)` from the Treasury Safe. Once an asset's balance reaches `0`, the keeper stops refreshing its rate automatically.
 
 ---
 

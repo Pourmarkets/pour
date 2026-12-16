@@ -2,6 +2,7 @@ import { isIP } from 'node:net';
 import { normalizeDecimalString } from '@pour/indexer/candles';
 import {
   AddressSchema,
+  DEFAULT_FILLER_LOW_STOCK_DAYS,
   DecimalStringSchema,
   ELYSIUM_ADDRESSES,
   ELYSIUM_MAINNET,
@@ -223,8 +224,10 @@ const RawEnvSchema = z.object({
   CORS_ORIGIN: z.string().optional(),
   LAUNCH_FACTORY_ADDRESS: AddressSchema.default(zeroAddress),
   SOCIAL_FEE_VAULT_ADDRESS: AddressSchema.default(zeroAddress),
+  HARD_ASSET_FILLER_ADDRESS: AddressSchema.default(zeroAddress),
   MEME_TOKEN_IMPLEMENTATION_ADDRESS: AddressSchema.optional(),
   MEME_TOKEN_IMPL_ADDRESS: AddressSchema.optional(),
+  FILLER_LOW_STOCK_DAYS: z.coerce.number().int().min(1).max(365).default(DEFAULT_FILLER_LOW_STOCK_DAYS),
   GOLD_ASSET_ADDRESSES: z.string().optional(),
   GOLD_ASSET_ADDRESS: z.string().optional(),
   SILVER_ASSET_ADDRESSES: z.string().optional(),
@@ -246,6 +249,7 @@ export interface ApiContractAddresses {
   readonly launchFactory: Address;
   readonly socialFeeVault: Address;
   readonly memeTokenImplementation: Address;
+  readonly hardAssetFiller: Address;
 }
 
 export interface ApiAssetFilterConfig {
@@ -275,6 +279,7 @@ export interface ApiConfig {
   readonly trustProxy: TrustProxyConfig;
   readonly hypeUsdPrice: string;
   readonly quoteUsdPrices: ReadonlyMap<Address, string>;
+  readonly fillerLowStockDays: number;
 }
 
 /** Validates API environment configuration and enforces fail-closed production CORS, RPC, and signer checks. */
@@ -319,6 +324,7 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
 
   const launchFactory = getAddress(parsed.LAUNCH_FACTORY_ADDRESS);
   const socialFeeVault = getAddress(parsed.SOCIAL_FEE_VAULT_ADDRESS);
+  const hardAssetFiller = getAddress(parsed.HARD_ASSET_FILLER_ADDRESS);
   const memeTokenImplementation = getAddress(
     parsed.MEME_TOKEN_IMPLEMENTATION_ADDRESS ?? parsed.MEME_TOKEN_IMPL_ADDRESS ?? zeroAddress,
   );
@@ -368,6 +374,7 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
       launchFactory,
       socialFeeVault,
       memeTokenImplementation,
+      hardAssetFiller,
     },
     assetFilters: {
       gold: parsedGold.length > 0 ? parsedGold : DEFAULT_GOLD_ASSET_ADDRESSES,
@@ -383,5 +390,6 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     trustProxy,
     hypeUsdPrice,
     quoteUsdPrices,
+    fillerLowStockDays: parsed.FILLER_LOW_STOCK_DAYS,
   };
 }

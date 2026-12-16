@@ -5,6 +5,12 @@ import { type ArenaActionReport, type ArenaLoopGateway, runArenaLoop } from './a
 import { type BuybackActionReport, type BuybackLoopGateway, runBuybackLoop } from './buybackLoop.js';
 import { type DividendActionReport, type DividendLoopGateway, runDividendLoop } from './dividendLoop.js';
 import {
+  type FillerLoopGateway,
+  type FillerLowStockWarning,
+  type FillerRateActionReport,
+  runFillerRateLoop,
+} from './fillerLoop.js';
+import {
   type HookActionReport,
   type HookLoopGateway,
   type ReferralBucketTarget,
@@ -37,6 +43,8 @@ export interface KeeperTickReport {
   readonly dividendActions: readonly DividendActionReport[];
   readonly arenaActions: readonly ArenaActionReport[];
   readonly buybackActions: readonly BuybackActionReport[];
+  readonly fillerActions: readonly FillerRateActionReport[];
+  readonly fillerLowStockWarnings: readonly FillerLowStockWarning[];
   readonly errors: readonly string[];
 }
 
@@ -49,6 +57,11 @@ export interface KeeperRunnerOptions {
   readonly dividendGateway: DividendLoopGateway;
   readonly arenaGateway: ArenaLoopGateway;
   readonly buybackGateway: BuybackLoopGateway;
+  readonly fillerGateway?: FillerLoopGateway | null;
+  readonly fillerRateMaxAge?: number;
+  readonly fillerSpreadBps?: number;
+  readonly fillerRateMoveBps?: number;
+  readonly fillerLowStockDays?: number;
   readonly loopIntervalMs: number;
   readonly minFlushWei: bigint;
   readonly minBurnHypeWei: bigint;
@@ -109,6 +122,8 @@ export class KeeperRunner {
     let dividendActions: readonly DividendActionReport[] = [];
     let arenaActions: readonly ArenaActionReport[] = [];
     let buybackActions: readonly BuybackActionReport[] = [];
+    let fillerActions: readonly FillerRateActionReport[] = [];
+    let fillerLowStockWarnings: readonly FillerLowStockWarning[] = [];
 
     if (this.options.keeperAddress) {
       try {
@@ -133,6 +148,8 @@ export class KeeperRunner {
         dividendActions,
         arenaActions,
         buybackActions,
+        fillerActions,
+        fillerLowStockWarnings,
         errors,
       };
       this.notifyTickComplete(report);
@@ -169,6 +186,24 @@ export class KeeperRunner {
       });
     } catch (error: unknown) {
       errors.push(`hook_loop: ${sanitizeErrorMessage(error)}`);
+    }
+
+    if (this.options.fillerGateway) {
+      try {
+        const fillerRes = await runFillerRateLoop({
+          gateway: this.options.fillerGateway,
+          maxAgeSeconds: this.options.fillerRateMaxAge,
+          spreadBps: this.options.fillerSpreadBps,
+          moveThresholdBps: this.options.fillerRateMoveBps,
+          lowStockDays: this.options.fillerLowStockDays,
+          dryRun: this.options.dryRun,
+          now: () => startedAt,
+        });
+        fillerActions = fillerRes.rateActions;
+        fillerLowStockWarnings = fillerRes.lowStockWarnings;
+      } catch (error: unknown) {
+        errors.push(`filler_loop: ${sanitizeErrorMessage(error)}`);
+      }
     }
 
     try {
@@ -208,6 +243,8 @@ export class KeeperRunner {
       dividendActions,
       arenaActions,
       buybackActions,
+      fillerActions,
+      fillerLowStockWarnings,
       errors,
     };
     this.notifyTickComplete(report);
@@ -230,7 +267,6 @@ export class KeeperRunner {
         void this.runOnce();
       }
     }, this.options.loopIntervalMs);
-    this.timer.unref?.();
   }
 
   async stop(): Promise<void> {

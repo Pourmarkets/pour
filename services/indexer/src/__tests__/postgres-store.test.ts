@@ -56,7 +56,7 @@ describe('PostgresIndexerStore against real PostgreSQL (PGlite)', () => {
     await pg.exec(`
       TRUNCATE TABLE
         indexer_state, indexed_blocks, tokens, swaps, candles_1m,
-        dividend_conversions, x_vault_balances, daily_arena_epochs,
+        dividend_conversions, filler_fills, x_vault_balances, daily_arena_epochs,
         daily_arena_entries, token_images, premined_salts, indexed_events
       RESTART IDENTITY;
     `);

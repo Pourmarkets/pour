@@ -6,6 +6,7 @@ import { zeroAddress } from 'viem';
 import { buildApiApp } from './app.js';
 import { loadApiConfig } from './config.js';
 import { type RealtimeBroadcaster, createRealtimeBroadcaster } from './realtime.js';
+import { createViemFillerOnChainReader } from './routes/filler.js';
 import { createViemUsedSaltChecker } from './routes/salts.js';
 import { createViemSocialNonceReader, createXOAuthClient } from './routes/social.js';
 import { type ApiDbHandle, PostgresApiRepository, createApiDb } from './store.js';
@@ -19,6 +20,7 @@ export * from './store.js';
 export * from './ws.js';
 export * from './app.js';
 export * from './routes/stats.js';
+export * from './routes/filler.js';
 export * from './routes/tokens.js';
 export * from './routes/arena.js';
 export * from './routes/social.js';
@@ -98,12 +100,22 @@ export async function startApiService(env: NodeJS.ProcessEnv = process.env): Pro
         })
       : null;
 
+  const fillerOnChainReader =
+    config.contracts.hardAssetFiller !== zeroAddress
+      ? createViemFillerOnChainReader({
+          chainId: config.chainId,
+          rpcUrl: config.rpcUrl,
+          hardAssetFiller: config.contracts.hardAssetFiller,
+        })
+      : null;
+
   const { app, wsHub } = buildApiApp({
     config,
     repo,
     xOAuthClient,
     socialNonceReader,
     usedSaltChecker,
+    fillerOnChainReader,
     logger: config.nodeEnv !== 'test' ? createApiLoggerOptions() : false,
   });
 

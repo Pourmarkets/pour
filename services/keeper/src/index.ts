@@ -9,12 +9,14 @@ import {
   PostgresKeeperTargetsProvider,
   createKeeperDbHandle,
   createViemKeeperGateway,
+  queryRecentFillerFillsSummary,
 } from './gateway.js';
 import { KeeperRunner, type KeeperTargetsProvider } from './runner.js';
 
 export * from './config.js';
 export * from './alerts.js';
 export * from './dividendLoop.js';
+export * from './fillerLoop.js';
 export * from './hookLoop.js';
 export * from './arenaLoop.js';
 export * from './buybackLoop.js';
@@ -63,7 +65,11 @@ export function startKeeperService(env: NodeJS.ProcessEnv = process.env): Keeper
         },
       };
 
-  const gateways = createViemKeeperGateway(config);
+  const gateways = createViemKeeperGateway(
+    config,
+    undefined,
+    dbHandle ? (windowStart) => queryRecentFillerFillsSummary(dbHandle.db, windowStart) : undefined,
+  );
   const lowGasAlerter = new LowGasAlerter({
     chainId: config.chainId,
     thresholdWei: config.lowGasThresholdWei,
@@ -83,6 +89,11 @@ export function startKeeperService(env: NodeJS.ProcessEnv = process.env): Keeper
     dividendGateway: gateways.dividendGateway,
     arenaGateway: gateways.arenaGateway,
     buybackGateway: gateways.buybackGateway,
+    fillerGateway: config.contracts.hardAssetFiller !== zeroAddress ? gateways.fillerGateway : null,
+    fillerRateMaxAge: config.fillerRateMaxAge,
+    fillerSpreadBps: config.fillerSpreadBps,
+    fillerRateMoveBps: config.fillerRateMoveBps,
+    fillerLowStockDays: config.fillerLowStockDays,
     loopIntervalMs: config.loopIntervalMs,
     minFlushWei: config.minFlushWei,
     minBurnHypeWei: config.minBurnHypeWei,
