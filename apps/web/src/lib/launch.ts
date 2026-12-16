@@ -87,6 +87,16 @@ export const LAUNCH_PAIR_DISPLAY: Readonly<
   wSPYx: { label: 'S&P 500', dot: '#3B78E0' },
   EQTSLA: { label: 'Tesla', dot: '#C81E1E' },
   wQQQx: { label: 'Nasdaq 100', dot: '#0E8F8F' },
+  EQAAPL: { label: 'Apple', dot: '#475569' },
+  EQAMZN: { label: 'Amazon', dot: '#EA580C' },
+  EQGOOG: { label: 'Google', dot: '#0284C7' },
+  EQMETA: { label: 'Meta', dot: '#1D4ED8' },
+  EQMSFT: { label: 'Microsoft', dot: '#0D9488' },
+  EQMU: { label: 'Micron', dot: '#4F46E5' },
+  EQNVDA: { label: 'NVIDIA', dot: '#76B82A' },
+  EQANT: { label: 'EQANT', dot: '#C2410C' },
+  EQSPY: { label: 'S&P 500', dot: '#3B78E0' },
+  EQQQQ: { label: 'Nasdaq 100', dot: '#0E8F8F' },
 };
 
 const ORDERED_DIRECT_QUOTE_SYMBOLS: readonly string[] = LAUNCH_PAIR_GROUPS.flatMap(
@@ -101,6 +111,44 @@ export const DIRECT_QUOTE_OPTIONS = ORDERED_DIRECT_QUOTE_SYMBOLS.map((sym) => {
   return entry;
 });
 
+const REWARD_PRIORITY_SYMBOLS = ['HYPE', 'KNTQ', 'XAUt0', 'UBTC', 'UETH'] as const;
+
+/**
+ * Canonical order of all dividend reward candidates after the pair asset:
+ * HYPE, KNTQ, Gold, Bitcoin, Ether, remaining crypto, then stocks in registry order.
+ */
+export const DIVIDEND_REWARD_OPTIONS = (() => {
+  const prioritySet = new Set<string>(REWARD_PRIORITY_SYMBOLS);
+  const priorityEntries = REWARD_PRIORITY_SYMBOLS.map((sym) => {
+    const entry = HARD_ASSET_CATALOG.find((asset) => asset.symbol === sym);
+    if (!entry) {
+      throw new Error(`Missing catalog entry for reward priority symbol ${sym}`);
+    }
+    return entry;
+  });
+  const otherCryptoEntries = HARD_ASSET_CATALOG.filter(
+    (asset) =>
+      !prioritySet.has(asset.symbol) &&
+      asset.category !== 'equity' &&
+      asset.category !== 'preipo',
+  );
+  const stockEntries = HARD_ASSET_CATALOG.filter(
+    (asset) =>
+      !prioritySet.has(asset.symbol) &&
+      (asset.category === 'equity' || asset.category === 'preipo'),
+  );
+  return [...priorityEntries, ...otherCryptoEntries, ...stockEntries];
+})();
+
+export type LaunchRewardGroupLabel = 'Same as pair' | 'Crypto' | 'Gold' | 'Stocks';
+
+export const LAUNCH_REWARD_GROUP_ORDER: readonly LaunchRewardGroupLabel[] = [
+  'Same as pair',
+  'Crypto',
+  'Gold',
+  'Stocks',
+];
+
 export interface LaunchDividendRewardOption {
   readonly address: Address;
   readonly symbol: string;
@@ -108,6 +156,60 @@ export interface LaunchDividendRewardOption {
   readonly dot: `#${string}`;
   readonly isSameAsPair: boolean;
   readonly sublabel: string;
+  readonly group: LaunchRewardGroupLabel;
+}
+
+export interface LaunchDividendRewardGroup {
+  readonly label: LaunchRewardGroupLabel;
+  readonly items: readonly LaunchDividendRewardOption[];
+}
+
+function resolveRewardGroup(
+  address: Address,
+  isSameAsPair: boolean,
+): LaunchRewardGroupLabel {
+  if (isSameAsPair) return 'Same as pair';
+  const normalized = getAddress(address);
+  const entry = HARD_ASSET_CATALOG.find(
+    (item) => getAddress(item.address) === normalized,
+  );
+  if (entry?.category === 'metal') return 'Gold';
+  if (entry?.category === 'equity' || entry?.category === 'preipo') return 'Stocks';
+  return 'Crypto';
+}
+
+function isBlockedHypeWhypeCombo(pairAddress: Address, rewardAddress: Address): boolean {
+  const whype = getAddress(ELYSIUM_ADDRESSES.WHYPE);
+  return (
+    (pairAddress === zeroAddress && rewardAddress === whype) ||
+    (pairAddress === whype && rewardAddress === zeroAddress)
+  );
+}
+
+/**
+ * Returns non-pair reward candidates whose conversion from `pairAddress` must be verified
+ * via `AssetRegistry.getPairRoute` or `HardAssetFiller.rateBounds`.
+ */
+export function getLaunchRewardRouteCandidates(
+  pairAddress: Address,
+): readonly (typeof DIVIDEND_REWARD_OPTIONS)[number][] {
+  const normalizedPair = getAddress(pairAddress);
+  return DIVIDEND_REWARD_OPTIONS.filter((asset) => {
+    const addr = getAddress(asset.address);
+    if (addr === normalizedPair) return false;
+    if (isBlockedHypeWhypeCombo(normalizedPair, addr)) return false;
+    return true;
+  });
+}
+
+/** Groups flat dividend reward options under Same as pair, Crypto, Gold, and Stocks, omitting empty groups. */
+export function groupLaunchDividendRewardOptions(
+  options: readonly LaunchDividendRewardOption[],
+): readonly LaunchDividendRewardGroup[] {
+  return LAUNCH_REWARD_GROUP_ORDER.map((label) => ({
+    label,
+    items: options.filter((option) => option.group === label),
+  })).filter((group) => group.items.length > 0);
 }
 
 /** Resolves human-facing display metadata for a launch pair or reward asset address. */
@@ -135,25 +237,23 @@ export function formatLaunchRewardPhrase(label: string): string {
 }
 
 /**
- * Returns the deduplicated `[pair, HYPE, KNTQ, XAUt0 (for HYPE/USDC pairs)]` dividend reward options
- * for the given pair asset, optionally filtered by on-chain `AssetRegistry.isDividendRewardEnabled` results.
+ * Returns the deduplicated dividend reward options for the given pair asset:
+ * first the pair asset itself ("same as pair", when reward-enabled), followed by every
+ * active reward asset in canonical order (HYPE, KNTQ, Gold, Bitcoin, Ether, remaining crypto,
+ * then stocks in registry order) that is both reward-enabled and has a live conversion route
+ * (`AssetRegistry.getPairRoute` or `HardAssetFiller.rateBounds`).
  * Native HYPE is always represented as `zeroAddress` (never WHYPE).
  */
 export function getLaunchDividendRewardOptions(
   pairAddress: Address,
   enabledRewardAddresses?: ReadonlySet<string> | null,
+  routableRewardAddresses?: ReadonlySet<string> | null,
 ): readonly LaunchDividendRewardOption[] {
   const normalizedPair = getAddress(pairAddress);
-  const whype = getAddress(ELYSIUM_ADDRESSES.WHYPE);
-  const usdc = getAddress(ELYSIUM_ADDRESSES.USDC);
   const rawCandidates: Address[] = [
     normalizedPair,
-    zeroAddress,
-    getAddress(ELYSIUM_ADDRESSES.KNTQ),
+    ...DIVIDEND_REWARD_OPTIONS.map((asset) => getAddress(asset.address)),
   ];
-  if (normalizedPair === zeroAddress || normalizedPair === usdc) {
-    rawCandidates.push(getAddress(ELYSIUM_ADDRESSES.XAUT0));
-  }
 
   const seen = new Set<string>();
   const out: LaunchDividendRewardOption[] = [];
@@ -162,18 +262,16 @@ export function getLaunchDividendRewardOptions(
     const addr = getAddress(candidate);
     const lower = addr.toLowerCase();
     if (seen.has(lower)) continue;
-    if (
-      (normalizedPair === zeroAddress && addr === whype) ||
-      (normalizedPair === whype && addr === zeroAddress)
-    ) {
+    if (isBlockedHypeWhypeCombo(normalizedPair, addr)) continue;
+    if (enabledRewardAddresses && !enabledRewardAddresses.has(lower)) {
       continue;
     }
-    if (enabledRewardAddresses && !enabledRewardAddresses.has(lower)) {
+    const isSameAsPair = addr === normalizedPair;
+    if (!isSameAsPair && routableRewardAddresses && !routableRewardAddresses.has(lower)) {
       continue;
     }
     seen.add(lower);
     const display = resolveLaunchAssetDisplay(addr);
-    const isSameAsPair = addr === normalizedPair;
     out.push({
       address: addr,
       symbol: display.symbol,
@@ -181,6 +279,7 @@ export function getLaunchDividendRewardOptions(
       dot: display.dot,
       isSameAsPair,
       sublabel: isSameAsPair ? 'same as pair' : display.symbol,
+      group: resolveRewardGroup(addr, isSameAsPair),
     });
   }
 
