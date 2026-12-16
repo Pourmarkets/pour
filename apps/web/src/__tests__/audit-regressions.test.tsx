@@ -22,6 +22,7 @@ import { ZapTradePanel } from '@/components/token/ZapTradePanel';
 import { pourQueryKeys, prependLaunchedTokenToCache } from '@/hooks/useLiveStream';
 import { buildLaunchContractArgs, type TeamSplitRowInput, type VaultModeId } from '@/lib/launch';
 import { deriveHypeUsdPrice, getAssetDecimals } from '@/lib/pool';
+import { createLaunchAvailabilityMulticallMock } from './fixtures/launchMulticall';
 import {
   PREVIEW_TOKENS,
   getPreviewArenaLeaderboard,
@@ -57,6 +58,9 @@ const wagmiMock = vi.hoisted(() => ({
   readContractError: false,
   readContractRefetch: vi.fn().mockResolvedValue({ data: undefined }),
   readContractsData: undefined as unknown,
+  readContractsHandler: undefined as
+    | ((contracts: readonly { address?: Address; functionName?: string; args?: readonly unknown[] }[]) => unknown[])
+    | undefined,
   writeContractAsync: vi.fn(),
   signMessageAsync: vi.fn(),
   receiptByHash: new Map<
@@ -109,9 +113,18 @@ vi.mock('wagmi', async (importOriginal) => {
         refetch: wagmiMock.readContractRefetch,
       };
     },
-    useReadContracts: () => ({
-      data: wagmiMock.readContractsData,
+    useReadContracts: (config?: {
+      contracts?: readonly { address?: Address; functionName?: string; args?: readonly unknown[] }[];
+      query?: { enabled?: boolean };
+    }) => ({
+      data:
+        config?.query?.enabled === false
+          ? undefined
+          : wagmiMock.readContractsHandler && config?.contracts
+            ? wagmiMock.readContractsHandler(config.contracts)
+            : wagmiMock.readContractsData,
       isLoading: false,
+      isFetching: false,
       isError: false,
       refetch: vi.fn(),
     }),
@@ -250,6 +263,7 @@ beforeEach(() => {
   wagmiMock.readContractError = false;
   wagmiMock.readContractRefetch = vi.fn().mockResolvedValue({ data: undefined });
   wagmiMock.readContractsData = undefined;
+  wagmiMock.readContractsHandler = undefined;
   wagmiMock.writeContractAsync.mockReset();
   wagmiMock.signMessageAsync.mockReset();
   wagmiMock.receiptByHash.clear();
@@ -352,6 +366,7 @@ describe('Whole-branch audit regressions', () => {
             quoteAsset={ELYSIUM_ADDRESSES.XAUT0}
             dividendRewardAsset={reward}
             onDividendRewardAssetChange={setReward}
+            enabledRewardAddresses={payableGold}
             payableRewardAddresses={payableGold}
             xHandle={xHandle}
             onXHandleChange={setXHandle}
@@ -397,10 +412,25 @@ describe('Whole-branch audit regressions', () => {
       await withConfiguredEnv(async () => {
         wagmiMock.isConnected = true;
         wagmiMock.address = getAddress('0x8888000000000000000000000000000000000001');
-        wagmiMock.readContractHandler = ({ functionName }) =>
-          functionName === 'memeTokenImpl'
-            ? { data: getAddress('0x3333000000000000000000000000000000000001') }
-            : { data: undefined };
+        wagmiMock.readContractHandler = ({ functionName }) => {
+          if (functionName === 'memeTokenImpl') {
+            return { data: getAddress('0x3333000000000000000000000000000000000001') };
+          }
+          if (functionName === 'assetRegistry') {
+            return { data: getAddress('0x2222000000000000000000000000000000000001') };
+          }
+          if (functionName === 'filler') {
+            return { data: getAddress('0x4444000000000000000000000000000000000001') };
+          }
+          return { data: undefined };
+        };
+        wagmiMock.readContractsHandler = createLaunchAvailabilityMulticallMock({
+          enabledQuoteSymbols: ['HYPE', 'USDC'],
+          livePairMarkets: ['HYPE', 'USDC'],
+          enabledRewardSymbols: ['HYPE', 'USDC', 'XAUt0'],
+          pairRoutes: { HYPE: ['USDC'], USDC: ['HYPE'] },
+          goldTotalSupply: 0n,
+        });
 
         renderWithProviders(<LaunchForm />);
 
@@ -466,11 +496,23 @@ describe('Whole-branch audit regressions', () => {
             if (functionName === 'memeTokenImpl') {
               return { data: impl };
             }
+            if (functionName === 'assetRegistry') {
+              return { data: getAddress('0x2222000000000000000000000000000000000001') };
+            }
+            if (functionName === 'filler') {
+              return { data: getAddress('0x4444000000000000000000000000000000000001') };
+            }
             if (functionName === 'allowance') {
               return { data: allowanceValue, refetch: allowanceRefetch };
             }
             return { data: undefined };
           };
+          wagmiMock.readContractsHandler = createLaunchAvailabilityMulticallMock({
+            enabledQuoteSymbols: ['HYPE', 'USDC'],
+            livePairMarkets: ['HYPE', 'USDC'],
+            enabledRewardSymbols: ['HYPE', 'USDC'],
+            pairRoutes: { HYPE: ['USDC'], USDC: ['HYPE'] },
+          });
 
           wagmiMock.writeContractAsync.mockResolvedValueOnce(approveHash);
 
@@ -539,7 +581,20 @@ describe('Whole-branch audit regressions', () => {
       await withConfiguredEnv(async () => {
         wagmiMock.isConnected = true;
         wagmiMock.address = getAddress('0x8888000000000000000000000000000000000001');
-        wagmiMock.readContractData = undefined; // memeTokenImpl not resolved
+        wagmiMock.readContractHandler = ({ functionName }) => {
+          if (functionName === 'assetRegistry') {
+            return { data: getAddress('0x2222000000000000000000000000000000000001') };
+          }
+          if (functionName === 'filler') {
+            return { data: getAddress('0x4444000000000000000000000000000000000001') };
+          }
+          return { data: undefined }; // memeTokenImpl not resolved
+        };
+        wagmiMock.readContractsHandler = createLaunchAvailabilityMulticallMock({
+          enabledQuoteSymbols: ['HYPE', 'USDC'],
+          livePairMarkets: ['HYPE', 'USDC'],
+          enabledRewardSymbols: ['HYPE', 'USDC'],
+        });
 
         renderWithProviders(<LaunchForm />);
 
@@ -601,8 +656,21 @@ describe('Whole-branch audit regressions', () => {
           async () => {
             wagmiMock.isConnected = true;
             wagmiMock.address = creator;
-            wagmiMock.readContractHandler = ({ functionName }) =>
-              functionName === 'memeTokenImpl' ? { data: impl } : { data: undefined };
+            wagmiMock.readContractHandler = ({ functionName }) => {
+              if (functionName === 'memeTokenImpl') return { data: impl };
+              if (functionName === 'assetRegistry') {
+                return { data: getAddress('0x2222000000000000000000000000000000000001') };
+              }
+              if (functionName === 'filler') {
+                return { data: getAddress('0x4444000000000000000000000000000000000001') };
+              }
+              return { data: undefined };
+            };
+            wagmiMock.readContractsHandler = createLaunchAvailabilityMulticallMock({
+              enabledQuoteSymbols: ['HYPE', 'USDC'],
+              livePairMarkets: ['HYPE', 'USDC'],
+              enabledRewardSymbols: ['HYPE', 'USDC'],
+            });
 
             renderWithProviders(<LaunchForm />);
 

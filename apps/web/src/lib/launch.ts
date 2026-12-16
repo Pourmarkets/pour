@@ -136,6 +136,29 @@ export const HARD_ASSET_LAUNCH_OPTIONS: readonly HardAssetOption[] = HARD_ASSET_
 }));
 
 export const PAIR_UNAVAILABLE_REASON = 'No Elysium market yet';
+export const PAIR_CHECKING_REASON = 'Checking live markets…';
+export const DIVIDEND_CHECKING_MESSAGE = 'Checking which assets can pay out…';
+
+/**
+ * Evaluates whether a launch pair asset is selectable. Fails closed when availability
+ * sets are missing or partial so creators cannot launch an untradable pool.
+ */
+export function isLaunchPairOptionAvailable(params: {
+  readonly address: Address;
+  readonly enabledQuoteSet: ReadonlySet<string> | null | undefined;
+  readonly livePairRouteSet: ReadonlySet<string> | null | undefined;
+  readonly liveGoldPairSet: ReadonlySet<string>;
+}): boolean {
+  if (!params.enabledQuoteSet || !params.livePairRouteSet) {
+    return false;
+  }
+  const addr = getAddress(params.address);
+  const lower = addr.toLowerCase();
+  if (!params.enabledQuoteSet.has(lower)) return false;
+  if (!params.livePairRouteSet.has(lower)) return false;
+  if (isGoldAssetAddress(addr) && !params.liveGoldPairSet.has(lower)) return false;
+  return true;
+}
 
 export const LAUNCH_PAIR_GROUPS = [
   { label: 'Crypto', symbols: ['HYPE', 'USDC'] },
@@ -312,6 +335,7 @@ export function formatLaunchRewardPhrase(label: string): string {
  * then stocks in registry order) that is both reward-enabled and payable today
  * (A == P, live V3 route, or stocked HardAssetFiller with a fresh chain-time rate;
  * gold additionally requires non-zero totalSupply).
+ * Fails closed (`[]`) whenever either availability set is missing or null.
  * Native HYPE is always represented as `zeroAddress` (never WHYPE).
  */
 export function getLaunchDividendRewardOptions(
@@ -319,6 +343,9 @@ export function getLaunchDividendRewardOptions(
   enabledRewardAddresses?: ReadonlySet<string> | null,
   payableRewardAddresses?: ReadonlySet<string> | null,
 ): readonly LaunchDividendRewardOption[] {
+  if (!enabledRewardAddresses || !payableRewardAddresses) {
+    return [];
+  }
   const normalizedPair = getAddress(pairAddress);
   const rawCandidates: Address[] = [
     normalizedPair,
@@ -333,16 +360,10 @@ export function getLaunchDividendRewardOptions(
     const lower = addr.toLowerCase();
     if (seen.has(lower)) continue;
     if (isBlockedHypeWhypeCombo(normalizedPair, addr)) continue;
-    if (isGoldAssetAddress(addr) && !payableRewardAddresses?.has(lower)) {
-      continue;
-    }
-    if (enabledRewardAddresses && !enabledRewardAddresses.has(lower)) {
-      continue;
-    }
+    if (!enabledRewardAddresses.has(lower)) continue;
     const isSameAsPair = addr === normalizedPair;
-    if (!isSameAsPair && payableRewardAddresses && !payableRewardAddresses.has(lower)) {
-      continue;
-    }
+    if (isGoldAssetAddress(addr) && !payableRewardAddresses.has(lower)) continue;
+    if (!isSameAsPair && !payableRewardAddresses.has(lower)) continue;
     seen.add(lower);
     const display = resolveLaunchAssetDisplay(addr);
     out.push({
