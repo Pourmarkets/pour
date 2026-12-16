@@ -146,19 +146,20 @@ export const ASSET_REGISTRY_ABI = [
   {"type":"function","name":"acceptGovernance","inputs":[],"outputs":[],"stateMutability":"nonpayable"},
   {"type":"function","name":"configuredAssets","inputs":[],"outputs":[{"name":"","type":"address[]"}],"stateMutability":"view"},
   {"type":"function","name":"getAssetConfig","inputs":[{"name":"asset","type":"address"}],"outputs":[{"name":"","type":"tuple","components":[{"name":"directQuoteEnabled","type":"bool"},{"name":"dividendRewardEnabled","type":"bool"},{"name":"startTick","type":"int24"},{"name":"lpRangeTicks","type":"int24"},{"name":"maxImpactBps","type":"uint16"},{"name":"cooldownSeconds","type":"uint32"},{"name":"minConvertAmount","type":"uint128"},{"name":"maxClipQuote","type":"uint128"},{"name":"twapPool","type":"address"},{"name":"v3FeeTier","type":"uint24"}]}],"stateMutability":"view"},
-  {"type":"function","name":"getPairRoute","inputs":[{"name":"quoteAsset","type":"address"},{"name":"rewardAsset","type":"address"}],"outputs":[{"name":"twapPool","type":"address"},{"name":"v3FeeTier","type":"uint24"}],"stateMutability":"view"},
+  {"type":"function","name":"getPairRoute","inputs":[{"name":"quoteAsset","type":"address"},{"name":"rewardAsset","type":"address"}],"outputs":[{"name":"route","type":"tuple","components":[{"name":"venue","type":"uint8"},{"name":"hop1","type":"tuple","components":[{"name":"currency0","type":"address"},{"name":"currency1","type":"address"},{"name":"fee","type":"uint24"},{"name":"tickSpacing","type":"int24"},{"name":"hooks","type":"address"}]},{"name":"hasHop2","type":"bool"},{"name":"hop2","type":"tuple","components":[{"name":"currency0","type":"address"},{"name":"currency1","type":"address"},{"name":"fee","type":"uint24"},{"name":"tickSpacing","type":"int24"},{"name":"hooks","type":"address"}]},{"name":"twapPool","type":"address"},{"name":"v3FeeTier","type":"uint24"},{"name":"maxClipQuote","type":"uint128"}]}],"stateMutability":"view"},
   {"type":"function","name":"governance","inputs":[],"outputs":[{"name":"","type":"address"}],"stateMutability":"view"},
   {"type":"function","name":"isDirectQuoteEnabled","inputs":[{"name":"asset","type":"address"}],"outputs":[{"name":"","type":"bool"}],"stateMutability":"view"},
   {"type":"function","name":"isDividendRewardEnabled","inputs":[{"name":"asset","type":"address"}],"outputs":[{"name":"","type":"bool"}],"stateMutability":"view"},
   {"type":"function","name":"pendingGovernance","inputs":[],"outputs":[{"name":"","type":"address"}],"stateMutability":"view"},
+  {"type":"function","name":"poolManager","inputs":[],"outputs":[{"name":"","type":"address"}],"stateMutability":"view"},
   {"type":"function","name":"setAssetConfig","inputs":[{"name":"asset","type":"address"},{"name":"cfg","type":"tuple","components":[{"name":"directQuoteEnabled","type":"bool"},{"name":"dividendRewardEnabled","type":"bool"},{"name":"startTick","type":"int24"},{"name":"lpRangeTicks","type":"int24"},{"name":"maxImpactBps","type":"uint16"},{"name":"cooldownSeconds","type":"uint32"},{"name":"minConvertAmount","type":"uint128"},{"name":"maxClipQuote","type":"uint128"},{"name":"twapPool","type":"address"},{"name":"v3FeeTier","type":"uint24"}]}],"outputs":[],"stateMutability":"nonpayable"},
   {"type":"function","name":"setAssetConfigsBatch","inputs":[{"name":"assets","type":"address[]"},{"name":"cfgs","type":"tuple[]","components":[{"name":"directQuoteEnabled","type":"bool"},{"name":"dividendRewardEnabled","type":"bool"},{"name":"startTick","type":"int24"},{"name":"lpRangeTicks","type":"int24"},{"name":"maxImpactBps","type":"uint16"},{"name":"cooldownSeconds","type":"uint32"},{"name":"minConvertAmount","type":"uint128"},{"name":"maxClipQuote","type":"uint128"},{"name":"twapPool","type":"address"},{"name":"v3FeeTier","type":"uint24"}]}],"outputs":[],"stateMutability":"nonpayable"},
-  {"type":"function","name":"setPairRoute","inputs":[{"name":"quoteAsset","type":"address"},{"name":"rewardAsset","type":"address"},{"name":"twapPool","type":"address"},{"name":"v3FeeTier","type":"uint24"}],"outputs":[],"stateMutability":"nonpayable"},
+  {"type":"function","name":"setPairRoute","inputs":[{"name":"quoteAsset","type":"address"},{"name":"rewardAsset","type":"address"},{"name":"route","type":"tuple","components":[{"name":"venue","type":"uint8"},{"name":"hop1","type":"tuple","components":[{"name":"currency0","type":"address"},{"name":"currency1","type":"address"},{"name":"fee","type":"uint24"},{"name":"tickSpacing","type":"int24"},{"name":"hooks","type":"address"}]},{"name":"hasHop2","type":"bool"},{"name":"hop2","type":"tuple","components":[{"name":"currency0","type":"address"},{"name":"currency1","type":"address"},{"name":"fee","type":"uint24"},{"name":"tickSpacing","type":"int24"},{"name":"hooks","type":"address"}]},{"name":"twapPool","type":"address"},{"name":"v3FeeTier","type":"uint24"},{"name":"maxClipQuote","type":"uint128"}]}],"outputs":[],"stateMutability":"nonpayable"},
   {"type":"function","name":"transferGovernance","inputs":[{"name":"newGovernance","type":"address"}],"outputs":[],"stateMutability":"nonpayable"},
   {"type":"event","name":"AssetConfigured","inputs":[{"name":"asset","type":"address","indexed":true},{"name":"directQuoteEnabled","type":"bool","indexed":false},{"name":"dividendRewardEnabled","type":"bool","indexed":false},{"name":"maxImpactBps","type":"uint16","indexed":false}],"anonymous":false},
   {"type":"event","name":"GovernanceTransferStarted","inputs":[{"name":"currentGovernance","type":"address","indexed":true},{"name":"pendingGovernance","type":"address","indexed":true}],"anonymous":false},
   {"type":"event","name":"GovernanceTransferred","inputs":[{"name":"previousGovernance","type":"address","indexed":true},{"name":"newGovernance","type":"address","indexed":true}],"anonymous":false},
-  {"type":"event","name":"PairRouteConfigured","inputs":[{"name":"quoteAsset","type":"address","indexed":true},{"name":"rewardAsset","type":"address","indexed":true},{"name":"twapPool","type":"address","indexed":false},{"name":"v3FeeTier","type":"uint24","indexed":false}],"anonymous":false},
+  {"type":"event","name":"PairRouteConfigured","inputs":[{"name":"quoteAsset","type":"address","indexed":true},{"name":"rewardAsset","type":"address","indexed":true},{"name":"venue","type":"uint8","indexed":false},{"name":"hop1PoolId","type":"bytes32","indexed":false},{"name":"hop2PoolId","type":"bytes32","indexed":false},{"name":"twapPool","type":"address","indexed":false},{"name":"v3FeeTier","type":"uint24","indexed":false},{"name":"maxClipQuote","type":"uint128","indexed":false}],"anonymous":false},
 ] as const;
 
 export const MEME_TOKEN_ABI = [
@@ -190,7 +191,7 @@ export const HARD_ASSET_DIVIDEND_VAULT_ABI = [
   {"type":"function","name":"assetRegistry","inputs":[],"outputs":[{"name":"","type":"address"}],"stateMutability":"view"},
   {"type":"function","name":"claim","inputs":[{"name":"token","type":"address"}],"outputs":[],"stateMutability":"nonpayable"},
   {"type":"function","name":"claimBatch","inputs":[{"name":"tokens","type":"address[]"}],"outputs":[],"stateMutability":"nonpayable"},
-  {"type":"function","name":"convertAndDistribute","inputs":[{"name":"token","type":"address"},{"name":"clipAmount","type":"uint256"},{"name":"minRewardOut","type":"uint256"},{"name":"deadline","type":"uint256"},{"name":"useFiller","type":"bool"}],"outputs":[],"stateMutability":"nonpayable"},
+  {"type":"function","name":"convertAndDistribute","inputs":[{"name":"token","type":"address"},{"name":"clipAmount","type":"uint256"},{"name":"minRewardOut","type":"uint256"},{"name":"deadline","type":"uint256"}],"outputs":[],"stateMutability":"nonpayable"},
   {"type":"function","name":"deployer","inputs":[],"outputs":[{"name":"","type":"address"}],"stateMutability":"view"},
   {"type":"function","name":"emergencyConvertWithTwap","inputs":[{"name":"token","type":"address"}],"outputs":[],"stateMutability":"nonpayable"},
   {"type":"function","name":"filler","inputs":[],"outputs":[{"name":"","type":"address"}],"stateMutability":"view"},
@@ -203,6 +204,7 @@ export const HARD_ASSET_DIVIDEND_VAULT_ABI = [
   {"type":"function","name":"onTokenTransfer","inputs":[{"name":"from","type":"address"},{"name":"to","type":"address"},{"name":"amount","type":"uint256"}],"outputs":[],"stateMutability":"nonpayable"},
   {"type":"function","name":"pendingGovernance","inputs":[],"outputs":[{"name":"","type":"address"}],"stateMutability":"view"},
   {"type":"function","name":"pendingReward","inputs":[{"name":"token","type":"address"},{"name":"account","type":"address"}],"outputs":[{"name":"","type":"uint256"}],"stateMutability":"view"},
+  {"type":"function","name":"poolManager","inputs":[],"outputs":[{"name":"","type":"address"}],"stateMutability":"view"},
   {"type":"function","name":"registerToken","inputs":[{"name":"token","type":"address"},{"name":"quoteAsset","type":"address"},{"name":"rewardAsset","type":"address"},{"name":"excludedAddresses","type":"address[]"}],"outputs":[],"stateMutability":"nonpayable"},
   {"type":"function","name":"rewardDebt","inputs":[{"name":"token","type":"address"},{"name":"account","type":"address"}],"outputs":[{"name":"","type":"uint256"}],"stateMutability":"view"},
   {"type":"function","name":"rewardStreams","inputs":[{"name":"token","type":"address"}],"outputs":[{"name":"rewardRate","type":"uint256"},{"name":"remainingScaled","type":"uint256"},{"name":"periodFinish","type":"uint40"},{"name":"lastUpdateTime","type":"uint40"}],"stateMutability":"view"},
@@ -211,6 +213,7 @@ export const HARD_ASSET_DIVIDEND_VAULT_ABI = [
   {"type":"function","name":"swapRouter","inputs":[],"outputs":[{"name":"","type":"address"}],"stateMutability":"view"},
   {"type":"function","name":"tokenStates","inputs":[{"name":"token","type":"address"}],"outputs":[{"name":"quoteAsset","type":"address"},{"name":"rewardAsset","type":"address"},{"name":"accRewardPerShare","type":"uint256"},{"name":"eligibleSupply","type":"uint256"},{"name":"pendingQuote","type":"uint256"},{"name":"totalConverted","type":"uint256"},{"name":"totalClaimed","type":"uint256"},{"name":"lastConvertAt","type":"uint40"},{"name":"firstPendingSince","type":"uint40"},{"name":"registered","type":"bool"}],"stateMutability":"view"},
   {"type":"function","name":"transferGovernance","inputs":[{"name":"newGovernance","type":"address"}],"outputs":[],"stateMutability":"nonpayable"},
+  {"type":"function","name":"unlockCallback","inputs":[{"name":"data","type":"bytes"}],"outputs":[{"name":"","type":"bytes"}],"stateMutability":"nonpayable"},
   {"type":"function","name":"whype","inputs":[],"outputs":[{"name":"","type":"address"}],"stateMutability":"view"},
   {"type":"event","name":"DividendClaimed","inputs":[{"name":"token","type":"address","indexed":true},{"name":"account","type":"address","indexed":true},{"name":"rewardAsset","type":"address","indexed":true},{"name":"amount","type":"uint256","indexed":false}],"anonymous":false},
   {"type":"event","name":"DividendsDistributed","inputs":[{"name":"token","type":"address","indexed":true},{"name":"quoteAsset","type":"address","indexed":true},{"name":"rewardAsset","type":"address","indexed":true},{"name":"quoteClip","type":"uint256","indexed":false},{"name":"rewardDistributed","type":"uint256","indexed":false},{"name":"accRewardPerShare","type":"uint256","indexed":false},{"name":"isEmergency","type":"bool","indexed":false}],"anonymous":false},
@@ -401,6 +404,7 @@ export const POUR_BUYBACK_VAULT_ABI = [
   {"type":"function","name":"totalHypeSpent","inputs":[],"outputs":[{"name":"","type":"uint256"}],"stateMutability":"view"},
   {"type":"function","name":"totalPourBurned","inputs":[],"outputs":[{"name":"","type":"uint256"}],"stateMutability":"view"},
   {"type":"function","name":"transferGovernance","inputs":[{"name":"newGovernance","type":"address"}],"outputs":[],"stateMutability":"nonpayable"},
+  {"type":"function","name":"unlockCallback","inputs":[{"name":"data","type":"bytes"}],"outputs":[{"name":"","type":"bytes"}],"stateMutability":"nonpayable"},
   {"type":"function","name":"whype","inputs":[],"outputs":[{"name":"","type":"address"}],"stateMutability":"view"},
   {"type":"event","name":"BurnParamsUpdated","inputs":[{"name":"maxClipHype","type":"uint128","indexed":false},{"name":"cooldownSeconds","type":"uint32","indexed":false}],"anonymous":false},
   {"type":"event","name":"BuybackRouterProposalCancelled","inputs":[{"name":"cancelledRouter","type":"address","indexed":true}],"anonymous":false},
@@ -478,6 +482,7 @@ export const POUR_ERRORS_ABI = [
   {"type":"error","name":"DeadlineTooFar","inputs":[]},
   {"type":"error","name":"DevBuyExceedsCap","inputs":[]},
   {"type":"error","name":"DirectPoolInitForbidden","inputs":[]},
+  {"type":"error","name":"EmergencyFallbackUnavailable","inputs":[]},
   {"type":"error","name":"EmergencyNotReady","inputs":[]},
   {"type":"error","name":"EpochAlreadyFinalized","inputs":[]},
   {"type":"error","name":"EpochNotEnded","inputs":[]},
@@ -492,6 +497,7 @@ export const POUR_ERRORS_ABI = [
   {"type":"error","name":"InvalidFeeTier","inputs":[]},
   {"type":"error","name":"InvalidImpactCap","inputs":[]},
   {"type":"error","name":"InvalidMontraOrigin","inputs":[]},
+  {"type":"error","name":"InvalidRoute","inputs":[]},
   {"type":"error","name":"InvalidSignature","inputs":[]},
   {"type":"error","name":"InvalidSplitBps","inputs":[]},
   {"type":"error","name":"InvalidVanitySuffix","inputs":[]},
@@ -529,4 +535,68 @@ export const ERC20_ABI = [
   {"type":"function","name":"approve","stateMutability":"nonpayable","inputs":[{"name":"spender","type":"address"},{"name":"value","type":"uint256"}],"outputs":[{"name":"","type":"bool"}]},
   {"type":"function","name":"transfer","stateMutability":"nonpayable","inputs":[{"name":"to","type":"address"},{"name":"value","type":"uint256"}],"outputs":[{"name":"","type":"bool"}]},
   {"type":"function","name":"transferFrom","stateMutability":"nonpayable","inputs":[{"name":"from","type":"address"},{"name":"to","type":"address"},{"name":"value","type":"uint256"}],"outputs":[{"name":"","type":"bool"}]},
+] as const;
+
+export const V4_QUOTER_ABI = [
+  {
+    type: 'function',
+    name: 'quoteExactInputSingle',
+    stateMutability: 'nonpayable',
+    inputs: [
+      {
+        name: 'params',
+        type: 'tuple',
+        components: [
+          {
+            name: 'poolKey',
+            type: 'tuple',
+            components: [
+              { name: 'currency0', type: 'address' },
+              { name: 'currency1', type: 'address' },
+              { name: 'fee', type: 'uint24' },
+              { name: 'tickSpacing', type: 'int24' },
+              { name: 'hooks', type: 'address' },
+            ],
+          },
+          { name: 'zeroForOne', type: 'bool' },
+          { name: 'exactAmount', type: 'uint128' },
+          { name: 'hookData', type: 'bytes' },
+        ],
+      },
+    ],
+    outputs: [
+      { name: 'amountOut', type: 'uint256' },
+      { name: 'gasEstimate', type: 'uint256' },
+    ],
+  },
+  {
+    type: 'function',
+    name: 'quoteExactInput',
+    stateMutability: 'nonpayable',
+    inputs: [
+      {
+        name: 'params',
+        type: 'tuple',
+        components: [
+          { name: 'exactCurrency', type: 'address' },
+          {
+            name: 'path',
+            type: 'tuple[]',
+            components: [
+              { name: 'intermediateCurrency', type: 'address' },
+              { name: 'fee', type: 'uint24' },
+              { name: 'tickSpacing', type: 'int24' },
+              { name: 'hooks', type: 'address' },
+              { name: 'hookData', type: 'bytes' },
+            ],
+          },
+          { name: 'exactAmount', type: 'uint128' },
+        ],
+      },
+    ],
+    outputs: [
+      { name: 'amountOut', type: 'uint256' },
+      { name: 'gasEstimate', type: 'uint256' },
+    ],
+  },
 ] as const;

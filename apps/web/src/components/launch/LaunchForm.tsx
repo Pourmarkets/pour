@@ -77,6 +77,7 @@ import {
   formatLaunchRewardPhrase,
   getLaunchDividendRewardOptions,
   getLaunchRewardRouteCandidates,
+  hasNonZeroPairRoute,
   isDividendAssetPayable,
   isFillerRateFresh,
   isGoldAssetAddress,
@@ -104,11 +105,6 @@ function parseFillerRateTuple(result: unknown): FillerRateSnapshot | null {
   const maxAge = Number(result[2] ?? 0);
   if (!Number.isFinite(updatedAt) || !Number.isFinite(maxAge)) return null;
   return { rewardPerQuoteE18, updatedAt, maxAge };
-}
-
-function hasNonZeroRoutePool(result: unknown): boolean {
-  const twapPool = Array.isArray(result) ? result[0] : undefined;
-  return typeof twapPool === 'string' && isAddress(twapPool) && getAddress(twapPool) !== zeroAddress;
 }
 
 const CAT_BODY_PATH =
@@ -534,7 +530,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     const v3Routable = new Set<string>();
     for (let i = 0; i < routeCount; i += 1) {
       const item = routeResults[i];
-      if (hasNonZeroRoutePool(item?.result)) {
+      if (hasNonZeroPairRoute(item?.result)) {
         v3Routable.add(getAddress(rewardRouteCandidates[i]!.address).toLowerCase());
       }
     }
@@ -557,8 +553,8 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
         typeof goldSupplyResults[i]?.result === 'bigint' ? (goldSupplyResults[i]!.result as bigint) : 0n;
       goldSupplyByAddr.set(goldLower, totalSupply);
 
-      const hasHypeRoute = hasNonZeroRoutePool(goldHypeRouteResults[i]?.result);
-      const hasUsdcRoute = hasNonZeroRoutePool(goldUsdcRouteResults[i]?.result);
+      const hasHypeRoute = hasNonZeroPairRoute(goldHypeRouteResults[i]?.result);
+      const hasUsdcRoute = hasNonZeroPairRoute(goldUsdcRouteResults[i]?.result);
       const fillerBalance =
         typeof goldFillerBalResults[i]?.result === 'bigint' ? (goldFillerBalResults[i]!.result as bigint) : 0n;
       const hypeRate = parseFillerRateTuple(goldHypeRateResults[i]?.result);

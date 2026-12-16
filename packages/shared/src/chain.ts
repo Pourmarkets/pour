@@ -8,6 +8,7 @@ export const ELYSIUM_V3_WHYPE_USDC_500 =
 
 export const ELYSIUM_ADDRESSES = {
   PoolManager: '0xE2e105d3F7209A9DA11f83cCf3E7398a753823F1',
+  V4Quoter: '0x379F556c5a748BD7Cc9baF0F7A344094Ac1814f5',
   UniswapV3Factory: '0x1707327F626496A7b5b3872e7E4d2879Df7d7a9f',
   SwapRouter02: '0x2d01411773c8C24805306E89A41F7855C3c4Fe65',
   Multicall3: '0xcA11bde05977b3631167028862bE2a173976CA11',
@@ -386,6 +387,89 @@ export const HARD_ASSET_CATALOG: readonly HardAssetMetadata[] = [
     accentColor: '#7C3AED',
   },
 ] as const;
+
+export interface V4DividendPoolSpec {
+  readonly symbol: string;
+  readonly address: Address;
+  readonly poolId: `0x${string}`;
+  readonly fee: number;
+  readonly tickSpacing: number;
+}
+
+/**
+ * Live hookless Uniswap V4 native-HYPE pools on Elysium (`PoolManager` `0xE2e1...23F1`)
+ * registered in `AssetRegistry` for automatic 1-hop (`HYPE -> asset`, `USDC -> HYPE`)
+ * and 2-hop (`USDC -> HYPE -> asset`) dividend conversions.
+ */
+export const V4_DIVIDEND_POOLS: readonly V4DividendPoolSpec[] = [
+  {
+    symbol: 'kHYPE',
+    address: ELYSIUM_ADDRESSES.KHYPE,
+    poolId: '0xd816ef2ae42a2533e16fd371f2d9ecdd0c1a27551d18bcec80ec48b0a7780e7b',
+    fee: 100,
+    tickSpacing: 1,
+  },
+  {
+    symbol: 'KNTQ',
+    address: ELYSIUM_ADDRESSES.KNTQ,
+    poolId: '0xf9b8a9101438145d62c9f03156b203c6c573931167e2d36f9061a32575706c8a',
+    fee: 3000,
+    tickSpacing: 60,
+  },
+  {
+    symbol: 'USDC',
+    address: ELYSIUM_ADDRESSES.USDC,
+    poolId: '0xb3032695ffb0a66e6342876dd2386835471466cb2bb70f341947d98a69e265cc',
+    fee: 3000,
+    tickSpacing: 60,
+  },
+  {
+    symbol: 'wSPYx',
+    address: ELYSIUM_ADDRESSES.WSPYX,
+    poolId: '0xd94125778d903b6eff55896e4b86a1a2ce62a38aca095a3e460d0b4cdc523a85',
+    fee: 3000,
+    tickSpacing: 60,
+  },
+  {
+    symbol: 'wNVDAx',
+    address: ELYSIUM_ADDRESSES.WNVDAX,
+    poolId: '0x3c916432c8fe3ad1faaee2223e8d1e3fb3a3894ce93218a86e69884efcc229dc',
+    fee: 3000,
+    tickSpacing: 60,
+  },
+  {
+    symbol: 'wQQQx',
+    address: ELYSIUM_ADDRESSES.WQQQX,
+    poolId: '0x8b7d407d46cf79729eb5c6e36d53b065feb5bab7c13ae87dbc6bd35b0a3220d2',
+    fee: 3000,
+    tickSpacing: 60,
+  },
+  {
+    symbol: 'EQSPCX',
+    address: ELYSIUM_ADDRESSES.EQSPCX,
+    poolId: '0x1878bbe14eefc6b2f49934ba4df740a37171ce20e3b753f685100ccf839aded0',
+    fee: 3000,
+    tickSpacing: 60,
+  },
+  {
+    symbol: 'EQTSLA',
+    address: ELYSIUM_ADDRESSES.EQTSLA,
+    poolId: '0x4f7b165032c4fdea9759c96f8f667fed87e8cf0f17d9cf7046ef5918920b18bd',
+    fee: 3000,
+    tickSpacing: 60,
+  },
+  {
+    symbol: 'UBTC',
+    address: ELYSIUM_ADDRESSES.UBTC,
+    poolId: '0xf8422f86d1aee24bd814ecc8b1b34c6d4393f53d045a2a9bdb4ea32557a9bd75',
+    fee: 3000,
+    tickSpacing: 60,
+  },
+] as const;
+
+export const V4_DIVIDEND_ROUTED_ADDRESS_SET: ReadonlySet<string> = new Set(
+  V4_DIVIDEND_POOLS.map((pool) => pool.address.toLowerCase()),
+);
 
 export const ELYSIUM_108MS_DEFAULTS = {
   blockTimeMs: 108,

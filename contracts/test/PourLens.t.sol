@@ -27,6 +27,8 @@ import {
     AssetConfig,
     IMontraRegistry,
     LaunchParams,
+    PairRoute,
+    RouteVenue,
     SplitRecipient,
     VaultMode
 } from "../src/interfaces/IPourInterfaces.sol";
@@ -208,12 +210,18 @@ contract PourLensTest is Test {
         v3Router = new LensDummyRouter();
         zapRouter = new LensDummyZapRouter();
         montraRegistry = new LensMockMontraRegistry();
-        registry = new AssetRegistry(governance);
+        registry = new AssetRegistry(governance, address(poolManager));
         referralVault = new ReferralVault();
         socialFeeVault = new SocialFeeVault(governance, oauthAttestor);
         filler = new HardAssetFiller(governance, treasury, keeper);
         dividendVault = new HardAssetDividendVault(
-            governance, keeper, address(registry), address(v3Router), address(whype), address(filler)
+            governance,
+            keeper,
+            address(registry),
+            address(poolManager),
+            address(v3Router),
+            address(whype),
+            address(filler)
         );
         dailyArena = new DailyArena();
         pourBuybackVault = new PourBuybackVault(
@@ -560,8 +568,11 @@ contract PourLensTest is Test {
 
         // Once governance configures a TWAP pool (with v3FeeTier == 0 falling back to rewardCfg.v3FeeTier),
         // emergencyReady flips true.
+        PairRoute memory twapOnlyRoute;
+        twapOnlyRoute.venue = RouteVenue.V3;
+        twapOnlyRoute.twapPool = makeAddr("rewardTwapPool");
         vm.prank(governance);
-        registry.setPairRoute(address(0), address(rewardAsset), makeAddr("rewardTwapPool"), 0);
+        registry.setPairRoute(address(0), address(rewardAsset), twapOnlyRoute);
         PourLens.TokenOverview memory ovStalled = lens.getTokenOverview(divToken);
         assertTrue(ovStalled.dividend.emergencyReady);
 
@@ -692,7 +703,7 @@ contract PourLensTest is Test {
         // Convert native HYPE dividends 1:1 and advance across the linear stream so trader has claimable dividends.
         (,,,, uint256 pendingQuote,,,,,) = dividendVault.tokenStates(divToken);
         vm.prank(keeper);
-        dividendVault.convertAndDistribute(divToken, pendingQuote, pendingQuote, vm.getBlockTimestamp() + 60, false);
+        dividendVault.convertAndDistribute(divToken, pendingQuote, pendingQuote, vm.getBlockTimestamp() + 60);
         vm.warp(vm.getBlockTimestamp() + dividendVault.REWARD_STREAM_DURATION());
 
         LensRevertingToken badToken = new LensRevertingToken();
@@ -990,7 +1001,7 @@ contract PourLensTest is Test {
         // Execute a keeper conversion of 0.05 ether (leaving 0.11 ether >= minConvertAmount, but starting 300s cooldown).
         // Even if firstPendingSince was NOT reset (e.g. emergency clip), cooldown blocks emergencyReady.
         vm.prank(keeper);
-        dividendVault.convertAndDistribute(hypeDivToken, 0.05 ether, 0.05 ether, vm.getBlockTimestamp() + 60, false);
+        dividendVault.convertAndDistribute(hypeDivToken, 0.05 ether, 0.05 ether, vm.getBlockTimestamp() + 60);
         assertFalse(lens.getTokenOverview(hypeDivToken).dividend.emergencyReady);
 
         // After 24h again, trigger permissionless emergencyConvertWithTwap on first clip by capping maxClipQuote to 0.05 ether.

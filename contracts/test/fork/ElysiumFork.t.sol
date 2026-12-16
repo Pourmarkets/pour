@@ -670,7 +670,7 @@ contract ElysiumForkTest is Test {
         uint256 treasuryHypeBefore = treasury.balance;
         uint256 vaultGoldBefore = IERC20(XAUT0).balanceOf(address(s.dividendVault));
         vm.prank(keeper);
-        s.dividendVault.convertAndDistribute(token, pendingQuote, 1, block.timestamp + 60, true);
+        s.dividendVault.convertAndDistribute(token, pendingQuote, 1, block.timestamp + 60);
         uint256 xautReceived = IERC20(XAUT0).balanceOf(address(s.dividendVault)) - vaultGoldBefore;
         assertGt(xautReceived, 0, "HardAssetFiller must deliver XAUt0");
         assertEq(treasury.balance - treasuryHypeBefore, pendingQuote, "Treasury must receive HYPE quote proceeds");
@@ -886,15 +886,10 @@ contract ElysiumForkTest is Test {
         (,,,, uint256 pendingQuote,,,,,) = s.dividendVault.tokenStates(token);
         assertGt(pendingQuote, 0, "pendingQuote zero");
 
-        // Confirm SwapRouter02 (V3) path reverts because no active V3 route exists (live pools are V4 dynamic-fee).
-        vm.prank(keeper);
-        vm.expectRevert(PourErrors.InsufficientLiquidity.selector);
-        s.dividendVault.convertAndDistribute(token, pendingQuote, 1, block.timestamp + 60, false);
-
-        // Execute live reward conversion via HardAssetFiller and verify holder claim.
+        // Execute live reward conversion via HardAssetFiller (RouteVenue.NONE) and verify holder claim.
         uint256 vaultBalBefore = IERC20(c.asset).balanceOf(address(s.dividendVault));
         vm.prank(keeper);
-        s.dividendVault.convertAndDistribute(token, pendingQuote, 1, block.timestamp + 60, true);
+        s.dividendVault.convertAndDistribute(token, pendingQuote, 1, block.timestamp + 60);
         uint256 vaultBalAfter = IERC20(c.asset).balanceOf(address(s.dividendVault));
         uint256 received = vaultBalAfter - vaultBalBefore;
         assertGt(received, 0, "filler conversion delivered zero reward");
@@ -1090,7 +1085,7 @@ contract ElysiumForkTest is Test {
                     minConvertAmount: 1e4,
                     maxClipQuote: 0.05e8,
                     twapPool: address(0),
-                    v3FeeTier: 3000
+                    v3FeeTier: 0
                 })
             );
         s.filler.setRateBounds(address(0), UBTC, deploy.UBTC_HYPE_MIN_RATE_E18(), deploy.UBTC_HYPE_MAX_RATE_E18());
@@ -1139,7 +1134,7 @@ contract ElysiumForkTest is Test {
         assertGt(pendingQuote, 0, "pendingQuote zero");
 
         vm.prank(keeper);
-        s.dividendVault.convertAndDistribute(token, pendingQuote, 1, block.timestamp + 60, true);
+        s.dividendVault.convertAndDistribute(token, pendingQuote, 1, block.timestamp + 60);
 
         skip(6 hours + 1);
         uint256 claimableBtc = s.dividendVault.pendingReward(token, trader);
@@ -1243,12 +1238,12 @@ contract ElysiumForkTest is Test {
     }
 
     function _deployForkStack() internal returns (ForkStack memory s) {
-        s.registry = new AssetRegistry(governance);
+        s.registry = new AssetRegistry(governance, POOL_MANAGER);
         s.referralVault = new ReferralVault();
         s.socialFeeVault = new SocialFeeVault(governance, oauthAttestor);
         s.filler = new HardAssetFiller(governance, treasury, keeper);
         s.dividendVault = new HardAssetDividendVault(
-            governance, keeper, address(s.registry), SWAP_ROUTER_02, WHYPE, address(s.filler)
+            governance, keeper, address(s.registry), POOL_MANAGER, SWAP_ROUTER_02, WHYPE, address(s.filler)
         );
         s.dailyArena = new DailyArena();
         s.pourBuybackVault =

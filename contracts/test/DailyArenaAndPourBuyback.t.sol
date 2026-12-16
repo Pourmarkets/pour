@@ -324,7 +324,7 @@ contract DailyArenaAndPourBuybackTest is Test {
         arena.setHookOnce(address(mockHook));
 
         // Deploy PourBuybackVault dependencies.
-        registry = new AssetRegistry(governance);
+        registry = new AssetRegistry(governance, makeAddr("poolManager"));
         whype = new MockArenaWHYPE();
         swapRouter = new MockArenaSwapRouter02();
         buybackRouter = new MockPourBuybackRouter();

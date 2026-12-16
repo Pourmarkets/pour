@@ -69,10 +69,10 @@ describe('runDividendLoop', () => {
     expect(gw.sendConvertAndDistribute).not.toHaveBeenCalled();
   });
 
-  it('picks best execution between DEX and fresh bounded HardAssetFiller with non-zero slippage floor', async () => {
+  it('uses fresh bounded HardAssetFiller when no DEX route quote exists, with non-zero slippage floor', async () => {
     const now = 1_700_000_500;
     const fillerState = {
-      rewardPerQuoteE18: parseEther('6'), // 10 HYPE * 6 * (1 - 0.5%) = 59.7 reward (> 50 DEX)
+      rewardPerQuoteE18: parseEther('6'), // 10 HYPE * 6 * (1 - 0.5%) = 59.7 reward
       updatedAt: now - 30,
       maxAge: 300,
       spreadBps: 50,
@@ -86,7 +86,7 @@ describe('runDividendLoop', () => {
       { [TOK_A]: baseState({ pendingQuote: parseEther('25') }) },
       {
         getFillerQuoteState: vi.fn(async () => fillerState),
-        quoteDexSwap: vi.fn(async () => parseEther('50')),
+        quoteDexSwap: vi.fn(async () => 0n),
       },
     );
 
@@ -100,14 +100,12 @@ describe('runDividendLoop', () => {
     });
 
     expect(reports[0]?.action).toBe('converted');
-    expect(reports[0]?.useFiller).toBe(true);
     expect(reports[0]?.clipAmount).toBe(parseEther('10')); // clipped to maxClipQuote
     expect(gw.sendConvertAndDistribute).toHaveBeenCalledWith({
       token: TOK_A,
       clipAmount: parseEther('10'),
       minRewardOut: (parseEther('59.7') * 9900n) / 10000n,
       deadline: BigInt(now + 120),
-      useFiller: true,
     });
   });
 
@@ -168,8 +166,125 @@ describe('runDividendLoop', () => {
       action: 'dry_run_convert',
       clipAmount: parseEther('5'),
       minRewardOut: parseEther('5'),
-      useFiller: false,
     });
     expect(gw.sendConvertAndDistribute).not.toHaveBeenCalled();
+  });
+
+  it('caps clipAmount at min(quoteCfg.maxClipQuote, route.maxClipQuote) for thin routes', async () => {
+    const now = 1_700_000_500;
+    const gw = makeGateway(
+      { [TOK_A]: baseState({ pendingQuote: parseEther('40') }) },
+      {
+        getQuoteAssetConfig: vi.fn(async () => ({
+          minConvertAmount: parseEther('1'),
+          maxClipQuote: parseEther('50'),
+          cooldownSeconds: 300,
+          maxImpactBps: 300,
+        })),
+        getPairRoute: vi.fn(async () => ({
+          venue: 2,
+          maxClipQuote: parseEther('8'),
+        })),
+        quoteDexSwap: vi.fn(async ({ clipAmount }) => clipAmount * 2n),
+      },
+    );
+
+    const reports = await runDividendLoop({
+      gateway: gw,
+      candidateTokens: [TOK_A],
+      slippageBps: 100,
+      txDeadlineSeconds: 120,
+      dryRun: false,
+      now: () => now,
+    });
+
+    expect(reports[0]?.action).toBe('converted');
+    expect(reports[0]?.clipAmount).toBe(parseEther('8'));
+    expect(gw.quoteDexSwap).toHaveBeenCalledWith({
+      quoteAsset: zeroAddress,
+      rewardAsset: REWARD_GOLD,
+      clipAmount: parseEther('8'),
+    });
+    expect(gw.sendConvertAndDistribute).toHaveBeenCalledWith({
+      token: TOK_A,
+      clipAmount: parseEther('8'),
+      minRewardOut: (parseEther('16') * 9900n) / 10000n,
+      deadline: BigInt(now + 120),
+    });
+  });
+
+  it('follows AssetRegistry V4 venue strictly without calling or falling back to HardAssetFiller', async () => {
+    const now = 1_700_000_500;
+    const fillerState = {
+      rewardPerQuoteE18: parseEther('99'),
+      updatedAt: now - 10,
+      maxAge: 3600,
+      spreadBps: 50,
+      minRateE18: parseEther('1'),
+      maxRateE18: parseEther('1000'),
+      inventoryBalance: parseEther('10000'),
+    };
+    const gw = makeGateway(
+      { [TOK_A]: baseState({ pendingQuote: parseEther('5') }) },
+      {
+        getPairRoute: vi.fn(async () => ({ venue: 2, maxClipQuote: parseEther('8') })),
+        quoteDexSwap: vi.fn(async () => 0n),
+        getFillerQuoteState: vi.fn(async () => fillerState),
+      },
+    );
+
+    const reports = await runDividendLoop({
+      gateway: gw,
+      candidateTokens: [TOK_A],
+      slippageBps: 100,
+      txDeadlineSeconds: 120,
+      dryRun: false,
+      now: () => now,
+    });
+
+    // V4 route whose DEX quote returns 0n must skip rather than falling back to filler.
+    expect(reports[0]?.action).toBe('skipped_zero_min_out');
+    expect(gw.getFillerQuoteState).not.toHaveBeenCalled();
+    expect(gw.sendConvertAndDistribute).not.toHaveBeenCalled();
+  });
+
+  it('routes venue=0 strictly to HardAssetFiller without calling quoteDexSwap', async () => {
+    const now = 1_700_000_500;
+    const fillerState = {
+      rewardPerQuoteE18: parseEther('2'),
+      updatedAt: now - 10,
+      maxAge: 3600,
+      spreadBps: 50,
+      minRateE18: parseEther('1'),
+      maxRateE18: parseEther('10'),
+      inventoryBalance: parseEther('1000'),
+    };
+    const gw = makeGateway(
+      { [TOK_A]: baseState({ pendingQuote: parseEther('5') }) },
+      {
+        getPairRoute: vi.fn(async () => ({ venue: 0, maxClipQuote: 0n })),
+        quoteDexSwap: vi.fn(async () => parseEther('50')),
+        getFillerQuoteState: vi.fn(async () => fillerState),
+      },
+    );
+
+    const reports = await runDividendLoop({
+      gateway: gw,
+      candidateTokens: [TOK_A],
+      slippageBps: 100,
+      txDeadlineSeconds: 120,
+      dryRun: false,
+      now: () => now,
+    });
+
+    expect(reports[0]?.action).toBe('converted');
+    expect(gw.quoteDexSwap).not.toHaveBeenCalled();
+    expect(gw.getFillerQuoteState).toHaveBeenCalledWith(zeroAddress, REWARD_GOLD);
+    expect(gw.sendConvertAndDistribute).toHaveBeenCalledWith({
+      token: TOK_A,
+      clipAmount: parseEther('5'),
+      minRewardOut: (parseEther('9.95') * 9900n) / 10000n,
+      deadline: BigInt(now + 120),
+    });
   });
 });

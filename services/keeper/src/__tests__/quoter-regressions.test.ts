@@ -154,10 +154,33 @@ describe('Keeper audit regressions (eth_call router quoter, reward cooldown, WHY
     const readContract = vi.fn(async (req: { functionName: string; args?: readonly unknown[] }) => {
       if (req.functionName === 'getPairRoute') {
         seenPairArgs.push(req.args);
+        const emptyKey = {
+          currency0: zeroAddress,
+          currency1: zeroAddress,
+          fee: 0,
+          tickSpacing: 0,
+          hooks: zeroAddress,
+        };
         if (req.args?.[0] === ELYSIUM_ADDRESSES.KNTQ) {
-          return [mockPool, 0] as const;
+          return {
+            venue: 1,
+            hop1: emptyKey,
+            hasHop2: false,
+            hop2: emptyKey,
+            twapPool: mockPool,
+            v3FeeTier: 0,
+            maxClipQuote: 0n,
+          };
         }
-        return [mockPool, 500] as const;
+        return {
+          venue: 1,
+          hop1: emptyKey,
+          hasHop2: false,
+          hop2: emptyKey,
+          twapPool: mockPool,
+          v3FeeTier: 500,
+          maxClipQuote: 0n,
+        };
       }
       if (req.functionName === 'tokenToPoolId') {
         return `0x${'ab'.repeat(32)}` as Hex;
@@ -211,5 +234,97 @@ describe('Keeper audit regressions (eth_call router quoter, reward cooldown, WHY
     const pourOut = await quoter.quoteHypeToPourOut(TOK_A, parseEther('10'));
     expect(pourOut).toBe(191_216_581n * 10n ** 18n);
     expect(seenEthCalls[2]?.to).toBe(hook);
+  });
+
+  it('quotes 1-hop and 2-hop Uniswap V4 routes through V4Quoter (quoteExactInputSingle and quoteExactInput)', async () => {
+    const registry = getAddress('0x6666666666666666666666666666666666666666');
+    const hook = getAddress('0x777777777777777777777777777777777777901d');
+    const hypeUbtcKey = {
+      currency0: zeroAddress,
+      currency1: ELYSIUM_ADDRESSES.UBTC,
+      fee: 3000,
+      tickSpacing: 60,
+      hooks: zeroAddress,
+    };
+    const hypeUsdcKey = {
+      currency0: zeroAddress,
+      currency1: ELYSIUM_ADDRESSES.USDC,
+      fee: 3000,
+      tickSpacing: 60,
+      hooks: zeroAddress,
+    };
+    const hypeWSpyxKey = {
+      currency0: zeroAddress,
+      currency1: ELYSIUM_ADDRESSES.WSPYX,
+      fee: 3000,
+      tickSpacing: 60,
+      hooks: zeroAddress,
+    };
+
+    const seenCalls: Array<{ to?: Address; data?: Hex }> = [];
+    const readContract = vi.fn(async (req: { functionName: string; args?: readonly unknown[] }) => {
+      if (req.functionName === 'getPairRoute') {
+        const [q, r] = req.args as [Address, Address];
+        if (q === zeroAddress && r === ELYSIUM_ADDRESSES.UBTC) {
+          return {
+            venue: 2,
+            hop1: hypeUbtcKey,
+            hasHop2: false,
+            hop2: { currency0: zeroAddress, currency1: zeroAddress, fee: 0, tickSpacing: 0, hooks: zeroAddress },
+            twapPool: zeroAddress,
+            v3FeeTier: 0,
+            maxClipQuote: parseEther('8'),
+          };
+        }
+        if (q === ELYSIUM_ADDRESSES.USDC && r === ELYSIUM_ADDRESSES.WSPYX) {
+          return {
+            venue: 2,
+            hop1: hypeUsdcKey,
+            hasHop2: true,
+            hop2: hypeWSpyxKey,
+            twapPool: zeroAddress,
+            v3FeeTier: 0,
+            maxClipQuote: 2_000_000_000n,
+          };
+        }
+      }
+      return 0n;
+    });
+
+    const call = vi.fn(async (req: { to?: Address; data?: Hex }) => {
+      seenCalls.push(req);
+      if (seenCalls.length === 1) {
+        return {
+          data: encodeAbiParameters([{ type: 'uint256' }, { type: 'uint256' }], [1_143_256n, 95_000n]),
+        };
+      }
+      return {
+        data: encodeAbiParameters([{ type: 'uint256' }, { type: 'uint256' }], [2_842_985_411_750_683_768n, 160_000n]),
+      };
+    });
+
+    const quoter = createOnChainQuoteProvider({
+      publicClient: { readContract, call } as never,
+      assetRegistry: registry,
+      launchHook: hook,
+      poolManager: ELYSIUM_ADDRESSES.PoolManager,
+      v4Quoter: ELYSIUM_ADDRESSES.V4Quoter,
+    });
+
+    const oneHopOut = await quoter.quoteDexSwap({
+      quoteAsset: zeroAddress,
+      rewardAsset: ELYSIUM_ADDRESSES.UBTC,
+      clipAmount: parseEther('8'),
+    });
+    expect(oneHopOut).toBe(1_143_256n);
+    expect(seenCalls[0]?.to).toBe(getAddress(ELYSIUM_ADDRESSES.V4Quoter));
+
+    const twoHopOut = await quoter.quoteDexSwap({
+      quoteAsset: ELYSIUM_ADDRESSES.USDC,
+      rewardAsset: ELYSIUM_ADDRESSES.WSPYX,
+      clipAmount: 2_000_000_000n,
+    });
+    expect(twoHopOut).toBe(2_842_985_411_750_683_768n);
+    expect(seenCalls[1]?.to).toBe(getAddress(ELYSIUM_ADDRESSES.V4Quoter));
   });
 });

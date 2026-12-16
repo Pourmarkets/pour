@@ -240,12 +240,18 @@ contract ZapRouterTest is Test {
         whype = new ZapMockWHYPE();
         v3Router = new ZapMockSwapRouter02();
         montraRegistry = new ZapMockMontraRegistry();
-        registry = new AssetRegistry(governance);
+        registry = new AssetRegistry(governance, address(poolManager));
         referralVault = new ReferralVault();
         socialFeeVault = new SocialFeeVault(governance, oauthAttestor);
         filler = new HardAssetFiller(governance, keeper, treasury);
         dividendVault = new HardAssetDividendVault(
-            governance, keeper, address(registry), address(v3Router), address(whype), address(filler)
+            governance,
+            keeper,
+            address(registry),
+            address(poolManager),
+            address(v3Router),
+            address(whype),
+            address(filler)
         );
         dailyArena = new DailyArena();
         pourBuybackVault = new PourBuybackVault(

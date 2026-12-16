@@ -11,7 +11,9 @@ import {
     ILaunchHook,
     IPourBuybackVault,
     ISwapRouter02,
-    IWHYPE
+    IWHYPE,
+    PairRoute,
+    RouteVenue
 } from "./interfaces/IPourInterfaces.sol";
 import {PourErrors} from "./libraries/PourErrors.sol";
 
@@ -415,7 +417,8 @@ contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
                 revert PourErrors.CooldownActive();
             }
 
-            (, uint24 v3FeeTier) = assetRegistry.getPairRoute(asset, address(0));
+            PairRoute memory route = assetRegistry.getPairRoute(asset, address(0));
+            uint24 v3FeeTier = route.venue == RouteVenue.V3 ? route.v3FeeTier : 0;
             if (v3FeeTier == 0) {
                 v3FeeTier = assetCfg.v3FeeTier;
             }

@@ -1,5 +1,5 @@
 import { type Address, type Hex, encodeAbiParameters, getAddress, keccak256, zeroAddress } from 'viem';
-import { ELYSIUM_ADDRESSES } from './chain.js';
+import { ELYSIUM_ADDRESSES, V4_DIVIDEND_ROUTED_ADDRESS_SET } from './chain.js';
 
 /** Canonical live Uniswap V4 `HYPE/USDC` pool on Elysium `PoolManager` (`currency0 = address(0)`, `currency1 = USDC`). */
 export const V4_HYPE_USDC_POOL_ID: Hex =
@@ -223,6 +223,13 @@ export const FILLER_ASSET_SPECS: readonly FillerAssetPoolSpec[] = [
 
 export const FILLER_MAIN_ASSET_ADDRESSES: ReadonlySet<Address> = new Set(
   FILLER_ASSET_SPECS.filter((spec) => spec.isMainAsset).map((spec) => getAddress(spec.address)),
+);
+
+/** Dividend assets without a live Uniswap V4/V3 pool that convert exclusively via `HardAssetFiller`. */
+export const FILLER_ONLY_ASSET_ADDRESSES: ReadonlySet<string> = new Set(
+  FILLER_ASSET_SPECS.filter((spec) => !V4_DIVIDEND_ROUTED_ADDRESS_SET.has(spec.address.toLowerCase())).map((spec) =>
+    getAddress(spec.address).toLowerCase(),
+  ),
 );
 
 export interface FillerStockEvaluationInput {

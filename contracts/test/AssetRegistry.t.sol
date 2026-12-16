@@ -2,25 +2,75 @@
 pragma solidity 0.8.28;
 
 import {Test} from "forge-std/Test.sol";
+import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
+import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
+import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
+import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {AssetRegistry} from "../src/AssetRegistry.sol";
-import {AssetConfig} from "../src/interfaces/IPourInterfaces.sol";
+import {AssetConfig, PairRoute, RouteVenue} from "../src/interfaces/IPourInterfaces.sol";
 import {PourErrors} from "../src/libraries/PourErrors.sol";
 
+contract MockExtsloadPoolManager {
+    using PoolIdLibrary for PoolKey;
+
+    mapping(bytes32 slot => bytes32 word) private _slots;
+
+    function setPoolState(PoolKey memory key, uint160 sqrtPriceX96, uint128 liquidity) external {
+        bytes32 stateSlot = keccak256(abi.encode(PoolId.unwrap(key.toId()), uint256(6)));
+        _slots[stateSlot] = bytes32(uint256(sqrtPriceX96));
+        _slots[bytes32(uint256(stateSlot) + 3)] = bytes32(uint256(liquidity));
+    }
+
+    function extsload(bytes32 slot) external view returns (bytes32) {
+        return _slots[slot];
+    }
+}
+
 contract AssetRegistryTest is Test {
+    using PoolIdLibrary for PoolKey;
+
     address internal constant GOVERNANCE = address(0xA11CE);
     address internal constant NEW_GOVERNANCE = address(0xB0B);
     address internal constant STRANGER = address(0xBAD);
 
     address internal constant NATIVE_HYPE = address(0);
+    address internal constant USDC_TOKEN = address(0x0500);
     address internal constant W_NVDAX = address(0x1001);
     address internal constant EQ_SPCX = address(0x1002);
     address internal constant GOLD_TOKEN = address(0x2001);
     address internal constant SILVER_TOKEN = address(0x2002);
 
+    MockExtsloadPoolManager internal mockPoolManager;
     AssetRegistry internal registry;
 
     function setUp() public {
-        registry = new AssetRegistry(GOVERNANCE);
+        mockPoolManager = new MockExtsloadPoolManager();
+        registry = new AssetRegistry(GOVERNANCE, address(mockPoolManager));
+    }
+
+    function _v3Route(address twapPool, uint24 v3FeeTier, uint128 maxClipQuote)
+        internal
+        pure
+        returns (PairRoute memory r)
+    {
+        r.venue = RouteVenue.V3;
+        r.twapPool = twapPool;
+        r.v3FeeTier = v3FeeTier;
+        r.maxClipQuote = maxClipQuote;
+    }
+
+    function _v4Key(address c0, address c1, uint24 fee, int24 tickSpacing, address hooks)
+        internal
+        pure
+        returns (PoolKey memory)
+    {
+        return PoolKey({
+            currency0: Currency.wrap(c0),
+            currency1: Currency.wrap(c1),
+            fee: fee,
+            tickSpacing: tickSpacing,
+            hooks: IHooks(hooks)
+        });
     }
 
     function _validQuoteAndRewardConfig() internal pure returns (AssetConfig memory) {
@@ -55,7 +105,10 @@ contract AssetRegistryTest is Test {
 
     function test_constructor_rejects_zero_governance() public {
         vm.expectRevert(PourErrors.ZeroAddress.selector);
-        new AssetRegistry(address(0));
+        new AssetRegistry(address(0), address(mockPoolManager));
+
+        vm.expectRevert(PourErrors.ZeroAddress.selector);
+        new AssetRegistry(GOVERNANCE, address(0));
     }
 
     function test_only_governance_can_configure_asset() public {
@@ -284,35 +337,42 @@ contract AssetRegistryTest is Test {
         registry.setAssetConfig(GOLD_TOKEN, rewardCfg);
 
         // Native HYPE (`address(0)`) falls back to rewardAsset's default route when no explicit pair route exists.
-        (address twapPool, uint24 feeTier) = registry.getPairRoute(NATIVE_HYPE, GOLD_TOKEN);
-        assertEq(twapPool, rewardCfg.twapPool);
-        assertEq(feeTier, rewardCfg.v3FeeTier);
+        PairRoute memory route = registry.getPairRoute(NATIVE_HYPE, GOLD_TOKEN);
+        assertEq(uint8(route.venue), uint8(RouteVenue.V3));
+        assertEq(route.twapPool, rewardCfg.twapPool);
+        assertEq(route.v3FeeTier, rewardCfg.v3FeeTier);
 
         // Non-HYPE quote asset MUST NOT fall back to the HYPE default route.
-        (twapPool, feeTier) = registry.getPairRoute(W_NVDAX, GOLD_TOKEN);
-        assertEq(twapPool, address(0));
-        assertEq(feeTier, 0);
+        route = registry.getPairRoute(W_NVDAX, GOLD_TOKEN);
+        assertEq(uint8(route.venue), uint8(RouteVenue.NONE));
+        assertEq(route.twapPool, address(0));
+        assertEq(route.v3FeeTier, 0);
 
         // Non-governance cannot configure pair routes.
         vm.prank(STRANGER);
         vm.expectRevert(PourErrors.Unauthorized.selector);
-        registry.setPairRoute(W_NVDAX, GOLD_TOKEN, address(0x4001), 500);
+        registry.setPairRoute(W_NVDAX, GOLD_TOKEN, _v3Route(address(0x4001), 500, 0));
 
         // Governance explicit pair route overrides fallback cleanly.
         vm.prank(GOVERNANCE);
         vm.expectEmit(true, true, false, true);
-        emit AssetRegistry.PairRouteConfigured(W_NVDAX, GOLD_TOKEN, address(0x4001), 500);
-        registry.setPairRoute(W_NVDAX, GOLD_TOKEN, address(0x4001), 500);
+        emit AssetRegistry.PairRouteConfigured(
+            W_NVDAX, GOLD_TOKEN, RouteVenue.V3, bytes32(0), bytes32(0), address(0x4001), 500, 10 ether
+        );
+        registry.setPairRoute(W_NVDAX, GOLD_TOKEN, _v3Route(address(0x4001), 500, 10 ether));
 
-        (twapPool, feeTier) = registry.getPairRoute(W_NVDAX, GOLD_TOKEN);
-        assertEq(twapPool, address(0x4001));
-        assertEq(feeTier, 500);
+        route = registry.getPairRoute(W_NVDAX, GOLD_TOKEN);
+        assertEq(uint8(route.venue), uint8(RouteVenue.V3));
+        assertEq(route.twapPool, address(0x4001));
+        assertEq(route.v3FeeTier, 500);
+        assertEq(route.maxClipQuote, 10 ether);
 
         vm.prank(GOVERNANCE);
-        registry.setPairRoute(NATIVE_HYPE, GOLD_TOKEN, address(0x4002), 3000);
-        (twapPool, feeTier) = registry.getPairRoute(NATIVE_HYPE, GOLD_TOKEN);
-        assertEq(twapPool, address(0x4002));
-        assertEq(feeTier, 3000);
+        registry.setPairRoute(NATIVE_HYPE, GOLD_TOKEN, _v3Route(address(0x4002), 3000, 0));
+        route = registry.getPairRoute(NATIVE_HYPE, GOLD_TOKEN);
+        assertEq(uint8(route.venue), uint8(RouteVenue.V3));
+        assertEq(route.twapPool, address(0x4002));
+        assertEq(route.v3FeeTier, 3000);
     }
 
     function test_native_hype_pair_route_merges_twap_pool_and_fee_tier_independently() public {
@@ -322,23 +382,129 @@ contract AssetRegistryTest is Test {
 
         // Custom twapPool with v3FeeTier == 0 must fall back to rewardCfg.v3FeeTier.
         vm.prank(GOVERNANCE);
-        registry.setPairRoute(NATIVE_HYPE, GOLD_TOKEN, address(0x5001), 0);
-        (address twapPool, uint24 feeTier) = registry.getPairRoute(NATIVE_HYPE, GOLD_TOKEN);
-        assertEq(twapPool, address(0x5001));
-        assertEq(feeTier, rewardCfg.v3FeeTier);
+        registry.setPairRoute(NATIVE_HYPE, GOLD_TOKEN, _v3Route(address(0x5001), 0, 0));
+        PairRoute memory route = registry.getPairRoute(NATIVE_HYPE, GOLD_TOKEN);
+        assertEq(uint8(route.venue), uint8(RouteVenue.V3));
+        assertEq(route.twapPool, address(0x5001));
+        assertEq(route.v3FeeTier, rewardCfg.v3FeeTier);
 
         // Custom v3FeeTier with twapPool == address(0) must fall back to rewardCfg.twapPool.
         vm.prank(GOVERNANCE);
-        registry.setPairRoute(NATIVE_HYPE, GOLD_TOKEN, address(0), 500);
-        (twapPool, feeTier) = registry.getPairRoute(NATIVE_HYPE, GOLD_TOKEN);
-        assertEq(twapPool, rewardCfg.twapPool);
-        assertEq(feeTier, 500);
+        registry.setPairRoute(NATIVE_HYPE, GOLD_TOKEN, _v3Route(address(0), 500, 0));
+        route = registry.getPairRoute(NATIVE_HYPE, GOLD_TOKEN);
+        assertEq(route.twapPool, rewardCfg.twapPool);
+        assertEq(route.v3FeeTier, 500);
 
         // Non-HYPE quote asset with partial route must NOT fall back to rewardCfg defaults.
         vm.prank(GOVERNANCE);
-        registry.setPairRoute(W_NVDAX, GOLD_TOKEN, address(0x5002), 0);
-        (twapPool, feeTier) = registry.getPairRoute(W_NVDAX, GOLD_TOKEN);
-        assertEq(twapPool, address(0x5002));
-        assertEq(feeTier, 0);
+        registry.setPairRoute(W_NVDAX, GOLD_TOKEN, _v3Route(address(0x5002), 0, 0));
+        route = registry.getPairRoute(W_NVDAX, GOLD_TOKEN);
+        assertEq(route.twapPool, address(0x5002));
+        assertEq(route.v3FeeTier, 0);
+    }
+
+    function test_v4_pair_route_validates_initialization_liquidity_hookless_and_hop_connectivity() public {
+        PoolKey memory hypeUsdc = _v4Key(NATIVE_HYPE, USDC_TOKEN, 3000, 60, address(0));
+        PoolKey memory hypeNvda = _v4Key(NATIVE_HYPE, W_NVDAX, 3000, 60, address(0));
+        PoolKey memory hypeSpcx = _v4Key(NATIVE_HYPE, EQ_SPCX, 3000, 60, address(0));
+
+        // Uninitialized V4 pool reverts InvalidRoute.
+        PairRoute memory badUninit;
+        badUninit.venue = RouteVenue.V4;
+        badUninit.hop1 = hypeNvda;
+        vm.prank(GOVERNANCE);
+        vm.expectRevert(PourErrors.InvalidRoute.selector);
+        registry.setPairRoute(NATIVE_HYPE, W_NVDAX, badUninit);
+
+        // Initialized but zero liquidity reverts InvalidRoute.
+        mockPoolManager.setPoolState(hypeNvda, 1 << 96, 0);
+        vm.prank(GOVERNANCE);
+        vm.expectRevert(PourErrors.InvalidRoute.selector);
+        registry.setPairRoute(NATIVE_HYPE, W_NVDAX, badUninit);
+
+        // Hooked V4 pool reverts InvalidRoute even with price + liquidity.
+        PoolKey memory hookedKey = _v4Key(NATIVE_HYPE, W_NVDAX, 3000, 60, address(0x901d));
+        mockPoolManager.setPoolState(hookedKey, 1 << 96, 1e18);
+        PairRoute memory badHooked;
+        badHooked.venue = RouteVenue.V4;
+        badHooked.hop1 = hookedKey;
+        vm.prank(GOVERNANCE);
+        vm.expectRevert(PourErrors.InvalidRoute.selector);
+        registry.setPairRoute(NATIVE_HYPE, W_NVDAX, badHooked);
+
+        // Populate live state for hypeUsdc, hypeNvda, and hypeSpcx.
+        mockPoolManager.setPoolState(hypeUsdc, 1 << 96, 1e18);
+        mockPoolManager.setPoolState(hypeNvda, 1 << 96, 2e18);
+        mockPoolManager.setPoolState(hypeSpcx, 1 << 96, 3e18);
+
+        // Disconnected 1-hop route (hypeSpcx registered for HYPE -> W_NVDAX) reverts InvalidRoute.
+        PairRoute memory badMismatch;
+        badMismatch.venue = RouteVenue.V4;
+        badMismatch.hop1 = hypeSpcx;
+        vm.prank(GOVERNANCE);
+        vm.expectRevert(PourErrors.InvalidRoute.selector);
+        registry.setPairRoute(NATIVE_HYPE, W_NVDAX, badMismatch);
+
+        // Valid 1-hop V4 route (HYPE -> wNVDAx) with per-route maxClipQuote succeeds and emits PoolId.
+        PairRoute memory oneHop;
+        oneHop.venue = RouteVenue.V4;
+        oneHop.hop1 = hypeNvda;
+        oneHop.maxClipQuote = 35 ether;
+        vm.prank(GOVERNANCE);
+        vm.expectEmit(true, true, false, true);
+        emit AssetRegistry.PairRouteConfigured(
+            NATIVE_HYPE, W_NVDAX, RouteVenue.V4, PoolId.unwrap(hypeNvda.toId()), bytes32(0), address(0), 0, 35 ether
+        );
+        registry.setPairRoute(NATIVE_HYPE, W_NVDAX, oneHop);
+
+        PairRoute memory stored1 = registry.getPairRoute(NATIVE_HYPE, W_NVDAX);
+        assertEq(uint8(stored1.venue), uint8(RouteVenue.V4));
+        assertFalse(stored1.hasHop2);
+        assertEq(PoolId.unwrap(stored1.hop1.toId()), PoolId.unwrap(hypeNvda.toId()));
+        assertEq(stored1.maxClipQuote, 35 ether);
+
+        // Valid 2-hop V4 route (USDC -> HYPE -> wNVDAx) succeeds.
+        PairRoute memory twoHop;
+        twoHop.venue = RouteVenue.V4;
+        twoHop.hop1 = hypeUsdc;
+        twoHop.hasHop2 = true;
+        twoHop.hop2 = hypeNvda;
+        twoHop.maxClipQuote = 2000e6;
+        vm.prank(GOVERNANCE);
+        vm.expectEmit(true, true, false, true);
+        emit AssetRegistry.PairRouteConfigured(
+            USDC_TOKEN,
+            W_NVDAX,
+            RouteVenue.V4,
+            PoolId.unwrap(hypeUsdc.toId()),
+            PoolId.unwrap(hypeNvda.toId()),
+            address(0),
+            0,
+            2000e6
+        );
+        registry.setPairRoute(USDC_TOKEN, W_NVDAX, twoHop);
+
+        PairRoute memory stored2 = registry.getPairRoute(USDC_TOKEN, W_NVDAX);
+        assertEq(uint8(stored2.venue), uint8(RouteVenue.V4));
+        assertTrue(stored2.hasHop2);
+        assertEq(PoolId.unwrap(stored2.hop1.toId()), PoolId.unwrap(hypeUsdc.toId()));
+        assertEq(PoolId.unwrap(stored2.hop2.toId()), PoolId.unwrap(hypeNvda.toId()));
+        assertEq(stored2.maxClipQuote, 2000e6);
+
+        // Disconnected 2-hop route (USDC -> HYPE -> EQ_SPCX registered for USDC -> W_NVDAX) reverts.
+        PairRoute memory badTwoHop = twoHop;
+        badTwoHop.hop2 = hypeSpcx;
+        vm.prank(GOVERNANCE);
+        vm.expectRevert(PourErrors.InvalidRoute.selector);
+        registry.setPairRoute(USDC_TOKEN, W_NVDAX, badTwoHop);
+
+        // Clearing route to RouteVenue.NONE resets all stored route fields.
+        PairRoute memory clearRoute;
+        vm.prank(GOVERNANCE);
+        registry.setPairRoute(USDC_TOKEN, W_NVDAX, clearRoute);
+        PairRoute memory cleared = registry.getPairRoute(USDC_TOKEN, W_NVDAX);
+        assertEq(uint8(cleared.venue), uint8(RouteVenue.NONE));
+        assertFalse(cleared.hasHop2);
+        assertEq(cleared.maxClipQuote, 0);
     }
 }

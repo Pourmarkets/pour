@@ -3,7 +3,10 @@ pragma solidity 0.8.28;
 
 import {Script} from "forge-std/Script.sol";
 import {console2} from "forge-std/console2.sol";
+import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
+import {Currency, CurrencyLibrary} from "@uniswap/v4-core/src/types/Currency.sol";
+import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {AssetRegistry} from "../src/AssetRegistry.sol";
 import {DailyArena} from "../src/DailyArena.sol";
 import {HardAssetDividendVault} from "../src/HardAssetDividendVault.sol";
@@ -16,7 +19,7 @@ import {ReferralVault} from "../src/ReferralVault.sol";
 import {SocialFeeVault} from "../src/SocialFeeVault.sol";
 import {ZapRouter} from "../src/ZapRouter.sol";
 import {MontraRegistryAdapter} from "../src/adapters/MontraRegistryAdapter.sol";
-import {AssetConfig, IMontraRegistry} from "../src/interfaces/IPourInterfaces.sol";
+import {AssetConfig, IMontraRegistry, PairRoute, RouteVenue} from "../src/interfaces/IPourInterfaces.sol";
 import {PourErrors} from "../src/libraries/PourErrors.sol";
 import {PourLens} from "../src/periphery/PourLens.sol";
 
@@ -49,6 +52,10 @@ contract DeployPour is Script {
     // Verified live on Elysium 99901 block 25,616,821 (liquidity = 17,099,945,022,683,186).
     address public constant ELYSIUM_V3_WHYPE_USDC_500 = 0xDa1D723b149736fD1D33373D5596612070c9eFBc;
     uint24 public constant ELYSIUM_V3_WHYPE_USDC_FEE = 500;
+    uint24 public constant ELYSIUM_V4_KHYPE_FEE = 100;
+    int24 public constant ELYSIUM_V4_KHYPE_TICK_SPACING = 1;
+    uint24 public constant ELYSIUM_V4_STD_FEE = 3000;
+    int24 public constant ELYSIUM_V4_STD_TICK_SPACING = 60;
 
     // Canonical Elysium Mainnet (99901) Tier 1 / Tier 2 / Tier 3 hard assets.
     address public constant ELYSIUM_KNTQ = 0xe45a355d9e9cAd2aD85F2d03E3eE3102A036acF0;
@@ -225,6 +232,28 @@ contract DeployPour is Script {
     uint128 public constant DEFAULT_POUR_BUYBACK_MAX_CLIP_HYPE = 50 ether;
     uint32 public constant DEFAULT_POUR_BUYBACK_COOLDOWN = 300;
 
+    // Per-route maxClipQuote caps keeping single-clip price impact under 1% on Elysium 99901 (block 26,010,736).
+    // HYPE -> asset (1-hop V4):
+    uint128 public constant MAX_CLIP_HYPE_KHYPE = 50 ether; // 0.0013% impact
+    uint128 public constant MAX_CLIP_HYPE_KNTQ = 50 ether; // 0.1474% impact
+    uint128 public constant MAX_CLIP_HYPE_USDC = 50 ether; // 0.2886% impact
+    uint128 public constant MAX_CLIP_HYPE_WSPYX = 50 ether; // 0.7996% impact
+    uint128 public constant MAX_CLIP_HYPE_WNVDAX = 35 ether; // 0.7723% impact (50 HYPE = 1.10%)
+    uint128 public constant MAX_CLIP_HYPE_WQQQX = 35 ether; // 0.8567% impact (50 HYPE = 1.16%)
+    uint128 public constant MAX_CLIP_HYPE_EQSPCX = 35 ether; // 0.6891% impact (50 HYPE = 1.06%)
+    uint128 public constant MAX_CLIP_HYPE_EQTSLA = 20 ether; // 0.7773% impact (25 HYPE = 0.97%)
+    uint128 public constant MAX_CLIP_HYPE_UBTC = 8 ether; // 0.8279% impact (10 HYPE = 1.03%)
+    // USDC -> HYPE (1-hop V4) and USDC -> HYPE -> asset (2-hop V4):
+    uint128 public constant MAX_CLIP_USDC_HYPE = 2500e6; // ~0.20% impact (2k = 0.16%, 3k = 0.24%)
+    uint128 public constant MAX_CLIP_USDC_KHYPE = 2500e6; // ~0.17% impact (2k = 0.13%, 3k = 0.20%)
+    uint128 public constant MAX_CLIP_USDC_KNTQ = 2500e6; // ~0.32% impact (2k = 0.25%, 3k = 0.38%)
+    uint128 public constant MAX_CLIP_USDC_WSPYX = 2000e6; // 0.7265% impact (3k = 1.01%)
+    uint128 public constant MAX_CLIP_USDC_WNVDAX = 2000e6; // 0.8664% impact (3k = 1.28%)
+    uint128 public constant MAX_CLIP_USDC_WQQQX = 2000e6; // 0.9583% impact (3k = 1.35%)
+    uint128 public constant MAX_CLIP_USDC_EQSPCX = 2000e6; // 0.7692% impact (3k = 1.26%)
+    uint128 public constant MAX_CLIP_USDC_EQTSLA = 1000e6; // 0.6943% impact (1.5k = 1.05%)
+    uint128 public constant MAX_CLIP_USDC_UBTC = 500e6; // 0.8514% impact (1k = 1.71%)
+
     /// @notice Resolved external dependencies and protocol role addresses for a single deployment run.
     struct DeployConfig {
         address deployer;
@@ -279,13 +308,13 @@ contract DeployPour is Script {
         DeployConfig memory cfg = _loadAndValidateConfig(deployer);
 
         // 1. Deploy independent core contracts and vaults.
-        AssetRegistry registry = new AssetRegistry(cfg.governance);
+        AssetRegistry registry = new AssetRegistry(cfg.governance, cfg.poolManager);
         MemeToken memeImpl = new MemeToken();
         ReferralVault referralVault = new ReferralVault();
         SocialFeeVault socialFeeVault = new SocialFeeVault(cfg.governance, cfg.oauthAttestor);
         HardAssetFiller filler = new HardAssetFiller(cfg.governance, cfg.treasury, cfg.keeper);
         HardAssetDividendVault dividendVault = new HardAssetDividendVault(
-            cfg.governance, cfg.keeper, address(registry), cfg.swapRouter02, cfg.whype, address(filler)
+            cfg.governance, cfg.keeper, address(registry), cfg.poolManager, cfg.swapRouter02, cfg.whype, address(filler)
         );
         DailyArena dailyArena = new DailyArena();
         PourBuybackVault pourBuybackVault = new PourBuybackVault(
@@ -598,7 +627,7 @@ contract DeployPour is Script {
             console2.log("Seeded AssetRegistry entries directly:", assets.length);
             console2.log("=== Post-Deploy Checklist (Direct Governance Setup Complete) ===");
             console2.log(
-                "  1. AssetRegistry configs, V3 routes, HardAssetFiller bounds, and PourBuybackVault router proposal were executed during deploy on",
+                "  1. AssetRegistry configs, 18 Uniswap V4 routes, HardAssetFiller bounds, and PourBuybackVault router proposal were executed during deploy on",
                 address(registry)
             );
             console2.log(
@@ -718,7 +747,7 @@ contract DeployPour is Script {
             }
             console2.log("=== Post-Deploy Governance Queue Checklist ===");
             console2.log(
-                "  1. Execute Tx 1 through Tx 44 above from POUR_GOVERNANCE to seed AssetRegistry configs, HYPE<->USDC V3 routes, and HardAssetFiller bounds for all 20 filler-routed assets on",
+                "  1. Execute Tx 1 through Tx 60 above from POUR_GOVERNANCE to seed AssetRegistry configs, 18 Uniswap V4 dividend routes, and HardAssetFiller bounds on",
                 address(registry)
             );
             console2.log(
@@ -746,202 +775,366 @@ contract DeployPour is Script {
             ELYSIUM_UBTC,
             UBTC_HYPE_MIN_RATE_E18,
             UBTC_HYPE_MAX_RATE_E18,
-            "  Tx 17 target (HardAssetFiller HYPE->UBTC bounds):"
+            "  Tx 33 target (HardAssetFiller HYPE->UBTC bounds):"
         );
         bounds[1] = ExtendedRateBound(
             ELYSIUM_USDC,
             ELYSIUM_UBTC,
             UBTC_USDC_MIN_RATE_E18,
             UBTC_USDC_MAX_RATE_E18,
-            "  Tx 18 target (HardAssetFiller USDC->UBTC bounds):"
+            "  Tx 34 target (HardAssetFiller USDC->UBTC bounds):"
         );
         bounds[2] = ExtendedRateBound(
             address(0),
             ELYSIUM_KNTQ,
             KNTQ_HYPE_MIN_RATE_E18,
             KNTQ_HYPE_MAX_RATE_E18,
-            "  Tx 19 target (HardAssetFiller HYPE->KNTQ bounds):"
+            "  Tx 35 target (HardAssetFiller HYPE->KNTQ bounds):"
         );
         bounds[3] = ExtendedRateBound(
             ELYSIUM_USDC,
             ELYSIUM_KNTQ,
             KNTQ_USDC_MIN_RATE_E18,
             KNTQ_USDC_MAX_RATE_E18,
-            "  Tx 20 target (HardAssetFiller USDC->KNTQ bounds):"
+            "  Tx 36 target (HardAssetFiller USDC->KNTQ bounds):"
         );
         bounds[4] = ExtendedRateBound(
             address(0),
             ELYSIUM_KHYPE,
             KHYPE_HYPE_MIN_RATE_E18,
             KHYPE_HYPE_MAX_RATE_E18,
-            "  Tx 21 target (HardAssetFiller HYPE->kHYPE bounds):"
+            "  Tx 37 target (HardAssetFiller HYPE->kHYPE bounds):"
         );
         bounds[5] = ExtendedRateBound(
             ELYSIUM_USDC,
             ELYSIUM_KHYPE,
             KHYPE_USDC_MIN_RATE_E18,
             KHYPE_USDC_MAX_RATE_E18,
-            "  Tx 22 target (HardAssetFiller USDC->kHYPE bounds):"
+            "  Tx 38 target (HardAssetFiller USDC->kHYPE bounds):"
         );
         bounds[6] = ExtendedRateBound(
             address(0),
             ELYSIUM_WNVDAX,
             WNVDAX_HYPE_MIN_RATE_E18,
             WNVDAX_HYPE_MAX_RATE_E18,
-            "  Tx 23 target (HardAssetFiller HYPE->wNVDAx bounds):"
+            "  Tx 39 target (HardAssetFiller HYPE->wNVDAx bounds):"
         );
         bounds[7] = ExtendedRateBound(
             ELYSIUM_USDC,
             ELYSIUM_WNVDAX,
             WNVDAX_USDC_MIN_RATE_E18,
             WNVDAX_USDC_MAX_RATE_E18,
-            "  Tx 24 target (HardAssetFiller USDC->wNVDAx bounds):"
+            "  Tx 40 target (HardAssetFiller USDC->wNVDAx bounds):"
         );
         bounds[8] = ExtendedRateBound(
             address(0),
             ELYSIUM_EQSPCX,
             EQSPCX_HYPE_MIN_RATE_E18,
             EQSPCX_HYPE_MAX_RATE_E18,
-            "  Tx 25 target (HardAssetFiller HYPE->EQSPCX bounds):"
+            "  Tx 41 target (HardAssetFiller HYPE->EQSPCX bounds):"
         );
         bounds[9] = ExtendedRateBound(
             ELYSIUM_USDC,
             ELYSIUM_EQSPCX,
             EQSPCX_USDC_MIN_RATE_E18,
             EQSPCX_USDC_MAX_RATE_E18,
-            "  Tx 26 target (HardAssetFiller USDC->EQSPCX bounds):"
+            "  Tx 42 target (HardAssetFiller USDC->EQSPCX bounds):"
         );
         bounds[10] = ExtendedRateBound(
             address(0),
             ELYSIUM_WSPYX,
             WSPYX_HYPE_MIN_RATE_E18,
             WSPYX_HYPE_MAX_RATE_E18,
-            "  Tx 27 target (HardAssetFiller HYPE->wSPYx bounds):"
+            "  Tx 43 target (HardAssetFiller HYPE->wSPYx bounds):"
         );
         bounds[11] = ExtendedRateBound(
             ELYSIUM_USDC,
             ELYSIUM_WSPYX,
             WSPYX_USDC_MIN_RATE_E18,
             WSPYX_USDC_MAX_RATE_E18,
-            "  Tx 28 target (HardAssetFiller USDC->wSPYx bounds):"
+            "  Tx 44 target (HardAssetFiller USDC->wSPYx bounds):"
         );
         bounds[12] = ExtendedRateBound(
             address(0),
             ELYSIUM_EQTSLA,
             EQTSLA_HYPE_MIN_RATE_E18,
             EQTSLA_HYPE_MAX_RATE_E18,
-            "  Tx 29 target (HardAssetFiller HYPE->EQTSLA bounds):"
+            "  Tx 45 target (HardAssetFiller HYPE->EQTSLA bounds):"
         );
         bounds[13] = ExtendedRateBound(
             ELYSIUM_USDC,
             ELYSIUM_EQTSLA,
             EQTSLA_USDC_MIN_RATE_E18,
             EQTSLA_USDC_MAX_RATE_E18,
-            "  Tx 30 target (HardAssetFiller USDC->EQTSLA bounds):"
+            "  Tx 46 target (HardAssetFiller USDC->EQTSLA bounds):"
         );
         bounds[14] = ExtendedRateBound(
             address(0),
             ELYSIUM_WQQQX,
             WQQQX_HYPE_MIN_RATE_E18,
             WQQQX_HYPE_MAX_RATE_E18,
-            "  Tx 31 target (HardAssetFiller HYPE->wQQQx bounds):"
+            "  Tx 47 target (HardAssetFiller HYPE->wQQQx bounds):"
         );
         bounds[15] = ExtendedRateBound(
             ELYSIUM_USDC,
             ELYSIUM_WQQQX,
             WQQQX_USDC_MIN_RATE_E18,
             WQQQX_USDC_MAX_RATE_E18,
-            "  Tx 32 target (HardAssetFiller USDC->wQQQx bounds):"
+            "  Tx 48 target (HardAssetFiller USDC->wQQQx bounds):"
         );
         bounds[16] = ExtendedRateBound(
             address(0),
             ELYSIUM_EQAAPL,
             EQAAPL_HYPE_MIN_RATE_E18,
             EQAAPL_HYPE_MAX_RATE_E18,
-            "  Tx 33 target (HardAssetFiller HYPE->EQAAPL bounds):"
+            "  Tx 49 target (HardAssetFiller HYPE->EQAAPL bounds):"
         );
         bounds[17] = ExtendedRateBound(
             ELYSIUM_USDC,
             ELYSIUM_EQAAPL,
             EQAAPL_USDC_MIN_RATE_E18,
             EQAAPL_USDC_MAX_RATE_E18,
-            "  Tx 34 target (HardAssetFiller USDC->EQAAPL bounds):"
+            "  Tx 50 target (HardAssetFiller USDC->EQAAPL bounds):"
         );
         bounds[18] = ExtendedRateBound(
             address(0),
             ELYSIUM_EQAMZN,
             EQAMZN_HYPE_MIN_RATE_E18,
             EQAMZN_HYPE_MAX_RATE_E18,
-            "  Tx 35 target (HardAssetFiller HYPE->EQAMZN bounds):"
+            "  Tx 51 target (HardAssetFiller HYPE->EQAMZN bounds):"
         );
         bounds[19] = ExtendedRateBound(
             ELYSIUM_USDC,
             ELYSIUM_EQAMZN,
             EQAMZN_USDC_MIN_RATE_E18,
             EQAMZN_USDC_MAX_RATE_E18,
-            "  Tx 36 target (HardAssetFiller USDC->EQAMZN bounds):"
+            "  Tx 52 target (HardAssetFiller USDC->EQAMZN bounds):"
         );
         bounds[20] = ExtendedRateBound(
             address(0),
             ELYSIUM_EQGOOG,
             EQGOOG_HYPE_MIN_RATE_E18,
             EQGOOG_HYPE_MAX_RATE_E18,
-            "  Tx 37 target (HardAssetFiller HYPE->EQGOOG bounds):"
+            "  Tx 53 target (HardAssetFiller HYPE->EQGOOG bounds):"
         );
         bounds[21] = ExtendedRateBound(
             ELYSIUM_USDC,
             ELYSIUM_EQGOOG,
             EQGOOG_USDC_MIN_RATE_E18,
             EQGOOG_USDC_MAX_RATE_E18,
-            "  Tx 38 target (HardAssetFiller USDC->EQGOOG bounds):"
+            "  Tx 54 target (HardAssetFiller USDC->EQGOOG bounds):"
         );
         bounds[22] = ExtendedRateBound(
             address(0),
             ELYSIUM_EQMETA,
             EQMETA_HYPE_MIN_RATE_E18,
             EQMETA_HYPE_MAX_RATE_E18,
-            "  Tx 39 target (HardAssetFiller HYPE->EQMETA bounds):"
+            "  Tx 55 target (HardAssetFiller HYPE->EQMETA bounds):"
         );
         bounds[23] = ExtendedRateBound(
             ELYSIUM_USDC,
             ELYSIUM_EQMETA,
             EQMETA_USDC_MIN_RATE_E18,
             EQMETA_USDC_MAX_RATE_E18,
-            "  Tx 40 target (HardAssetFiller USDC->EQMETA bounds):"
+            "  Tx 56 target (HardAssetFiller USDC->EQMETA bounds):"
         );
         bounds[24] = ExtendedRateBound(
             address(0),
             ELYSIUM_EQMSFT,
             EQMSFT_HYPE_MIN_RATE_E18,
             EQMSFT_HYPE_MAX_RATE_E18,
-            "  Tx 41 target (HardAssetFiller HYPE->EQMSFT bounds):"
+            "  Tx 57 target (HardAssetFiller HYPE->EQMSFT bounds):"
         );
         bounds[25] = ExtendedRateBound(
             ELYSIUM_USDC,
             ELYSIUM_EQMSFT,
             EQMSFT_USDC_MIN_RATE_E18,
             EQMSFT_USDC_MAX_RATE_E18,
-            "  Tx 42 target (HardAssetFiller USDC->EQMSFT bounds):"
+            "  Tx 58 target (HardAssetFiller USDC->EQMSFT bounds):"
         );
         bounds[26] = ExtendedRateBound(
             address(0),
             ELYSIUM_EQMU,
             EQMU_HYPE_MIN_RATE_E18,
             EQMU_HYPE_MAX_RATE_E18,
-            "  Tx 43 target (HardAssetFiller HYPE->EQMU bounds):"
+            "  Tx 59 target (HardAssetFiller HYPE->EQMU bounds):"
         );
         bounds[27] = ExtendedRateBound(
             ELYSIUM_USDC,
             ELYSIUM_EQMU,
             EQMU_USDC_MIN_RATE_E18,
             EQMU_USDC_MAX_RATE_E18,
-            "  Tx 44 target (HardAssetFiller USDC->EQMU bounds):"
+            "  Tx 60 target (HardAssetFiller USDC->EQMU bounds):"
+        );
+    }
+
+    struct MainnetV4RouteEntry {
+        address quote;
+        address reward;
+        PairRoute route;
+        string label;
+    }
+
+    function _v4HypePoolKey(address token, uint24 fee, int24 tickSpacing) internal pure returns (PoolKey memory) {
+        return PoolKey({
+            currency0: CurrencyLibrary.ADDRESS_ZERO,
+            currency1: Currency.wrap(token),
+            fee: fee,
+            tickSpacing: tickSpacing,
+            hooks: IHooks(address(0))
+        });
+    }
+
+    function _v4OneHopRoute(address token, uint24 fee, int24 tickSpacing, uint128 maxClipQuote)
+        internal
+        pure
+        returns (PairRoute memory r)
+    {
+        r.venue = RouteVenue.V4;
+        r.hop1 = _v4HypePoolKey(token, fee, tickSpacing);
+        r.maxClipQuote = maxClipQuote;
+    }
+
+    function _v4TwoHopFromUsdcRoute(address token, uint24 fee, int24 tickSpacing, uint128 maxClipQuote)
+        internal
+        pure
+        returns (PairRoute memory r)
+    {
+        r.venue = RouteVenue.V4;
+        r.hop1 = _v4HypePoolKey(ELYSIUM_USDC, ELYSIUM_V4_STD_FEE, ELYSIUM_V4_STD_TICK_SPACING);
+        r.hasHop2 = true;
+        r.hop2 = _v4HypePoolKey(token, fee, tickSpacing);
+        r.maxClipQuote = maxClipQuote;
+    }
+
+    function _extendedMainnetV4Routes() internal pure returns (MainnetV4RouteEntry[18] memory routes) {
+        // 1-hop HYPE -> asset V4 routes (9 live pools verified on Elysium 99901 PoolManager).
+        // V4 HYPE/USDC (fee 3000, ts 60) beats V3 WHYPE/USDC (fee 500) at clip sizes >= 5 HYPE and >= 100 USDC.
+        routes[0] = MainnetV4RouteEntry(
+            address(0),
+            ELYSIUM_USDC,
+            _v4OneHopRoute(ELYSIUM_USDC, ELYSIUM_V4_STD_FEE, ELYSIUM_V4_STD_TICK_SPACING, MAX_CLIP_HYPE_USDC),
+            "  Tx 15 target (AssetRegistry HYPE->USDC V4 route):"
+        );
+        routes[1] = MainnetV4RouteEntry(
+            ELYSIUM_USDC,
+            address(0),
+            _v4OneHopRoute(ELYSIUM_USDC, ELYSIUM_V4_STD_FEE, ELYSIUM_V4_STD_TICK_SPACING, MAX_CLIP_USDC_HYPE),
+            "  Tx 16 target (AssetRegistry USDC->HYPE V4 route):"
+        );
+        routes[2] = MainnetV4RouteEntry(
+            address(0),
+            ELYSIUM_KHYPE,
+            _v4OneHopRoute(ELYSIUM_KHYPE, ELYSIUM_V4_KHYPE_FEE, ELYSIUM_V4_KHYPE_TICK_SPACING, MAX_CLIP_HYPE_KHYPE),
+            "  Tx 17 target (AssetRegistry HYPE->kHYPE V4 route):"
+        );
+        routes[3] = MainnetV4RouteEntry(
+            address(0),
+            ELYSIUM_KNTQ,
+            _v4OneHopRoute(ELYSIUM_KNTQ, ELYSIUM_V4_STD_FEE, ELYSIUM_V4_STD_TICK_SPACING, MAX_CLIP_HYPE_KNTQ),
+            "  Tx 18 target (AssetRegistry HYPE->KNTQ V4 route):"
+        );
+        routes[4] = MainnetV4RouteEntry(
+            address(0),
+            ELYSIUM_WSPYX,
+            _v4OneHopRoute(ELYSIUM_WSPYX, ELYSIUM_V4_STD_FEE, ELYSIUM_V4_STD_TICK_SPACING, MAX_CLIP_HYPE_WSPYX),
+            "  Tx 19 target (AssetRegistry HYPE->wSPYx V4 route):"
+        );
+        routes[5] = MainnetV4RouteEntry(
+            address(0),
+            ELYSIUM_WNVDAX,
+            _v4OneHopRoute(ELYSIUM_WNVDAX, ELYSIUM_V4_STD_FEE, ELYSIUM_V4_STD_TICK_SPACING, MAX_CLIP_HYPE_WNVDAX),
+            "  Tx 20 target (AssetRegistry HYPE->wNVDAx V4 route):"
+        );
+        routes[6] = MainnetV4RouteEntry(
+            address(0),
+            ELYSIUM_WQQQX,
+            _v4OneHopRoute(ELYSIUM_WQQQX, ELYSIUM_V4_STD_FEE, ELYSIUM_V4_STD_TICK_SPACING, MAX_CLIP_HYPE_WQQQX),
+            "  Tx 21 target (AssetRegistry HYPE->wQQQx V4 route):"
+        );
+        routes[7] = MainnetV4RouteEntry(
+            address(0),
+            ELYSIUM_EQSPCX,
+            _v4OneHopRoute(ELYSIUM_EQSPCX, ELYSIUM_V4_STD_FEE, ELYSIUM_V4_STD_TICK_SPACING, MAX_CLIP_HYPE_EQSPCX),
+            "  Tx 22 target (AssetRegistry HYPE->EQSPCX V4 route):"
+        );
+        routes[8] = MainnetV4RouteEntry(
+            address(0),
+            ELYSIUM_EQTSLA,
+            _v4OneHopRoute(ELYSIUM_EQTSLA, ELYSIUM_V4_STD_FEE, ELYSIUM_V4_STD_TICK_SPACING, MAX_CLIP_HYPE_EQTSLA),
+            "  Tx 23 target (AssetRegistry HYPE->EQTSLA V4 route):"
+        );
+        routes[9] = MainnetV4RouteEntry(
+            address(0),
+            ELYSIUM_UBTC,
+            _v4OneHopRoute(ELYSIUM_UBTC, ELYSIUM_V4_STD_FEE, ELYSIUM_V4_STD_TICK_SPACING, MAX_CLIP_HYPE_UBTC),
+            "  Tx 24 target (AssetRegistry HYPE->UBTC V4 route):"
+        );
+
+        // 2-hop USDC -> HYPE -> asset V4 routes (8 routes via V4 HYPE/USDC + V4 HYPE/asset).
+        routes[10] = MainnetV4RouteEntry(
+            ELYSIUM_USDC,
+            ELYSIUM_KHYPE,
+            _v4TwoHopFromUsdcRoute(
+                ELYSIUM_KHYPE, ELYSIUM_V4_KHYPE_FEE, ELYSIUM_V4_KHYPE_TICK_SPACING, MAX_CLIP_USDC_KHYPE
+            ),
+            "  Tx 25 target (AssetRegistry USDC->HYPE->kHYPE V4 route):"
+        );
+        routes[11] = MainnetV4RouteEntry(
+            ELYSIUM_USDC,
+            ELYSIUM_KNTQ,
+            _v4TwoHopFromUsdcRoute(ELYSIUM_KNTQ, ELYSIUM_V4_STD_FEE, ELYSIUM_V4_STD_TICK_SPACING, MAX_CLIP_USDC_KNTQ),
+            "  Tx 26 target (AssetRegistry USDC->HYPE->KNTQ V4 route):"
+        );
+        routes[12] = MainnetV4RouteEntry(
+            ELYSIUM_USDC,
+            ELYSIUM_WSPYX,
+            _v4TwoHopFromUsdcRoute(ELYSIUM_WSPYX, ELYSIUM_V4_STD_FEE, ELYSIUM_V4_STD_TICK_SPACING, MAX_CLIP_USDC_WSPYX),
+            "  Tx 27 target (AssetRegistry USDC->HYPE->wSPYx V4 route):"
+        );
+        routes[13] = MainnetV4RouteEntry(
+            ELYSIUM_USDC,
+            ELYSIUM_WNVDAX,
+            _v4TwoHopFromUsdcRoute(
+                ELYSIUM_WNVDAX, ELYSIUM_V4_STD_FEE, ELYSIUM_V4_STD_TICK_SPACING, MAX_CLIP_USDC_WNVDAX
+            ),
+            "  Tx 28 target (AssetRegistry USDC->HYPE->wNVDAx V4 route):"
+        );
+        routes[14] = MainnetV4RouteEntry(
+            ELYSIUM_USDC,
+            ELYSIUM_WQQQX,
+            _v4TwoHopFromUsdcRoute(ELYSIUM_WQQQX, ELYSIUM_V4_STD_FEE, ELYSIUM_V4_STD_TICK_SPACING, MAX_CLIP_USDC_WQQQX),
+            "  Tx 29 target (AssetRegistry USDC->HYPE->wQQQx V4 route):"
+        );
+        routes[15] = MainnetV4RouteEntry(
+            ELYSIUM_USDC,
+            ELYSIUM_EQSPCX,
+            _v4TwoHopFromUsdcRoute(
+                ELYSIUM_EQSPCX, ELYSIUM_V4_STD_FEE, ELYSIUM_V4_STD_TICK_SPACING, MAX_CLIP_USDC_EQSPCX
+            ),
+            "  Tx 30 target (AssetRegistry USDC->HYPE->EQSPCX V4 route):"
+        );
+        routes[16] = MainnetV4RouteEntry(
+            ELYSIUM_USDC,
+            ELYSIUM_EQTSLA,
+            _v4TwoHopFromUsdcRoute(
+                ELYSIUM_EQTSLA, ELYSIUM_V4_STD_FEE, ELYSIUM_V4_STD_TICK_SPACING, MAX_CLIP_USDC_EQTSLA
+            ),
+            "  Tx 31 target (AssetRegistry USDC->HYPE->EQTSLA V4 route):"
+        );
+        routes[17] = MainnetV4RouteEntry(
+            ELYSIUM_USDC,
+            ELYSIUM_UBTC,
+            _v4TwoHopFromUsdcRoute(ELYSIUM_UBTC, ELYSIUM_V4_STD_FEE, ELYSIUM_V4_STD_TICK_SPACING, MAX_CLIP_USDC_UBTC),
+            "  Tx 32 target (AssetRegistry USDC->HYPE->UBTC V4 route):"
         );
     }
 
     function _applyExtendedMainnetRoutes(AssetRegistry registry, HardAssetFiller filler) internal {
-        registry.setPairRoute(address(0), ELYSIUM_USDC, ELYSIUM_V3_WHYPE_USDC_500, ELYSIUM_V3_WHYPE_USDC_FEE);
-        registry.setPairRoute(ELYSIUM_USDC, address(0), ELYSIUM_V3_WHYPE_USDC_500, ELYSIUM_V3_WHYPE_USDC_FEE);
+        MainnetV4RouteEntry[18] memory routes = _extendedMainnetV4Routes();
+        for (uint256 i; i < routes.length; ++i) {
+            registry.setPairRoute(routes[i].quote, routes[i].reward, routes[i].route);
+        }
         ExtendedRateBound[28] memory bounds = _extendedMainnetRateBounds();
         for (uint256 i; i < bounds.length; ++i) {
             filler.setRateBounds(bounds[i].quote, bounds[i].reward, bounds[i].minRateE18, bounds[i].maxRateE18);
@@ -949,22 +1142,10 @@ contract DeployPour is Script {
     }
 
     function _logExtendedMainnetRouteTxs(address registryAddr, address fillerAddr) internal pure {
-        _logPairRouteTx(
-            registryAddr,
-            "  Tx 15 target (AssetRegistry HYPE->USDC V3 route):",
-            address(0),
-            ELYSIUM_USDC,
-            ELYSIUM_V3_WHYPE_USDC_500,
-            ELYSIUM_V3_WHYPE_USDC_FEE
-        );
-        _logPairRouteTx(
-            registryAddr,
-            "  Tx 16 target (AssetRegistry USDC->HYPE V3 route):",
-            ELYSIUM_USDC,
-            address(0),
-            ELYSIUM_V3_WHYPE_USDC_500,
-            ELYSIUM_V3_WHYPE_USDC_FEE
-        );
+        MainnetV4RouteEntry[18] memory routes = _extendedMainnetV4Routes();
+        for (uint256 i; i < routes.length; ++i) {
+            _logPairRouteTx(registryAddr, routes[i].label, routes[i].quote, routes[i].reward, routes[i].route);
+        }
         ExtendedRateBound[28] memory bounds = _extendedMainnetRateBounds();
         for (uint256 i; i < bounds.length; ++i) {
             _logRateBoundsTx(
@@ -983,10 +1164,9 @@ contract DeployPour is Script {
         string memory label,
         address quoteAsset,
         address rewardAsset,
-        address twapPool,
-        uint24 v3FeeTier
+        PairRoute memory route
     ) internal pure {
-        bytes memory data = abi.encodeCall(AssetRegistry.setPairRoute, (quoteAsset, rewardAsset, twapPool, v3FeeTier));
+        bytes memory data = abi.encodeCall(AssetRegistry.setPairRoute, (quoteAsset, rewardAsset, route));
         console2.log(label, registryAddr);
         console2.logBytes(data);
     }
@@ -1034,55 +1214,55 @@ contract DeployPour is Script {
 
         // Live direct-quote pair assets: only native HYPE and USDC have executable Elysium liquidity routes.
         // Opening FDV formula for 1e27 (1B 18-dec) supply: FDV_quote = 10^(27 - decimals) * 1.0001^(-startTick).
-        assets[0] = address(0); // Native HYPE (18 dec): startTick 169_800 ~= 42.3 HYPE (~$2.6K FDV)
-        configs[0] = _quoteAndRewardCfg(169_800, 49_600, 0.1 ether, 10 ether, 3000);
+        assets[0] = address(0); // Native HYPE (18 dec): startTick 169_800 ~= 42.3 HYPE (~$2.6K FDV); thin routes cap via route.maxClipQuote
+        configs[0] = _quoteAndRewardCfg(169_800, 49_600, 0.1 ether, 50 ether, 0);
 
-        assets[1] = ELYSIUM_KNTQ; // KNTQ (18 dec): dividend-reward only until a live HYPE/KNTQ quote route exists
-        configs[1] = _rewardOnlyCfg(30 ether, 3500 ether, 3000);
+        assets[1] = ELYSIUM_KNTQ; // KNTQ (18 dec): V4-routed dividend reward (fee 3000, ts 60)
+        configs[1] = _rewardOnlyCfg(30 ether, 3500 ether, 0);
 
-        assets[2] = ELYSIUM_USDC; // USDC (6 dec): startTick 403_400 ~= $3,030 FDV; live V3 WHYPE/USDC fee=500
+        assets[2] = ELYSIUM_USDC; // USDC (6 dec): startTick 403_400 ~= $3,030 FDV; V4 dividend route + V3 fee=500 fallback for buyback/zap
         configs[2] = _quoteAndRewardCfg(403_400, 49_600, 5e6, 2500e6, 500);
 
-        assets[3] = ELYSIUM_KHYPE; // kHYPE (18 dec): dividend-reward only until a live quote route exists
-        configs[3] = _rewardOnlyCfg(0.1 ether, 10 ether, 500);
+        assets[3] = ELYSIUM_KHYPE; // kHYPE (18 dec): V4-routed dividend reward (fee 100, ts 1)
+        configs[3] = _rewardOnlyCfg(0.1 ether, 10 ether, 0);
 
-        assets[4] = ELYSIUM_UBTC; // UBTC (8 dec): dividend-reward only (settled via HardAssetFiller)
-        configs[4] = _rewardOnlyCfg(1e4, 0.05e8, 3000);
+        assets[4] = ELYSIUM_UBTC; // UBTC (8 dec): V4-routed dividend reward (fee 3000, ts 60)
+        configs[4] = _rewardOnlyCfg(1e4, 0.05e8, 0);
 
-        // Tokenized equities & pre-IPO assets: dividend-reward enabled (settled via HardAssetFiller); direct quote disabled.
-        assets[5] = ELYSIUM_WNVDAX; // wNVDAx (18 dec)
-        configs[5] = _rewardOnlyCfg(0.05 ether, 25 ether, 3000);
+        // Tokenized equities & pre-IPO assets with live hookless V4 HYPE pools: dividend-reward enabled; direct quote disabled.
+        assets[5] = ELYSIUM_WNVDAX; // wNVDAx (18 dec): V4-routed
+        configs[5] = _rewardOnlyCfg(0.05 ether, 25 ether, 0);
 
-        assets[6] = ELYSIUM_EQSPCX; // EQSPCX (8 dec)
-        configs[6] = _rewardOnlyCfg(1e6, 100e8, 3000);
+        assets[6] = ELYSIUM_EQSPCX; // EQSPCX (8 dec): V4-routed
+        configs[6] = _rewardOnlyCfg(1e6, 100e8, 0);
 
-        assets[7] = ELYSIUM_WSPYX; // wSPYx (18 dec)
-        configs[7] = _rewardOnlyCfg(0.05 ether, 10 ether, 3000);
+        assets[7] = ELYSIUM_WSPYX; // wSPYx (18 dec): V4-routed
+        configs[7] = _rewardOnlyCfg(0.05 ether, 10 ether, 0);
 
-        assets[8] = ELYSIUM_EQTSLA; // EQTSLA (8 dec)
-        configs[8] = _rewardOnlyCfg(1e6, 100e8, 3000);
+        assets[8] = ELYSIUM_EQTSLA; // EQTSLA (8 dec): V4-routed
+        configs[8] = _rewardOnlyCfg(1e6, 100e8, 0);
 
-        assets[9] = ELYSIUM_WQQQX; // wQQQx (18 dec)
-        configs[9] = _rewardOnlyCfg(0.05 ether, 10 ether, 3000);
+        assets[9] = ELYSIUM_WQQQX; // wQQQx (18 dec): V4-routed
+        configs[9] = _rewardOnlyCfg(0.05 ether, 10 ether, 0);
 
-        // Tier 3: Extended tokenized equities (dividend-reward enabled; direct quote gated on pool depth).
+        // Tier 3: Extended tokenized equities (filler-only until hookless V4 HYPE pools exist; `v3FeeTier = 0`).
         assets[10] = ELYSIUM_EQAAPL;
-        configs[10] = _rewardOnlyCfg(1e6, 100e8, 3000);
+        configs[10] = _rewardOnlyCfg(1e6, 100e8, 0);
 
         assets[11] = ELYSIUM_EQAMZN;
-        configs[11] = _rewardOnlyCfg(1e6, 100e8, 3000);
+        configs[11] = _rewardOnlyCfg(1e6, 100e8, 0);
 
         assets[12] = ELYSIUM_EQGOOG;
-        configs[12] = _rewardOnlyCfg(1e6, 100e8, 3000);
+        configs[12] = _rewardOnlyCfg(1e6, 100e8, 0);
 
         assets[13] = ELYSIUM_EQMETA;
-        configs[13] = _rewardOnlyCfg(1e6, 100e8, 3000);
+        configs[13] = _rewardOnlyCfg(1e6, 100e8, 0);
 
         assets[14] = ELYSIUM_EQMSFT;
-        configs[14] = _rewardOnlyCfg(1e6, 100e8, 3000);
+        configs[14] = _rewardOnlyCfg(1e6, 100e8, 0);
 
         assets[15] = ELYSIUM_EQMU;
-        configs[15] = _rewardOnlyCfg(1e6, 100e8, 3000);
+        configs[15] = _rewardOnlyCfg(1e6, 100e8, 0);
 
         // Hard-asset precious metals settled via Treasury-funded HardAssetFiller (`v3FeeTier = 0`).
         assets[16] = ELYSIUM_XAUT0; // XAUt0 (6 dec Tether Gold)

@@ -199,12 +199,18 @@ contract LaunchFactoryTest is Test {
         v3Router = new FactoryDummyRouter();
         zapRouter = new FactoryDummyZapRouter();
         montraRegistry = new MockMontraRegistry();
-        registry = new AssetRegistry(governance);
+        registry = new AssetRegistry(governance, address(poolManager));
         referralVault = new ReferralVault();
         socialFeeVault = new SocialFeeVault(governance, oauthAttestor);
         filler = new HardAssetFiller(governance, keeper, treasury);
         dividendVault = new HardAssetDividendVault(
-            governance, keeper, address(registry), address(v3Router), address(whype), address(filler)
+            governance,
+            keeper,
+            address(registry),
+            address(poolManager),
+            address(v3Router),
+            address(whype),
+            address(filler)
         );
         dailyArena = new DailyArena();
         pourBuybackVault = new PourBuybackVault(

@@ -204,6 +204,21 @@ export function createViemKeeperGateway(
       };
     },
     getQuoteAssetConfig,
+    async getPairRoute(quoteAsset: Address, rewardAsset: Address) {
+      if (config.contracts.assetRegistry === zeroAddress) return null;
+      const route = await boundedRead(() =>
+        publicClient.readContract({
+          address: config.contracts.assetRegistry,
+          abi: ASSET_REGISTRY_ABI,
+          functionName: 'getPairRoute',
+          args: [getAddress(quoteAsset), getAddress(rewardAsset)],
+        }),
+      );
+      return {
+        venue: Number(route.venue),
+        maxClipQuote: route.maxClipQuote,
+      };
+    },
     async getFillerQuoteState(quoteAsset: Address, rewardAsset: Address): Promise<FillerPairQuoteState | null> {
       if (config.contracts.hardAssetFiller === zeroAddress || rewardAsset === zeroAddress) return null;
       const [rate, bounds, inventoryBalance] = await Promise.all([
@@ -255,7 +270,6 @@ export function createViemKeeperGateway(
             params.clipAmount,
             params.minRewardOut,
             params.deadline,
-            params.useFiller,
           ],
         });
         return client.writeContract(request);

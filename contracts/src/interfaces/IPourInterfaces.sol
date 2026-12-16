@@ -39,12 +39,29 @@ struct AssetConfig {
     uint24 v3FeeTier;
 }
 
-/// @notice Uniswap V3 swap fee tier and TWAP oracle pool for a `(quoteAsset, rewardAsset)` pair.
+/// @notice Execution venue configured for converting a `(quoteAsset, rewardAsset)` pair.
+enum RouteVenue {
+    NONE,
+    V3,
+    V4
+}
+
+/// @notice Full swap route configuration for converting `quoteAsset` into `rewardAsset`.
 struct PairRoute {
-    /// @notice Optional Uniswap V3 pool used for 30-minute emergency TWAP observations.
+    /// @notice Active swap venue (`NONE` defers to `HardAssetFiller`, `V3` uses `SwapRouter02`, `V4` uses `PoolManager`).
+    RouteVenue venue;
+    /// @notice Primary Uniswap V4 `PoolKey` for hop 1 (used when `venue == RouteVenue.V4`).
+    PoolKey hop1;
+    /// @notice True when a second Uniswap V4 hop is required (e.g. `USDC -> HYPE -> rewardAsset`).
+    bool hasHop2;
+    /// @notice Secondary Uniswap V4 `PoolKey` for hop 2 (used when `venue == RouteVenue.V4 && hasHop2`).
+    PoolKey hop2;
+    /// @notice Optional Uniswap V3 pool used for 30-minute emergency TWAP observations (when `venue == RouteVenue.V3`).
     address twapPool;
-    /// @notice Uniswap V3 fee tier used to swap `quoteAsset` into `rewardAsset`.
+    /// @notice Uniswap V3 fee tier used to swap `quoteAsset` into `rewardAsset` (when `venue == RouteVenue.V3`).
     uint24 v3FeeTier;
+    /// @notice Optional per-route quote clip cap (`0` defers to `quoteCfg.maxClipQuote`).
+    uint128 maxClipQuote;
 }
 
 /// @notice Recipient allocation entry used when `VaultMode.TEAM_CTO_SPLIT` or `VaultMode.POUR_SPLIT` is active.
@@ -129,11 +146,8 @@ interface IAssetRegistry {
     /// @notice Returns true if `asset` is enabled as a hard-asset dividend reward currency.
     function isDividendRewardEnabled(address asset) external view returns (bool);
 
-    /// @notice Returns the Uniswap V3 TWAP oracle pool and fee tier for swapping `quoteAsset` into `rewardAsset`.
-    function getPairRoute(address quoteAsset, address rewardAsset)
-        external
-        view
-        returns (address twapPool, uint24 v3FeeTier);
+    /// @notice Returns the configured swap route for converting `quoteAsset` into `rewardAsset`.
+    function getPairRoute(address quoteAsset, address rewardAsset) external view returns (PairRoute memory);
 }
 
 /// @title IDividendHook
@@ -174,6 +188,12 @@ interface ISocialFeeVault {
 /// @title IHardAssetFiller
 /// @notice Slippage-bounded swap adapter converting accrued quote fees into hard-asset rewards.
 interface IHardAssetFiller {
+    /// @notice Returns the stored reference exchange rate, freshness window, and spread for a pair.
+    function rates(address quoteAsset, address rewardAsset)
+        external
+        view
+        returns (uint256 rewardPerQuoteE18, uint40 updatedAt, uint32 maxAge, uint16 spreadBps);
+
     /// @notice Swaps `quoteIn` of `quoteAsset` into at least `minRewardOut` of `rewardAsset`.
     function fillQuoteToAsset(address quoteAsset, address rewardAsset, uint256 quoteIn, uint256 minRewardOut)
         external

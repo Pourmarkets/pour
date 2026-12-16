@@ -32,9 +32,15 @@ export interface FillerPairQuoteState {
   readonly inventoryBalance: bigint;
 }
 
+export interface PairRouteInfo {
+  readonly venue: number;
+  readonly maxClipQuote: bigint;
+}
+
 export interface DividendLoopGateway {
   getTokenState(token: Address): Promise<DividendTokenOnChainState | null>;
   getQuoteAssetConfig(quoteAsset: Address): Promise<QuoteAssetClipConfig | null>;
+  getPairRoute?(quoteAsset: Address, rewardAsset: Address): Promise<PairRouteInfo | null>;
   getFillerQuoteState(quoteAsset: Address, rewardAsset: Address): Promise<FillerPairQuoteState | null>;
   quoteDexSwap(params: {
     readonly quoteAsset: Address;
@@ -46,7 +52,6 @@ export interface DividendLoopGateway {
     readonly clipAmount: bigint;
     readonly minRewardOut: bigint;
     readonly deadline: bigint;
-    readonly useFiller: boolean;
   }): Promise<Hex>;
   sendEmergencyConvertWithTwap(token: Address): Promise<Hex>;
 }
@@ -77,7 +82,6 @@ export interface DividendActionReport {
     | 'failed';
   readonly clipAmount?: bigint;
   readonly minRewardOut?: bigint;
-  readonly useFiller?: boolean;
   readonly txHash?: Hex;
   readonly error?: string;
 }
@@ -134,20 +138,26 @@ export async function runDividendLoop(options: DividendLoopOptions): Promise<rea
         continue;
       }
 
-      const [quoteCfg, rewardCfg] = await Promise.all([
+      const sameAsset = getAddress(state.rewardAsset) === getAddress(state.quoteAsset);
+      const [quoteCfg, rewardCfg, pairRoute] = await Promise.all([
         options.gateway.getQuoteAssetConfig(state.quoteAsset),
-        getAddress(state.rewardAsset) === getAddress(state.quoteAsset)
+        sameAsset ? Promise.resolve(null) : options.gateway.getQuoteAssetConfig(state.rewardAsset),
+        sameAsset || !options.gateway.getPairRoute
           ? Promise.resolve(null)
-          : options.gateway.getQuoteAssetConfig(state.rewardAsset),
+          : options.gateway.getPairRoute(state.quoteAsset, state.rewardAsset).catch(() => null),
       ]);
       const effectiveRewardCfg = rewardCfg ?? quoteCfg;
+      const effectiveMaxClip =
+        quoteCfg && pairRoute && pairRoute.maxClipQuote > 0n && pairRoute.maxClipQuote < quoteCfg.maxClipQuote
+          ? pairRoute.maxClipQuote
+          : (quoteCfg?.maxClipQuote ?? 0n);
 
-      // Matches HardAssetDividendVault._validateClip (quoteAsset bounds) + rewardAsset cooldown
+      // Matches HardAssetDividendVault._validateClip (min(quoteCfg.maxClipQuote, route.maxClipQuote)) + rewardAsset cooldown
       if (
         !quoteCfg ||
         quoteCfg.minConvertAmount <= 0n ||
-        quoteCfg.maxClipQuote <= 0n ||
-        quoteCfg.maxClipQuote < quoteCfg.minConvertAmount
+        effectiveMaxClip <= 0n ||
+        effectiveMaxClip < quoteCfg.minConvertAmount
       ) {
         reports.push({ token, action: 'skipped_invalid_clip_config' });
         continue;
@@ -168,41 +178,51 @@ export async function runDividendLoop(options: DividendLoopOptions): Promise<rea
         continue;
       }
 
-      const clipAmount =
-        state.pendingQuote > quoteCfg.maxClipQuote ? quoteCfg.maxClipQuote : state.pendingQuote;
+      const clipAmount = state.pendingQuote > effectiveMaxClip ? effectiveMaxClip : state.pendingQuote;
       const deadline = BigInt(nowSeconds + options.txDeadlineSeconds);
 
-      let useFiller = false;
       let minRewardOut = 0n;
 
-      if (getAddress(state.quoteAsset) === getAddress(state.rewardAsset)) {
+      if (sameAsset) {
         // Direct pass-through: quote asset IS the dividend reward asset (no swap needed)
         minRewardOut = clipAmount;
-        useFiller = false;
-      } else {
-        const [dexOut, fillerState] = await Promise.all([
-          options.gateway
+      } else if (pairRoute !== null) {
+        // Follow the on-chain AssetRegistry route venue strictly (no manual filler selection or silent fallback).
+        if (pairRoute.venue === 2 || pairRoute.venue === 1) {
+          const dexOut = await options.gateway
             .quoteDexSwap({
               quoteAsset: state.quoteAsset,
               rewardAsset: state.rewardAsset,
               clipAmount,
             })
-            .catch(() => 0n),
-          state.rewardAsset !== zeroAddress
-            ? options.gateway.getFillerQuoteState(state.quoteAsset, state.rewardAsset).catch(() => null)
-            : Promise.resolve(null),
-        ]);
-
-        const fillerOut = fillerState ? computeFillerRewardOut(clipAmount, fillerState, nowSeconds) : 0n;
+            .catch(() => 0n);
+          minRewardOut = applySlippageBps(dexOut, options.slippageBps);
+        } else {
+          const fillerState =
+            state.rewardAsset !== zeroAddress
+              ? await options.gateway.getFillerQuoteState(state.quoteAsset, state.rewardAsset).catch(() => null)
+              : null;
+          const fillerOut = fillerState ? computeFillerRewardOut(clipAmount, fillerState, nowSeconds) : 0n;
+          minRewardOut = applySlippageBps(fillerOut, options.slippageBps);
+        }
+      } else {
+        // Fallback when gateway does not expose getPairRoute: quote DEX first, else filler.
+        const dexOut = await options.gateway
+          .quoteDexSwap({
+            quoteAsset: state.quoteAsset,
+            rewardAsset: state.rewardAsset,
+            clipAmount,
+          })
+          .catch(() => 0n);
         const dexMinOut = applySlippageBps(dexOut, options.slippageBps);
-        const fillerMinOut = applySlippageBps(fillerOut, options.slippageBps);
-
-        if (fillerMinOut > dexMinOut && fillerMinOut > 0n) {
-          useFiller = true;
-          minRewardOut = fillerMinOut;
-        } else if (dexMinOut > 0n) {
-          useFiller = false;
+        if (dexMinOut > 0n) {
           minRewardOut = dexMinOut;
+        } else if (state.rewardAsset !== zeroAddress) {
+          const fillerState = await options.gateway
+            .getFillerQuoteState(state.quoteAsset, state.rewardAsset)
+            .catch(() => null);
+          const fillerOut = fillerState ? computeFillerRewardOut(clipAmount, fillerState, nowSeconds) : 0n;
+          minRewardOut = applySlippageBps(fillerOut, options.slippageBps);
         }
       }
 
@@ -232,7 +252,6 @@ export async function runDividendLoop(options: DividendLoopOptions): Promise<rea
           action: 'dry_run_convert',
           clipAmount,
           minRewardOut,
-          useFiller,
         });
         continue;
       }
@@ -242,7 +261,6 @@ export async function runDividendLoop(options: DividendLoopOptions): Promise<rea
         clipAmount,
         minRewardOut,
         deadline,
-        useFiller,
       });
 
       reports.push({
@@ -250,7 +268,6 @@ export async function runDividendLoop(options: DividendLoopOptions): Promise<rea
         action: 'converted',
         clipAmount,
         minRewardOut,
-        useFiller,
         txHash,
       });
     } catch (error: unknown) {
