@@ -24,11 +24,11 @@ export const REWARD_TABS: readonly RewardTabItem[] = [
     summary: 'Hold a meme, collect bitcoin. Paid pro rata to your bag.',
   },
   {
-    key: 'ether',
-    label: 'Ether',
-    color: '#8A93D8',
-    asset: 'UETH',
-    summary: 'Every trade drips ether into the vault for holders.',
+    key: 'tesla',
+    label: 'Tesla',
+    color: '#C81E1E',
+    asset: 'EQTSLA',
+    summary: 'Tokenized Tesla shares, dripped into the vault for holders.',
   },
   {
     key: 'nvidia',
