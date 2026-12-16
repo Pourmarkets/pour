@@ -16,7 +16,15 @@ import {
   withRetry,
 } from '@pour/shared';
 import type { FastifyInstance } from 'fastify';
-import { type Address, type Hex, createPublicClient, getAddress, http, zeroAddress } from 'viem';
+import {
+  type Address,
+  type Hex,
+  type PublicClient,
+  createPublicClient,
+  getAddress,
+  http,
+  zeroAddress,
+} from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { z } from 'zod';
 import type { ApiConfig } from '../config.js';
@@ -309,12 +317,15 @@ export function createViemSocialNonceReader(params: {
   readonly chainId: 99901 | 99801;
   readonly rpcUrl: string;
   readonly socialFeeVault: Address;
+  readonly publicClient?: PublicClient;
 }): SocialNonceReader {
   const chain = params.chainId === 99801 ? ELYSIUM_TESTNET : ELYSIUM_MAINNET;
-  const client = createPublicClient({
-    chain,
-    transport: http(params.rpcUrl, { timeout: 10_000 }),
-  });
+  const client =
+    params.publicClient ??
+    createPublicClient({
+      chain,
+      transport: http(params.rpcUrl, { timeout: 10_000 }),
+    });
 
   return {
     async getNonce(handleHash: Hex): Promise<bigint> {

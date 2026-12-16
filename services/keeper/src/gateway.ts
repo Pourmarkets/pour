@@ -108,12 +108,15 @@ export function createViemKeeperGateway(
   config: KeeperConfig,
   quoteProvider?: KeeperQuoteProvider,
   getRecentFillsSummary?: (windowStartTimestamp: number) => Promise<ReadonlyMap<Address, FillerRecentFillsStats>>,
+  sharedPublicClient?: PublicClient,
 ): ViemKeeperGatewayBundle {
   const chain = config.chainId === 99801 ? ELYSIUM_TESTNET : ELYSIUM_MAINNET;
-  const publicClient: PublicClient = createPublicClient({
-    chain,
-    transport: http(config.rpcUrl, { timeout: 15_000 }),
-  });
+  const publicClient: PublicClient =
+    sharedPublicClient ??
+    createPublicClient({
+      chain,
+      transport: http(config.rpcUrl, { timeout: 15_000 }),
+    });
 
   const resolvedQuoteProvider =
     quoteProvider ??

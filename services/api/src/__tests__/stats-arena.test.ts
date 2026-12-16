@@ -302,4 +302,39 @@ describe('Stats, Daily Arena, Health, Version, and CORS routes', () => {
 
     await app.close();
   });
+
+  it('returns 200 on /healthz only when both DB and RPC are reachable, otherwise 503', async () => {
+    const config = loadApiConfig({
+      NODE_ENV: 'test',
+      DATABASE_URL: 'postgres://pour:pour@localhost:5432/pour',
+    });
+    const repo = new InMemoryApiRepository();
+    let rpcOk = true;
+    const { app } = buildApiApp({
+      config,
+      repo,
+      rpcHealthCheck: async () => (rpcOk ? { ok: true, blockNumber: '12345' } : { ok: false }),
+    });
+
+    const okRes = await app.inject({ method: 'GET', url: '/healthz' });
+    expect(okRes.statusCode).toBe(200);
+    expect(okRes.json()).toMatchObject({
+      ok: true,
+      db: { ok: true },
+      rpc: { ok: true, blockNumber: '12345' },
+    });
+
+    rpcOk = false;
+    const rpcDownRes = await app.inject({ method: 'GET', url: '/healthz' });
+    expect(rpcDownRes.statusCode).toBe(503);
+    expect(rpcDownRes.json()).toMatchObject({ ok: false, db: { ok: true }, rpc: { ok: false } });
+
+    rpcOk = true;
+    repo.dbDown = true;
+    const dbDownRes = await app.inject({ method: 'GET', url: '/healthz' });
+    expect(dbDownRes.statusCode).toBe(503);
+    expect(dbDownRes.json()).toMatchObject({ ok: false, db: { ok: false }, rpc: { ok: true } });
+
+    await app.close();
+  });
 });

@@ -2,7 +2,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { IndexerDbHandle } from '@pour/indexer/db';
 import { ELYSIUM_ADDRESSES, EPOCH_DURATION, sanitizeErrorMessage } from '@pour/shared';
-import { zeroAddress } from 'viem';
+import { type PublicClient, zeroAddress } from 'viem';
 import { LowGasAlerter } from './alerts.js';
 import { loadKeeperConfig } from './config.js';
 import {
@@ -30,10 +30,19 @@ export interface KeeperServiceHandle {
   shutdown(): Promise<void>;
 }
 
+export interface StartKeeperServiceOptions {
+  readonly dbHandle?: IndexerDbHandle;
+  readonly publicClient?: PublicClient;
+}
+
 /** Boots the POUR keeper service with bounded-concurrency RPC, serialized tx queue, and low-gas ops alerts. */
-export function startKeeperService(env: NodeJS.ProcessEnv = process.env): KeeperServiceHandle {
+export function startKeeperService(
+  env: NodeJS.ProcessEnv = process.env,
+  options: StartKeeperServiceOptions = {},
+): KeeperServiceHandle {
   const config = loadKeeperConfig(env);
-  const dbHandle = config.databaseUrl ? createKeeperDbHandle(config.databaseUrl) : null;
+  const ownsDb = !options.dbHandle;
+  const dbHandle = options.dbHandle ?? (config.databaseUrl ? createKeeperDbHandle(config.databaseUrl) : null);
 
   const targetsProvider: KeeperTargetsProvider = dbHandle
     ? new PostgresKeeperTargetsProvider(dbHandle.db)
@@ -69,6 +78,7 @@ export function startKeeperService(env: NodeJS.ProcessEnv = process.env): Keeper
     config,
     undefined,
     dbHandle ? (windowStart) => queryRecentFillerFillsSummary(dbHandle.db, windowStart) : undefined,
+    options.publicClient,
   );
   const lowGasAlerter = new LowGasAlerter({
     chainId: config.chainId,
@@ -113,7 +123,7 @@ export function startKeeperService(env: NodeJS.ProcessEnv = process.env): Keeper
       if (!shutdownPromise) {
         shutdownPromise = (async () => {
           await runner.stop();
-          if (dbHandle) {
+          if (ownsDb && dbHandle) {
             await dbHandle.close();
           }
         })();
