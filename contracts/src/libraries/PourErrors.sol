@@ -48,6 +48,9 @@ library PourErrors {
     /// @notice Thrown when an asset is not enabled as a hard-asset dividend reward currency.
     error AssetNotRewardEnabled();
 
+    /// @notice Thrown when a pair route is malformed, targets a hooked/uninitialized/empty V4 pool, or has disconnected hops.
+    error InvalidRoute();
+
     /*//////////////////////////////////////////////////////////////
                       VANITY MINING & SIGNATURES
     //////////////////////////////////////////////////////////////*/

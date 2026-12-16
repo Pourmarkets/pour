@@ -146,7 +146,7 @@ export function createOnChainQuoteProvider(options: OnChainQuoterOptions): Keepe
 
     try {
       // AssetRegistry keys native HYPE routes under address(0) (not WHYPE)
-      const [twapPool, feeTier] = await boundedRead(() =>
+      const route = await boundedRead(() =>
         options.publicClient.readContract({
           address: options.assetRegistry,
           abi: ASSET_REGISTRY_ABI,
@@ -154,7 +154,9 @@ export function createOnChainQuoteProvider(options: OnChainQuoterOptions): Keepe
           args: [rawIn, rawOut],
         }),
       );
-      if (getAddress(twapPool) === zeroAddress || Number(feeTier) === 0) return 0n;
+      const v3Pool = getAddress(route.twapPool);
+      const feeTier = Number(route.v3FeeTier);
+      if (Number(route.venue) !== 1 || v3Pool === zeroAddress || feeTier === 0) return 0n;
 
       const callData = encodeFunctionData({
         abi: SWAP_ROUTER_02_EXACT_INPUT_SINGLE_ABI,
@@ -306,10 +308,10 @@ export function createOnChainQuoteProvider(options: OnChainQuoterOptions): Keepe
                 args: [zeroAddress, quoteAsset],
               }),
             )
-          : Promise.resolve([zeroAddress, 0] as const),
+          : Promise.resolve({ venue: 0, v3FeeTier: 0 }),
       ]);
 
-      const v3FeeTier = Number(routeRaw[1]);
+      const v3FeeTier = Number(routeRaw.venue) === 1 ? Number(routeRaw.v3FeeTier) : 0;
       if (hypeEquiv <= 0n || v3FeeTier === 0) return 0n;
 
       const poolKey = {

@@ -1243,7 +1243,7 @@ contract ElysiumForkTest is Test {
     }
 
     function _deployForkStack() internal returns (ForkStack memory s) {
-        s.registry = new AssetRegistry(governance);
+        s.registry = new AssetRegistry(governance, POOL_MANAGER);
         s.referralVault = new ReferralVault();
         s.socialFeeVault = new SocialFeeVault(governance, oauthAttestor);
         s.filler = new HardAssetFiller(governance, treasury, keeper);

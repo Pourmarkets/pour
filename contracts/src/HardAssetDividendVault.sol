@@ -14,7 +14,9 @@ import {
     IHardAssetDividendVault,
     IHardAssetFiller,
     ISwapRouter02,
-    IWHYPE
+    IWHYPE,
+    PairRoute,
+    RouteVenue
 } from "./interfaces/IPourInterfaces.sol";
 import {PourErrors} from "./libraries/PourErrors.sol";
 
@@ -404,7 +406,8 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, Reent
         } else if (useFiller) {
             received = _fillViaFiller(quoteAsset, rewardAsset, clipAmount, minRewardOut);
         } else {
-            (, uint24 v3FeeTier) = assetRegistry.getPairRoute(quoteAsset, rewardAsset);
+            PairRoute memory route = assetRegistry.getPairRoute(quoteAsset, rewardAsset);
+            uint24 v3FeeTier = route.venue == RouteVenue.V3 ? route.v3FeeTier : 0;
             received = _swapViaRouter(quoteAsset, rewardAsset, v3FeeTier, clipAmount, minRewardOut);
         }
 
@@ -449,7 +452,9 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, Reent
         if (quoteAsset == rewardAsset) {
             received = clipAmount;
         } else {
-            (address twapPool, uint24 v3FeeTier) = assetRegistry.getPairRoute(quoteAsset, rewardAsset);
+            PairRoute memory route = assetRegistry.getPairRoute(quoteAsset, rewardAsset);
+            address twapPool = route.venue == RouteVenue.V3 ? route.twapPool : address(0);
+            uint24 v3FeeTier = route.venue == RouteVenue.V3 ? route.v3FeeTier : 0;
             if (twapPool == address(0)) revert PourErrors.InsufficientLiquidity();
             if (rewardCfg.maxImpactBps == 0 || rewardCfg.maxImpactBps > MAX_IMPACT_BPS) {
                 revert PourErrors.InvalidImpactCap();

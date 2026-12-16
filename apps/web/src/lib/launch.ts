@@ -115,17 +115,28 @@ export function parseFillerRateConfig(raw: unknown): FillerRateDetail | null {
   return { rewardPerQuoteE18: obj.rewardPerQuoteE18, updatedAt, maxAge, spreadBps };
 }
 
-/** Returns true when an `AssetRegistry.getPairRoute` result contains a non-zero Uniswap V3 pool. */
+/**
+ * Returns true when an `AssetRegistry.getPairRoute` result contains a live on-chain swap route:
+ * either `venue === 2` (Uniswap V4 initialized & liquid PoolKey validated by AssetRegistry)
+ * or `venue === 1` (Uniswap V3 pool with non-zero `twapPool`), or a legacy `[twapPool, feeTier]` tuple.
+ */
 export function hasNonZeroPairRoute(raw: unknown): boolean {
   if (!raw || typeof raw !== 'object') return false;
-  const twapPool = Array.isArray(raw)
-    ? raw[0]
-    : (raw as { twapPool?: unknown }).twapPool;
-  return (
-    typeof twapPool === 'string' &&
-    isAddress(twapPool) &&
-    getAddress(twapPool) !== zeroAddress
-  );
+  if (Array.isArray(raw)) {
+    const twapPool = raw[0];
+    return typeof twapPool === 'string' && isAddress(twapPool) && getAddress(twapPool) !== zeroAddress;
+  }
+  const route = raw as { venue?: unknown; twapPool?: unknown };
+  const venue = Number(route.venue ?? 0);
+  if (venue === 2) return true;
+  if (venue === 1) {
+    return (
+      typeof route.twapPool === 'string' &&
+      isAddress(route.twapPool) &&
+      getAddress(route.twapPool) !== zeroAddress
+    );
+  }
+  return false;
 }
 
 const FILLER_CATALOG_ADDRESS_SET = new Set<string>(

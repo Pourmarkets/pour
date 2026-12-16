@@ -396,7 +396,7 @@ contract LaunchHookTest is Test {
         poolManager = IPoolManager(deployCode("PoolManager.sol:PoolManager", abi.encode(address(this))));
         whype = new DummyWHYPE();
         v3Router = new DummyRouter();
-        registry = new AssetRegistry(governance);
+        registry = new AssetRegistry(governance, address(poolManager));
         referralVault = new ReferralVault();
         socialFeeVault = new SocialFeeVault(governance, oauthAttestor);
         filler = new HardAssetFiller(governance, keeper, treasury);

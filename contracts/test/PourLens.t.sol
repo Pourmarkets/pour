@@ -27,6 +27,8 @@ import {
     AssetConfig,
     IMontraRegistry,
     LaunchParams,
+    PairRoute,
+    RouteVenue,
     SplitRecipient,
     VaultMode
 } from "../src/interfaces/IPourInterfaces.sol";
@@ -208,7 +210,7 @@ contract PourLensTest is Test {
         v3Router = new LensDummyRouter();
         zapRouter = new LensDummyZapRouter();
         montraRegistry = new LensMockMontraRegistry();
-        registry = new AssetRegistry(governance);
+        registry = new AssetRegistry(governance, address(poolManager));
         referralVault = new ReferralVault();
         socialFeeVault = new SocialFeeVault(governance, oauthAttestor);
         filler = new HardAssetFiller(governance, treasury, keeper);
@@ -560,8 +562,11 @@ contract PourLensTest is Test {
 
         // Once governance configures a TWAP pool (with v3FeeTier == 0 falling back to rewardCfg.v3FeeTier),
         // emergencyReady flips true.
+        PairRoute memory twapOnlyRoute;
+        twapOnlyRoute.venue = RouteVenue.V3;
+        twapOnlyRoute.twapPool = makeAddr("rewardTwapPool");
         vm.prank(governance);
-        registry.setPairRoute(address(0), address(rewardAsset), makeAddr("rewardTwapPool"), 0);
+        registry.setPairRoute(address(0), address(rewardAsset), twapOnlyRoute);
         PourLens.TokenOverview memory ovStalled = lens.getTokenOverview(divToken);
         assertTrue(ovStalled.dividend.emergencyReady);
 

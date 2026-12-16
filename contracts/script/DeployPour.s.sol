@@ -16,7 +16,7 @@ import {ReferralVault} from "../src/ReferralVault.sol";
 import {SocialFeeVault} from "../src/SocialFeeVault.sol";
 import {ZapRouter} from "../src/ZapRouter.sol";
 import {MontraRegistryAdapter} from "../src/adapters/MontraRegistryAdapter.sol";
-import {AssetConfig, IMontraRegistry} from "../src/interfaces/IPourInterfaces.sol";
+import {AssetConfig, IMontraRegistry, PairRoute, RouteVenue} from "../src/interfaces/IPourInterfaces.sol";
 import {PourErrors} from "../src/libraries/PourErrors.sol";
 import {PourLens} from "../src/periphery/PourLens.sol";
 
@@ -279,7 +279,7 @@ contract DeployPour is Script {
         DeployConfig memory cfg = _loadAndValidateConfig(deployer);
 
         // 1. Deploy independent core contracts and vaults.
-        AssetRegistry registry = new AssetRegistry(cfg.governance);
+        AssetRegistry registry = new AssetRegistry(cfg.governance, cfg.poolManager);
         MemeToken memeImpl = new MemeToken();
         ReferralVault referralVault = new ReferralVault();
         SocialFeeVault socialFeeVault = new SocialFeeVault(cfg.governance, cfg.oauthAttestor);
@@ -940,8 +940,12 @@ contract DeployPour is Script {
     }
 
     function _applyExtendedMainnetRoutes(AssetRegistry registry, HardAssetFiller filler) internal {
-        registry.setPairRoute(address(0), ELYSIUM_USDC, ELYSIUM_V3_WHYPE_USDC_500, ELYSIUM_V3_WHYPE_USDC_FEE);
-        registry.setPairRoute(ELYSIUM_USDC, address(0), ELYSIUM_V3_WHYPE_USDC_500, ELYSIUM_V3_WHYPE_USDC_FEE);
+        PairRoute memory v3UsdcRoute;
+        v3UsdcRoute.venue = RouteVenue.V3;
+        v3UsdcRoute.twapPool = ELYSIUM_V3_WHYPE_USDC_500;
+        v3UsdcRoute.v3FeeTier = ELYSIUM_V3_WHYPE_USDC_FEE;
+        registry.setPairRoute(address(0), ELYSIUM_USDC, v3UsdcRoute);
+        registry.setPairRoute(ELYSIUM_USDC, address(0), v3UsdcRoute);
         ExtendedRateBound[28] memory bounds = _extendedMainnetRateBounds();
         for (uint256 i; i < bounds.length; ++i) {
             filler.setRateBounds(bounds[i].quote, bounds[i].reward, bounds[i].minRateE18, bounds[i].maxRateE18);
@@ -986,7 +990,11 @@ contract DeployPour is Script {
         address twapPool,
         uint24 v3FeeTier
     ) internal pure {
-        bytes memory data = abi.encodeCall(AssetRegistry.setPairRoute, (quoteAsset, rewardAsset, twapPool, v3FeeTier));
+        PairRoute memory route;
+        route.venue = RouteVenue.V3;
+        route.twapPool = twapPool;
+        route.v3FeeTier = v3FeeTier;
+        bytes memory data = abi.encodeCall(AssetRegistry.setPairRoute, (quoteAsset, rewardAsset, route));
         console2.log(label, registryAddr);
         console2.logBytes(data);
     }

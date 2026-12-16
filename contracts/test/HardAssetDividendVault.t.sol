@@ -13,7 +13,7 @@ import {AssetRegistry} from "../src/AssetRegistry.sol";
 import {MemeToken} from "../src/MemeToken.sol";
 import {HardAssetFiller} from "../src/HardAssetFiller.sol";
 import {HardAssetDividendVault} from "../src/HardAssetDividendVault.sol";
-import {AssetConfig, ISwapRouter02, IWHYPE} from "../src/interfaces/IPourInterfaces.sol";
+import {AssetConfig, ISwapRouter02, IWHYPE, PairRoute, RouteVenue} from "../src/interfaces/IPourInterfaces.sol";
 import {PourErrors} from "../src/libraries/PourErrors.sol";
 
 contract MockHardAssetERC20 is ERC20 {
@@ -227,10 +227,16 @@ contract HardAssetDividendVaultTest is Test {
     address internal bob = makeAddr("bob");
     address internal stranger = makeAddr("stranger");
 
+    function _v3Route(address twapPool, uint24 v3FeeTier) internal pure returns (PairRoute memory r) {
+        r.venue = RouteVenue.V3;
+        r.twapPool = twapPool;
+        r.v3FeeTier = v3FeeTier;
+    }
+
     function setUp() public {
         vm.warp(1_750_000_000);
 
-        registry = new AssetRegistry(governance);
+        registry = new AssetRegistry(governance, poolManager);
         tokenImpl = new MemeToken();
         whype = new MockWHYPE();
         router = new MockSwapRouter02();
@@ -1094,7 +1100,7 @@ contract HardAssetDividendVaultTest is Test {
         usdcSpcxPool.setTickCumulatives(0, int56(pairTick) * int56(uint56(vault.EMERGENCY_TWAP_SECONDS())));
 
         vm.prank(governance);
-        registry.setPairRoute(address(usdc), address(eqspcx), address(usdcSpcxPool), 500);
+        registry.setPairRoute(address(usdc), address(eqspcx), _v3Route(address(usdcSpcxPool), 500));
 
         // Keeper converts 250 USDC clip via the explicit 500-fee route.
         router.setNextAmountOut(5e8, true); // 5 EQSPCX (8 decimals)
@@ -1152,7 +1158,7 @@ contract HardAssetDividendVaultTest is Test {
         token.transfer(alice, 100_000_000 ether);
 
         vm.prank(governance);
-        registry.setPairRoute(address(usdc), address(0), address(0), 500);
+        registry.setPairRoute(address(usdc), address(0), _v3Route(address(0), 500));
 
         // Seed router with real WHYPE backed by native HYPE.
         vm.deal(address(this), 20 ether);
@@ -1239,7 +1245,7 @@ contract HardAssetDividendVaultTest is Test {
         usdcQuoteToken.transfer(bob, 100_000_000 ether);
 
         vm.prank(governance);
-        registry.setPairRoute(address(usdc), address(eqspcx), address(0), 500);
+        registry.setPairRoute(address(usdc), address(eqspcx), _v3Route(address(0), 500));
         _accrueERC20(address(usdcQuoteToken), usdc, 500e6);
 
         uint256 vaultUsdcBefore = usdc.balanceOf(address(vault));
@@ -1277,7 +1283,7 @@ contract HardAssetDividendVaultTest is Test {
         twapPool.setTickCumulatives(0, int56(meanTick) * int56(uint56(vault.EMERGENCY_TWAP_SECONDS())));
 
         vm.prank(governance);
-        registry.setPairRoute(address(0), address(wNVDAx), address(twapPool), 3000);
+        registry.setPairRoute(address(0), address(wNVDAx), _v3Route(address(twapPool), 3000));
 
         MemeToken token = _deployAndRegisterToken("Anti Flash", "AFLASH", address(0), address(wNVDAx));
 

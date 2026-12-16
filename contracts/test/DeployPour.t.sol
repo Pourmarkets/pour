@@ -10,6 +10,7 @@ import {LaunchHook} from "../src/LaunchHook.sol";
 import {PourBuybackVault} from "../src/PourBuybackVault.sol";
 import {SocialFeeVault} from "../src/SocialFeeVault.sol";
 import {PourErrors} from "../src/libraries/PourErrors.sol";
+import {PairRoute, RouteVenue} from "../src/interfaces/IPourInterfaces.sol";
 import {DeployPour} from "../script/DeployPour.s.sol";
 
 contract MockSafe2of3 {
@@ -137,15 +138,15 @@ contract DeployPourTest is Test {
         assertEq(LaunchFactory(payable(d.launchFactory)).saltSigner(), keeper);
 
         // Verify HYPE <-> USDC V3 pair routes and all 6 first-wave filler bounds (HYPE + USDC) were applied directly.
-        (address hypeToUsdcPool, uint24 hypeToUsdcFee) =
-            AssetRegistry(d.assetRegistry).getPairRoute(address(0), script.ELYSIUM_USDC());
-        assertEq(hypeToUsdcPool, script.ELYSIUM_V3_WHYPE_USDC_500());
-        assertEq(hypeToUsdcFee, script.ELYSIUM_V3_WHYPE_USDC_FEE());
+        PairRoute memory hypeToUsdc = AssetRegistry(d.assetRegistry).getPairRoute(address(0), script.ELYSIUM_USDC());
+        assertEq(uint8(hypeToUsdc.venue), uint8(RouteVenue.V3));
+        assertEq(hypeToUsdc.twapPool, script.ELYSIUM_V3_WHYPE_USDC_500());
+        assertEq(hypeToUsdc.v3FeeTier, script.ELYSIUM_V3_WHYPE_USDC_FEE());
 
-        (address usdcToHypePool, uint24 usdcToHypeFee) =
-            AssetRegistry(d.assetRegistry).getPairRoute(script.ELYSIUM_USDC(), address(0));
-        assertEq(usdcToHypePool, script.ELYSIUM_V3_WHYPE_USDC_500());
-        assertEq(usdcToHypeFee, script.ELYSIUM_V3_WHYPE_USDC_FEE());
+        PairRoute memory usdcToHype = AssetRegistry(d.assetRegistry).getPairRoute(script.ELYSIUM_USDC(), address(0));
+        assertEq(uint8(usdcToHype.venue), uint8(RouteVenue.V3));
+        assertEq(usdcToHype.twapPool, script.ELYSIUM_V3_WHYPE_USDC_500());
+        assertEq(usdcToHype.v3FeeTier, script.ELYSIUM_V3_WHYPE_USDC_FEE());
 
         address[6] memory firstWave = [
             script.ELYSIUM_UBTC(),

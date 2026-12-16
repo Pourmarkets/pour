@@ -1,16 +1,28 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.28;
 
-import {AssetConfig, IAssetRegistry, PairRoute} from "./interfaces/IPourInterfaces.sol";
+import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
+import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
+import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
+import {AssetConfig, IAssetRegistry, PairRoute, RouteVenue} from "./interfaces/IPourInterfaces.sol";
 import {PourErrors} from "./libraries/PourErrors.sol";
 
 /// @title AssetRegistry
-/// @notice Canonical registry of launch quote currencies, hard-asset dividend rewards, and slippage bounds.
+/// @notice Canonical registry of launch quote currencies, hard-asset dividend rewards, swap routes, and slippage bounds.
 contract AssetRegistry is IAssetRegistry {
+    using PoolIdLibrary for PoolKey;
+
     /// @notice Hard protocol ceiling on per-clip price impact during hard-asset conversion (3%).
     uint16 public constant MAX_IMPACT_BPS = 300;
 
-    /// @notice Active governance address authorized to configure assets and transfer control.
+    /// @dev Canonical Uniswap V4 `PoolManager._pools` mapping slot used for `extsload` state reads.
+    uint256 private constant V4_POOLS_SLOT = 6;
+
+    /// @notice Canonical Uniswap V4 `PoolManager` queried when validating V4 route pool keys.
+    IPoolManager public immutable poolManager;
+
+    /// @notice Active governance address authorized to configure assets, routes, and transfer control.
     address public governance;
 
     /// @notice Pending governance address nominated for two-step ownership transfer.
@@ -25,7 +37,7 @@ contract AssetRegistry is IAssetRegistry {
     /// @dev Deduplicated list of all configured asset addresses for on-chain enumeration.
     address[] private _configuredAssets;
 
-    /// @dev Per-pair Uniswap V3 routing configuration keyed by `(quoteAsset, rewardAsset)`.
+    /// @dev Per-pair swap routing configuration keyed by `(quoteAsset, rewardAsset)`.
     mapping(address quoteAsset => mapping(address rewardAsset => PairRoute route)) private _pairRoutes;
 
     /// @notice Emitted whenever an asset's quote, reward, or slippage configuration is updated.
@@ -33,9 +45,16 @@ contract AssetRegistry is IAssetRegistry {
         address indexed asset, bool directQuoteEnabled, bool dividendRewardEnabled, uint16 maxImpactBps
     );
 
-    /// @notice Emitted whenever a `(quoteAsset, rewardAsset)` Uniswap V3 pair route is updated.
+    /// @notice Emitted whenever a `(quoteAsset, rewardAsset)` swap route is configured or cleared.
     event PairRouteConfigured(
-        address indexed quoteAsset, address indexed rewardAsset, address twapPool, uint24 v3FeeTier
+        address indexed quoteAsset,
+        address indexed rewardAsset,
+        RouteVenue venue,
+        bytes32 hop1PoolId,
+        bytes32 hop2PoolId,
+        address twapPool,
+        uint24 v3FeeTier,
+        uint128 maxClipQuote
     );
 
     /// @notice Emitted when governance initiates a two-step transfer to `pendingGovernance`.
@@ -49,11 +68,13 @@ contract AssetRegistry is IAssetRegistry {
         _;
     }
 
-    /// @notice Deploys the registry with an initial governance address.
+    /// @notice Deploys the registry with an initial governance address and Uniswap V4 `PoolManager`.
     /// @param governance_ Non-zero address granted initial governance authority.
-    constructor(address governance_) {
-        if (governance_ == address(0)) revert PourErrors.ZeroAddress();
+    /// @param poolManager_ Non-zero Uniswap V4 `PoolManager` address used to verify V4 routes on-chain.
+    constructor(address governance_, address poolManager_) {
+        if (governance_ == address(0) || poolManager_ == address(0)) revert PourErrors.ZeroAddress();
         governance = governance_;
+        poolManager = IPoolManager(poolManager_);
         emit GovernanceTransferred(address(0), governance_);
     }
 
@@ -93,17 +114,72 @@ contract AssetRegistry is IAssetRegistry {
         }
     }
 
-    /// @notice Configures the Uniswap V3 TWAP pool and swap fee tier for a `(quoteAsset, rewardAsset)` pair.
+    /// @notice Configures or clears the swap route for converting `quoteAsset` into `rewardAsset`.
+    /// @dev For `RouteVenue.V4`, validates on chain that every `PoolKey` is hookless, canonically sorted,
+    ///      initialized with active liquidity on `poolManager`, and connects `quoteAsset` to `rewardAsset`.
     /// @param quoteAsset Launch quote currency (`address(0)` denotes native `HYPE`).
     /// @param rewardAsset Hard-asset dividend reward currency (`address(0)` denotes native `HYPE`).
-    /// @param twapPool Optional Uniswap V3 pool used for 30-minute emergency TWAP observations.
-    /// @param v3FeeTier Uniswap V3 fee tier used to route swaps for this pair.
-    function setPairRoute(address quoteAsset, address rewardAsset, address twapPool, uint24 v3FeeTier)
-        external
-        onlyGovernance
-    {
-        _pairRoutes[quoteAsset][rewardAsset] = PairRoute({twapPool: twapPool, v3FeeTier: v3FeeTier});
-        emit PairRouteConfigured(quoteAsset, rewardAsset, twapPool, v3FeeTier);
+    /// @param route Validated route specification (`RouteVenue.NONE` clears the route).
+    function setPairRoute(address quoteAsset, address rewardAsset, PairRoute calldata route) external onlyGovernance {
+        if (route.venue == RouteVenue.NONE) {
+            delete _pairRoutes[quoteAsset][rewardAsset];
+            emit PairRouteConfigured(quoteAsset, rewardAsset, RouteVenue.NONE, bytes32(0), bytes32(0), address(0), 0, 0);
+            return;
+        }
+
+        if (quoteAsset == rewardAsset) revert PourErrors.InvalidRoute();
+
+        if (route.venue == RouteVenue.V3) {
+            if (route.hasHop2 || !_isEmptyPoolKey(route.hop1) || !_isEmptyPoolKey(route.hop2)) {
+                revert PourErrors.InvalidRoute();
+            }
+            if (route.twapPool == address(0) && route.v3FeeTier == 0) {
+                revert PourErrors.InvalidRoute();
+            }
+
+            _pairRoutes[quoteAsset][rewardAsset] = route;
+            emit PairRouteConfigured(
+                quoteAsset,
+                rewardAsset,
+                RouteVenue.V3,
+                bytes32(0),
+                bytes32(0),
+                route.twapPool,
+                route.v3FeeTier,
+                route.maxClipQuote
+            );
+            return;
+        }
+
+        if (route.venue == RouteVenue.V4) {
+            if (route.twapPool != address(0) || route.v3FeeTier != 0) {
+                revert PourErrors.InvalidRoute();
+            }
+
+            bytes32 hop1Id = _validateV4Pool(route.hop1);
+            bytes32 hop2Id;
+
+            if (!route.hasHop2) {
+                if (!_isEmptyPoolKey(route.hop2)) revert PourErrors.InvalidRoute();
+                if (_otherCurrency(route.hop1, quoteAsset) != rewardAsset) {
+                    revert PourErrors.InvalidRoute();
+                }
+            } else {
+                hop2Id = _validateV4Pool(route.hop2);
+                address mid = _otherCurrency(route.hop1, quoteAsset);
+                if (mid == rewardAsset || _otherCurrency(route.hop2, mid) != rewardAsset) {
+                    revert PourErrors.InvalidRoute();
+                }
+            }
+
+            _pairRoutes[quoteAsset][rewardAsset] = route;
+            emit PairRouteConfigured(
+                quoteAsset, rewardAsset, RouteVenue.V4, hop1Id, hop2Id, address(0), 0, route.maxClipQuote
+            );
+            return;
+        }
+
+        revert PourErrors.InvalidRoute();
     }
 
     /// @inheritdoc IAssetRegistry
@@ -116,20 +192,26 @@ contract AssetRegistry is IAssetRegistry {
         external
         view
         override
-        returns (address twapPool, uint24 v3FeeTier)
+        returns (PairRoute memory route)
     {
-        PairRoute memory route = _pairRoutes[quoteAsset][rewardAsset];
-        twapPool = route.twapPool;
-        v3FeeTier = route.v3FeeTier;
+        route = _pairRoutes[quoteAsset][rewardAsset];
 
-        // Only native `HYPE` (`address(0)`) falls back to `rewardAsset`'s default V3 configuration per field.
+        // Only native `HYPE` (`address(0)`) falls back to `rewardAsset`'s legacy V3 fields when no V4 route exists.
         if (quoteAsset == address(0)) {
             AssetConfig storage rewardCfg = _configs[rewardAsset];
-            if (twapPool == address(0)) {
-                twapPool = rewardCfg.twapPool;
-            }
-            if (v3FeeTier == 0) {
-                v3FeeTier = rewardCfg.v3FeeTier;
+            if (route.venue == RouteVenue.NONE) {
+                if (rewardCfg.twapPool != address(0) || rewardCfg.v3FeeTier != 0) {
+                    route.venue = RouteVenue.V3;
+                    route.twapPool = rewardCfg.twapPool;
+                    route.v3FeeTier = rewardCfg.v3FeeTier;
+                }
+            } else if (route.venue == RouteVenue.V3) {
+                if (route.twapPool == address(0)) {
+                    route.twapPool = rewardCfg.twapPool;
+                }
+                if (route.v3FeeTier == 0) {
+                    route.v3FeeTier = rewardCfg.v3FeeTier;
+                }
             }
         }
     }
@@ -164,5 +246,37 @@ contract AssetRegistry is IAssetRegistry {
         }
 
         emit AssetConfigured(asset, cfg.directQuoteEnabled, cfg.dividendRewardEnabled, cfg.maxImpactBps);
+    }
+
+    /// @dev Verifies a Uniswap V4 `PoolKey` is hookless, sorted, initialized, and has active liquidity on `poolManager`.
+    function _validateV4Pool(PoolKey calldata key) internal view returns (bytes32 rawPoolId) {
+        if (address(key.hooks) != address(0)) revert PourErrors.InvalidRoute();
+        if (key.tickSpacing <= 0) revert PourErrors.InvalidRoute();
+        if (Currency.unwrap(key.currency0) >= Currency.unwrap(key.currency1)) revert PourErrors.InvalidRoute();
+
+        PoolKey memory memKey = key;
+        rawPoolId = PoolId.unwrap(memKey.toId());
+        bytes32 stateSlot = keccak256(abi.encode(rawPoolId, V4_POOLS_SLOT));
+
+        uint160 sqrtPriceX96 = uint160(uint256(poolManager.extsload(stateSlot)));
+        if (sqrtPriceX96 == 0) revert PourErrors.InvalidRoute();
+
+        uint128 liquidity = uint128(uint256(poolManager.extsload(bytes32(uint256(stateSlot) + 3))));
+        if (liquidity == 0) revert PourErrors.InvalidRoute();
+    }
+
+    /// @dev Returns the counterparty currency in `key` given `asset`, reverting if `asset` is not in `key`.
+    function _otherCurrency(PoolKey calldata key, address asset) internal pure returns (address) {
+        address c0 = Currency.unwrap(key.currency0);
+        address c1 = Currency.unwrap(key.currency1);
+        if (c0 == asset) return c1;
+        if (c1 == asset) return c0;
+        revert PourErrors.InvalidRoute();
+    }
+
+    /// @dev Returns true when every field of a `PoolKey` is zeroed.
+    function _isEmptyPoolKey(PoolKey calldata key) internal pure returns (bool) {
+        return Currency.unwrap(key.currency0) == address(0) && Currency.unwrap(key.currency1) == address(0)
+            && key.fee == 0 && key.tickSpacing == 0 && address(key.hooks) == address(0);
     }
 }

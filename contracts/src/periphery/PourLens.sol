@@ -16,7 +16,14 @@ import {LaunchHook} from "../LaunchHook.sol";
 import {PourBuybackVault} from "../PourBuybackVault.sol";
 import {ReferralVault} from "../ReferralVault.sol";
 import {SocialFeeVault} from "../SocialFeeVault.sol";
-import {AssetConfig, PoolConfig, SplitRecipient, VaultMode} from "../interfaces/IPourInterfaces.sol";
+import {
+    AssetConfig,
+    PairRoute,
+    PoolConfig,
+    RouteVenue,
+    SplitRecipient,
+    VaultMode
+} from "../interfaces/IPourInterfaces.sol";
 import {PourErrors} from "../libraries/PourErrors.sol";
 
 /// @title PourLens
@@ -605,8 +612,8 @@ contract PourLens {
                 lastConvertAt == 0 || block.timestamp >= uint256(lastConvertAt) + uint256(rewardCfg.cooldownSeconds);
             bool routeValid = true;
             if (quoteAsset != rewardAsset) {
-                (address twapPool, uint24 v3FeeTier) = assetRegistry.getPairRoute(quoteAsset, rewardAsset);
-                routeValid = twapPool != address(0) && v3FeeTier != 0;
+                PairRoute memory route = assetRegistry.getPairRoute(quoteAsset, rewardAsset);
+                routeValid = route.venue == RouteVenue.V3 && route.twapPool != address(0) && route.v3FeeTier != 0;
             }
             emergencyReady = clipValid && cooldownElapsed && routeValid;
         }

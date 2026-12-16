@@ -505,7 +505,7 @@ contract PourInvariantsTest is StdInvariant, Test {
         montraRegistry = new InvariantMockMontraRegistry();
         rewardToken = new InvariantMockRewardERC20("Tether Gold", "XAUT0", 6);
 
-        registry = new AssetRegistry(governance);
+        registry = new AssetRegistry(governance, address(poolManager));
         referralVault = new ReferralVault();
         socialFeeVault = new SocialFeeVault(governance, oauthAttestor);
         filler = new HardAssetFiller(governance, treasury, keeper);

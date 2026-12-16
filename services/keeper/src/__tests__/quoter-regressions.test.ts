@@ -154,10 +154,33 @@ describe('Keeper audit regressions (eth_call router quoter, reward cooldown, WHY
     const readContract = vi.fn(async (req: { functionName: string; args?: readonly unknown[] }) => {
       if (req.functionName === 'getPairRoute') {
         seenPairArgs.push(req.args);
+        const emptyKey = {
+          currency0: zeroAddress,
+          currency1: zeroAddress,
+          fee: 0,
+          tickSpacing: 0,
+          hooks: zeroAddress,
+        };
         if (req.args?.[0] === ELYSIUM_ADDRESSES.KNTQ) {
-          return [mockPool, 0] as const;
+          return {
+            venue: 1,
+            hop1: emptyKey,
+            hasHop2: false,
+            hop2: emptyKey,
+            twapPool: mockPool,
+            v3FeeTier: 0,
+            maxClipQuote: 0n,
+          };
         }
-        return [mockPool, 500] as const;
+        return {
+          venue: 1,
+          hop1: emptyKey,
+          hasHop2: false,
+          hop2: emptyKey,
+          twapPool: mockPool,
+          v3FeeTier: 500,
+          maxClipQuote: 0n,
+        };
       }
       if (req.functionName === 'tokenToPoolId') {
         return `0x${'ab'.repeat(32)}` as Hex;
