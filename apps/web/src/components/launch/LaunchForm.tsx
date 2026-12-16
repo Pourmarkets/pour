@@ -3,6 +3,8 @@
 import {
   ASSET_REGISTRY_ABI,
   ERC20_ABI,
+  HARD_ASSET_DIVIDEND_VAULT_ABI,
+  HARD_ASSET_FILLER_ABI,
   LAUNCH_FACTORY_ABI,
   hashXHandle,
   normalizeXHandle,
@@ -53,6 +55,7 @@ import { shortenAddress, splitVanityAddress } from '@/lib/format';
 import {
   type AllowedImageMimeType,
   DIRECT_QUOTE_OPTIONS,
+  DIVIDEND_REWARD_OPTIONS,
   EXPLORER_BASE,
   LAUNCH_FEE_TIERS,
   LAUNCH_PAIR_GROUPS,
@@ -66,6 +69,7 @@ import {
   createSaltPreview,
   formatLaunchRewardPhrase,
   getLaunchDividendRewardOptions,
+  getLaunchRewardRouteCandidates,
   resolveLaunchAssetDisplay,
   validateTeamSplits,
   validateTokenImageBuffer,
@@ -164,7 +168,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     };
   }, [preparedIcon]);
 
-  // Read LaunchFactory.memeTokenImpl() and LaunchFactory.assetRegistry()
+  // Read LaunchFactory.memeTokenImpl(), LaunchFactory.assetRegistry(), and HardAssetDividendVault.filler()
   const { data: memeTokenImplData } = useReadContract({
     address: launchFactoryAddress,
     abi: LAUNCH_FACTORY_ABI,
@@ -185,6 +189,17 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     },
   });
 
+  const dividendVaultAddress = webConfig.contracts.dividendVault;
+  const { data: fillerAddressData } = useReadContract({
+    address: dividendVaultAddress,
+    abi: HARD_ASSET_DIVIDEND_VAULT_ABI,
+    functionName: 'filler',
+    chainId: webConfig.chainId,
+    query: {
+      enabled: mounted && contractsReady && dividendVaultAddress !== zeroAddress,
+    },
+  });
+
   const memeTokenImpl =
     typeof memeTokenImplData === 'string' && isAddress(memeTokenImplData)
       ? getAddress(memeTokenImplData)
@@ -197,9 +212,28 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
       ? getAddress(assetRegistryData)
       : undefined;
 
-  // Read AssetRegistry.isDirectQuoteEnabled + isDividendRewardEnabled for every option in one multicall.
+  const fillerAddress =
+    typeof fillerAddressData === 'string' &&
+    isAddress(fillerAddressData) &&
+    getAddress(fillerAddressData) !== zeroAddress
+      ? getAddress(fillerAddressData)
+      : undefined;
+
+  const rewardRouteCandidates = useMemo(
+    () => getLaunchRewardRouteCandidates(quoteAsset),
+    [quoteAsset],
+  );
+
+  const fillerRouteCandidates = useMemo(
+    () =>
+      rewardRouteCandidates.filter((asset) => getAddress(asset.address) !== zeroAddress),
+    [rewardRouteCandidates],
+  );
+
+  // Read quote flags, reward flags, pair routes, and filler bounds in one single multicall.
   const registryContracts = useMemo(() => {
     if (!assetRegistryAddress) return [];
+    const normalizedPair = getAddress(quoteAsset);
     return [
       ...DIRECT_QUOTE_OPTIONS.map((asset) => ({
         address: assetRegistryAddress,
@@ -208,15 +242,38 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
         args: [getAddress(asset.address)] as const,
         chainId: webConfig.chainId,
       })),
-      ...DIRECT_QUOTE_OPTIONS.map((asset) => ({
+      ...DIVIDEND_REWARD_OPTIONS.map((asset) => ({
         address: assetRegistryAddress,
         abi: ASSET_REGISTRY_ABI,
         functionName: 'isDividendRewardEnabled' as const,
         args: [getAddress(asset.address)] as const,
         chainId: webConfig.chainId,
       })),
+      ...rewardRouteCandidates.map((asset) => ({
+        address: assetRegistryAddress,
+        abi: ASSET_REGISTRY_ABI,
+        functionName: 'getPairRoute' as const,
+        args: [normalizedPair, getAddress(asset.address)] as const,
+        chainId: webConfig.chainId,
+      })),
+      ...(fillerAddress
+        ? fillerRouteCandidates.map((asset) => ({
+            address: fillerAddress,
+            abi: HARD_ASSET_FILLER_ABI,
+            functionName: 'rateBounds' as const,
+            args: [normalizedPair, getAddress(asset.address)] as const,
+            chainId: webConfig.chainId,
+          }))
+        : []),
     ];
-  }, [assetRegistryAddress, webConfig.chainId]);
+  }, [
+    assetRegistryAddress,
+    fillerAddress,
+    fillerRouteCandidates,
+    quoteAsset,
+    rewardRouteCandidates,
+    webConfig.chainId,
+  ]);
 
   const { data: registryMulticallData } = useReadContracts({
     contracts: registryContracts,
@@ -225,49 +282,113 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     },
   });
 
-  const { enabledQuoteSet, enabledRewardSet } = useMemo(() => {
-    const count = DIRECT_QUOTE_OPTIONS.length;
+  const { enabledQuoteSet, enabledRewardSet, routableRewardSet } = useMemo(() => {
+    const quoteCount = DIRECT_QUOTE_OPTIONS.length;
+    const rewardCount = DIVIDEND_REWARD_OPTIONS.length;
+    const routeCount = rewardRouteCandidates.length;
+    const fillerCount = fillerAddress ? fillerRouteCandidates.length : 0;
+    const expectedCount = quoteCount + rewardCount + routeCount + fillerCount;
+
     if (
       !contractsReady ||
       !assetRegistryAddress ||
       !Array.isArray(registryMulticallData) ||
-      registryMulticallData.length < count * 2
+      registryMulticallData.length < expectedCount
     ) {
       return {
         enabledQuoteSet: null as ReadonlySet<string> | null,
         enabledRewardSet: null as ReadonlySet<string> | null,
+        routableRewardSet: null as ReadonlySet<string> | null,
       };
     }
 
-    const quoteResults = registryMulticallData.slice(0, count);
-    const rewardResults = registryMulticallData.slice(count, count * 2);
+    const quoteResults = registryMulticallData.slice(0, quoteCount);
+    const rewardResults = registryMulticallData.slice(quoteCount, quoteCount + rewardCount);
+    const routeResults = registryMulticallData.slice(
+      quoteCount + rewardCount,
+      quoteCount + rewardCount + routeCount,
+    );
+    const fillerResults =
+      fillerCount > 0
+        ? registryMulticallData.slice(
+            quoteCount + rewardCount + routeCount,
+            quoteCount + rewardCount + routeCount + fillerCount,
+          )
+        : [];
+
     const hasQuoteSuccess = quoteResults.some((item) => item?.status === 'success');
     const hasRewardSuccess = rewardResults.some((item) => item?.status === 'success');
+    const hasRouteSuccess = routeResults.some((item) => item?.status === 'success');
+    const hasFillerSuccess = fillerResults.some((item) => item?.status === 'success');
 
-    if (!hasQuoteSuccess && !hasRewardSuccess) {
+    if (!hasQuoteSuccess && !hasRewardSuccess && !hasRouteSuccess && !hasFillerSuccess) {
       return {
         enabledQuoteSet: null as ReadonlySet<string> | null,
         enabledRewardSet: null as ReadonlySet<string> | null,
+        routableRewardSet: null as ReadonlySet<string> | null,
       };
     }
 
     const quotes = new Set<string>();
-    const rewards = new Set<string>();
-    for (let i = 0; i < count; i += 1) {
+    for (let i = 0; i < quoteCount; i += 1) {
       const addrLower = getAddress(DIRECT_QUOTE_OPTIONS[i]!.address).toLowerCase();
       if (quoteResults[i]?.status === 'success' && quoteResults[i]?.result === true) {
         quotes.add(addrLower);
       }
+    }
+
+    const rewards = new Set<string>();
+    for (let i = 0; i < rewardCount; i += 1) {
+      const addrLower = getAddress(DIVIDEND_REWARD_OPTIONS[i]!.address).toLowerCase();
       if (rewardResults[i]?.status === 'success' && rewardResults[i]?.result === true) {
         rewards.add(addrLower);
+      }
+    }
+
+    const routable = new Set<string>();
+    for (let i = 0; i < routeCount; i += 1) {
+      const item = routeResults[i];
+      if (item?.status !== 'success') continue;
+      const result = item.result;
+      const twapPool = Array.isArray(result) ? result[0] : undefined;
+      if (
+        typeof twapPool === 'string' &&
+        isAddress(twapPool) &&
+        getAddress(twapPool) !== zeroAddress
+      ) {
+        routable.add(getAddress(rewardRouteCandidates[i]!.address).toLowerCase());
+      }
+    }
+
+    for (let i = 0; i < fillerCount; i += 1) {
+      const item = fillerResults[i];
+      if (item?.status !== 'success') continue;
+      const result = item.result;
+      const minRateE18 = Array.isArray(result) ? result[0] : undefined;
+      const maxRateE18 = Array.isArray(result) ? result[1] : undefined;
+      if (
+        typeof minRateE18 === 'bigint' &&
+        typeof maxRateE18 === 'bigint' &&
+        minRateE18 > 0n &&
+        maxRateE18 >= minRateE18
+      ) {
+        routable.add(getAddress(fillerRouteCandidates[i]!.address).toLowerCase());
       }
     }
 
     return {
       enabledQuoteSet: hasQuoteSuccess ? quotes : null,
       enabledRewardSet: hasRewardSuccess ? rewards : null,
+      routableRewardSet: hasRouteSuccess || hasFillerSuccess ? routable : null,
     };
-  }, [assetRegistryAddress, contractsReady, registryMulticallData]);
+  }, [
+    assetRegistryAddress,
+    contractsReady,
+    fillerAddress,
+    fillerRouteCandidates,
+    registryMulticallData,
+    rewardRouteCandidates,
+  ]);
 
   const visiblePairGroups = useMemo(() => {
     return LAUNCH_PAIR_GROUPS.map((group) => {
@@ -302,11 +423,11 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
   }, [enabledQuoteOptions, quoteAsset]);
 
   const dividendRewardOptions = useMemo(
-    () => getLaunchDividendRewardOptions(quoteAsset, enabledRewardSet),
-    [enabledRewardSet, quoteAsset],
+    () => getLaunchDividendRewardOptions(quoteAsset, enabledRewardSet, routableRewardSet),
+    [enabledRewardSet, quoteAsset, routableRewardSet],
   );
 
-  // Keep selected dividend reward aligned with enabled options (defaulting to pair asset).
+  // Keep selected dividend reward aligned with offered options (resetting to the pair asset if no longer offered).
   useEffect(() => {
     if (dividendRewardOptions.length === 0) return;
     const currentLower = getAddress(dividendRewardAsset).toLowerCase();
@@ -320,11 +441,10 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
 
   function handleSelectQuoteAsset(nextQuote: Address): void {
     const normalized = getAddress(nextQuote);
+    const wasSameAsPair = getAddress(dividendRewardAsset) === getAddress(quoteAsset);
     setQuoteAsset(normalized);
-    const nextRewards = getLaunchDividendRewardOptions(normalized, enabledRewardSet);
-    const preferred = nextRewards[0];
-    if (preferred) {
-      setDividendRewardAsset(getAddress(preferred.address));
+    if (wasSameAsPair) {
+      setDividendRewardAsset(normalized);
     }
   }
 
@@ -1061,6 +1181,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                 onDividendRewardAssetChange={setDividendRewardAsset}
                 rewardOptions={dividendRewardOptions}
                 enabledRewardAddresses={enabledRewardSet}
+                routableRewardAddresses={routableRewardSet}
                 xHandle={xHandle}
                 onXHandleChange={(nextX) => {
                   setXHandle(nextX);

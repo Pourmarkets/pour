@@ -22,11 +22,13 @@ import { LaunchForm } from '@/components/launch/LaunchForm';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
 import {
   DIRECT_QUOTE_OPTIONS,
+  DIVIDEND_REWARD_OPTIONS,
   LAUNCH_PAIR_GROUPS,
   MAX_TEAM_SPLITS,
   type BuiltLaunchContractCall,
   buildLaunchContractArgs,
   getLaunchDividendRewardOptions,
+  groupLaunchDividendRewardOptions,
   parseTeamSplitsTextarea,
 } from '@/lib/launch';
 import { PREVIEW_TOKENS } from '@/lib/previewData';
@@ -53,6 +55,22 @@ const wagmiMock = vi.hoisted(() => ({
     | undefined,
   readContractsData: undefined as
     | readonly { status: 'success' | 'failure'; result?: unknown }[]
+    | undefined,
+  readContractsHandler: undefined as
+    | ((
+        contracts: readonly {
+          address?: Address;
+          functionName?: string;
+          args?: readonly unknown[];
+        }[],
+      ) => readonly { status: 'success' | 'failure'; result?: unknown }[])
+    | undefined,
+  lastReadContractsBatch: undefined as
+    | readonly {
+        address?: Address;
+        functionName?: string;
+        args?: readonly unknown[];
+      }[]
     | undefined,
   writeContractAsync: vi.fn(),
   switchChainAsync: vi.fn(),
@@ -92,9 +110,20 @@ vi.mock('wagmi', async (importOriginal) => {
       }
       return { data: undefined, isLoading: false, refetch: vi.fn() };
     },
-    useReadContracts: (config: { query?: { enabled?: boolean } }) => {
+    useReadContracts: (config: {
+      contracts?: readonly {
+        address?: Address;
+        functionName?: string;
+        args?: readonly unknown[];
+      }[];
+      query?: { enabled?: boolean };
+    }) => {
       if (config.query?.enabled === false) {
         return { data: undefined, isLoading: false };
+      }
+      wagmiMock.lastReadContractsBatch = config.contracts;
+      if (wagmiMock.readContractsHandler && config.contracts) {
+        return { data: wagmiMock.readContractsHandler(config.contracts), isLoading: false };
       }
       return { data: wagmiMock.readContractsData, isLoading: false };
     },
@@ -240,22 +269,60 @@ function assertPassesLaunchFactoryValidate(
   }
 }
 
-function buildRegistryMulticallResults(
-  enabledQuoteSymbols: readonly string[],
-  enabledRewardSymbols: readonly string[],
-): readonly { status: 'success'; result: boolean }[] {
-  const quoteSet = new Set(enabledQuoteSymbols);
-  const rewardSet = new Set(enabledRewardSymbols);
-  return [
-    ...DIRECT_QUOTE_OPTIONS.map((opt) => ({
-      status: 'success' as const,
-      result: quoteSet.has(opt.symbol),
-    })),
-    ...DIRECT_QUOTE_OPTIONS.map((opt) => ({
-      status: 'success' as const,
-      result: rewardSet.has(opt.symbol),
-    })),
-  ];
+const MOCK_V3_POOL = getAddress('0x9999000000000000000000000000000000000123');
+
+function createMulticallMock(config: {
+  readonly enabledQuoteSymbols: readonly string[];
+  readonly enabledRewardSymbols: readonly string[];
+  readonly pairRoutes?: Readonly<Record<string, readonly string[]>>;
+  readonly fillerBounds?: Readonly<Record<string, readonly string[]>>;
+}) {
+  const symbolByAddr = new Map<string, string>(
+    DIVIDEND_REWARD_OPTIONS.map((opt) => [getAddress(opt.address).toLowerCase(), opt.symbol]),
+  );
+  const quoteSet = new Set(config.enabledQuoteSymbols);
+  const rewardSet = new Set(config.enabledRewardSymbols);
+
+  return (
+    contracts: readonly {
+      address?: Address;
+      functionName?: string;
+      args?: readonly unknown[];
+    }[],
+  ) =>
+    contracts.map((call) => {
+      if (call.functionName === 'isDirectQuoteEnabled') {
+        const sym = symbolByAddr.get(getAddress(call.args?.[0] as Address).toLowerCase()) ?? '';
+        return { status: 'success' as const, result: quoteSet.has(sym) };
+      }
+      if (call.functionName === 'isDividendRewardEnabled') {
+        const sym = symbolByAddr.get(getAddress(call.args?.[0] as Address).toLowerCase()) ?? '';
+        return { status: 'success' as const, result: rewardSet.has(sym) };
+      }
+      if (call.functionName === 'getPairRoute') {
+        const pairSym =
+          symbolByAddr.get(getAddress(call.args?.[0] as Address).toLowerCase()) ?? '';
+        const rewardSym =
+          symbolByAddr.get(getAddress(call.args?.[1] as Address).toLowerCase()) ?? '';
+        const routed = config.pairRoutes?.[pairSym]?.includes(rewardSym) ?? false;
+        return {
+          status: 'success' as const,
+          result: routed ? ([MOCK_V3_POOL, 3000] as const) : ([zeroAddress, 0] as const),
+        };
+      }
+      if (call.functionName === 'rateBounds') {
+        const pairSym =
+          symbolByAddr.get(getAddress(call.args?.[0] as Address).toLowerCase()) ?? '';
+        const rewardSym =
+          symbolByAddr.get(getAddress(call.args?.[1] as Address).toLowerCase()) ?? '';
+        const bounded = config.fillerBounds?.[pairSym]?.includes(rewardSym) ?? false;
+        return {
+          status: 'success' as const,
+          result: bounded ? ([1_000n, 1_000_000n] as const) : ([0n, 0n] as const),
+        };
+      }
+      return { status: 'failure' as const };
+    });
 }
 
 beforeEach(() => {
@@ -266,6 +333,8 @@ beforeEach(() => {
   wagmiMock.chainId = 99901;
   wagmiMock.readContractHandler = undefined;
   wagmiMock.readContractsData = undefined;
+  wagmiMock.readContractsHandler = undefined;
+  wagmiMock.lastReadContractsBatch = undefined;
   wagmiMock.writeContractAsync.mockReset();
   wagmiMock.switchChainAsync.mockReset();
   wagmiMock.txHash = undefined;
@@ -275,7 +344,7 @@ beforeEach(() => {
   wagmiMock.isConfirming = false;
 });
 
-describe('Launch params builder — exhaustive pair x reward parity with LaunchFactory._validate', () => {
+describe('Launch params builder — dynamic reward options & LaunchFactory._validate parity', () => {
   it('includes XAUt0 and UETH in DIRECT_QUOTE_OPTIONS covering all 12 pairs across Crypto, Gold, and Stocks', () => {
     const symbols = DIRECT_QUOTE_OPTIONS.map((opt) => opt.symbol);
     expect(symbols).toEqual([
@@ -295,29 +364,106 @@ describe('Launch params builder — exhaustive pair x reward parity with LaunchF
     expect(LAUNCH_PAIR_GROUPS.map((g) => g.label)).toEqual(['Crypto', 'Gold', 'Stocks']);
   });
 
+  it('orders HYPE-pair rewards as pair first then KNTQ, Gold, Bitcoin, Ether, stocks and enforces enabled + routed gating', () => {
+    const enabled = new Set<string>([
+      zeroAddress.toLowerCase(),
+      ELYSIUM_ADDRESSES.KNTQ.toLowerCase(),
+      ELYSIUM_ADDRESSES.XAUT0.toLowerCase(),
+      ELYSIUM_ADDRESSES.UBTC.toLowerCase(),
+      ELYSIUM_ADDRESSES.UETH.toLowerCase(),
+      ELYSIUM_ADDRESSES.WNVDAX.toLowerCase(),
+      ELYSIUM_ADDRESSES.EQNVDA.toLowerCase(),
+      ELYSIUM_ADDRESSES.EQSPY.toLowerCase(),
+      // Enabled in AssetRegistry, but NOT routed below -> must be hidden
+      ELYSIUM_ADDRESSES.EQAAPL.toLowerCase(),
+    ]);
+    const routable = new Set<string>([
+      ELYSIUM_ADDRESSES.KNTQ.toLowerCase(),
+      ELYSIUM_ADDRESSES.XAUT0.toLowerCase(),
+      ELYSIUM_ADDRESSES.UBTC.toLowerCase(),
+      ELYSIUM_ADDRESSES.UETH.toLowerCase(),
+      ELYSIUM_ADDRESSES.WNVDAX.toLowerCase(),
+      ELYSIUM_ADDRESSES.EQNVDA.toLowerCase(),
+      ELYSIUM_ADDRESSES.EQSPY.toLowerCase(),
+      // Routed, but NOT enabled above -> must be hidden
+      ELYSIUM_ADDRESSES.EQMU.toLowerCase(),
+      // Blocked WHYPE combo -> must be hidden even if enabled & routed
+      ELYSIUM_ADDRESSES.WHYPE.toLowerCase(),
+    ]);
+
+    const options = getLaunchDividendRewardOptions(zeroAddress, enabled, routable);
+
+    // Pair asset first ("same as pair"), native HYPE as address(0), exact canonical order after pair
+    expect(options[0]).toMatchObject({
+      address: zeroAddress,
+      symbol: 'HYPE',
+      isSameAsPair: true,
+      sublabel: 'same as pair',
+      group: 'Same as pair',
+    });
+    expect(options.map((opt) => opt.symbol)).toEqual([
+      'HYPE',
+      'KNTQ',
+      'XAUt0',
+      'UBTC',
+      'UETH',
+      'wNVDAx',
+      'EQNVDA',
+      'EQSPY',
+    ]);
+
+    // Enabled-without-route (EQAAPL) and routed-without-enabled (EQMU) are both hidden
+    expect(options.some((opt) => opt.symbol === 'EQAAPL')).toBe(false);
+    expect(options.some((opt) => opt.symbol === 'EQMU')).toBe(false);
+
+    // Grouped into Same as pair, Crypto, Gold, Stocks
+    const groups = groupLaunchDividendRewardOptions(options);
+    expect(groups.map((g) => g.label)).toEqual(['Same as pair', 'Crypto', 'Gold', 'Stocks']);
+    expect(groups[0]!.items.map((i) => i.symbol)).toEqual(['HYPE']);
+    expect(groups[1]!.items.map((i) => i.symbol)).toEqual(['KNTQ', 'UBTC', 'UETH']);
+    expect(groups[2]!.items.map((i) => i.symbol)).toEqual(['XAUt0']);
+    expect(groups[3]!.items.map((i) => i.symbol)).toEqual(['wNVDAx', 'EQNVDA', 'EQSPY']);
+  });
+
+  it('blocks HYPE/WHYPE combinations in both directions even when enabled and routed', () => {
+    const whype = getAddress(ELYSIUM_ADDRESSES.WHYPE);
+    const enabled = new Set<string>([
+      zeroAddress.toLowerCase(),
+      whype.toLowerCase(),
+      ELYSIUM_ADDRESSES.KNTQ.toLowerCase(),
+    ]);
+    const routable = new Set<string>([
+      zeroAddress.toLowerCase(),
+      whype.toLowerCase(),
+      ELYSIUM_ADDRESSES.KNTQ.toLowerCase(),
+    ]);
+
+    const fromHype = getLaunchDividendRewardOptions(zeroAddress, enabled, routable);
+    expect(fromHype.some((opt) => opt.address === whype)).toBe(false);
+    expect(fromHype[0]!.address).toBe(zeroAddress);
+
+    const fromWhype = getLaunchDividendRewardOptions(whype, enabled, routable);
+    expect(fromWhype.some((opt) => opt.address === zeroAddress)).toBe(false);
+    expect(fromWhype[0]!.address).toBe(whype);
+  });
+
   it('builds valid LaunchFactory params for every pair x every Pay holders in option, sending address(0) for native HYPE reward', () => {
     const allEnabled = new Set(
-      DIRECT_QUOTE_OPTIONS.map((opt) => getAddress(opt.address).toLowerCase()),
+      DIVIDEND_REWARD_OPTIONS.map((opt) => getAddress(opt.address).toLowerCase()),
     );
     const userSalt = `0x${'ab'.repeat(32)}` as const;
     let totalCombinationsTested = 0;
 
     for (const pair of DIRECT_QUOTE_OPTIONS) {
       const pairAddress = getAddress(pair.address);
-      const rewardOptions = getLaunchDividendRewardOptions(pairAddress, allEnabled);
+      const rewardOptions = getLaunchDividendRewardOptions(pairAddress, allEnabled, allEnabled);
 
-      expect(rewardOptions.length).toBeGreaterThanOrEqual(2);
+      expect(rewardOptions.length).toBe(DIVIDEND_REWARD_OPTIONS.length);
       expect(rewardOptions[0]!.address).toBe(pairAddress);
       expect(rewardOptions[0]!.isSameAsPair).toBe(true);
       expect(rewardOptions[0]!.sublabel).toBe('same as pair');
 
-      // Native HYPE pair must never expose WHYPE as reward; HYPE reward is always address(0)
       if (pairAddress === zeroAddress) {
-        expect(rewardOptions.map((r) => r.address)).toEqual([
-          zeroAddress,
-          getAddress(ELYSIUM_ADDRESSES.KNTQ),
-          getAddress(ELYSIUM_ADDRESSES.XAUT0),
-        ]);
         expect(rewardOptions[0]!.address).toBe(zeroAddress);
       }
 
@@ -343,7 +489,7 @@ describe('Launch params builder — exhaustive pair x reward parity with LaunchF
             minDevTokensOut: 1n,
           });
 
-          if (pairAddress === zeroAddress && reward.symbol === 'HYPE') {
+          if (reward.symbol === 'HYPE') {
             expect(built.params.dividendRewardAsset).toBe(zeroAddress);
           }
 
@@ -356,8 +502,8 @@ describe('Launch params builder — exhaustive pair x reward parity with LaunchF
       }
     }
 
-    // 12 pairs: KNTQ has 2 options, HYPE/USDC/other 9 have 3 options (36 reward combos * 2 modes = 72)
-    expect(totalCombinationsTested).toBe(72);
+    // 12 pairs x 22 enabled+routed reward assets x 2 dividend modes = 528 combinations
+    expect(totalCombinationsTested).toBe(DIRECT_QUOTE_OPTIONS.length * DIVIDEND_REWARD_OPTIONS.length * 2);
   });
 
   it('rejects native HYPE pair with WHYPE dividend reward and parses team wallets textarea accurately', () => {
@@ -393,16 +539,23 @@ describe('Launch params builder — exhaustive pair x reward parity with LaunchF
 });
 
 describe('LaunchForm redesign — registry filtering, preview card, validation, and success state', () => {
-  it('filters Paired with and Pay holders in via AssetRegistry multicall (testnet: HYPE only + HYPE/KNTQ rewards)', async () => {
+  it('filters Paired with and Pay holders in via a single multicall (testnet: HYPE only + routed KNTQ reward)', async () => {
     await withConfiguredContracts(async () => {
       const registryAddr = getAddress('0x2222000000000000000000000000000000000001');
       const implAddr = getAddress('0x3333000000000000000000000000000000000001');
+      const fillerAddr = getAddress('0x4444000000000000000000000000000000000001');
       wagmiMock.readContractHandler = ({ functionName }) => {
         if (functionName === 'assetRegistry') return { data: registryAddr };
         if (functionName === 'memeTokenImpl') return { data: implAddr };
+        if (functionName === 'filler') return { data: fillerAddr };
         return { data: undefined };
       };
-      wagmiMock.readContractsData = buildRegistryMulticallResults(['HYPE'], ['HYPE', 'KNTQ']);
+      wagmiMock.readContractsHandler = createMulticallMock({
+        enabledQuoteSymbols: ['HYPE'],
+        enabledRewardSymbols: ['HYPE', 'KNTQ', 'EQAAPL'],
+        pairRoutes: { HYPE: ['KNTQ'] },
+        fillerBounds: {},
+      });
 
       renderWithProviders(<LaunchForm />);
 
@@ -411,9 +564,18 @@ describe('LaunchForm redesign — registry filtering, preview card, validation, 
         expect(screen.queryByText('Stocks')).not.toBeInTheDocument();
       });
 
+      // Verify all four lookup types were bundled into one single multicall batch
+      const batchFnNames = new Set(
+        (wagmiMock.lastReadContractsBatch ?? []).map((call) => call.functionName),
+      );
+      expect(batchFnNames).toEqual(
+        new Set(['isDirectQuoteEnabled', 'isDividendRewardEnabled', 'getPairRoute', 'rateBounds']),
+      );
+
       const pairRadios = document.querySelectorAll<HTMLInputElement>('input[name="pair"]');
       expect(Array.from(pairRadios).map((r) => r.value)).toEqual(['HYPE']);
 
+      // EQAAPL is enabled but unrouted -> hidden
       const rewardRadios = document.querySelectorAll<HTMLInputElement>('input[name="asset"]');
       expect(Array.from(rewardRadios).map((r) => r.value)).toEqual([
         zeroAddress,
@@ -425,6 +587,84 @@ describe('LaunchForm redesign — registry filtering, preview card, validation, 
           'Paid in the pair asset, so the fees go straight to holders with no swap.',
         ),
       ).toBeInTheDocument();
+    });
+  });
+
+  it('shows grouped gold/bitcoin/ether/stock rewards from routes + filler bounds, updates preview badge, and resets reward on pair change', async () => {
+    await withConfiguredContracts(async () => {
+      const registryAddr = getAddress('0x2222000000000000000000000000000000000001');
+      const implAddr = getAddress('0x3333000000000000000000000000000000000001');
+      const fillerAddr = getAddress('0x4444000000000000000000000000000000000001');
+      wagmiMock.readContractHandler = ({ functionName }) => {
+        if (functionName === 'assetRegistry') return { data: registryAddr };
+        if (functionName === 'memeTokenImpl') return { data: implAddr };
+        if (functionName === 'filler') return { data: fillerAddr };
+        return { data: undefined };
+      };
+      wagmiMock.readContractsHandler = createMulticallMock({
+        enabledQuoteSymbols: ['HYPE', 'XAUt0'],
+        enabledRewardSymbols: ['HYPE', 'KNTQ', 'XAUt0', 'UBTC', 'UETH', 'EQNVDA', 'EQAAPL'],
+        pairRoutes: {
+          HYPE: ['KNTQ', 'UBTC', 'EQMU'],
+          XAUt0: [],
+        },
+        fillerBounds: {
+          HYPE: ['XAUt0', 'UETH', 'EQNVDA'],
+          XAUt0: [],
+        },
+      });
+
+      renderWithProviders(<LaunchForm />);
+
+      await waitFor(() => {
+        const rewardValues = Array.from(
+          document.querySelectorAll<HTMLInputElement>('input[name="asset"]'),
+        ).map((r) => r.value);
+        expect(rewardValues).toEqual([
+          zeroAddress,
+          getAddress(ELYSIUM_ADDRESSES.KNTQ),
+          getAddress(ELYSIUM_ADDRESSES.UBTC),
+          getAddress(ELYSIUM_ADDRESSES.UETH),
+          getAddress(ELYSIUM_ADDRESSES.XAUT0),
+          getAddress(ELYSIUM_ADDRESSES.EQNVDA),
+        ]);
+      });
+
+      // Group labels render under Pay holders in
+      const rewardGroup = screen.getByRole('radiogroup', { name: 'Pay holders in' });
+      expect(rewardGroup).toHaveTextContent('Same as pair');
+      expect(rewardGroup).toHaveTextContent('Crypto');
+      expect(rewardGroup).toHaveTextContent('Gold');
+      expect(rewardGroup).toHaveTextContent('Stocks');
+
+      // Select NVIDIA (EQNVDA) -> preview badge and helper copy update
+      const eqnvdaRadio = document.querySelector<HTMLInputElement>(
+        `input[name="asset"][value="${getAddress(ELYSIUM_ADDRESSES.EQNVDA)}"]`,
+      )!;
+      fireEvent.click(eqnvdaRadio);
+      expect(screen.getByText('Pays holders in NVIDIA')).toBeInTheDocument();
+      expect(
+        screen.getByText('The fees buy NVIDIA first, then it goes to holders.'),
+      ).toBeInTheDocument();
+
+      // Switch pair to Gold (XAUt0), which has no route to EQNVDA -> resets reward to XAUt0
+      const goldPairRadio = document.querySelector<HTMLInputElement>(
+        'input[name="pair"][value="XAUt0"]',
+      )!;
+      fireEvent.click(goldPairRadio);
+
+      await waitFor(() => {
+        const xautRewardRadio = document.querySelector<HTMLInputElement>(
+          `input[name="asset"][value="${getAddress(ELYSIUM_ADDRESSES.XAUT0)}"]`,
+        );
+        expect(xautRewardRadio?.checked).toBe(true);
+      });
+      expect(
+        screen.getByText(
+          'Paid in the pair asset, so the fees go straight to holders with no swap.',
+        ),
+      ).toBeInTheDocument();
+      expect(screen.getByText('Pays holders in gold')).toBeInTheDocument();
     });
   });
 

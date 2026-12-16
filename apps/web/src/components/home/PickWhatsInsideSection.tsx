@@ -167,8 +167,9 @@ export function PickWhatsInsideSection() {
         <div className="pour-inside-copy">
           <WordReveal text="Pick what's inside." as="h2" />
           <p>
-            Every Pour token picks one thing to pay its holders, once, at launch. Nobody can change
-            it afterwards, not even the creator.
+            Every Pour token picks one thing to pay its holders — the pair asset or any active asset
+            Pour can convert the fees into — once, at launch. Nobody can change it afterwards, not
+            even the creator.
           </p>
 
           <div
