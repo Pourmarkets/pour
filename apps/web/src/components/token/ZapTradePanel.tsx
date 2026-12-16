@@ -45,12 +45,14 @@ import { useReferral } from '@/hooks/useReferral';
 import { getWebConfig } from '@/lib/config';
 import { formatBps, formatTokenAmount, formatUsd, shortenAddress } from '@/lib/format';
 import {
+  type LiveHypeUsdStatus,
   type V4PoolKey,
   applySlippageMinOut,
   buildPairRouteMulticallContracts,
   derivePoolKey,
   evaluatePairRouteMulticallResults,
   formatPriceImpact,
+  formatUsdForAsset,
   getAssetDecimals,
   resolveV3FeeTier,
   simulateZapBuy,
@@ -73,11 +75,12 @@ const SLIPPAGE_PRESETS = [
 
 export interface ZapTradePanelProps {
   readonly token: TokenSummary;
+  readonly livePrice?: LiveHypeUsdStatus;
   readonly className?: string;
 }
 
 /** 1-Click HYPE Zap Buy/Sell panel with eth_call router simulation, price impact, keepQuote, and mobile quick-trade dock. */
-export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
+export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePanelProps) {
   const mounted = useMounted();
   const queryClient = useQueryClient();
   const { address, isConnected, chainId: accountChainId, connector: activeConnector } = useAccount();
@@ -956,7 +959,9 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
           <div className="min-w-0">
             <p className="truncate text-[11px] font-bold text-[var(--ink2)]">${token.symbol}</p>
             <p className="font-mono text-sm font-extrabold tabular-nums text-[var(--ink)]">
-              {formatUsd(token.priceUsd)}
+              {livePrice
+                ? formatUsdForAsset(token.priceUsd, token.quoteAsset, livePrice)
+                : formatUsd(token.priceUsd)}
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-2">

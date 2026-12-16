@@ -17,7 +17,7 @@ import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { getWebConfig } from '@/lib/config';
 import { formatTokenAmount, formatUsd } from '@/lib/format';
-import { getAssetDecimals } from '@/lib/pool';
+import { type LiveHypeUsdStatus, formatUsdForAsset, getAssetDecimals } from '@/lib/pool';
 import type { TokenDividendItem, TokenSummary } from '@/lib/schemas';
 import { formatWalletError } from '@/lib/walletError';
 
@@ -64,6 +64,7 @@ function computeStreamRemaining(
 export interface ClaimableDividendBoxProps {
   readonly token: TokenSummary;
   readonly recentConversions?: readonly TokenDividendItem[];
+  readonly livePrice?: LiveHypeUsdStatus;
   readonly className?: string;
 }
 
@@ -71,6 +72,7 @@ export interface ClaimableDividendBoxProps {
 export function ClaimableDividendBox({
   token,
   recentConversions = [],
+  livePrice,
   className = '',
 }: ClaimableDividendBoxProps) {
   const clipId = useId();
@@ -219,7 +221,11 @@ export function ClaimableDividendBox({
             </svg>
 
             <div className="min-w-0">
-              <p className="pour-vault-big">{formatUsd(token.totalDividendsUsd)}</p>
+              <p className="pour-vault-big">
+                {livePrice
+                  ? formatUsdForAsset(token.totalDividendsUsd, token.quoteAsset, livePrice)
+                  : formatUsd(token.totalDividendsUsd)}
+              </p>
               <p className="mt-1.5 text-[14px] leading-snug text-[var(--ink2)]">
                 Paid to holders so far in {rewardMeta.label}. Next drip is streaming,{' '}
                 {streamInfo.label} left.

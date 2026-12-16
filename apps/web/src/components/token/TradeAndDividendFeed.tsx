@@ -9,13 +9,14 @@ import { CopyAddress } from '@/components/ui/CopyAddress';
 import { formatCandleTimeUtc } from '@/lib/candles';
 import { getWebConfig } from '@/lib/config';
 import { formatBps, formatTokenAmount, formatUsd } from '@/lib/format';
-import { getAssetDecimals } from '@/lib/pool';
+import { type LiveHypeUsdStatus, formatUsdForAsset, getAssetDecimals } from '@/lib/pool';
 import type { TokenDividendItem, TokenSummary, TokenSwapItem } from '@/lib/schemas';
 
 export interface TradeAndDividendFeedProps {
   readonly token: TokenSummary;
   readonly recentSwaps: readonly TokenSwapItem[];
   readonly recentConversions: readonly TokenDividendItem[];
+  readonly livePrice?: LiveHypeUsdStatus;
   readonly className?: string;
 }
 
@@ -24,6 +25,7 @@ export function TradeAndDividendFeed({
   token,
   recentSwaps,
   recentConversions,
+  livePrice,
   className = '',
 }: TradeAndDividendFeedProps) {
   const [tab, setTab] = useState<'swaps' | 'dividends'>('swaps');
@@ -158,7 +160,9 @@ export function TradeAndDividendFeed({
                       </td>
 
                       <td className="px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap text-[var(--ink2)]">
-                        {formatUsd(swap.volumeUsd)}
+                        {livePrice
+                          ? formatUsdForAsset(swap.volumeUsd, token.quoteAsset, livePrice)
+                          : formatUsd(swap.volumeUsd)}
                       </td>
 
                       <td className="px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap text-[var(--ink2)]">
@@ -222,7 +226,9 @@ export function TradeAndDividendFeed({
                       {convQuoteMeta.symbol}
                     </td>
                     <td className="px-3 py-2.5 text-right font-mono font-semibold tabular-nums whitespace-nowrap text-[var(--ink)]">
-                      {formatUsd(conv.amountUsd)}
+                      {livePrice
+                        ? formatUsdForAsset(conv.amountUsd, conv.quoteAsset, livePrice)
+                        : formatUsd(conv.amountUsd)}
                     </td>
                     <td className="px-3 py-2.5 whitespace-nowrap">
                       <span className="rounded-full border border-[var(--line)] bg-[var(--paper)] px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--ink)]">

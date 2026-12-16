@@ -21,7 +21,15 @@ import { XBeneficiaryCard } from '@/components/token/XBeneficiaryCard';
 import { ZapTradePanel } from '@/components/token/ZapTradePanel';
 import { pourQueryKeys, prependLaunchedTokenToCache } from '@/hooks/useLiveStream';
 import { buildLaunchContractArgs, type TeamSplitRowInput, type VaultModeId } from '@/lib/launch';
-import { deriveHypeUsdPrice, getAssetDecimals } from '@/lib/pool';
+import * as poolModule from '@/lib/pool';
+import {
+  MAX_LIVE_PRICE_AGE_SECONDS,
+  formatPriceAge,
+  formatUsdForAsset,
+  getAssetDecimals,
+  isQuoteUsdKnown,
+  resolveLiveHypeUsdPrice,
+} from '@/lib/pool';
 import { createLaunchAvailabilityMulticallMock } from './fixtures/launchMulticall';
 import {
   PREVIEW_TOKENS,
@@ -321,7 +329,7 @@ describe('Whole-branch audit regressions', () => {
     });
   });
 
-  describe('[C3 helper] getAssetDecimals and deriveHypeUsdPrice', () => {
+  describe('[H1] getAssetDecimals and live on-chain HYPE/USD freshness helpers', () => {
     it('resolves exact decimals for USDC (6), UBTC/EQSPCX/EQTSLA (8), and HYPE/kHYPE/wNVDAx (18)', () => {
       expect(getAssetDecimals(zeroAddress)).toBe(18);
       expect(getAssetDecimals(ELYSIUM_ADDRESSES.USDC)).toBe(6);
@@ -334,18 +342,50 @@ describe('Whole-branch audit regressions', () => {
       expect(getAssetDecimals('0x1234567890123456789012345678901234567890')).toBe(18);
     });
 
-    it('derives live HYPE USD price from /v1/stats dailyPotUsd / dailyPotHype and falls back to 25 when unavailable', () => {
-      expect(
-        deriveHypeUsdPrice({
-          dailyPotUsd: '7200.00',
-          dailyPotHype: (200n * 10n ** 18n).toString(),
-        }),
-      ).toBe(36);
+    it('removes DEFAULT_HYPE_USD_FALLBACK and deriveHypeUsdPrice completely', () => {
+      expect('DEFAULT_HYPE_USD_FALLBACK' in poolModule).toBe(false);
+      expect('deriveHypeUsdPrice' in poolModule).toBe(false);
+    });
 
-      expect(deriveHypeUsdPrice(undefined)).toBe(25);
-      expect(deriveHypeUsdPrice({ dailyPotUsd: '0', dailyPotHype: '0' })).toBe(25);
-      expect(deriveHypeUsdPrice({ dailyPotUsd: '100', dailyPotHype: '0' })).toBe(25);
-      expect(deriveHypeUsdPrice({ dailyPotUsd: 'NaN', dailyPotHype: '1000000000000000000' })).toBe(25);
+    it('resolves fresh live HYPE/USD and returns unknown/stale when missing or older than 2 minutes', () => {
+      const now = 1_765_400_000;
+      const fresh = resolveLiveHypeUsdPrice(
+        { hypeUsdPrice: '61.651504', hypeUsdAsOf: now - 14 },
+        now,
+      );
+      expect(fresh.isFresh).toBe(true);
+      expect(fresh.priceUsd).toBeCloseTo(61.651504, 6);
+      expect(fresh.ageSeconds).toBe(14);
+      expect(formatPriceAge(fresh.ageSeconds)).toBe('updated 14s ago');
+
+      const stale = resolveLiveHypeUsdPrice(
+        { hypeUsdPrice: '61.651504', hypeUsdAsOf: now - (MAX_LIVE_PRICE_AGE_SECONDS + 5) },
+        now,
+      );
+      expect(stale.isFresh).toBe(false);
+      expect(stale.priceUsd).toBeNull();
+      expect(formatPriceAge(stale.ageSeconds)).toBe('updated 2m ago');
+
+      const missing = resolveLiveHypeUsdPrice({ hypeUsdPrice: null, hypeUsdAsOf: null }, now);
+      expect(missing.isFresh).toBe(false);
+      expect(missing.priceUsd).toBeNull();
+      expect(resolveLiveHypeUsdPrice(undefined, now).isFresh).toBe(false);
+    });
+
+    it('shows "—" for unknown or stale quote USD values and never guesses', () => {
+      const now = 1_765_400_000;
+      const fresh = resolveLiveHypeUsdPrice({ hypeUsdPrice: '61.65', hypeUsdAsOf: now - 5 }, now);
+      const stale = resolveLiveHypeUsdPrice({ hypeUsdPrice: '61.65', hypeUsdAsOf: now - 300 }, now);
+
+      expect(isQuoteUsdKnown(zeroAddress, fresh)).toBe(true);
+      expect(isQuoteUsdKnown(zeroAddress, stale)).toBe(false);
+      expect(isQuoteUsdKnown(ELYSIUM_ADDRESSES.USDC, stale)).toBe(true);
+      expect(isQuoteUsdKnown(ELYSIUM_ADDRESSES.UBTC, fresh)).toBe(false);
+
+      expect(formatUsdForAsset('1234.56', zeroAddress, fresh)).toBe('$1,234.56');
+      expect(formatUsdForAsset('1234.56', zeroAddress, stale)).toBe('—');
+      expect(formatUsdForAsset('1234.56', ELYSIUM_ADDRESSES.UBTC, fresh)).toBe('—');
+      expect(formatUsdForAsset('1234.56', ELYSIUM_ADDRESSES.USDC, stale)).toBe('$1,234.56');
     });
   });
 

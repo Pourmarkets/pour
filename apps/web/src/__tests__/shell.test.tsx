@@ -320,8 +320,10 @@ describe('TopLiveStrip', () => {
       const queryClient = new QueryClient();
       const customStats = {
         ...getPreviewStats(),
-        dailyPotUsd: '6250.00',
+        dailyPotUsd: '15412.50',
         dailyPotHype: (250n * 10n ** 18n).toString(),
+        hypeUsdPrice: '61.65',
+        hypeUsdAsOf: Math.floor(Date.now() / 1000) - 5,
       };
       queryClient.setQueryData(pourQueryKeys.stats(), {
         data: customStats,
@@ -342,9 +344,10 @@ describe('TopLiveStrip', () => {
         </Providers>,
       );
 
-      expect(screen.getByText(/\$6,250\.00/)).toBeInTheDocument();
+      expect(screen.getByText(/\$15,412\.50/)).toBeInTheDocument();
       expect(screen.getByText(/250 HYPE/)).toBeInTheDocument();
       expect(screen.getByText(/00:00:15/)).toBeInTheDocument();
+      expect(screen.getByTestId('live-hype-price')).toHaveTextContent(/HYPE \$61\.65/);
 
       act(() => {
         vi.advanceTimersByTime(2_000);

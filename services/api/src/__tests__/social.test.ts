@@ -41,7 +41,7 @@ function createSocialTestHarness(initialNow: number = 1_700_000_000) {
     X_REDIRECT_URI: 'https://pourmarkets.xyz/social/callback',
   });
 
-  const repo = new InMemoryApiRepository({ now });
+  const repo = new InMemoryApiRepository({ hypeUsdPrice: '25', now });
   repo.seedToken({ address: TOKEN_A, poolId: `0x${'01'.repeat(32)}`, name: 'Alpha', symbol: 'ALPH' });
   repo.seedToken({ address: TOKEN_B, poolId: `0x${'02'.repeat(32)}`, name: 'Beta', symbol: 'BETA' });
   repo.xVaults.push(

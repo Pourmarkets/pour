@@ -137,10 +137,20 @@ describe('loadApiConfig', () => {
     ).toThrow();
   });
 
-  it('defaults trustProxy to false and validates TRUST_PROXY and QUOTE_USD_PRICES_JSON', () => {
+  it('defaults trustProxy to false, validates TRUST_PROXY, and restricts HYPE_USD_PRICE to NODE_ENV=test', () => {
     const def = loadApiConfig(createValidEnv());
     expect(def.trustProxy).toBe(false);
-    expect(def.quoteUsdPrices.get(zeroAddress)).toBe('25');
+    expect(def.hypeUsdPrice).toBeNull();
+
+    // Production/development never uses HYPE_USD_PRICE env fallback
+    const devWithPrice = loadApiConfig(createValidEnv({ HYPE_USD_PRICE: '25' }));
+    expect(devWithPrice.hypeUsdPrice).toBeNull();
+
+    // Test bootstrap override allowed only in NODE_ENV=test
+    const testWithPrice = loadApiConfig(
+      createValidEnv({ NODE_ENV: 'test', HYPE_USD_PRICE: '61.50' }),
+    );
+    expect(testWithPrice.hypeUsdPrice).toBe('61.5');
 
     expect(loadApiConfig(createValidEnv({ TRUST_PROXY: 'true' })).trustProxy).toBe(true);
     expect(loadApiConfig(createValidEnv({ TRUST_PROXY: 'loopback' })).trustProxy).toBe('loopback');
@@ -152,21 +162,6 @@ describe('loadApiConfig', () => {
 
     expect(() => loadApiConfig(createValidEnv({ TRUST_PROXY: '0' }))).toThrow(/trust_proxy/i);
     expect(() => loadApiConfig(createValidEnv({ TRUST_PROXY: 'not-an-ip' }))).toThrow(/trust_proxy/i);
-
-    const customAsset = '0x8264c91cedfe6cc078116083d5a3e198c16b1898';
-    const priced = loadApiConfig(
-      createValidEnv({
-        QUOTE_USD_PRICES_JSON: JSON.stringify({ [customAsset]: '145.50' }),
-      }),
-    );
-    expect(priced.quoteUsdPrices.get('0x8264c91CedFE6CC078116083d5a3e198c16B1898')).toBe('145.5');
-
-    expect(() =>
-      loadApiConfig(createValidEnv({ QUOTE_USD_PRICES_JSON: '{bad-json' })),
-    ).toThrow(/quote_usd_prices_json/i);
-    expect(() =>
-      loadApiConfig(createValidEnv({ QUOTE_USD_PRICES_JSON: JSON.stringify({ '0xbad': '10' }) })),
-    ).toThrow();
   });
 
   it('defaults gold asset filters from catalog metal entries when GOLD_ASSET_ADDRESSES is unset', () => {

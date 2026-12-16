@@ -12,6 +12,7 @@ import { type Address, type Hex, type PublicClient, getAddress, zeroAddress, zer
 import type { IndexerConfig } from './config.js';
 import { type DecodedPourEvent, type RawRpcLog, decodePourLog, getWatchedAddresses } from './decoder.js';
 import { type MulticallClient, batchReadPoolStates, batchReadTokenMetadata } from './multicall.js';
+import { type LiveHypeUsdQuote, readLiveHypeUsdPrice } from './price.js';
 import type { BlockRecord, IndexerStore, TokenMetadataInput } from './store.js';
 
 const MAX_REORG_RETRIES_PER_CYCLE = 4;
@@ -42,6 +43,7 @@ export interface ElysiumIndexerOptions {
   readonly store: IndexerStore;
   readonly retryOptions?: RetryOptions;
   readonly quoteUsdPrices?: ReadonlyMap<Address, string>;
+  readonly readHypeUsdPrice?: () => Promise<LiveHypeUsdQuote | null>;
   readonly onError?: (error: unknown) => void;
 }
 
@@ -165,10 +167,13 @@ export class ElysiumIndexer {
   private readonly rpc: IndexerRpcClient;
   private readonly store: IndexerStore;
   private readonly retryOptions: RetryOptions;
-  private readonly quoteUsdPrices: ReadonlyMap<Address, string>;
+  private readonly baseQuoteUsdPrices: ReadonlyMap<Address, string>;
+  private readonly readHypeUsdPriceFn: () => Promise<LiveHypeUsdQuote | null>;
   private readonly watchedAddresses: readonly Address[];
   private readonly onError?: (error: unknown) => void;
 
+  private liveHypeUsd: { readonly priceUsd: string; readonly asOf: number } | null = null;
+  private lastPriceBlock: bigint | null = null;
   private batchSize: bigint;
   private consecutiveSuccesses = 0;
   private consecutiveErrors = 0;
@@ -185,16 +190,45 @@ export class ElysiumIndexer {
     this.onError = options.onError;
     this.batchSize = options.config.batchSize;
 
-    const prices = new Map<Address, string>([
-      [zeroAddress, options.config.hypeUsdPrice],
-      [ELYSIUM_ADDRESSES.USDC, '1'],
-    ]);
+    const prices = new Map<Address, string>([[ELYSIUM_ADDRESSES.USDC, '1']]);
+    if (options.config.nodeEnv === 'test' && options.config.hypeUsdPrice) {
+      prices.set(zeroAddress, options.config.hypeUsdPrice);
+      prices.set(ELYSIUM_ADDRESSES.WHYPE, options.config.hypeUsdPrice);
+    }
     if (options.quoteUsdPrices) {
       for (const [asset, usd] of options.quoteUsdPrices.entries()) {
         prices.set(getAddress(asset), usd);
       }
     }
-    this.quoteUsdPrices = prices;
+    this.baseQuoteUsdPrices = prices;
+    this.readHypeUsdPriceFn =
+      options.readHypeUsdPrice ?? (() => readLiveHypeUsdPrice(this.rpc));
+  }
+
+  private async refreshLiveHypeUsd(headBlock: bigint): Promise<void> {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const shouldRefresh =
+      this.lastPriceBlock === null ||
+      headBlock !== this.lastPriceBlock ||
+      this.liveHypeUsd === null ||
+      nowSec - this.liveHypeUsd.asOf >= 30;
+    if (!shouldRefresh) return;
+
+    const quote = await this.readHypeUsdPriceFn();
+    if (quote) {
+      this.liveHypeUsd = { priceUsd: quote.priceUsd, asOf: quote.asOf };
+      this.lastPriceBlock = headBlock;
+    }
+  }
+
+  private getEffectiveQuoteUsdPrices(): ReadonlyMap<Address, string> {
+    if (!this.liveHypeUsd) {
+      return this.baseQuoteUsdPrices;
+    }
+    const merged = new Map<Address, string>(this.baseQuoteUsdPrices);
+    merged.set(zeroAddress, this.liveHypeUsd.priceUsd);
+    merged.set(ELYSIUM_ADDRESSES.WHYPE, this.liveHypeUsd.priceUsd);
+    return merged;
   }
 
   get currentBatchSize(): bigint {
@@ -254,6 +288,7 @@ export class ElysiumIndexer {
   /** Executes one adaptive batch sync cycle (including any `-32005` halving or reorg recovery). */
   async syncOnce(): Promise<SyncCycleResult> {
     let headBlock = await withRetry(() => this.rpc.getBlockNumber(), this.retryOptions);
+    await this.refreshLiveHypeUsd(headBlock);
     let state = await this.store.getState();
 
     let reorgedFromBlock: bigint | undefined;
@@ -280,6 +315,8 @@ export class ElysiumIndexer {
         headBlock,
         finalizedBlock,
         freshnessState: 'live',
+        hypeUsdPrice: this.liveHypeUsd?.priceUsd,
+        hypeUsdAsOf: this.liveHypeUsd?.asOf,
         updatedAt: Math.floor(Date.now() / 1000),
       });
       return {
@@ -372,7 +409,9 @@ export class ElysiumIndexer {
         blocks,
         events: decodedEvents,
         tokenMetadata,
-        quoteUsdPrices: this.quoteUsdPrices,
+        quoteUsdPrices: this.getEffectiveQuoteUsdPrices(),
+        hypeUsdPrice: this.liveHypeUsd?.priceUsd,
+        hypeUsdAsOf: this.liveHypeUsd?.asOf,
       });
 
       this.consecutiveSuccesses += 1;

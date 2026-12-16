@@ -127,7 +127,16 @@ describe('loadIndexerConfig', () => {
     expect(config.startBlock).toBe(125_000n);
     expect(config.batchSize).toBe(250n);
     expect(config.pollIntervalMs).toBe(1000);
-    expect(config.hypeUsdPrice).toBe('31.5');
+    // HYPE_USD_PRICE is ignored outside NODE_ENV=test so production never falls back to static env constants
+    expect(config.hypeUsdPrice).toBeNull();
+
+    const testBootstrap = loadIndexerConfig(
+      createValidEnv({
+        NODE_ENV: 'test',
+        HYPE_USD_PRICE: '31.5',
+      }),
+    );
+    expect(testBootstrap.hypeUsdPrice).toBe('31.5');
   });
 
   it('fails closed on invalid contract addresses, missing DATABASE_URL, or invalid CHAIN_ID', () => {

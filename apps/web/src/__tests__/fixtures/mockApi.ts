@@ -31,7 +31,15 @@ export function installFixtureApiMock(): () => void {
     const { pathname, searchParams } = url;
 
     if (pathname === '/v1/stats') {
-      return new Response(JSON.stringify(getPreviewStats()), { status: 200 });
+      const nowSec = Math.floor(Date.now() / 1000);
+      return new Response(
+        JSON.stringify({
+          ...getPreviewStats(),
+          hypeUsdPrice: '61.65',
+          hypeUsdAsOf: nowSec - 5,
+        }),
+        { status: 200 },
+      );
     }
 
     if (pathname === '/v1/tokens') {

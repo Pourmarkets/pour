@@ -191,7 +191,9 @@ export interface CursorPageResult<T> {
 }
 
 export interface RepositoryOptions {
-  readonly hypeUsdPrice?: string;
+  /** Test-only bootstrap price override (production reads live WHYPE/USDC price from `indexer_state`). */
+  readonly hypeUsdPrice?: string | null;
+  readonly hypeUsdAsOf?: number | null;
   readonly quoteUsdPrices?: ReadonlyMap<Address, string>;
   readonly assetFilters?: {
     readonly gold?: readonly Address[];
@@ -221,26 +223,37 @@ export interface PourApiRepository {
 }
 
 interface NormalizedRepoContext {
-  readonly hypeUsdPrice: string;
+  readonly hypeUsdPrice: string | null;
+  readonly hypeUsdAsOf: number | null;
   readonly quoteUsdPrices: ReadonlyMap<Address, string>;
   readonly goldAddresses: readonly Address[];
   readonly silverAddresses: readonly Address[];
   readonly now?: () => number;
 }
 
-function createRepoContext(options: RepositoryOptions = {}): NormalizedRepoContext {
-  const hypeUsdPrice = DecimalStringSchema.parse(options.hypeUsdPrice ?? '25');
-  const quoteUsdPrices = new Map<Address, string>([
-    [zeroAddress, hypeUsdPrice],
-    [ELYSIUM_ADDRESSES.WHYPE, hypeUsdPrice],
-    [ELYSIUM_ADDRESSES.KHYPE, hypeUsdPrice],
-    [ELYSIUM_ADDRESSES.USDC, '1'],
-  ]);
-  if (options.quoteUsdPrices) {
-    for (const [addr, price] of options.quoteUsdPrices.entries()) {
+function buildQuoteUsdMap(
+  hypeUsdPrice: string | null,
+  overrides?: ReadonlyMap<Address, string>,
+): ReadonlyMap<Address, string> {
+  const quoteUsdPrices = new Map<Address, string>([[ELYSIUM_ADDRESSES.USDC, '1']]);
+  if (hypeUsdPrice !== null) {
+    quoteUsdPrices.set(zeroAddress, hypeUsdPrice);
+    quoteUsdPrices.set(ELYSIUM_ADDRESSES.WHYPE, hypeUsdPrice);
+  }
+  if (overrides) {
+    for (const [addr, price] of overrides.entries()) {
       quoteUsdPrices.set(getAddress(addr), DecimalStringSchema.parse(price));
     }
   }
+  return quoteUsdPrices;
+}
+
+function createRepoContext(options: RepositoryOptions = {}): NormalizedRepoContext {
+  const hypeUsdPrice = options.hypeUsdPrice
+    ? normalizeDecimalString(DecimalStringSchema.parse(options.hypeUsdPrice))
+    : null;
+  const hypeUsdAsOf = options.hypeUsdAsOf ?? null;
+  const quoteUsdPrices = buildQuoteUsdMap(hypeUsdPrice, options.quoteUsdPrices);
 
   const metalDefaults = HARD_ASSET_CATALOG.filter((asset) => asset.category === 'metal');
   const goldDefaults = metalDefaults
@@ -255,6 +268,7 @@ function createRepoContext(options: RepositoryOptions = {}): NormalizedRepoConte
 
   return {
     hypeUsdPrice,
+    hypeUsdAsOf,
     quoteUsdPrices,
     goldAddresses,
     silverAddresses,
@@ -709,6 +723,45 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
     return this.ctx.now ? this.ctx.now() : Math.floor(Date.now() / 1000);
   }
 
+  private async resolveLivePriceContext(existingStateRow?: schema.IndexerStateRow | null): Promise<{
+    readonly ctx: NormalizedRepoContext;
+    readonly hypeUsdPrice: string | null;
+    readonly hypeUsdAsOf: number | null;
+  }> {
+    const stateRow =
+      existingStateRow !== undefined
+        ? existingStateRow
+        : ((await this.db.select().from(indexerState).where(eq(indexerState.id, 1)).limit(1))[0] ?? null);
+    const dbHypeUsd =
+      stateRow?.hypeUsdPrice && stateRow.hypeUsdPrice.trim().length > 0
+        ? normalizeDecimalString(stateRow.hypeUsdPrice)
+        : null;
+    const hypeUsdPrice = dbHypeUsd ?? this.ctx.hypeUsdPrice;
+    const hypeUsdAsOf = stateRow?.hypeUsdAsOf ?? this.ctx.hypeUsdAsOf;
+
+    if (hypeUsdPrice === this.ctx.hypeUsdPrice) {
+      return { ctx: this.ctx, hypeUsdPrice, hypeUsdAsOf };
+    }
+
+    const mergedPrices = new Map<Address, string>(this.ctx.quoteUsdPrices);
+    mergedPrices.set(ELYSIUM_ADDRESSES.USDC, '1');
+    if (hypeUsdPrice !== null) {
+      mergedPrices.set(zeroAddress, hypeUsdPrice);
+      mergedPrices.set(ELYSIUM_ADDRESSES.WHYPE, hypeUsdPrice);
+    }
+
+    return {
+      ctx: {
+        ...this.ctx,
+        hypeUsdPrice,
+        hypeUsdAsOf,
+        quoteUsdPrices: mergedPrices,
+      },
+      hypeUsdPrice,
+      hypeUsdAsOf,
+    };
+  }
+
   async healthCheck(): Promise<HealthStatus> {
     try {
       await this.db.execute(sql`SELECT 1`);
@@ -757,14 +810,16 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
       .where(gt(xVaultBalances.unclaimedAmount, '0'))
       .groupBy(xVaultBalances.quoteAsset);
 
+    const { ctx: liveCtx, hypeUsdPrice, hypeUsdAsOf } = await this.resolveLivePriceContext(stateRow ?? null);
+
     let totalUnclaimedXUsd = '0';
     for (const row of vaultRows) {
-      const usd = computeUsdFromWei(row.unclaimedAmount, getAddress(row.quoteAsset), this.ctx);
+      const usd = computeUsdFromWei(row.unclaimedAmount, getAddress(row.quoteAsset), liveCtx);
       totalUnclaimedXUsd = addDecimals(totalUnclaimedXUsd, usd);
     }
 
     const dailyPotHype = epochRow?.potHype ?? '0';
-    const dailyPotUsd = computeUsdFromWei(dailyPotHype, zeroAddress, this.ctx);
+    const dailyPotUsd = computeUsdFromWei(dailyPotHype, zeroAddress, liveCtx);
     const totalPourBurned = formatDecimalFromBigInt(BigInt(stateRow?.totalPourBurned ?? '0'), 18, 18);
     const tokenAgg = tokenAggRows[0];
 
@@ -776,6 +831,8 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
       totalPourBurned,
       totalLaunches: stateRow?.totalLaunches ?? tokenAgg?.count ?? 0,
       totalVolume24hUsd: normalizeDecimalString(tokenAgg?.totalVolume24h ?? '0'),
+      hypeUsdPrice,
+      hypeUsdAsOf,
       freshnessState: stateRow?.freshnessState ?? 'syncing',
       indexedBlock: stateRow ? Number(stateRow.lastIndexedBlock) : 0,
     };
@@ -1146,12 +1203,13 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
       }
     }
 
+    const { ctx: liveCtx } = await this.resolveLivePriceContext();
     return assembleArenaLeaderboard({
       epoch: targetEpoch,
       epochRow: epochRow ?? null,
       tokenRows,
       referrerRows,
-      ctx: this.ctx,
+      ctx: liveCtx,
     });
   }
 
@@ -1236,6 +1294,7 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
       .orderBy(...orderCols)
       .limit(query.limit + 1);
 
+    const { ctx: liveCtx } = await this.resolveLivePriceContext();
     const hasMore = rows.length > query.limit;
     const sliced: UnclaimedXVault[] = rows.slice(0, query.limit).map((row) => {
       const quoteAsset = getAddress(row.quoteAsset);
@@ -1248,7 +1307,7 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
         tokenSymbol: row.tokenSymbol ?? 'POUR',
         quoteAsset,
         unclaimedAmount: row.unclaimedAmount,
-        unclaimedUsd: computeUsdFromWei(row.unclaimedAmount, quoteAsset, this.ctx),
+        unclaimedUsd: computeUsdFromWei(row.unclaimedAmount, quoteAsset, liveCtx),
         firstAccruedAt: row.firstAccruedAt,
         expiresAt: row.expiresAt,
         expired: row.expiresAt > 0 && nowSeconds >= row.expiresAt,
@@ -1572,6 +1631,8 @@ export class InMemoryApiRepository implements PourApiRepository {
       totalPourBurned: formatDecimalFromBigInt(BigInt(this.totalPourBurnedWei), 18, 18),
       totalLaunches: this.totalLaunchesOverride ?? this.tokensMap.size,
       totalVolume24hUsd: normalizeDecimalString(totalVolume24hUsd),
+      hypeUsdPrice: this.ctx.hypeUsdPrice,
+      hypeUsdAsOf: this.ctx.hypeUsdAsOf ?? (this.ctx.hypeUsdPrice ? chainNow : null),
       freshnessState: this.freshnessState,
       indexedBlock: this.indexedBlock,
     };

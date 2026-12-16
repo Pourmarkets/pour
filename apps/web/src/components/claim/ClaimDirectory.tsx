@@ -16,6 +16,7 @@ import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { fetchStats, fetchUnclaimedXVaults } from '@/lib/api';
 import { formatUsd } from '@/lib/format';
+import { formatPriceAge, resolveLiveHypeUsdPrice } from '@/lib/pool';
 
 type ClaimSort = 'amount' | 'expiring';
 
@@ -119,9 +120,12 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
     queryKey: pourQueryKeys.stats(),
     queryFn: fetchStats,
     retry: false,
+    refetchInterval: 15_000,
   });
 
   const stats = statsQuery.data?.data ?? null;
+  const livePrice = resolveLiveHypeUsdPrice(stats);
+  const priceAge = formatPriceAge(livePrice.ageSeconds);
 
   const activeQuery = {
     q: debouncedQ.length > 0 ? debouncedQ : undefined,
@@ -203,8 +207,17 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
             Total Unclaimed X Fees
           </p>
           <p className="mt-1 font-display text-3xl font-extrabold tabular-nums text-[var(--ink)] sm:text-4xl">
-            {stats ? formatUsd(stats.totalUnclaimedXUsd) : '—'}
+            {stats && livePrice.isFresh ? formatUsd(stats.totalUnclaimedXUsd) : '—'}
           </p>
+          {stats && (
+            <p
+              data-testid="live-hype-price"
+              className="mt-1 font-mono text-[11px] font-medium text-[var(--ink2)]"
+            >
+              HYPE {livePrice.isFresh && livePrice.priceUsd !== null ? formatUsd(livePrice.priceUsd, 2) : '—'}
+              {livePrice.isFresh && priceAge ? ` · ${priceAge}` : ''}
+            </p>
+          )}
         </div>
         <p className="flex items-center gap-2 text-sm font-medium text-[var(--ink2)]">
           <ShieldCheck className="h-4 w-4 shrink-0 text-[var(--up)]" aria-hidden="true" />
@@ -362,6 +375,7 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
                 <UnclaimedVaultCard
                   key={`${vault.handleHash}-${vault.token}-${vault.quoteAsset}`}
                   vault={vault}
+                  livePrice={livePrice}
                   onOpenClaimModal={handleOpenClaimModal}
                 />
               ))}

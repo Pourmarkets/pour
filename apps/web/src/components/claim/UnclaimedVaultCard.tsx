@@ -23,7 +23,7 @@ import {
   formatUsd,
   shortenAddress,
 } from '@/lib/format';
-import { getAssetDecimals } from '@/lib/pool';
+import { type LiveHypeUsdStatus, formatUsdForAsset, getAssetDecimals } from '@/lib/pool';
 import { formatWalletError } from '@/lib/walletError';
 
 const ESCROW_WINDOW_SECONDS = 60 * 86_400;
@@ -78,6 +78,7 @@ export function computeVaultExpiryState(
 export interface UnclaimedVaultCardProps {
   readonly vault: UnclaimedXVault;
   readonly onOpenClaimModal: (vault: UnclaimedXVault) => void;
+  readonly livePrice?: LiveHypeUsdStatus;
   readonly className?: string;
 }
 
@@ -85,6 +86,7 @@ export interface UnclaimedVaultCardProps {
 export function UnclaimedVaultCard({
   vault,
   onOpenClaimModal,
+  livePrice,
   className = '',
 }: UnclaimedVaultCardProps) {
   const mounted = useMounted();
@@ -212,7 +214,9 @@ export function UnclaimedVaultCard({
           </p>
           <div className="mt-1 flex flex-wrap items-baseline justify-between gap-2">
             <span className="font-display text-2xl font-extrabold tabular-nums text-ink">
-              {formatUsd(vault.unclaimedUsd)}
+              {livePrice
+                ? formatUsdForAsset(vault.unclaimedUsd, vault.quoteAsset, livePrice)
+                : formatUsd(vault.unclaimedUsd)}
             </span>
             <span className="font-mono text-xs font-bold tabular-nums text-[var(--pour-accent-text)]">
               {formattedQuote} {quoteMeta.symbol}

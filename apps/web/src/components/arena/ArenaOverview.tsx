@@ -6,6 +6,7 @@ import { PourMark } from '@/components/brand/PourMark';
 import { SegmentedPill } from '@/components/motion/MotionPrimitives';
 import { useUtcCountdown } from '@/hooks/useUtcCountdown';
 import { formatHypeFromWei, formatUsd } from '@/lib/format';
+import { type LiveHypeUsdStatus, formatPriceAge } from '@/lib/pool';
 
 export type ArenaEpochStatus = 'active' | 'challenge' | 'ready' | 'finalized';
 
@@ -96,6 +97,7 @@ export interface ArenaOverviewProps {
   readonly onSelectEpoch: (epoch: number | undefined) => void;
   readonly status: ArenaEpochStatus;
   readonly isPreview: boolean;
+  readonly livePrice?: LiveHypeUsdStatus;
   readonly className?: string;
 }
 
@@ -107,6 +109,7 @@ export function ArenaOverview({
   onSelectEpoch,
   status,
   isPreview,
+  livePrice,
   className = '',
 }: ArenaOverviewProps) {
   const isCurrentSelection = selectedEpoch === undefined || selectedEpoch === currentEpoch;
@@ -179,10 +182,19 @@ export function ArenaOverview({
                 Epoch Prize Pot
               </p>
               <p className="mt-1 font-display text-3xl font-extrabold tabular-nums text-[var(--ink)] sm:text-4xl">
-                {formatUsd(arena.potUsd)}
+                {livePrice && !livePrice.isFresh ? '—' : formatUsd(arena.potUsd)}
               </p>
               <p className="mt-0.5 font-mono text-xs font-bold tabular-nums text-[var(--m1)]">
                 {formatHypeFromWei(arena.potHype, 2)} HYPE
+                {livePrice && (() => {
+                  const ageLabel = formatPriceAge(livePrice.ageSeconds);
+                  return (
+                    <span data-testid="live-hype-price" className="ml-2 font-normal text-[var(--ink2)]">
+                      · HYPE {livePrice.isFresh && livePrice.priceUsd !== null ? formatUsd(livePrice.priceUsd, 2) : '—'}
+                      {livePrice.isFresh && ageLabel ? ` (${ageLabel})` : ''}
+                    </span>
+                  );
+                })()}
               </p>
             </div>
           </div>

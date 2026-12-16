@@ -581,4 +581,55 @@ describe('PostgresApiRepository against real PostgreSQL (PGlite)', () => {
       suffix: '901d',
     });
   });
+
+  it('serves live hypeUsdPrice and hypeUsdAsOf from indexer_state and never falls back to 25 when unknown', async () => {
+    const liveRepo = new PostgresApiRepository(db, { now: () => now });
+    await db.insert(schema.indexerState).values({
+      id: 1,
+      chainId: 99901,
+      lastIndexedBlock: 600n,
+      lastIndexedHash: b32(600),
+      finalizedBlock: 550n,
+      headBlock: 600n,
+      freshnessState: 'live',
+      totalPourBurned: '0',
+      totalLaunches: 0,
+      hypeUsdPrice: null,
+      hypeUsdAsOf: null,
+      updatedAt: now,
+    });
+    await db.insert(schema.dailyArenaEpochs).values({
+      epoch: activeEpoch.toString(),
+      potHype: (10n * 10n ** 18n).toString(),
+      finalized: false,
+      leadingToken: null,
+      leadingTokenScore: '0',
+      winnerToken: null,
+      buybackAmount: '0',
+      referrerTotalAwarded: '0',
+      rolloverAmount: '0',
+      challengeWindowEnd: String((activeEpoch + 1) * 86_400 + 900),
+      finalizedBlock: null,
+      updatedAt: now,
+    });
+
+    const unknownStats = await liveRepo.getCanonicalStats();
+    expect(unknownStats.hypeUsdPrice).toBeNull();
+    expect(unknownStats.hypeUsdAsOf).toBeNull();
+    expect(unknownStats.dailyPotUsd).toBe('0');
+
+    // Update indexer_state with live WHYPE/USDC V3 price (61.651504 USD)
+    await db.update(schema.indexerState).set({
+      hypeUsdPrice: '61.651504',
+      hypeUsdAsOf: now - 5,
+    });
+
+    const liveStats = await liveRepo.getCanonicalStats();
+    expect(liveStats.hypeUsdPrice).toBe('61.651504');
+    expect(liveStats.hypeUsdAsOf).toBe(now - 5);
+    expect(liveStats.dailyPotUsd).toBe('616.51504');
+
+    const arena = await liveRepo.getArenaLeaderboard();
+    expect(arena.potUsd).toBe('616.51504');
+  });
 });

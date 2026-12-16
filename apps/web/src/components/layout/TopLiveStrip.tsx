@@ -8,6 +8,7 @@ import { useUtcCountdown } from '@/hooks/useUtcCountdown';
 import { fetchStats, fetchTokens } from '@/lib/api';
 import { getWebConfig } from '@/lib/config';
 import { formatCompactUsd, formatHypeFromWei, formatUsd } from '@/lib/format';
+import { formatPriceAge, resolveLiveHypeUsdPrice } from '@/lib/pool';
 
 export interface TopLiveStripProps {
   readonly className?: string;
@@ -38,6 +39,8 @@ export function TopLiveStrip({ className = '' }: TopLiveStripProps) {
     return null;
   }
 
+  const livePrice = resolveLiveHypeUsdPrice(stats);
+  const priceAge = formatPriceAge(livePrice.ageSeconds);
   const tickerTokens = tickerResult?.data.items ?? [];
   const marqueeItems = tickerTokens.length > 0 ? [...tickerTokens, ...tickerTokens] : [];
 
@@ -57,10 +60,17 @@ export function TopLiveStrip({ className = '' }: TopLiveStripProps) {
           </span>
           <span className="font-medium tracking-wide uppercase">Buyback Pot</span>
           <span className="font-mono font-semibold tabular-nums text-ink">
-            {formatUsd(stats.dailyPotUsd)}
+            {livePrice.isFresh ? formatUsd(stats.dailyPotUsd) : '—'}
           </span>
           <span className="hidden font-mono text-ink-muted tabular-nums sm:inline">
             ({formatHypeFromWei(stats.dailyPotHype, 1)} HYPE · {countdown.formatted})
+          </span>
+          <span
+            data-testid="live-hype-price"
+            className="hidden font-mono text-ink-muted tabular-nums lg:inline"
+          >
+            · HYPE {livePrice.isFresh && livePrice.priceUsd !== null ? formatUsd(livePrice.priceUsd, 2) : '—'}
+            {livePrice.isFresh && priceAge ? ` (${priceAge})` : ''}
           </span>
         </Link>
 

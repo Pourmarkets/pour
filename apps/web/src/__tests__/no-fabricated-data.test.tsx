@@ -6,10 +6,18 @@ import { render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import HomePage from '@/app/page';
 import { Providers } from '@/components/Providers';
+import { PouringNowSection } from '@/components/home/PouringNowSection';
 import { MarketTokenRow } from '@/components/markets/MarketTokenRow';
 
 const SRC_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const REPO_ROOT = path.resolve(SRC_ROOT, '..', '..', '..');
 const FORBIDDEN_FIXTURE_TOKENS = ['AURE', 'ORBIT', 'JENSN', 'KMINT', 'SLVRX'] as const;
+const FORBIDDEN_PRICE_FALLBACK_IDENTIFIERS = [
+  'DEFAULT_HYPE_USD_FALLBACK',
+  'deriveHypeUsdPrice',
+  'FALLBACK_QUOTE_USD',
+  'QUOTE_USD_PRICES_JSON',
+] as const;
 
 function collectProductionFiles(dir: string, acc: string[] = []): string[] {
   for (const entry of readdirSync(dir)) {
@@ -221,5 +229,119 @@ describe('Zero fabricated data guard (C1)', () => {
     expect(container.textContent).toContain('—');
     expect(container.textContent).not.toMatch(/[+-]\d+\.\d+%/);
     expect(container.querySelector('svg polyline')).toBeNull();
+  });
+
+  it('has zero hardcoded USD fallback tables or helpers outside tests across the repo (H1)', () => {
+    const roots = [
+      path.join(REPO_ROOT, 'apps', 'web', 'src'),
+      path.join(REPO_ROOT, 'services', 'api', 'src'),
+      path.join(REPO_ROOT, 'services', 'indexer', 'src'),
+      path.join(REPO_ROOT, 'packages', 'shared', 'src'),
+    ];
+    const violations: string[] = [];
+    for (const root of roots) {
+      for (const file of collectProductionFiles(root)) {
+        const text = readFileSync(file, 'utf8');
+        const rel = path.relative(REPO_ROOT, file);
+        for (const forbidden of FORBIDDEN_PRICE_FALLBACK_IDENTIFIERS) {
+          if (text.includes(forbidden)) {
+            violations.push(`${rel}: contains forbidden ${forbidden}`);
+          }
+        }
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
+  it('renders live HYPE/USD age when fresh and "—" when unknown or stale in PouringNowSection (H1)', async () => {
+    process.env.NEXT_PUBLIC_APP_LIVE = 'true';
+    process.env.NEXT_PUBLIC_API_URL = 'https://api.pourmarkets.test';
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const sampleHypeToken = {
+      address: '0xcEba8C74FB35707Ee087680Ab9852156F6a4901D',
+      poolId: '0xc65f042087d4f70c2d67d4c0c67a42b4f44fccdbbb822e1891267cdc3fd03cda',
+      name: 'Live Price Token',
+      symbol: 'LPT',
+      creator: '0xBf1B9A181403C1A8D61696fbe702e07ed6C6DD33',
+      quoteAsset: '0x0000000000000000000000000000000000000000',
+      vaultMode: 0,
+      dividendRewardAsset: '0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65',
+      xHandleHash: '0x0000000000000000000000000000000000000000000000000000000000000000',
+      xHandle: null,
+      isCto: false,
+      ctoOriginAddress: null,
+      totalFeeBps: 200,
+      feeLocked: false,
+      antiSniperEnabled: false,
+      launchedAt: nowSec - 60,
+      priceUsd: '0.0025',
+      marketCapUsd: '2500000.00',
+      volume24hUsd: '45000.00',
+      totalDividendsUsd: '900.00',
+      imageUrl: null,
+    };
+
+    const mockFetchForStats = (hypeUsdPrice: string | null, hypeUsdAsOf: number | null) =>
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const url = new URL(
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
+        );
+        if (url.pathname === '/v1/tokens') {
+          return new Response(
+            JSON.stringify({ items: [sampleHypeToken], nextCursor: null, hasMore: false, limit: 5 }),
+            { status: 200 },
+          );
+        }
+        if (url.pathname === '/v1/stats') {
+          return new Response(
+            JSON.stringify({
+              dailyPotUsd: '0.00',
+              dailyPotHype: '0',
+              totalUnclaimedXUsd: '0.00',
+              totalDividendsPaidUsd: '900.00',
+              totalPourBurned: '0.00',
+              totalLaunches: 1,
+              totalVolume24hUsd: '45000.00',
+              hypeUsdPrice,
+              hypeUsdAsOf,
+              freshnessState: 'live',
+              indexedBlock: 10,
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response('{}', { status: 404 });
+      });
+
+    // 1. Fresh price -> displays live HYPE/USD + age and formatted token market cap
+    mockFetchForStats('61.65', nowSec - 12);
+    const qcFresh = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const freshRender = render(
+      <Providers queryClient={qcFresh}>
+        <PouringNowSection />
+      </Providers>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('live-hype-price')).toHaveTextContent(/HYPE \$61\.65 · updated \d+s ago/);
+    });
+    expect(freshRender.container.textContent).toContain('$2.50M');
+    freshRender.unmount();
+    vi.restoreAllMocks();
+
+    // 2. Stale (>2 min) price -> displays HYPE — and hides HYPE-backed USD columns behind —
+    mockFetchForStats('61.65', nowSec - 300);
+    const qcStale = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const staleRender = render(
+      <Providers queryClient={qcStale}>
+        <PouringNowSection />
+      </Providers>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('live-hype-price')).toHaveTextContent('HYPE —');
+    });
+    expect(staleRender.container.textContent).not.toContain('$2.50M');
+    expect(staleRender.container.textContent).not.toContain('$45.0K');
+    staleRender.unmount();
   });
 });

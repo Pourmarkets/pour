@@ -8,8 +8,10 @@ import { LiveStatusPill } from '@/components/markets/MarketsDirectory';
 import { WordReveal } from '@/components/motion/MotionPrimitives';
 import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
-import { fetchTokens } from '@/lib/api';
+import { fetchStats, fetchTokens } from '@/lib/api';
 import { getWebConfig } from '@/lib/config';
+import { formatUsd } from '@/lib/format';
+import { formatPriceAge, resolveLiveHypeUsdPrice } from '@/lib/pool';
 
 const HOME_MARKETS_QUERY = { filter: 'all', sort: 'trending', limit: 5 } as const;
 
@@ -37,13 +39,21 @@ export function PouringNowSection() {
     refetchInterval: connected ? false : 15_000,
   });
 
+  const statsQuery = useQuery({
+    queryKey: pourQueryKeys.stats(),
+    queryFn: fetchStats,
+    enabled: appLive,
+    retry: false,
+    refetchInterval: connected ? 15_000 : 15_000,
+  });
+
   useEffect(() => {
     if (!mounted) return;
     const tick = (): void => {
       setNowSeconds(Math.floor(Date.now() / 1000));
     };
     tick();
-    const timer = window.setInterval(tick, 30_000);
+    const timer = window.setInterval(tick, 5_000);
     return () => {
       window.clearInterval(timer);
     };
@@ -54,6 +64,10 @@ export function PouringNowSection() {
   }
 
   const items = result?.data.items ?? [];
+  const stats = statsQuery.data?.data ?? null;
+  const effectiveNow = nowSeconds > 0 ? nowSeconds : Math.floor(Date.now() / 1000);
+  const livePrice = resolveLiveHypeUsdPrice(stats, effectiveNow);
+  const priceAge = formatPriceAge(livePrice.ageSeconds);
   const showLiveBadge = status === 'connected' && !isError && !isPending;
 
   return (
@@ -62,6 +76,15 @@ export function PouringNowSection() {
         <div className="pour-mhead">
           <WordReveal text="Pouring now." as="h2" />
           <div className="flex flex-wrap items-center gap-4">
+            {stats && (
+              <span
+                data-testid="live-hype-price"
+                className="pour-mono text-xs font-medium text-[var(--ink2)]"
+              >
+                HYPE {livePrice.isFresh && livePrice.priceUsd !== null ? formatUsd(livePrice.priceUsd, 2) : '—'}
+                {livePrice.isFresh && priceAge ? ` · ${priceAge}` : ''}
+              </span>
+            )}
             {showLiveBadge && <LiveStatusPill status="connected" />}
             <Link href="/markets" className="pour-btn">
               All markets
@@ -107,7 +130,12 @@ export function PouringNowSection() {
             <>
               <MarketListHeader />
               {items.slice(0, 5).map((token) => (
-                <MarketTokenRow key={token.address} token={token} nowSeconds={nowSeconds} />
+                <MarketTokenRow
+                  key={token.address}
+                  token={token}
+                  nowSeconds={nowSeconds}
+                  livePrice={stats ? livePrice : undefined}
+                />
               ))}
             </>
           )}
