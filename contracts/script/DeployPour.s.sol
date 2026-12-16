@@ -145,7 +145,7 @@ contract DeployPour is Script {
     // HYPE -> KNTQ spot ~= 375.45 KNTQ/HYPE; collar 20 to 5,000 KNTQ/HYPE.
     // USDC -> KNTQ spot ~= 6.028e30; collar 5e29 ($2.00) to 5e31 ($0.02).
     uint256 public constant KNTQ_HYPE_MIN_RATE_E18 = 20 ether;
-    uint256 public constant KNTQ_HYPE_MAX_RATE_E18 = 5_000 ether;
+    uint256 public constant KNTQ_HYPE_MAX_RATE_E18 = 5000 ether;
     uint256 public constant KNTQ_USDC_MIN_RATE_E18 = 5e29;
     uint256 public constant KNTQ_USDC_MAX_RATE_E18 = 5e31;
     // kHYPE (18 dec): $64.06 via V4 kHYPE/WHYPE (`0x890f...740c`, 0.9724 kHYPE/HYPE).
@@ -715,34 +715,202 @@ contract DeployPour is Script {
     }
 
     function _extendedMainnetRateBounds() internal pure returns (ExtendedRateBound[28] memory bounds) {
-        bounds[0] = ExtendedRateBound(address(0), ELYSIUM_UBTC, UBTC_HYPE_MIN_RATE_E18, UBTC_HYPE_MAX_RATE_E18, "  Tx 17 target (HardAssetFiller HYPE->UBTC bounds):");
-        bounds[1] = ExtendedRateBound(ELYSIUM_USDC, ELYSIUM_UBTC, UBTC_USDC_MIN_RATE_E18, UBTC_USDC_MAX_RATE_E18, "  Tx 18 target (HardAssetFiller USDC->UBTC bounds):");
-        bounds[2] = ExtendedRateBound(address(0), ELYSIUM_KNTQ, KNTQ_HYPE_MIN_RATE_E18, KNTQ_HYPE_MAX_RATE_E18, "  Tx 19 target (HardAssetFiller HYPE->KNTQ bounds):");
-        bounds[3] = ExtendedRateBound(ELYSIUM_USDC, ELYSIUM_KNTQ, KNTQ_USDC_MIN_RATE_E18, KNTQ_USDC_MAX_RATE_E18, "  Tx 20 target (HardAssetFiller USDC->KNTQ bounds):");
-        bounds[4] = ExtendedRateBound(address(0), ELYSIUM_KHYPE, KHYPE_HYPE_MIN_RATE_E18, KHYPE_HYPE_MAX_RATE_E18, "  Tx 21 target (HardAssetFiller HYPE->kHYPE bounds):");
-        bounds[5] = ExtendedRateBound(ELYSIUM_USDC, ELYSIUM_KHYPE, KHYPE_USDC_MIN_RATE_E18, KHYPE_USDC_MAX_RATE_E18, "  Tx 22 target (HardAssetFiller USDC->kHYPE bounds):");
-        bounds[6] = ExtendedRateBound(address(0), ELYSIUM_WNVDAX, WNVDAX_HYPE_MIN_RATE_E18, WNVDAX_HYPE_MAX_RATE_E18, "  Tx 23 target (HardAssetFiller HYPE->wNVDAx bounds):");
-        bounds[7] = ExtendedRateBound(ELYSIUM_USDC, ELYSIUM_WNVDAX, WNVDAX_USDC_MIN_RATE_E18, WNVDAX_USDC_MAX_RATE_E18, "  Tx 24 target (HardAssetFiller USDC->wNVDAx bounds):");
-        bounds[8] = ExtendedRateBound(address(0), ELYSIUM_EQSPCX, EQSPCX_HYPE_MIN_RATE_E18, EQSPCX_HYPE_MAX_RATE_E18, "  Tx 25 target (HardAssetFiller HYPE->EQSPCX bounds):");
-        bounds[9] = ExtendedRateBound(ELYSIUM_USDC, ELYSIUM_EQSPCX, EQSPCX_USDC_MIN_RATE_E18, EQSPCX_USDC_MAX_RATE_E18, "  Tx 26 target (HardAssetFiller USDC->EQSPCX bounds):");
-        bounds[10] = ExtendedRateBound(address(0), ELYSIUM_WSPYX, WSPYX_HYPE_MIN_RATE_E18, WSPYX_HYPE_MAX_RATE_E18, "  Tx 27 target (HardAssetFiller HYPE->wSPYx bounds):");
-        bounds[11] = ExtendedRateBound(ELYSIUM_USDC, ELYSIUM_WSPYX, WSPYX_USDC_MIN_RATE_E18, WSPYX_USDC_MAX_RATE_E18, "  Tx 28 target (HardAssetFiller USDC->wSPYx bounds):");
-        bounds[12] = ExtendedRateBound(address(0), ELYSIUM_EQTSLA, EQTSLA_HYPE_MIN_RATE_E18, EQTSLA_HYPE_MAX_RATE_E18, "  Tx 29 target (HardAssetFiller HYPE->EQTSLA bounds):");
-        bounds[13] = ExtendedRateBound(ELYSIUM_USDC, ELYSIUM_EQTSLA, EQTSLA_USDC_MIN_RATE_E18, EQTSLA_USDC_MAX_RATE_E18, "  Tx 30 target (HardAssetFiller USDC->EQTSLA bounds):");
-        bounds[14] = ExtendedRateBound(address(0), ELYSIUM_WQQQX, WQQQX_HYPE_MIN_RATE_E18, WQQQX_HYPE_MAX_RATE_E18, "  Tx 31 target (HardAssetFiller HYPE->wQQQx bounds):");
-        bounds[15] = ExtendedRateBound(ELYSIUM_USDC, ELYSIUM_WQQQX, WQQQX_USDC_MIN_RATE_E18, WQQQX_USDC_MAX_RATE_E18, "  Tx 32 target (HardAssetFiller USDC->wQQQx bounds):");
-        bounds[16] = ExtendedRateBound(address(0), ELYSIUM_EQAAPL, EQAAPL_HYPE_MIN_RATE_E18, EQAAPL_HYPE_MAX_RATE_E18, "  Tx 33 target (HardAssetFiller HYPE->EQAAPL bounds):");
-        bounds[17] = ExtendedRateBound(ELYSIUM_USDC, ELYSIUM_EQAAPL, EQAAPL_USDC_MIN_RATE_E18, EQAAPL_USDC_MAX_RATE_E18, "  Tx 34 target (HardAssetFiller USDC->EQAAPL bounds):");
-        bounds[18] = ExtendedRateBound(address(0), ELYSIUM_EQAMZN, EQAMZN_HYPE_MIN_RATE_E18, EQAMZN_HYPE_MAX_RATE_E18, "  Tx 35 target (HardAssetFiller HYPE->EQAMZN bounds):");
-        bounds[19] = ExtendedRateBound(ELYSIUM_USDC, ELYSIUM_EQAMZN, EQAMZN_USDC_MIN_RATE_E18, EQAMZN_USDC_MAX_RATE_E18, "  Tx 36 target (HardAssetFiller USDC->EQAMZN bounds):");
-        bounds[20] = ExtendedRateBound(address(0), ELYSIUM_EQGOOG, EQGOOG_HYPE_MIN_RATE_E18, EQGOOG_HYPE_MAX_RATE_E18, "  Tx 37 target (HardAssetFiller HYPE->EQGOOG bounds):");
-        bounds[21] = ExtendedRateBound(ELYSIUM_USDC, ELYSIUM_EQGOOG, EQGOOG_USDC_MIN_RATE_E18, EQGOOG_USDC_MAX_RATE_E18, "  Tx 38 target (HardAssetFiller USDC->EQGOOG bounds):");
-        bounds[22] = ExtendedRateBound(address(0), ELYSIUM_EQMETA, EQMETA_HYPE_MIN_RATE_E18, EQMETA_HYPE_MAX_RATE_E18, "  Tx 39 target (HardAssetFiller HYPE->EQMETA bounds):");
-        bounds[23] = ExtendedRateBound(ELYSIUM_USDC, ELYSIUM_EQMETA, EQMETA_USDC_MIN_RATE_E18, EQMETA_USDC_MAX_RATE_E18, "  Tx 40 target (HardAssetFiller USDC->EQMETA bounds):");
-        bounds[24] = ExtendedRateBound(address(0), ELYSIUM_EQMSFT, EQMSFT_HYPE_MIN_RATE_E18, EQMSFT_HYPE_MAX_RATE_E18, "  Tx 41 target (HardAssetFiller HYPE->EQMSFT bounds):");
-        bounds[25] = ExtendedRateBound(ELYSIUM_USDC, ELYSIUM_EQMSFT, EQMSFT_USDC_MIN_RATE_E18, EQMSFT_USDC_MAX_RATE_E18, "  Tx 42 target (HardAssetFiller USDC->EQMSFT bounds):");
-        bounds[26] = ExtendedRateBound(address(0), ELYSIUM_EQMU, EQMU_HYPE_MIN_RATE_E18, EQMU_HYPE_MAX_RATE_E18, "  Tx 43 target (HardAssetFiller HYPE->EQMU bounds):");
-        bounds[27] = ExtendedRateBound(ELYSIUM_USDC, ELYSIUM_EQMU, EQMU_USDC_MIN_RATE_E18, EQMU_USDC_MAX_RATE_E18, "  Tx 44 target (HardAssetFiller USDC->EQMU bounds):");
+        bounds[0] = ExtendedRateBound(
+            address(0),
+            ELYSIUM_UBTC,
+            UBTC_HYPE_MIN_RATE_E18,
+            UBTC_HYPE_MAX_RATE_E18,
+            "  Tx 17 target (HardAssetFiller HYPE->UBTC bounds):"
+        );
+        bounds[1] = ExtendedRateBound(
+            ELYSIUM_USDC,
+            ELYSIUM_UBTC,
+            UBTC_USDC_MIN_RATE_E18,
+            UBTC_USDC_MAX_RATE_E18,
+            "  Tx 18 target (HardAssetFiller USDC->UBTC bounds):"
+        );
+        bounds[2] = ExtendedRateBound(
+            address(0),
+            ELYSIUM_KNTQ,
+            KNTQ_HYPE_MIN_RATE_E18,
+            KNTQ_HYPE_MAX_RATE_E18,
+            "  Tx 19 target (HardAssetFiller HYPE->KNTQ bounds):"
+        );
+        bounds[3] = ExtendedRateBound(
+            ELYSIUM_USDC,
+            ELYSIUM_KNTQ,
+            KNTQ_USDC_MIN_RATE_E18,
+            KNTQ_USDC_MAX_RATE_E18,
+            "  Tx 20 target (HardAssetFiller USDC->KNTQ bounds):"
+        );
+        bounds[4] = ExtendedRateBound(
+            address(0),
+            ELYSIUM_KHYPE,
+            KHYPE_HYPE_MIN_RATE_E18,
+            KHYPE_HYPE_MAX_RATE_E18,
+            "  Tx 21 target (HardAssetFiller HYPE->kHYPE bounds):"
+        );
+        bounds[5] = ExtendedRateBound(
+            ELYSIUM_USDC,
+            ELYSIUM_KHYPE,
+            KHYPE_USDC_MIN_RATE_E18,
+            KHYPE_USDC_MAX_RATE_E18,
+            "  Tx 22 target (HardAssetFiller USDC->kHYPE bounds):"
+        );
+        bounds[6] = ExtendedRateBound(
+            address(0),
+            ELYSIUM_WNVDAX,
+            WNVDAX_HYPE_MIN_RATE_E18,
+            WNVDAX_HYPE_MAX_RATE_E18,
+            "  Tx 23 target (HardAssetFiller HYPE->wNVDAx bounds):"
+        );
+        bounds[7] = ExtendedRateBound(
+            ELYSIUM_USDC,
+            ELYSIUM_WNVDAX,
+            WNVDAX_USDC_MIN_RATE_E18,
+            WNVDAX_USDC_MAX_RATE_E18,
+            "  Tx 24 target (HardAssetFiller USDC->wNVDAx bounds):"
+        );
+        bounds[8] = ExtendedRateBound(
+            address(0),
+            ELYSIUM_EQSPCX,
+            EQSPCX_HYPE_MIN_RATE_E18,
+            EQSPCX_HYPE_MAX_RATE_E18,
+            "  Tx 25 target (HardAssetFiller HYPE->EQSPCX bounds):"
+        );
+        bounds[9] = ExtendedRateBound(
+            ELYSIUM_USDC,
+            ELYSIUM_EQSPCX,
+            EQSPCX_USDC_MIN_RATE_E18,
+            EQSPCX_USDC_MAX_RATE_E18,
+            "  Tx 26 target (HardAssetFiller USDC->EQSPCX bounds):"
+        );
+        bounds[10] = ExtendedRateBound(
+            address(0),
+            ELYSIUM_WSPYX,
+            WSPYX_HYPE_MIN_RATE_E18,
+            WSPYX_HYPE_MAX_RATE_E18,
+            "  Tx 27 target (HardAssetFiller HYPE->wSPYx bounds):"
+        );
+        bounds[11] = ExtendedRateBound(
+            ELYSIUM_USDC,
+            ELYSIUM_WSPYX,
+            WSPYX_USDC_MIN_RATE_E18,
+            WSPYX_USDC_MAX_RATE_E18,
+            "  Tx 28 target (HardAssetFiller USDC->wSPYx bounds):"
+        );
+        bounds[12] = ExtendedRateBound(
+            address(0),
+            ELYSIUM_EQTSLA,
+            EQTSLA_HYPE_MIN_RATE_E18,
+            EQTSLA_HYPE_MAX_RATE_E18,
+            "  Tx 29 target (HardAssetFiller HYPE->EQTSLA bounds):"
+        );
+        bounds[13] = ExtendedRateBound(
+            ELYSIUM_USDC,
+            ELYSIUM_EQTSLA,
+            EQTSLA_USDC_MIN_RATE_E18,
+            EQTSLA_USDC_MAX_RATE_E18,
+            "  Tx 30 target (HardAssetFiller USDC->EQTSLA bounds):"
+        );
+        bounds[14] = ExtendedRateBound(
+            address(0),
+            ELYSIUM_WQQQX,
+            WQQQX_HYPE_MIN_RATE_E18,
+            WQQQX_HYPE_MAX_RATE_E18,
+            "  Tx 31 target (HardAssetFiller HYPE->wQQQx bounds):"
+        );
+        bounds[15] = ExtendedRateBound(
+            ELYSIUM_USDC,
+            ELYSIUM_WQQQX,
+            WQQQX_USDC_MIN_RATE_E18,
+            WQQQX_USDC_MAX_RATE_E18,
+            "  Tx 32 target (HardAssetFiller USDC->wQQQx bounds):"
+        );
+        bounds[16] = ExtendedRateBound(
+            address(0),
+            ELYSIUM_EQAAPL,
+            EQAAPL_HYPE_MIN_RATE_E18,
+            EQAAPL_HYPE_MAX_RATE_E18,
+            "  Tx 33 target (HardAssetFiller HYPE->EQAAPL bounds):"
+        );
+        bounds[17] = ExtendedRateBound(
+            ELYSIUM_USDC,
+            ELYSIUM_EQAAPL,
+            EQAAPL_USDC_MIN_RATE_E18,
+            EQAAPL_USDC_MAX_RATE_E18,
+            "  Tx 34 target (HardAssetFiller USDC->EQAAPL bounds):"
+        );
+        bounds[18] = ExtendedRateBound(
+            address(0),
+            ELYSIUM_EQAMZN,
+            EQAMZN_HYPE_MIN_RATE_E18,
+            EQAMZN_HYPE_MAX_RATE_E18,
+            "  Tx 35 target (HardAssetFiller HYPE->EQAMZN bounds):"
+        );
+        bounds[19] = ExtendedRateBound(
+            ELYSIUM_USDC,
+            ELYSIUM_EQAMZN,
+            EQAMZN_USDC_MIN_RATE_E18,
+            EQAMZN_USDC_MAX_RATE_E18,
+            "  Tx 36 target (HardAssetFiller USDC->EQAMZN bounds):"
+        );
+        bounds[20] = ExtendedRateBound(
+            address(0),
+            ELYSIUM_EQGOOG,
+            EQGOOG_HYPE_MIN_RATE_E18,
+            EQGOOG_HYPE_MAX_RATE_E18,
+            "  Tx 37 target (HardAssetFiller HYPE->EQGOOG bounds):"
+        );
+        bounds[21] = ExtendedRateBound(
+            ELYSIUM_USDC,
+            ELYSIUM_EQGOOG,
+            EQGOOG_USDC_MIN_RATE_E18,
+            EQGOOG_USDC_MAX_RATE_E18,
+            "  Tx 38 target (HardAssetFiller USDC->EQGOOG bounds):"
+        );
+        bounds[22] = ExtendedRateBound(
+            address(0),
+            ELYSIUM_EQMETA,
+            EQMETA_HYPE_MIN_RATE_E18,
+            EQMETA_HYPE_MAX_RATE_E18,
+            "  Tx 39 target (HardAssetFiller HYPE->EQMETA bounds):"
+        );
+        bounds[23] = ExtendedRateBound(
+            ELYSIUM_USDC,
+            ELYSIUM_EQMETA,
+            EQMETA_USDC_MIN_RATE_E18,
+            EQMETA_USDC_MAX_RATE_E18,
+            "  Tx 40 target (HardAssetFiller USDC->EQMETA bounds):"
+        );
+        bounds[24] = ExtendedRateBound(
+            address(0),
+            ELYSIUM_EQMSFT,
+            EQMSFT_HYPE_MIN_RATE_E18,
+            EQMSFT_HYPE_MAX_RATE_E18,
+            "  Tx 41 target (HardAssetFiller HYPE->EQMSFT bounds):"
+        );
+        bounds[25] = ExtendedRateBound(
+            ELYSIUM_USDC,
+            ELYSIUM_EQMSFT,
+            EQMSFT_USDC_MIN_RATE_E18,
+            EQMSFT_USDC_MAX_RATE_E18,
+            "  Tx 42 target (HardAssetFiller USDC->EQMSFT bounds):"
+        );
+        bounds[26] = ExtendedRateBound(
+            address(0),
+            ELYSIUM_EQMU,
+            EQMU_HYPE_MIN_RATE_E18,
+            EQMU_HYPE_MAX_RATE_E18,
+            "  Tx 43 target (HardAssetFiller HYPE->EQMU bounds):"
+        );
+        bounds[27] = ExtendedRateBound(
+            ELYSIUM_USDC,
+            ELYSIUM_EQMU,
+            EQMU_USDC_MIN_RATE_E18,
+            EQMU_USDC_MAX_RATE_E18,
+            "  Tx 44 target (HardAssetFiller USDC->EQMU bounds):"
+        );
     }
 
     function _applyExtendedMainnetRoutes(AssetRegistry registry, HardAssetFiller filler) internal {
@@ -774,7 +942,12 @@ contract DeployPour is Script {
         ExtendedRateBound[28] memory bounds = _extendedMainnetRateBounds();
         for (uint256 i; i < bounds.length; ++i) {
             _logRateBoundsTx(
-                fillerAddr, bounds[i].label, bounds[i].quote, bounds[i].reward, bounds[i].minRateE18, bounds[i].maxRateE18
+                fillerAddr,
+                bounds[i].label,
+                bounds[i].quote,
+                bounds[i].reward,
+                bounds[i].minRateE18,
+                bounds[i].maxRateE18
             );
         }
     }

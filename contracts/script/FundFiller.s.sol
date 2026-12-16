@@ -28,20 +28,13 @@ contract FundFiller is Script {
     address public constant ELYSIUM_WQQQX = 0x9039Ebd84eE2a0e198EB265E692390762995872C;
 
     // Verified Elysium Uniswap V4 PoolManager pool IDs used for live spot valuation.
-    bytes32 public constant V4_HYPE_USDC_POOL_ID =
-        0xb3032695ffb0a66e6342876dd2386835471466cb2bb70f341947d98a69e265cc;
-    bytes32 public constant V4_UBTC_USDC_POOL_ID =
-        0xbad870841fd23f46b4bf4dd61104de6421a3361eb917a944b46799814c6eaf6c;
-    bytes32 public constant V4_EQTSLA_USDC_POOL_ID =
-        0xef31eb055aa2690e926370e4c924fca526bc6659883f8758fa0a84057d3485cb;
-    bytes32 public constant V4_EQSPCX_USDC_POOL_ID =
-        0x8933f608cfc472951e481dd4011e00e65506e51c627bfd119de0ac147b795eea;
-    bytes32 public constant V4_WNVDAX_USDC_POOL_ID =
-        0x6547eea17cc285cac8310de7e87f41e0b172b8609c17e38fbfd81cd30c81f7bc;
-    bytes32 public constant V4_WSPYX_USDC_POOL_ID =
-        0x2bd3c32637912a6fa1186cf3e15b205da139dbe3dda0f260a4fc0bfa50cb7d43;
-    bytes32 public constant V4_WQQQX_USDC_POOL_ID =
-        0xa5b516e939c386139a3abca4ad8abf18b063d20d4339062825f0a4ec7fe0880b;
+    bytes32 public constant V4_HYPE_USDC_POOL_ID = 0xb3032695ffb0a66e6342876dd2386835471466cb2bb70f341947d98a69e265cc;
+    bytes32 public constant V4_UBTC_USDC_POOL_ID = 0xbad870841fd23f46b4bf4dd61104de6421a3361eb917a944b46799814c6eaf6c;
+    bytes32 public constant V4_EQTSLA_USDC_POOL_ID = 0xef31eb055aa2690e926370e4c924fca526bc6659883f8758fa0a84057d3485cb;
+    bytes32 public constant V4_EQSPCX_USDC_POOL_ID = 0x8933f608cfc472951e481dd4011e00e65506e51c627bfd119de0ac147b795eea;
+    bytes32 public constant V4_WNVDAX_USDC_POOL_ID = 0x6547eea17cc285cac8310de7e87f41e0b172b8609c17e38fbfd81cd30c81f7bc;
+    bytes32 public constant V4_WSPYX_USDC_POOL_ID = 0x2bd3c32637912a6fa1186cf3e15b205da139dbe3dda0f260a4fc0bfa50cb7d43;
+    bytes32 public constant V4_WQQQX_USDC_POOL_ID = 0xa5b516e939c386139a3abca4ad8abf18b063d20d4339062825f0a4ec7fe0880b;
 
     uint256 private constant POOLS_MAPPING_SLOT = 6;
 

@@ -1130,13 +1130,9 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
     }
 
     /// @dev Routes creator fee according to the pool's immutable `VaultMode`.
-    function _routeCreatorFee(
-        PoolId poolId,
-        PoolConfig storage cfg,
-        uint8 mode,
-        address quoteAsset,
-        uint256 creatorFee
-    ) internal {
+    function _routeCreatorFee(PoolId poolId, PoolConfig storage cfg, uint8 mode, address quoteAsset, uint256 creatorFee)
+        internal
+    {
         if (mode == uint8(VaultMode.HARD_ASSET_DIVIDEND)) {
             _accrueDividend(cfg.token, quoteAsset, creatorFee);
         } else if (mode == uint8(VaultMode.X_HANDLE_SOCIAL)) {
