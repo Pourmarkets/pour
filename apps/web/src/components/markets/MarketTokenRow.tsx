@@ -5,6 +5,7 @@ import { memo, useMemo, useState } from 'react';
 import { resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { getWebConfig } from '@/lib/config';
 import { useTokenLivePatch } from '@/lib/liveFeed';
+import { type LiveHypeUsdStatus, isQuoteUsdKnown } from '@/lib/pool';
 import type { TokenSummary } from '@/lib/schemas';
 
 const AVATAR_COLORS = [
@@ -121,6 +122,7 @@ export function MarketListHeader() {
 export interface MarketTokenRowProps {
   readonly token: TokenSummary;
   readonly nowSeconds: number;
+  readonly livePrice?: LiveHypeUsdStatus;
   readonly change24hPct?: number;
   readonly sparkline?: readonly number[];
   readonly flash?: 'up' | 'down' | 'enter' | null;
@@ -130,6 +132,7 @@ export interface MarketTokenRowProps {
 export const MarketTokenRow = memo(function MarketTokenRow({
   token,
   nowSeconds,
+  livePrice,
   change24hPct,
   sparkline,
   flash = null,
@@ -195,8 +198,16 @@ export const MarketTokenRow = memo(function MarketTokenRow({
         </span>
       </span>
 
-      <span className="pour-num pour-hide">{formatMoneyCompact(token.marketCapUsd)}</span>
-      <span className="pour-num pour-hide">{formatMoneyCompact(token.volume24hUsd)}</span>
+      <span className="pour-num pour-hide">
+        {livePrice && !isQuoteUsdKnown(token.quoteAsset, livePrice)
+          ? '—'
+          : formatMoneyCompact(token.marketCapUsd)}
+      </span>
+      <span className="pour-num pour-hide">
+        {livePrice && !isQuoteUsdKnown(token.quoteAsset, livePrice)
+          ? '—'
+          : formatMoneyCompact(token.volume24hUsd)}
+      </span>
       <span className="pour-age pour-hide">{age.text}</span>
 
       <span>

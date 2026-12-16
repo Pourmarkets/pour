@@ -4,6 +4,7 @@ import { normalizeXHandle } from '@pour/shared';
 import { useEffect, useMemo, useState } from 'react';
 import { type Address, getAddress } from 'viem';
 import {
+  DIVIDEND_CHECKING_MESSAGE,
   type LaunchDividendRewardOption,
   type TeamSplitRowInput,
   type VaultModeId,
@@ -55,6 +56,9 @@ export interface VaultModeSelectorProps {
   readonly rewardOptions?: readonly LaunchDividendRewardOption[];
   readonly enabledRewardAddresses?: ReadonlySet<string> | null;
   readonly payableRewardAddresses?: ReadonlySet<string> | null;
+  readonly availabilityReady?: boolean;
+  readonly isCheckingAvailability?: boolean;
+  readonly onRetryAvailability?: () => void;
   readonly rewardUnavailableMessage?: string | null;
   readonly xHandle: string;
   readonly onXHandleChange: (raw: string) => void;
@@ -73,6 +77,9 @@ export function VaultModeSelector({
   rewardOptions: rewardOptionsProp,
   enabledRewardAddresses,
   payableRewardAddresses,
+  availabilityReady,
+  isCheckingAvailability = false,
+  onRetryAvailability,
   rewardUnavailableMessage,
   xHandle,
   onXHandleChange,
@@ -104,16 +111,31 @@ export function VaultModeSelector({
   const usesXEscrow = vaultMode === 1 || vaultMode === 2;
   const usesTeamSplits = vaultMode === 4;
 
-  const rewardOptions = useMemo(
-    () =>
+  const isAvailabilityReady =
+    availabilityReady ??
+    (rewardOptionsProp !== undefined
+      ? true
+      : enabledRewardAddresses != null && payableRewardAddresses != null);
+
+  const rewardOptions = useMemo(() => {
+    if (!isAvailabilityReady) {
+      return [];
+    }
+    return (
       rewardOptionsProp ??
       getLaunchDividendRewardOptions(
         quoteAsset,
         enabledRewardAddresses,
         payableRewardAddresses,
-      ),
-    [enabledRewardAddresses, payableRewardAddresses, quoteAsset, rewardOptionsProp],
-  );
+      )
+    );
+  }, [
+    enabledRewardAddresses,
+    isAvailabilityReady,
+    payableRewardAddresses,
+    quoteAsset,
+    rewardOptionsProp,
+  ]);
 
   const rewardGroups = useMemo(
     () => groupLaunchDividendRewardOptions(rewardOptions),
@@ -182,11 +204,32 @@ export function VaultModeSelector({
       </div>
 
       {usesDividends && (
-        <div className="pour-fl mt-4">
+        <div
+          className={`pour-fl mt-4 ${!isAvailabilityReady ? 'opacity-70' : ''}`.trim()}
+          aria-disabled={!isAvailabilityReady || undefined}
+        >
           <span className="pour-lb" id="launch-reward-asset-label">
             Pay holders in
           </span>
-          {rewardOptions.length === 0 ? (
+          {!isAvailabilityReady ? (
+            <div
+              role="status"
+              data-testid="dividend-availability-checking"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--line)] bg-[var(--paper)] px-3.5 py-3 text-xs text-[var(--ink2)]"
+            >
+              <span>{DIVIDEND_CHECKING_MESSAGE}</span>
+              {onRetryAvailability && (
+                <button
+                  type="button"
+                  onClick={onRetryAvailability}
+                  disabled={isCheckingAvailability}
+                  className="pour-btn pour-btn-sm disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {isCheckingAvailability ? 'Checking…' : 'Retry'}
+                </button>
+              )}
+            </div>
+          ) : rewardOptions.length === 0 ? (
             <small>No dividend reward assets are enabled on this network yet.</small>
           ) : (
             <>

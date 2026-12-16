@@ -15,6 +15,8 @@ export const CanonicalStatsSchema = z.object({
   totalPourBurned: DecimalStringSchema,
   totalLaunches: z.number().int().nonnegative(),
   totalVolume24hUsd: DecimalStringSchema,
+  hypeUsdPrice: DecimalStringSchema.nullable().optional(),
+  hypeUsdAsOf: z.number().int().nonnegative().nullable().optional(),
   freshnessState: FreshnessStateSchema,
   indexedBlock: z.number().int().nonnegative(),
 });

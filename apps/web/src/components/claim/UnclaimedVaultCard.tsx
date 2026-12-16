@@ -1,6 +1,6 @@
 'use client';
 
-import { SOCIAL_FEE_VAULT_ABI, type UnclaimedXVault } from '@pour/shared';
+import { SOCIAL_FEE_VAULT_ABI, type UnclaimedXVault, getExplorerTxUrl } from '@pour/shared';
 import { useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, Clock, ExternalLink, Lock, ShieldCheck } from 'lucide-react';
 import Link from 'next/link';
@@ -23,8 +23,7 @@ import {
   formatUsd,
   shortenAddress,
 } from '@/lib/format';
-import { EXPLORER_BASE } from '@/lib/launch';
-import { getAssetDecimals } from '@/lib/pool';
+import { type LiveHypeUsdStatus, formatUsdForAsset, getAssetDecimals } from '@/lib/pool';
 import { formatWalletError } from '@/lib/walletError';
 
 const ESCROW_WINDOW_SECONDS = 60 * 86_400;
@@ -79,6 +78,7 @@ export function computeVaultExpiryState(
 export interface UnclaimedVaultCardProps {
   readonly vault: UnclaimedXVault;
   readonly onOpenClaimModal: (vault: UnclaimedXVault) => void;
+  readonly livePrice?: LiveHypeUsdStatus;
   readonly className?: string;
 }
 
@@ -86,6 +86,7 @@ export interface UnclaimedVaultCardProps {
 export function UnclaimedVaultCard({
   vault,
   onOpenClaimModal,
+  livePrice,
   className = '',
 }: UnclaimedVaultCardProps) {
   const mounted = useMounted();
@@ -213,7 +214,9 @@ export function UnclaimedVaultCard({
           </p>
           <div className="mt-1 flex flex-wrap items-baseline justify-between gap-2">
             <span className="font-display text-2xl font-extrabold tabular-nums text-ink">
-              {formatUsd(vault.unclaimedUsd)}
+              {livePrice
+                ? formatUsdForAsset(vault.unclaimedUsd, vault.quoteAsset, livePrice)
+                : formatUsd(vault.unclaimedUsd)}
             </span>
             <span className="font-mono text-xs font-bold tabular-nums text-[var(--pour-accent-text)]">
               {formattedQuote} {quoteMeta.symbol}
@@ -280,7 +283,7 @@ export function UnclaimedVaultCard({
               <span>{isConfirmed ? 'Claimed!' : 'Claim pending...'}</span>
             </span>
             <a
-              href={`${EXPLORER_BASE}/tx/${txHash}`}
+              href={getExplorerTxUrl(txHash, webConfig.chainId)}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1 font-mono underline"

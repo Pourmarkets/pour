@@ -4,7 +4,6 @@ import {
   AddressSchema,
   DEFAULT_FILLER_LOW_STOCK_DAYS,
   DecimalStringSchema,
-  ELYSIUM_ADDRESSES,
   ELYSIUM_MAINNET,
   ELYSIUM_TESTNET,
   HARD_ASSET_CATALOG,
@@ -143,44 +142,6 @@ function parseTrustProxy(raw: string | undefined): TrustProxyConfig {
   return entries.length === 1 ? entries[0]! : entries;
 }
 
-function parseQuoteUsdPrices(
-  raw: string | undefined,
-  hypeUsdPrice: string,
-): ReadonlyMap<Address, string> {
-  const normalizedHype = normalizeDecimalString(DecimalStringSchema.parse(hypeUsdPrice));
-  const prices = new Map<Address, string>([
-    [zeroAddress, normalizedHype],
-    [ELYSIUM_ADDRESSES.WHYPE, normalizedHype],
-    [ELYSIUM_ADDRESSES.KHYPE, normalizedHype],
-    [ELYSIUM_ADDRESSES.USDC, '1'],
-  ]);
-
-  const trimmed = optionalNonEmpty(raw);
-  if (!trimmed) {
-    return prices;
-  }
-
-  let parsedJson: unknown;
-  try {
-    parsedJson = JSON.parse(trimmed);
-  } catch {
-    throw new Error('QUOTE_USD_PRICES_JSON must be a valid JSON object mapping EVM addresses to decimal prices');
-  }
-
-  if (typeof parsedJson !== 'object' || parsedJson === null || Array.isArray(parsedJson)) {
-    throw new Error('QUOTE_USD_PRICES_JSON must be a JSON object mapping EVM addresses to decimal prices');
-  }
-
-  for (const [rawAddr, rawPrice] of Object.entries(parsedJson as Record<string, unknown>)) {
-    const addr = getAddress(AddressSchema.parse(rawAddr));
-    const priceStr = typeof rawPrice === 'number' ? String(rawPrice) : rawPrice;
-    const validatedPrice = normalizeDecimalString(DecimalStringSchema.parse(priceStr));
-    prices.set(addr, validatedPrice);
-  }
-
-  return prices;
-}
-
 function parseOptionalAddressList(raw: string | undefined): readonly Address[] {
   const trimmed = optionalNonEmpty(raw);
   if (!trimmed) return [];
@@ -252,8 +213,8 @@ const RawEnvSchema = z.object({
   RATE_LIMIT_MAX: z.coerce.number().int().min(1).max(100_000).default(120),
   RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1_000).max(3_600_000).default(60_000),
   TRUST_PROXY: z.string().optional(),
-  HYPE_USD_PRICE: DecimalStringSchema.default('25'),
-  QUOTE_USD_PRICES_JSON: z.string().optional(),
+  // Test-only bootstrap override; ignored outside NODE_ENV=test so production uses live on-chain prices from indexer_state.
+  HYPE_USD_PRICE: DecimalStringSchema.optional(),
 });
 
 export interface ApiContractAddresses {
@@ -288,8 +249,8 @@ export interface ApiConfig {
   readonly rateLimitMax: number;
   readonly rateLimitWindowMs: number;
   readonly trustProxy: TrustProxyConfig;
-  readonly hypeUsdPrice: string;
-  readonly quoteUsdPrices: ReadonlyMap<Address, string>;
+  /** Test-only bootstrap HYPE/USD override (always `null` outside `NODE_ENV=test`). */
+  readonly hypeUsdPrice: string | null;
   readonly fillerLowStockDays: number;
 }
 
@@ -365,8 +326,10 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
   const xRedirectUri = rawRedirect ? parseHttpUrl(rawRedirect, 'X_REDIRECT_URI').toString() : null;
 
   const trustProxy = parseTrustProxy(parsed.TRUST_PROXY);
-  const hypeUsdPrice = normalizeDecimalString(parsed.HYPE_USD_PRICE);
-  const quoteUsdPrices = parseQuoteUsdPrices(parsed.QUOTE_USD_PRICES_JSON, hypeUsdPrice);
+  const hypeUsdPrice =
+    parsed.NODE_ENV === 'test' && parsed.HYPE_USD_PRICE
+      ? normalizeDecimalString(parsed.HYPE_USD_PRICE)
+      : null;
 
   const parsedGold = parseOptionalAddressList(parsed.GOLD_ASSET_ADDRESSES ?? parsed.GOLD_ASSET_ADDRESS);
   const parsedSilver = parseOptionalAddressList(parsed.SILVER_ASSET_ADDRESSES ?? parsed.SILVER_ASSET_ADDRESS);
@@ -400,7 +363,6 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     rateLimitWindowMs: parsed.RATE_LIMIT_WINDOW_MS,
     trustProxy,
     hypeUsdPrice,
-    quoteUsdPrices,
     fillerLowStockDays: parsed.FILLER_LOW_STOCK_DAYS,
   };
 }

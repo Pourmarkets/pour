@@ -1,6 +1,6 @@
 'use client';
 
-import { HARD_ASSET_DIVIDEND_VAULT_ABI } from '@pour/shared';
+import { HARD_ASSET_DIVIDEND_VAULT_ABI, getExplorerTxUrl } from '@pour/shared';
 import { useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, ExternalLink } from 'lucide-react';
 import { useEffect, useId, useMemo, useState } from 'react';
@@ -17,8 +17,7 @@ import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { getWebConfig } from '@/lib/config';
 import { formatTokenAmount, formatUsd } from '@/lib/format';
-import { EXPLORER_BASE } from '@/lib/launch';
-import { getAssetDecimals } from '@/lib/pool';
+import { type LiveHypeUsdStatus, formatUsdForAsset, getAssetDecimals } from '@/lib/pool';
 import type { TokenDividendItem, TokenSummary } from '@/lib/schemas';
 import { formatWalletError } from '@/lib/walletError';
 
@@ -65,6 +64,7 @@ function computeStreamRemaining(
 export interface ClaimableDividendBoxProps {
   readonly token: TokenSummary;
   readonly recentConversions?: readonly TokenDividendItem[];
+  readonly livePrice?: LiveHypeUsdStatus;
   readonly className?: string;
 }
 
@@ -72,6 +72,7 @@ export interface ClaimableDividendBoxProps {
 export function ClaimableDividendBox({
   token,
   recentConversions = [],
+  livePrice,
   className = '',
 }: ClaimableDividendBoxProps) {
   const clipId = useId();
@@ -220,7 +221,11 @@ export function ClaimableDividendBox({
             </svg>
 
             <div className="min-w-0">
-              <p className="pour-vault-big">{formatUsd(token.totalDividendsUsd)}</p>
+              <p className="pour-vault-big">
+                {livePrice
+                  ? formatUsdForAsset(token.totalDividendsUsd, token.quoteAsset, livePrice)
+                  : formatUsd(token.totalDividendsUsd)}
+              </p>
               <p className="mt-1.5 text-[14px] leading-snug text-[var(--ink2)]">
                 Paid to holders so far in {rewardMeta.label}. Next drip is streaming,{' '}
                 {streamInfo.label} left.
@@ -263,7 +268,7 @@ export function ClaimableDividendBox({
                 <span>{isConfirmed ? 'Dividends claimed!' : 'Claim pending...'}</span>
               </span>
               <a
-                href={`${EXPLORER_BASE}/tx/${txHash}`}
+                href={getExplorerTxUrl(txHash, webConfig.chainId)}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 font-mono underline"

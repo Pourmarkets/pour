@@ -2,6 +2,10 @@ import { type Address, type Chain, defineChain, zeroAddress } from 'viem';
 
 export const DEAD_ADDRESS = '0x000000000000000000000000000000000000dEaD' as const satisfies Address;
 
+/** Live Elysium Uniswap V3 WHYPE / USDC (fee 500) pool used for on-chain HYPE/USD pricing. */
+export const ELYSIUM_V3_WHYPE_USDC_500 =
+  '0xDa1D723b149736fD1D33373D5596612070c9eFBc' as const satisfies Address;
+
 export const ELYSIUM_ADDRESSES = {
   PoolManager: '0xE2e105d3F7209A9DA11f83cCf3E7398a753823F1',
   UniswapV3Factory: '0x1707327F626496A7b5b3872e7E4d2879Df7d7a9f',
@@ -83,6 +87,22 @@ export const ELYSIUM_TESTNET: Chain = defineChain({
   },
   testnet: true,
 });
+
+/** Returns the canonical block explorer base URL from chain `blockExplorers.default` (no trailing slash). */
+export function getExplorerBaseUrl(chainId: number = ELYSIUM_MAINNET.id): string {
+  const chain = chainId === ELYSIUM_TESTNET.id ? ELYSIUM_TESTNET : ELYSIUM_MAINNET;
+  return chain.blockExplorers!.default.url.replace(/\/+$/, '');
+}
+
+/** Builds the canonical Elysium block explorer transaction URL (`/tx/<hash>`). */
+export function getExplorerTxUrl(txHash: string, chainId: number = ELYSIUM_MAINNET.id): string {
+  return `${getExplorerBaseUrl(chainId)}/tx/${txHash}`;
+}
+
+/** Builds the canonical Elysium block explorer address URL (`/address/<addr>`). */
+export function getExplorerAddressUrl(address: string, chainId: number = ELYSIUM_MAINNET.id): string {
+  return `${getExplorerBaseUrl(chainId)}/address/${address}`;
+}
 
 /** Verifies at service startup that the configured RPC answers `eth_chainId` with `expectedChainId`. */
 export async function assertRpcChainId(

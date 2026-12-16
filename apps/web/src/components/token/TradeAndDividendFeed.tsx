@@ -1,20 +1,22 @@
 'use client';
 
+import { getExplorerTxUrl } from '@pour/shared';
 import { Activity, Coins, ExternalLink } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { SegmentedPill } from '@/components/motion/MotionPrimitives';
 import { AssetBadge, resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { CopyAddress } from '@/components/ui/CopyAddress';
 import { formatCandleTimeUtc } from '@/lib/candles';
+import { getWebConfig } from '@/lib/config';
 import { formatBps, formatTokenAmount, formatUsd } from '@/lib/format';
-import { EXPLORER_BASE } from '@/lib/launch';
-import { getAssetDecimals } from '@/lib/pool';
+import { type LiveHypeUsdStatus, formatUsdForAsset, getAssetDecimals } from '@/lib/pool';
 import type { TokenDividendItem, TokenSummary, TokenSwapItem } from '@/lib/schemas';
 
 export interface TradeAndDividendFeedProps {
   readonly token: TokenSummary;
   readonly recentSwaps: readonly TokenSwapItem[];
   readonly recentConversions: readonly TokenDividendItem[];
+  readonly livePrice?: LiveHypeUsdStatus;
   readonly className?: string;
 }
 
@@ -23,9 +25,11 @@ export function TradeAndDividendFeed({
   token,
   recentSwaps,
   recentConversions,
+  livePrice,
   className = '',
 }: TradeAndDividendFeedProps) {
   const [tab, setTab] = useState<'swaps' | 'dividends'>('swaps');
+  const webConfig = getWebConfig();
   const seenIdsRef = useRef<Set<string> | null>(null);
   const [flashingIds, setFlashingIds] = useState<ReadonlyMap<string, 'up' | 'down'>>(new Map());
 
@@ -156,7 +160,9 @@ export function TradeAndDividendFeed({
                       </td>
 
                       <td className="px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap text-[var(--ink2)]">
-                        {formatUsd(swap.volumeUsd)}
+                        {livePrice
+                          ? formatUsdForAsset(swap.volumeUsd, token.quoteAsset, livePrice)
+                          : formatUsd(swap.volumeUsd)}
                       </td>
 
                       <td className="px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap text-[var(--ink2)]">
@@ -169,7 +175,7 @@ export function TradeAndDividendFeed({
 
                       <td className="py-2.5 pl-3 text-right whitespace-nowrap">
                         <a
-                          href={`${EXPLORER_BASE}/tx/${swap.txHash}`}
+                          href={getExplorerTxUrl(swap.txHash, webConfig.chainId)}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="inline-flex items-center gap-1 font-mono text-[11px] text-[var(--ink2)] underline hover:text-[var(--ink)]"
@@ -220,7 +226,9 @@ export function TradeAndDividendFeed({
                       {convQuoteMeta.symbol}
                     </td>
                     <td className="px-3 py-2.5 text-right font-mono font-semibold tabular-nums whitespace-nowrap text-[var(--ink)]">
-                      {formatUsd(conv.amountUsd)}
+                      {livePrice
+                        ? formatUsdForAsset(conv.amountUsd, conv.quoteAsset, livePrice)
+                        : formatUsd(conv.amountUsd)}
                     </td>
                     <td className="px-3 py-2.5 whitespace-nowrap">
                       <span className="rounded-full border border-[var(--line)] bg-[var(--paper)] px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--ink)]">
@@ -229,7 +237,7 @@ export function TradeAndDividendFeed({
                     </td>
                     <td className="py-2.5 pl-3 text-right whitespace-nowrap">
                       <a
-                        href={`${EXPLORER_BASE}/tx/${conv.txHash}`}
+                        href={getExplorerTxUrl(conv.txHash, webConfig.chainId)}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="inline-flex items-center gap-1 font-mono text-[11px] text-[var(--ink2)] underline hover:text-[var(--ink)]"

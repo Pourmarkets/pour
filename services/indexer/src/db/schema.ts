@@ -28,6 +28,8 @@ export const indexerState = pgTable('indexer_state', {
   freshnessState: text('freshness_state').$type<FreshnessState>().notNull(),
   totalPourBurned: numeric('total_pour_burned', { precision: 78, scale: 0 }).notNull().default('0'),
   totalLaunches: integer('total_launches').notNull().default(0),
+  hypeUsdPrice: numeric('hype_usd_price', { precision: 36, scale: 12 }),
+  hypeUsdAsOf: bigint('hype_usd_as_of', { mode: 'number' }),
   updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
 });
 

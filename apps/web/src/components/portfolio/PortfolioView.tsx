@@ -4,6 +4,7 @@ import {
   DAILY_ARENA_ABI,
   LAUNCH_HOOK_ABI,
   REFERRAL_VAULT_ABI,
+  getExplorerTxUrl,
 } from '@pour/shared';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -36,10 +37,11 @@ import { CopyAddress } from '@/components/ui/CopyAddress';
 import { TokenAvatar } from '@/components/ui/TokenAvatar';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
-import { fetchTokens } from '@/lib/api';
+import { fetchStats, fetchTokens } from '@/lib/api';
 import { getWebConfig } from '@/lib/config';
-import { formatCompactUsd, formatHypeFromWei, formatTokenAmount, formatUsd } from '@/lib/format';
-import { DIRECT_QUOTE_OPTIONS, EXPLORER_BASE } from '@/lib/launch';
+import { formatHypeFromWei, formatTokenAmount } from '@/lib/format';
+import { DIRECT_QUOTE_OPTIONS } from '@/lib/launch';
+import { formatUsdForAsset, resolveLiveHypeUsdPrice } from '@/lib/pool';
 import { buildReferralUrl } from '@/lib/referral';
 import { formatWalletError } from '@/lib/walletError';
 
@@ -152,6 +154,14 @@ export function PortfolioView() {
     retry: false,
   });
   const tokensResult = tokensQuery.data;
+
+  const statsQuery = useQuery({
+    queryKey: pourQueryKeys.stats(),
+    queryFn: fetchStats,
+    retry: false,
+    refetchInterval: 15_000,
+  });
+  const livePrice = resolveLiveHypeUsdPrice(statsQuery.data?.data);
 
   const { writeContractAsync, data: claimTxHash, isPending: isClaimWriting } = useWriteContract();
   const { isLoading: isClaimConfirming, isSuccess: isClaimConfirmed } =
@@ -395,7 +405,7 @@ export function PortfolioView() {
                 <span>Claim confirmed on {webConfig.chain.name}.</span>
                 {claimTxHash && (
                   <a
-                    href={`${EXPLORER_BASE}/tx/${claimTxHash}`}
+                    href={getExplorerTxUrl(claimTxHash, webConfig.chainId)}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1 font-mono underline"
@@ -632,10 +642,12 @@ export function PortfolioView() {
                             )}
                           </td>
                           <td className="font-mono text-xs font-semibold tabular-nums">
-                            {formatCompactUsd(token.marketCapUsd)} MC
+                            {formatUsdForAsset(token.marketCapUsd, token.quoteAsset, livePrice, { compact: true })}{' '}
+                            MC
                           </td>
                           <td className="font-mono text-xs tabular-nums text-[var(--up)]">
-                            {formatUsd(token.totalDividendsUsd)} paid
+                            {formatUsdForAsset(token.totalDividendsUsd, token.quoteAsset, livePrice)}{' '}
+                            paid
                           </td>
                           <td className="text-right">
                             <Link

@@ -22,6 +22,7 @@ import { TradeAndDividendFeed } from '@/components/token/TradeAndDividendFeed';
 import { XBeneficiaryCard } from '@/components/token/XBeneficiaryCard';
 import { ZapTradePanel } from '@/components/token/ZapTradePanel';
 import type { TeamSplitRowInput, VaultModeId } from '@/lib/launch';
+import { createLaunchAvailabilityMulticallMock } from './fixtures/launchMulticall';
 import { installFixtureApiMock } from './fixtures/mockApi';
 import {
   getPreviewTokenCandles,
@@ -45,6 +46,9 @@ const wagmiMock = vi.hoisted(() => ({
   chainId: 99901,
   readContractData: undefined as unknown,
   readContractByFn: {} as Record<string, unknown>,
+  readContractsHandler: undefined as
+    | ((contracts: readonly { address?: Address; functionName?: string; args?: readonly unknown[] }[]) => unknown[])
+    | undefined,
   writeContractAsync: vi.fn(),
   signMessageAsync: vi.fn(),
   txHash: undefined as `0x${string}` | undefined,
@@ -72,6 +76,21 @@ vi.mock('wagmi', async (importOriginal) => {
           ? wagmiMock.readContractByFn[params.functionName]
           : wagmiMock.readContractData,
       isLoading: false,
+      isFetching: false,
+      refetch: vi.fn(),
+    }),
+    useReadContracts: (params?: {
+      contracts?: readonly { address?: Address; functionName?: string; args?: readonly unknown[] }[];
+      query?: { enabled?: boolean };
+    }) => ({
+      data:
+        params?.query?.enabled === false
+          ? undefined
+          : wagmiMock.readContractsHandler && params?.contracts
+            ? wagmiMock.readContractsHandler(params.contracts)
+            : undefined,
+      isLoading: false,
+      isFetching: false,
       refetch: vi.fn(),
     }),
     useWriteContract: () => ({
@@ -127,6 +146,7 @@ beforeEach(() => {
   wagmiMock.chainId = 99901;
   wagmiMock.readContractData = undefined;
   wagmiMock.readContractByFn = {};
+  wagmiMock.readContractsHandler = undefined;
   wagmiMock.writeContractAsync.mockReset();
   wagmiMock.signMessageAsync.mockReset();
   wagmiMock.txHash = undefined;
@@ -189,6 +209,15 @@ describe('VaultModeSelector', () => {
         { account: '0x2222222222222222222222222222222222222222', bps: '3000' },
       ]);
 
+      const enabledRewards = new Set<string>([
+        ELYSIUM_ADDRESSES.UBTC.toLowerCase(),
+        zeroAddress.toLowerCase(),
+      ]);
+      const payableRewards = new Set<string>([
+        ELYSIUM_ADDRESSES.UBTC.toLowerCase(),
+        zeroAddress.toLowerCase(),
+      ]);
+
       return (
         <VaultModeSelector
           vaultMode={mode}
@@ -196,6 +225,8 @@ describe('VaultModeSelector', () => {
           quoteAsset={ELYSIUM_ADDRESSES.UBTC}
           dividendRewardAsset={rewardAsset}
           onDividendRewardAssetChange={setRewardAsset}
+          enabledRewardAddresses={enabledRewards}
+          payableRewardAddresses={payableRewards}
           xHandle={xHandle}
           onXHandleChange={setXHandle}
           teamSplits={teamSplits}
@@ -619,7 +650,17 @@ describe('On-chain writeContract parity & SSR safety', () => {
     await withConfiguredContracts(async () => {
       wagmiMock.isConnected = true;
       wagmiMock.address = getAddress('0x8888000000000000000000000000000000000001');
-      wagmiMock.readContractData = getAddress('0x3333000000000000000000000000000000000001');
+      wagmiMock.readContractByFn = {
+        memeTokenImpl: getAddress('0x3333000000000000000000000000000000000001'),
+        assetRegistry: getAddress('0x2222000000000000000000000000000000000001'),
+        filler: getAddress('0x4444000000000000000000000000000000000001'),
+      };
+      wagmiMock.readContractsHandler = createLaunchAvailabilityMulticallMock({
+        enabledQuoteSymbols: ['HYPE', 'USDC'],
+        livePairMarkets: ['HYPE', 'USDC'],
+        enabledRewardSymbols: ['HYPE', 'USDC'],
+        pairRoutes: { HYPE: ['USDC'] },
+      });
       wagmiMock.writeContractAsync.mockResolvedValueOnce(`0x${'ab'.repeat(32)}`);
 
       renderWithProviders(<LaunchForm />);

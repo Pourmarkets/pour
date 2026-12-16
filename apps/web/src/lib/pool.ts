@@ -15,12 +15,12 @@ import {
   encodeAbiParameters,
   encodeFunctionData,
   encodePacked,
-  formatUnits,
   getAddress,
   keccak256,
   toHex,
   zeroAddress,
 } from 'viem';
+import { formatCompactUsd, formatUsd } from '@/lib/format';
 
 export const POOL_TICK_SPACING = 200;
 export const POOL_SWAP_FEE = 0;
@@ -170,7 +170,8 @@ export function derivePoolKey(params: {
   };
 }
 
-export const DEFAULT_HYPE_USD_FALLBACK = 25;
+/** Maximum age (in seconds) before a live on-chain USD price is treated as stale (`—`). */
+export const MAX_LIVE_PRICE_AGE_SECONDS = 120;
 
 const ASSET_DECIMALS_BY_ADDRESS = new Map<string, number>(
   HARD_ASSET_CATALOG.map((asset) => [asset.address.toLowerCase(), asset.decimals]),
@@ -185,31 +186,81 @@ export function getAssetDecimals(assetAddress: string): number {
   return ASSET_DECIMALS_BY_ADDRESS.get(normalized) ?? 18;
 }
 
-/** Derives spot HYPE USD price from canonical `/v1/stats` (`dailyPotUsd / dailyPotHype`), falling back to `25`. */
-export function deriveHypeUsdPrice(
-  stats: Pick<CanonicalStats, 'dailyPotUsd' | 'dailyPotHype'> | null | undefined,
-): number {
-  if (!stats) {
-    return DEFAULT_HYPE_USD_FALLBACK;
+export interface LiveHypeUsdStatus {
+  readonly priceUsd: number | null;
+  readonly asOf: number | null;
+  readonly ageSeconds: number | null;
+  readonly isFresh: boolean;
+}
+
+/**
+ * Resolves live on-chain HYPE/USD from `/v1/stats` (`hypeUsdPrice` + `hypeUsdAsOf`).
+ * Returns `isFresh: false` and `priceUsd: null` whenever the price is missing or older than 2 minutes.
+ */
+export function resolveLiveHypeUsdPrice(
+  stats: Pick<CanonicalStats, 'hypeUsdPrice' | 'hypeUsdAsOf'> | null | undefined,
+  nowSeconds: number = Math.floor(Date.now() / 1000),
+): LiveHypeUsdStatus {
+  const rawPrice = stats?.hypeUsdPrice;
+  const rawAsOf = stats?.hypeUsdAsOf;
+  const parsedPrice =
+    typeof rawPrice === 'string' && rawPrice.trim().length > 0 ? Number(rawPrice) : Number.NaN;
+  const validPrice = Number.isFinite(parsedPrice) && parsedPrice > 0 ? parsedPrice : null;
+  const validAsOf =
+    typeof rawAsOf === 'number' && Number.isFinite(rawAsOf) && rawAsOf > 0 ? Math.floor(rawAsOf) : null;
+
+  if (validPrice === null || validAsOf === null) {
+    return { priceUsd: null, asOf: validAsOf, ageSeconds: null, isFresh: false };
   }
-  const potUsd = Number(stats.dailyPotUsd);
-  if (!Number.isFinite(potUsd) || potUsd <= 0) {
-    return DEFAULT_HYPE_USD_FALLBACK;
+
+  const ageSeconds = Math.max(0, Math.floor(nowSeconds) - validAsOf);
+  const isFresh = ageSeconds <= MAX_LIVE_PRICE_AGE_SECONDS;
+  return {
+    priceUsd: isFresh ? validPrice : null,
+    asOf: validAsOf,
+    ageSeconds,
+    isFresh,
+  };
+}
+
+/** Formats price freshness age as a concise human-readable label (e.g. `"updated 12s ago"`). */
+export function formatPriceAge(ageSeconds: number | null): string | null {
+  if (ageSeconds === null || !Number.isFinite(ageSeconds) || ageSeconds < 0) {
+    return null;
   }
-  try {
-    const potHypeWei = BigInt(stats.dailyPotHype.trim());
-    if (potHypeWei <= 0n) {
-      return DEFAULT_HYPE_USD_FALLBACK;
-    }
-    const potHype = Number(formatUnits(potHypeWei, 18));
-    if (!Number.isFinite(potHype) || potHype <= 0) {
-      return DEFAULT_HYPE_USD_FALLBACK;
-    }
-    const derived = potUsd / potHype;
-    return Number.isFinite(derived) && derived > 0 ? derived : DEFAULT_HYPE_USD_FALLBACK;
-  } catch {
-    return DEFAULT_HYPE_USD_FALLBACK;
+  const rounded = Math.floor(ageSeconds);
+  if (rounded < 60) {
+    return `updated ${rounded}s ago`;
   }
+  if (rounded < 3_600) {
+    return `updated ${Math.floor(rounded / 60)}m ago`;
+  }
+  return `updated ${Math.floor(rounded / 3_600)}h ago`;
+}
+
+/** Returns true only when the quote asset has a live, fresh on-chain USD price source. */
+export function isQuoteUsdKnown(quoteAsset: Address | string, livePrice: LiveHypeUsdStatus): boolean {
+  const normalized = getAddress(quoteAsset).toLowerCase();
+  if (normalized === ELYSIUM_ADDRESSES.USDC.toLowerCase()) {
+    return true;
+  }
+  if (normalized === zeroAddress || normalized === ELYSIUM_ADDRESSES.WHYPE.toLowerCase()) {
+    return livePrice.isFresh;
+  }
+  return false;
+}
+
+/** Formats a USD value backed by `quoteAsset`, returning `"—"` whenever the price is unknown or stale. */
+export function formatUsdForAsset(
+  value: string | number | null | undefined,
+  quoteAsset: Address | string,
+  livePrice: LiveHypeUsdStatus,
+  options?: { readonly compact?: boolean; readonly decimals?: number },
+): string {
+  if (value === null || value === undefined || !isQuoteUsdKnown(quoteAsset, livePrice)) {
+    return '—';
+  }
+  return options?.compact ? formatCompactUsd(value) : formatUsd(value, options?.decimals);
 }
 
 /** Resolves the Uniswap V3 routing fee tier matching `DeployPour.s.sol` canonical Elysium asset configs. */

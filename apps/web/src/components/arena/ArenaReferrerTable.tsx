@@ -5,6 +5,7 @@ import {
   DAILY_ARENA_ABI,
   MIN_UNIQUE_USERS_REFERRER,
   REFERRER_WEIGHT_BPS,
+  getExplorerTxUrl,
 } from '@pour/shared';
 import { useQueryClient } from '@tanstack/react-query';
 import { Award, CheckCircle2, ExternalLink, Gift, Sparkles } from 'lucide-react';
@@ -26,7 +27,6 @@ import { formatHypeFromWei } from '@/lib/format';
 import { formatWalletError } from '@/lib/walletError';
 
 const MIN_REF_USERS = Number(MIN_UNIQUE_USERS_REFERRER);
-import { EXPLORER_BASE } from '@/lib/launch';
 
 function formatWeightLabel(rank: number): string {
   const bps = REFERRER_WEIGHT_BPS[rank] ?? 0n;
@@ -324,7 +324,7 @@ export function ArenaReferrerTable({
                 </span>
               </span>
               <a
-                href={`${EXPLORER_BASE}/tx/${txHash}`}
+                href={getExplorerTxUrl(txHash, webConfig.chainId)}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 font-mono underline"

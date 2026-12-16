@@ -1,8 +1,9 @@
 'use client';
 
 import { useMemo } from 'react';
-import { formatHypeFromWei } from '@/lib/format';
+import { formatHypeFromWei, formatUsd } from '@/lib/format';
 import { type LiveEventItem, useLiveEvents } from '@/lib/liveFeed';
+import { resolveLiveHypeUsdPrice } from '@/lib/pool';
 import type { CanonicalStats, TokenSummary } from '@/lib/schemas';
 
 export interface LiveTickerBandProps {
@@ -42,6 +43,11 @@ export function buildTickerEvents(
   }
   if (stats && potWei > 0n) {
     pushUnique(`Arena pot is ${formatHypeFromWei(stats.dailyPotHype, 1)} HYPE`);
+  }
+
+  const liveHype = resolveLiveHypeUsdPrice(stats);
+  if (liveHype.isFresh && liveHype.priceUsd !== null) {
+    pushUnique(`HYPE ${formatUsd(liveHype.priceUsd, 2)}`);
   }
 
   return events.slice(0, 9);

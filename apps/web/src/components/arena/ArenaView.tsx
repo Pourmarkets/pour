@@ -10,7 +10,8 @@ import { ArenaReferrerTable } from '@/components/arena/ArenaReferrerTable';
 import { ArenaTokenTable } from '@/components/arena/ArenaTokenTable';
 import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
-import { fetchArenaLeaderboard } from '@/lib/api';
+import { fetchArenaLeaderboard, fetchStats } from '@/lib/api';
+import { resolveLiveHypeUsdPrice } from '@/lib/pool';
 
 /** Interactive Daily HYPE Buyback Arena view wired to live WebSocket updates and epoch selection. */
 export function ArenaView() {
@@ -41,6 +42,13 @@ export function ArenaView() {
     queryKey: pourQueryKeys.arena(selectedEpoch),
     queryFn: () => fetchArenaLeaderboard(selectedEpoch),
     retry: false,
+  });
+
+  const statsQuery = useQuery({
+    queryKey: pourQueryKeys.stats(),
+    queryFn: fetchStats,
+    retry: false,
+    refetchInterval: 15_000,
   });
 
   if (activeQuery.isPending) {
@@ -113,6 +121,9 @@ export function ArenaView() {
     challengeWindowEnd: arena.challengeWindowEnd,
   });
 
+  const effectiveNow = nowSeconds ?? Math.floor(Date.now() / 1000);
+  const livePrice = resolveLiveHypeUsdPrice(statsQuery.data?.data, effectiveNow);
+
   return (
     <div className="space-y-8">
       <ArenaOverview
@@ -122,6 +133,7 @@ export function ArenaView() {
         onSelectEpoch={setSelectedEpoch}
         status={status}
         isPreview={false}
+        livePrice={livePrice}
       />
       <ArenaTokenTable arena={arena} status={status} />
       <ArenaReferrerTable arena={arena} status={status} />

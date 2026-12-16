@@ -7,7 +7,8 @@ import { MarketListHeader, MarketTokenRow } from '@/components/markets/MarketTok
 import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { fetchStats, fetchTokens } from '@/lib/api';
-import { formatHypeFromWei } from '@/lib/format';
+import { formatHypeFromWei, formatUsd } from '@/lib/format';
+import { formatPriceAge, resolveLiveHypeUsdPrice } from '@/lib/pool';
 import type { TokenSummary } from '@/lib/schemas';
 import type { WsConnectionStatus } from '@/lib/ws';
 
@@ -292,6 +293,20 @@ export function MarketsDirectory() {
           </select>
 
           <LiveStatusPill status={tokensQuery.isError ? 'closed' : status} />
+          {statsQuery.data?.data && (() => {
+            const effectiveNow = nowSeconds > 0 ? nowSeconds : Math.floor(Date.now() / 1000);
+            const livePrice = resolveLiveHypeUsdPrice(statsQuery.data.data, effectiveNow);
+            const priceAge = formatPriceAge(livePrice.ageSeconds);
+            return (
+              <span
+                data-testid="live-hype-price"
+                className="pour-mono text-xs font-medium text-[var(--ink2)]"
+              >
+                HYPE {livePrice.isFresh && livePrice.priceUsd !== null ? formatUsd(livePrice.priceUsd, 2) : '—'}
+                {livePrice.isFresh && priceAge ? ` · ${priceAge}` : ''}
+              </span>
+            );
+          })()}
         </div>
 
         <div className="pour-list" data-testid="markets-list">
@@ -321,9 +336,20 @@ export function MarketsDirectory() {
           ) : filteredTokens.length > 0 ? (
             <>
               <MarketListHeader />
-              {filteredTokens.map((token) => (
-                <MarketTokenRow key={token.address} token={token} nowSeconds={nowSeconds} />
-              ))}
+              {filteredTokens.map((token) => {
+                const effectiveNow = nowSeconds > 0 ? nowSeconds : Math.floor(Date.now() / 1000);
+                const livePrice = statsQuery.data?.data
+                  ? resolveLiveHypeUsdPrice(statsQuery.data.data, effectiveNow)
+                  : undefined;
+                return (
+                  <MarketTokenRow
+                    key={token.address}
+                    token={token}
+                    nowSeconds={nowSeconds}
+                    livePrice={livePrice}
+                  />
+                );
+              })}
             </>
           ) : (
             <div className="pour-empty" data-testid="markets-empty">

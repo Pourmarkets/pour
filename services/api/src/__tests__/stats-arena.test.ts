@@ -114,6 +114,8 @@ describe('Stats, Daily Arena, Health, Version, and CORS routes', () => {
       totalPourBurned: '500',
       totalLaunches: 1,
       totalVolume24hUsd: '12000',
+      hypeUsdPrice: '25',
+      hypeUsdAsOf: now,
       freshnessState: 'live',
       indexedBlock: 42_000,
     });

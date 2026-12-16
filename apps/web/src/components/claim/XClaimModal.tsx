@@ -1,6 +1,6 @@
 'use client';
 
-import { SOCIAL_FEE_VAULT_ABI, type UnclaimedXVault } from '@pour/shared';
+import { SOCIAL_FEE_VAULT_ABI, type UnclaimedXVault, getExplorerTxUrl } from '@pour/shared';
 import { useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, ExternalLink, KeyRound, ShieldCheck, Wallet, X } from 'lucide-react';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
@@ -31,7 +31,6 @@ import type { ClaimAttestationResponse } from '@/lib/schemas';
 import { formatWalletError } from '@/lib/walletError';
 
 export const PENDING_X_CLAIM_STORAGE_KEY = 'pour:x-claim-pending';
-import { EXPLORER_BASE } from '@/lib/launch';
 
 export interface OAuthCallbackParams {
   readonly code: string;
@@ -458,7 +457,7 @@ export function XClaimModal({
                       <span>{isConfirmed ? 'Handle linked & fees claimed!' : 'Claim pending...'}</span>
                     </span>
                     <a
-                      href={`${EXPLORER_BASE}/tx/${txHash}`}
+                      href={getExplorerTxUrl(txHash, webConfig.chainId)}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 font-mono underline"

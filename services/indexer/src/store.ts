@@ -100,6 +100,8 @@ export interface IndexerBatchInput {
   readonly tokenMetadata: ReadonlyMap<Hex, TokenMetadataInput>;
   readonly quoteUsdPrices: ReadonlyMap<Address, string>;
   readonly defaultQuoteUsdPrice?: string;
+  readonly hypeUsdPrice?: string | null;
+  readonly hypeUsdAsOf?: number | null;
 }
 
 export interface IndexerStateSnapshot {
@@ -111,6 +113,8 @@ export interface IndexerStateSnapshot {
   readonly freshnessState: FreshnessState;
   readonly totalPourBurned: bigint;
   readonly totalLaunches: number;
+  readonly hypeUsdPrice?: string | null;
+  readonly hypeUsdAsOf?: number | null;
   readonly updatedAt: number;
 }
 
@@ -119,6 +123,8 @@ export interface SyncStatusUpdate {
   readonly headBlock: bigint;
   readonly finalizedBlock: bigint;
   readonly freshnessState: FreshnessState;
+  readonly hypeUsdPrice?: string | null;
+  readonly hypeUsdAsOf?: number | null;
   readonly updatedAt: number;
 }
 
@@ -1666,6 +1672,8 @@ export class InMemoryIndexerStore implements IndexerStore {
       freshnessState: batch.freshnessState,
       totalPourBurned: (prevState?.totalPourBurned ?? 0n) + burnDelta,
       totalLaunches: this.tokens.size,
+      hypeUsdPrice: batch.hypeUsdPrice !== undefined ? batch.hypeUsdPrice : (prevState?.hypeUsdPrice ?? null),
+      hypeUsdAsOf: batch.hypeUsdAsOf !== undefined ? batch.hypeUsdAsOf : (prevState?.hypeUsdAsOf ?? null),
       updatedAt: headTimestamp,
     };
   }
@@ -1910,6 +1918,8 @@ export class InMemoryIndexerStore implements IndexerStore {
       headBlock: status.headBlock,
       finalizedBlock: status.finalizedBlock,
       freshnessState: status.freshnessState,
+      hypeUsdPrice: status.hypeUsdPrice !== undefined ? status.hypeUsdPrice : (this.state.hypeUsdPrice ?? null),
+      hypeUsdAsOf: status.hypeUsdAsOf !== undefined ? status.hypeUsdAsOf : (this.state.hypeUsdAsOf ?? null),
       updatedAt: status.updatedAt,
     };
   }
@@ -1981,6 +1991,8 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
       freshnessState: row.freshnessState,
       totalPourBurned: BigInt(row.totalPourBurned),
       totalLaunches: row.totalLaunches,
+      hypeUsdPrice: row.hypeUsdPrice ? normalizeDecimalString(row.hypeUsdPrice) : null,
+      hypeUsdAsOf: row.hypeUsdAsOf ?? null,
       updatedAt: row.updatedAt,
     };
   }
@@ -2306,6 +2318,10 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
       const nextBurned = (prevStateRow ? BigInt(prevStateRow.totalPourBurned) : 0n) + burnDelta;
       const nextLastBlock = latestBlock ? latestBlock.blockNumber : (prevStateRow?.lastIndexedBlock ?? batch.headBlock);
       const nextLastHash = latestBlock ? latestBlock.blockHash : (prevStateRow?.lastIndexedHash ?? zeroHash);
+      const nextHypeUsdPrice =
+        batch.hypeUsdPrice !== undefined ? batch.hypeUsdPrice : (prevStateRow?.hypeUsdPrice ?? null);
+      const nextHypeUsdAsOf =
+        batch.hypeUsdAsOf !== undefined ? batch.hypeUsdAsOf : (prevStateRow?.hypeUsdAsOf ?? null);
 
       await tx
         .insert(indexerState)
@@ -2319,6 +2335,8 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
           freshnessState: batch.freshnessState,
           totalPourBurned: nextBurned.toString(),
           totalLaunches,
+          hypeUsdPrice: nextHypeUsdPrice,
+          hypeUsdAsOf: nextHypeUsdAsOf,
           updatedAt: headTimestamp,
         })
         .onConflictDoUpdate({
@@ -2332,6 +2350,8 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
             freshnessState: batch.freshnessState,
             totalPourBurned: nextBurned.toString(),
             totalLaunches,
+            hypeUsdPrice: nextHypeUsdPrice,
+            hypeUsdAsOf: nextHypeUsdAsOf,
             updatedAt: headTimestamp,
           },
         });
@@ -2595,6 +2615,13 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
           .where(and(eq(indexedBlocks.finalized, false), lte(indexedBlocks.blockNumber, status.finalizedBlock)));
       }
       await this.decayQuietVolumesIfDue(tx, status.updatedAt);
+      const pricePatch: { hypeUsdPrice?: string | null; hypeUsdAsOf?: number | null } = {};
+      if (status.hypeUsdPrice !== undefined) {
+        pricePatch.hypeUsdPrice = status.hypeUsdPrice;
+      }
+      if (status.hypeUsdAsOf !== undefined) {
+        pricePatch.hypeUsdAsOf = status.hypeUsdAsOf;
+      }
       await tx
         .update(indexerState)
         .set({
@@ -2603,6 +2630,7 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
           finalizedBlock: status.finalizedBlock,
           freshnessState: status.freshnessState,
           updatedAt: status.updatedAt,
+          ...pricePatch,
         })
         .where(eq(indexerState.id, 1));
     });

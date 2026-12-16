@@ -3,6 +3,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { ShieldAlert } from 'lucide-react';
 import Link from 'next/link';
+import { useEffect, useState } from 'react';
 import { getAddress, isAddress, zeroAddress } from 'viem';
 import { PourMark } from '@/components/brand/PourMark';
 import { CandleChart } from '@/components/token/CandleChart';
@@ -15,8 +16,10 @@ import { AssetBadge, resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { CopyAddress } from '@/components/ui/CopyAddress';
 import { TokenAvatar } from '@/components/ui/TokenAvatar';
 import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
-import { fetchTokenCandles, fetchTokenDetail } from '@/lib/api';
-import { formatBps, formatCompactUsd, formatUsd } from '@/lib/format';
+import { useMounted } from '@/hooks/useMounted';
+import { fetchStats, fetchTokenCandles, fetchTokenDetail } from '@/lib/api';
+import { formatBps, formatUsd } from '@/lib/format';
+import { formatPriceAge, formatUsdForAsset, resolveLiveHypeUsdPrice } from '@/lib/pool';
 import type { TokenSummary } from '@/lib/schemas';
 
 const BADGE_DOT_COLORS: Record<string, string> = {
@@ -72,11 +75,25 @@ export interface TokenDetailViewProps {
 
 /** Restyled Token page matching the reference #tokenView layout with gold line chart, trade box, and What's inside vault. */
 export function TokenDetailView({ address, className = '' }: TokenDetailViewProps) {
+  const mounted = useMounted();
+  const [nowSeconds, setNowSeconds] = useState<number>(0);
   const trimmed = address.trim();
   const normalizedAddress =
     trimmed.length > 0 && isAddress(trimmed) && getAddress(trimmed) !== zeroAddress
       ? getAddress(trimmed)
       : null;
+
+  useEffect(() => {
+    if (!mounted) return;
+    const tick = (): void => {
+      setNowSeconds(Math.floor(Date.now() / 1000));
+    };
+    tick();
+    const timer = window.setInterval(tick, 5_000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [mounted]);
 
   useLiveStream({
     tokenAddress: normalizedAddress,
@@ -94,6 +111,14 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
     queryKey: pourQueryKeys.tokenCandles(normalizedAddress ?? 'invalid', { limit: 240 }),
     queryFn: () => fetchTokenCandles(normalizedAddress!, { limit: 240 }),
     enabled: normalizedAddress !== null,
+  });
+
+  const statsQuery = useQuery({
+    queryKey: pourQueryKeys.stats(),
+    queryFn: fetchStats,
+    enabled: normalizedAddress !== null,
+    retry: false,
+    refetchInterval: 15_000,
   });
 
   if (normalizedAddress === null) {
@@ -173,6 +198,10 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
   const { token, recentSwaps, recentConversions } = detail;
   const candles = candlesQuery.data?.data?.candles ?? [];
   const badgeSummary = buildTokenBadgeSummary(token);
+  const stats = statsQuery.data?.data ?? null;
+  const effectiveNow = nowSeconds > 0 ? nowSeconds : Math.floor(Date.now() / 1000);
+  const livePrice = resolveLiveHypeUsdPrice(stats, effectiveNow);
+  const priceAge = formatPriceAge(livePrice.ageSeconds);
 
   const firstOpen = candles.length > 0 ? Number.parseFloat(candles[0]!.open) : null;
   const lastClose =
@@ -192,10 +221,22 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
           ← All markets
         </Link>
 
-        <span className="pour-mono text-xs font-semibold text-[var(--ink2)]">
-          {formatBps(token.totalFeeBps)} swap fee · MC {formatCompactUsd(token.marketCapUsd)} · 24h{' '}
-          {formatCompactUsd(token.volume24hUsd)}
-        </span>
+        <div className="flex flex-wrap items-center gap-3">
+          {stats && (
+            <span
+              data-testid="live-hype-price"
+              className="pour-mono text-xs font-medium text-[var(--ink2)]"
+            >
+              HYPE {livePrice.isFresh && livePrice.priceUsd !== null ? formatUsd(livePrice.priceUsd, 2) : '—'}
+              {livePrice.isFresh && priceAge ? ` · ${priceAge}` : ''}
+            </span>
+          )}
+          <span className="pour-mono text-xs font-semibold text-[var(--ink2)]">
+            {formatBps(token.totalFeeBps)} swap fee · MC{' '}
+            {formatUsdForAsset(token.marketCapUsd, token.quoteAsset, livePrice, { compact: true })}{' '}
+            · 24h {formatUsdForAsset(token.volume24hUsd, token.quoteAsset, livePrice, { compact: true })}
+          </span>
+        </div>
       </div>
 
       {/* Reference token header (.th) */}
@@ -229,7 +270,7 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
       <div className="pour-tgrid">
         <div className="pour-box min-w-0">
           <div className="pour-price">
-            <b>{formatUsd(token.priceUsd)}</b>
+            <b>{formatUsdForAsset(token.priceUsd, token.quoteAsset, livePrice)}</b>
             <span className={`pour-chg pour-num ${isUp ? 'up' : 'down'}`}>
               {isUp ? '+' : ''}
               {change24hPct.toFixed(1)}% today
@@ -247,12 +288,17 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
             token={token}
             recentSwaps={recentSwaps}
             recentConversions={recentConversions}
+            livePrice={livePrice}
           />
         </div>
 
         <div className="grid min-w-0 content-start gap-6">
-          <ZapTradePanel token={token} />
-          <ClaimableDividendBox token={token} recentConversions={recentConversions} />
+          <ZapTradePanel token={token} livePrice={livePrice} />
+          <ClaimableDividendBox
+            token={token}
+            recentConversions={recentConversions}
+            livePrice={livePrice}
+          />
           <XBeneficiaryCard token={token} />
           <ReferralShareBox tokenAddress={token.address} quoteAsset={token.quoteAsset} />
         </div>

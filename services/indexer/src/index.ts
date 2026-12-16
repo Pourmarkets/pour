@@ -13,6 +13,7 @@ export * from './db/client.js';
 export * from './candles.js';
 export * from './decoder.js';
 export * from './multicall.js';
+export * from './price.js';
 export * from './store.js';
 export * from './ingest.js';
 

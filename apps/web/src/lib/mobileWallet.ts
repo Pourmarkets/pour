@@ -1,4 +1,4 @@
-import { ELYSIUM_MAINNET, ELYSIUM_TESTNET } from '@pour/shared';
+import { ELYSIUM_MAINNET, ELYSIUM_TESTNET, getExplorerBaseUrl } from '@pour/shared';
 import type { SupportedChainId } from './config';
 
 export interface MobileWalletDeepLink {
@@ -140,7 +140,7 @@ export function buildAddElysiumChainParams(
 ): AddEthereumChainParams {
   const chain = chainId === 99801 ? ELYSIUM_TESTNET : ELYSIUM_MAINNET;
   const rpcUrl = rpcUrlOverride ?? chain.rpcUrls.default.http[0] ?? 'https://rpc.elysium.kinetiq.xyz';
-  const explorerUrl = chain.blockExplorers?.default.url ?? 'https://elysium.kinetiq.xyz';
+  const explorerUrl = getExplorerBaseUrl(chain.id);
 
   return {
     chainId: `0x${chain.id.toString(16)}`,

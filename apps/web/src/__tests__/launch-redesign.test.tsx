@@ -22,15 +22,18 @@ import { LaunchForm } from '@/components/launch/LaunchForm';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
 import {
   DIRECT_QUOTE_OPTIONS,
+  DIVIDEND_CHECKING_MESSAGE,
   DIVIDEND_REWARD_OPTIONS,
   LAUNCH_PAIR_GROUPS,
   MAX_TEAM_SPLITS,
+  PAIR_CHECKING_REASON,
   REWARD_UNAVAILABLE_MESSAGE,
   type BuiltLaunchContractCall,
   buildLaunchContractArgs,
   getLaunchDividendRewardOptions,
   groupLaunchDividendRewardOptions,
   isDividendAssetPayable,
+  isLaunchPairOptionAvailable,
   parseTeamSplitsTextarea,
 } from '@/lib/launch';
 import { PREVIEW_TOKENS } from './fixtures/previewData';
@@ -911,42 +914,69 @@ describe('LaunchForm redesign — registry filtering, preview card, validation, 
     });
   });
 
-  it('switches to USDC pair, updates helper copy, and uses non-HYPE computeLaunchFeeBreakdown (no Arena row)', () => {
-    renderWithProviders(<LaunchForm />);
+  it('switches to USDC pair, updates helper copy, and uses non-HYPE computeLaunchFeeBreakdown (no Arena row)', async () => {
+    await withConfiguredContracts(async () => {
+      const registryAddr = getAddress('0x2222000000000000000000000000000000000001');
+      const implAddr = getAddress('0x3333000000000000000000000000000000000001');
+      const fillerAddr = getAddress('0x4444000000000000000000000000000000000001');
+      wagmiMock.readContractHandler = ({ functionName }) => {
+        if (functionName === 'assetRegistry') return { data: registryAddr };
+        if (functionName === 'memeTokenImpl') return { data: implAddr };
+        if (functionName === 'filler') return { data: fillerAddr };
+        return { data: undefined };
+      };
+      wagmiMock.readContractsHandler = createMulticallMock({
+        enabledQuoteSymbols: ['HYPE', 'USDC'],
+        livePairMarkets: ['HYPE', 'USDC'],
+        enabledRewardSymbols: ['HYPE', 'USDC'],
+        pairRoutes: { HYPE: ['USDC'], USDC: ['HYPE'] },
+      });
 
-    // Default HYPE pair shows Arena row 0.06 and $POUR burn 0.14
-    const splitBox = screen.getByTestId('launch-fee-split');
-    expect(splitBox).toHaveTextContent('Every 100 HYPE traded pays 1 HYPE');
-    expect(splitBox).toHaveTextContent('Arena');
-    expect(splitBox).toHaveTextContent('0.14');
-    expect(splitBox).toHaveTextContent('0.06');
+      renderWithProviders(<LaunchForm />);
 
-    // Select USDC pair
-    const usdcRadio = document.querySelector<HTMLInputElement>('input[name="pair"][value="USDC"]')!;
-    fireEvent.click(usdcRadio);
+      // Default HYPE pair shows Arena row 0.06 and $POUR burn 0.14
+      const splitBox = screen.getByTestId('launch-fee-split');
+      expect(splitBox).toHaveTextContent('Every 100 HYPE traded pays 1 HYPE');
+      expect(splitBox).toHaveTextContent('Arena');
+      expect(splitBox).toHaveTextContent('0.14');
+      expect(splitBox).toHaveTextContent('0.06');
 
-    expect(screen.getByLabelText('Buy at launch (USDC)')).toBeInTheDocument();
-    expect(splitBox).toHaveTextContent('Every 100 USDC traded pays 1 USDC');
-    expect(splitBox).toHaveTextContent('0.20');
-    expect(splitBox).not.toHaveTextContent('Arena');
+      // Select USDC pair
+      const usdcRadio = document.querySelector<HTMLInputElement>('input[name="pair"][value="USDC"]')!;
+      await waitFor(() => {
+        expect(usdcRadio.disabled).toBe(false);
+      });
+      fireEvent.click(usdcRadio);
 
-    // Switch reward to HYPE -> helper text switches to swap wording
-    const hypeRewardRadio = document.querySelector<HTMLInputElement>(
-      `input[name="asset"][value="${zeroAddress}"]`,
-    )!;
-    fireEvent.click(hypeRewardRadio);
-    expect(
-      screen.getByText('The fees buy HYPE first, then it goes to holders.'),
-    ).toBeInTheDocument();
+      expect(screen.getByLabelText('Buy at launch (USDC)')).toBeInTheDocument();
+      expect(splitBox).toHaveTextContent('Every 100 USDC traded pays 1 USDC');
+      expect(splitBox).toHaveTextContent('0.20');
+      expect(splitBox).not.toHaveTextContent('Arena');
+
+      // Switch reward to HYPE -> helper text switches to swap wording
+      const hypeRewardRadio = await waitFor(() => {
+        const el = document.querySelector<HTMLInputElement>(
+          `input[name="asset"][value="${zeroAddress}"]`,
+        );
+        expect(el).not.toBeNull();
+        return el!;
+      });
+      fireEvent.click(hypeRewardRadio);
+      expect(
+        screen.getByText('The fees buy HYPE first, then it goes to holders.'),
+      ).toBeInTheDocument();
+    });
   });
 
   it('disables USDC pair with "No Elysium market yet" when AssetRegistry enables USDC but neither V4 nor V3 pool has liquidity', async () => {
     await withConfiguredContracts(async () => {
       const registryAddr = getAddress('0x2222000000000000000000000000000000000001');
       const implAddr = getAddress('0x3333000000000000000000000000000000000001');
+      const fillerAddr = getAddress('0x4444000000000000000000000000000000000001');
       wagmiMock.readContractHandler = ({ functionName }) => {
         if (functionName === 'assetRegistry') return { data: registryAddr };
         if (functionName === 'memeTokenImpl') return { data: implAddr };
+        if (functionName === 'filler') return { data: fillerAddr };
         return { data: undefined };
       };
       wagmiMock.readContractsHandler = createMulticallMock({
@@ -967,13 +997,104 @@ describe('LaunchForm redesign — registry filtering, preview card, validation, 
     });
   });
 
-  it('enforces uppercase alphanumeric ticker, wallet CTA states, inline missing-fields error, pending, success state, and cache prepend', async () => {
+  it('fails closed when availability is missing or partial: disables Pay holders in with Retry, disables non-HYPE pairs, and disables Launch', async () => {
+    // 1. Pure helper unit checks: null availability always fails closed
+    expect(getLaunchDividendRewardOptions(zeroAddress, null, new Set([zeroAddress]))).toEqual([]);
+    expect(getLaunchDividendRewardOptions(zeroAddress, new Set([zeroAddress]), null)).toEqual([]);
+    expect(getLaunchDividendRewardOptions(zeroAddress, undefined, undefined)).toEqual([]);
+    expect(
+      isLaunchPairOptionAvailable({
+        address: ELYSIUM_ADDRESSES.USDC,
+        enabledQuoteSet: null,
+        livePairRouteSet: new Set([ELYSIUM_ADDRESSES.USDC.toLowerCase()]),
+        liveGoldPairSet: new Set(),
+      }),
+    ).toBe(false);
+    expect(
+      isLaunchPairOptionAvailable({
+        address: ELYSIUM_ADDRESSES.USDC,
+        enabledQuoteSet: new Set([ELYSIUM_ADDRESSES.USDC.toLowerCase()]),
+        livePairRouteSet: null,
+        liveGoldPairSet: new Set(),
+      }),
+    ).toBe(false);
+
+    // 2. Unset filler address -> Pay holders in shows checking + Retry, zero reward radios, non-HYPE pair disabled, Launch disabled
     await withConfiguredContracts(async () => {
+      const registryAddr = getAddress('0x2222000000000000000000000000000000000001');
       const implAddr = getAddress('0x3333000000000000000000000000000000000001');
+      wagmiMock.isConnected = true;
+      wagmiMock.address = getAddress('0x8888000000000000000000000000000000000001');
       wagmiMock.readContractHandler = ({ functionName }) => {
+        if (functionName === 'assetRegistry') return { data: registryAddr };
         if (functionName === 'memeTokenImpl') return { data: implAddr };
+        if (functionName === 'filler') return { data: zeroAddress };
         return { data: undefined };
       };
+
+      const { unmount } = renderWithProviders(<LaunchForm />);
+
+      const checkingBox = screen.getByTestId('dividend-availability-checking');
+      expect(checkingBox).toHaveTextContent(DIVIDEND_CHECKING_MESSAGE);
+      expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+      expect(document.querySelectorAll('input[name="asset"]').length).toBe(0);
+
+      const usdcPair = document.querySelector<HTMLInputElement>('input[name="pair"][value="USDC"]')!;
+      expect(usdcPair.disabled).toBe(true);
+      expect(screen.getAllByText(PAIR_CHECKING_REASON).length).toBeGreaterThan(0);
+
+      const launchBtn = screen.getByRole('button', { name: 'Launch for gas only' });
+      expect(launchBtn).toBeDisabled();
+      unmount();
+
+      // 3. Partial multicall (Multicall3 block timestamp failed) -> still fails closed!
+      const fillerAddr = getAddress('0x4444000000000000000000000000000000000001');
+      wagmiMock.readContractHandler = ({ functionName }) => {
+        if (functionName === 'assetRegistry') return { data: registryAddr };
+        if (functionName === 'memeTokenImpl') return { data: implAddr };
+        if (functionName === 'filler') return { data: fillerAddr };
+        return { data: undefined };
+      };
+      const baseMulticall = createMulticallMock({
+        enabledQuoteSymbols: ['HYPE', 'USDC'],
+        livePairMarkets: ['HYPE', 'USDC'],
+        enabledRewardSymbols: ['HYPE', 'USDC', 'UBTC'],
+        pairRoutes: { HYPE: ['USDC'] },
+      });
+      wagmiMock.readContractsHandler = (contracts) => {
+        const res = baseMulticall(contracts);
+        return [{ status: 'failure' as const }, ...res.slice(1)];
+      };
+
+      renderWithProviders(<LaunchForm />);
+      expect(screen.getByTestId('dividend-availability-checking')).toHaveTextContent(
+        DIVIDEND_CHECKING_MESSAGE,
+      );
+      expect(document.querySelectorAll('input[name="asset"]').length).toBe(0);
+      expect(
+        document.querySelector<HTMLInputElement>('input[name="pair"][value="USDC"]')?.disabled,
+      ).toBe(true);
+      expect(screen.getByRole('button', { name: 'Launch for gas only' })).toBeDisabled();
+    });
+  });
+
+  it('enforces uppercase alphanumeric ticker, wallet CTA states, inline missing-fields error, pending, success state, and cache prepend', async () => {
+    await withConfiguredContracts(async () => {
+      const registryAddr = getAddress('0x2222000000000000000000000000000000000001');
+      const implAddr = getAddress('0x3333000000000000000000000000000000000001');
+      const fillerAddr = getAddress('0x4444000000000000000000000000000000000001');
+      wagmiMock.readContractHandler = ({ functionName }) => {
+        if (functionName === 'assetRegistry') return { data: registryAddr };
+        if (functionName === 'memeTokenImpl') return { data: implAddr };
+        if (functionName === 'filler') return { data: fillerAddr };
+        return { data: undefined };
+      };
+      wagmiMock.readContractsHandler = createMulticallMock({
+        enabledQuoteSymbols: ['HYPE', 'USDC'],
+        livePairMarkets: ['HYPE', 'USDC'],
+        enabledRewardSymbols: ['HYPE', 'USDC'],
+        pairRoutes: { HYPE: ['USDC'] },
+      });
 
       // 1. Disconnected -> "Connect wallet to launch" opens WalletModal
       const { rerender, queryClient } = renderWithProviders(<LaunchForm />);

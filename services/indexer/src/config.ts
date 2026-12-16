@@ -59,7 +59,8 @@ const RawEnvSchema = z.object({
     .int()
     .min(0)
     .default(ELYSIUM_108MS_DEFAULTS.confirmations),
-  HYPE_USD_PRICE: DecimalStringSchema.default('25'),
+  // Test-only bootstrap override; ignored outside NODE_ENV=test so production always uses live on-chain pool prices.
+  HYPE_USD_PRICE: DecimalStringSchema.optional(),
   LAUNCH_FACTORY_ADDRESS: AddressSchema,
   LAUNCH_HOOK_ADDRESS: AddressSchema,
   HARD_ASSET_DIVIDEND_VAULT_ADDRESS: AddressSchema,
@@ -100,7 +101,8 @@ export interface IndexerConfig {
   readonly reorgDepth: number;
   readonly confirmations: number;
   readonly freshness: typeof ELYSIUM_108MS_DEFAULTS.freshness;
-  readonly hypeUsdPrice: string;
+  /** Test-only bootstrap price (always `null` outside `NODE_ENV=test`). */
+  readonly hypeUsdPrice: string | null;
   readonly contracts: IndexerContractsConfig;
 }
 
@@ -185,7 +187,7 @@ export function loadIndexerConfig(env: NodeJS.ProcessEnv = process.env): Indexer
     reorgDepth: parsed.INDEXER_REORG_DEPTH,
     confirmations: parsed.INDEXER_CONFIRMATIONS,
     freshness: ELYSIUM_108MS_DEFAULTS.freshness,
-    hypeUsdPrice: parsed.HYPE_USD_PRICE,
+    hypeUsdPrice: parsed.NODE_ENV === 'test' ? (parsed.HYPE_USD_PRICE ?? null) : null,
     contracts,
   };
 }

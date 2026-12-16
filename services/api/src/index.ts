@@ -97,7 +97,6 @@ export async function startApiService(
   }
   const repo = new PostgresApiRepository(dbHandle.db, {
     hypeUsdPrice: config.hypeUsdPrice,
-    quoteUsdPrices: config.quoteUsdPrices,
     assetFilters: config.assetFilters,
   });
 
