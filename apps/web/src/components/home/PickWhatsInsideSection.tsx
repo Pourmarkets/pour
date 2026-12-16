@@ -17,13 +17,6 @@ export interface RewardTabItem {
 
 export const REWARD_TABS: readonly RewardTabItem[] = [
   {
-    key: 'gold',
-    label: 'Gold',
-    color: '#E9B10C',
-    asset: 'XAUt0',
-    summary: 'Fees are swapped into tokenized gold and dripped to every holder.',
-  },
-  {
     key: 'bitcoin',
     label: 'Bitcoin',
     color: '#EE8A1B',
@@ -43,6 +36,13 @@ export const REWARD_TABS: readonly RewardTabItem[] = [
     color: '#76B82A',
     asset: 'wNVDAx',
     summary: 'Tokenized NVIDIA shares, paid out to holders as trades come in.',
+  },
+  {
+    key: 'spacex',
+    label: 'SpaceX',
+    color: '#574E42',
+    asset: 'EQSPCX',
+    summary: 'Tokenized SpaceX exposure, dripped to every holder as trades come in.',
   },
   {
     key: 'sp500',
@@ -213,7 +213,7 @@ export function PickWhatsInsideSection() {
           ref={panelRef}
           id={panelId}
           role="tabpanel"
-          aria-labelledby={`inside-tab-${REWARD_TABS[selectedIndex]?.key ?? 'gold'}`}
+          aria-labelledby={`inside-tab-${REWARD_TABS[selectedIndex]?.key ?? 'bitcoin'}`}
           className="pour-inside-panel"
         >
           <svg viewBox="0 0 100 100" aria-hidden="true">

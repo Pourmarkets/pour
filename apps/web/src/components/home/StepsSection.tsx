@@ -123,19 +123,19 @@ export function StepsSection({ sampleTokenAddress }: StepsSectionProps) {
           <article className="pour-step-card">
             <h3>Pair it, then fill it.</h3>
             <p>
-              Pair it with HYPE, gold, bitcoin or a stock. Pay holders in the pair asset or any
+              Pair it with HYPE, USDC, bitcoin or a stock. Pay holders in the pair asset or any
               active asset Pour can convert the fees into, or send fees to an X account, a burn or
               your team. Swap fee 1, 2, 3 or 5%.
             </p>
             <div className="pour-step-ui">
               <div className="pour-step-chips">
-                <span className="pour-step-chip on">Gold pair</span>
+                <span className="pour-step-chip on">HYPE pair</span>
                 <span className="pour-step-chip">Bitcoin</span>
                 <span className="pour-step-chip">NVIDIA</span>
-                <span className="pour-step-chip">HYPE</span>
+                <span className="pour-step-chip">USDC</span>
               </div>
               <div className="pour-step-chips">
-                <span className="pour-step-chip on">Pay in gold</span>
+                <span className="pour-step-chip on">Pay in Bitcoin</span>
                 <span className="pour-step-chip">NVIDIA</span>
                 <span className="pour-step-chip">HYPE</span>
               </div>
@@ -167,13 +167,13 @@ export function StepsSection({ sampleTokenAddress }: StepsSectionProps) {
           <article className="pour-step-card">
             <h3>Holders get paid.</h3>
             <p>
-              Every trade drips gold into the vault. Holders see it land and claim it from the
-              token page.
+              Every trade drips real assets into the vault. Holders see it land and claim it from
+              the token page.
             </p>
             <div className="pour-step-ui">
               <div className="pour-step-field">
                 <span>Your claim</span>
-                <b>0.0041 XAUt0</b>
+                <b>0.0041 UBTC</b>
               </div>
               <Link href={tokenHref} className="pour-btn pour-btn-solid pour-btn-sm">
                 Open a token page

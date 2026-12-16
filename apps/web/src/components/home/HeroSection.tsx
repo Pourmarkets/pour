@@ -61,14 +61,14 @@ export function HeroSection({ className = '' }: HeroSectionProps) {
 
   const toastItems = useMemo(() => {
     const items: string[] = liveEvents.slice(0, 6).map((ev) => ev.text);
-    const fallback: string[] = ['+0.0004 XAUt0 to holders', 'Buy 12.0 HYPE', '+1 holder'];
+    const fallback: string[] = ['+0.0004 UBTC to holders', 'Buy 12.0 HYPE', '+1 holder'];
     const lead = tokens[0];
     if (lead) {
       const reward = resolveAssetMeta(lead.dividendRewardAsset);
       fallback.push(`${reward.label} landed`);
       fallback.push(`Buy 3.2 HYPE of $${lead.symbol}`);
     }
-    fallback.push('+0.0011 XAUt0 to holders');
+    fallback.push('+0.0011 UBTC to holders');
     return items.length > 0 ? [...items, ...fallback].slice(0, 8) : fallback;
   }, [liveEvents, tokens]);
 
@@ -102,8 +102,8 @@ export function HeroSection({ className = '' }: HeroSectionProps) {
           </h1>
 
           <p className="pour-hero-lede">
-            Launch a token on Elysium in one transaction. Its trading fees can pay holders in gold,
-            bitcoin or stocks. No launch fee, and the liquidity is locked for good.
+            Launch a token on Elysium in one transaction. Its trading fees can pay holders in
+            bitcoin, ether or stocks. No launch fee, and the liquidity is locked for good.
           </p>
 
           <div className="pour-hero-ctas">

@@ -65,7 +65,7 @@ Complete operational checklist for deploying, verifying, and launching **POUR** 
 6. Fund `HardAssetFiller` with Treasury inventory for the first-wave main assets (see **Section 2b** below) so `services/keeper` automatically begins publishing live Uniswap V4 rates within the Tx 3–Tx 14 and Tx 17–Tx 44 governance collars.
 
 ### 2b. `HardAssetFiller` Inventory Operations
-- **First-Wave Stocking (`contracts/script/FundFiller.s.sol`):** Stock the 7 day-one main dividend assets (`UBTC`, `XAUt0`, `EQTSLA`, `EQSPCX`, `wNVDAx`, `wSPYx`, `wQQQx`) by setting `POUR_HARD_ASSET_FILLER` and per-asset token amounts (`FUND_UBTC`, `FUND_XAUT0`, `FUND_EQTSLA`, `FUND_EQSPCX`, `FUND_WNVDAX`, `FUND_WSPYX`, `FUND_WQQQX` in human token units, e.g. `0.05`, `2.5`):
+- **First-Wave Stocking (`contracts/script/FundFiller.s.sol`):** Stock the 6 live day-one main dividend assets (`UBTC`, `EQTSLA`, `EQSPCX`, `wNVDAx`, `wSPYx`, `wQQQx`) by setting `POUR_HARD_ASSET_FILLER` and per-asset token amounts (`FUND_UBTC`, `FUND_EQTSLA`, `FUND_EQSPCX`, `FUND_WNVDAX`, `FUND_WSPYX`, `FUND_WQQQX` in human token units, e.g. `0.05`, `2.5`; omit `FUND_XAUT0` while `XAUt0` has zero live supply on Elysium `99901`):
   ```bash
   # Mainnet Treasury Safe mode (prints numbered Safe transfer transactions + live HYPE valuation):
   FUND_FILLER_PRINT_SAFE_TXS=true \
@@ -134,7 +134,7 @@ Confirm each Blockscout UI page displays **`Exact match`** (not `Partial match`)
 
 - [ ] **Wallet & RPC Check:** Connect wallet on **Kinetiq Elysium (`99901`)** with live `RPC_URL` and confirm zero preview-mode banners appear in `apps/web`.
 - [ ] **Vanity Salt Reservation:** Open `/launch` and confirm a fresh server-signed `0x...901d` EIP-712 salt reserves with an active expiration countdown.
-- [ ] **Hard Asset Reward Selection:** Verify `VaultModeSelector` shows all 22 live `AssetRegistry`-backed hard assets (`HYPE`, `KNTQ`, `USDC`, `kHYPE`, `UBTC`, `wNVDAx`, `EQSPCX`, `wSPYx`, `EQTSLA`, `wQQQx`, `EQAAPL`, `EQAMZN`, `EQGOOG`, `EQMETA`, `EQMSFT`, `EQMU`, `XAUt0`, `UETH`, `EQNVDA`, `EQANT`, `EQSPY`, `EQQQQ`).
+- [ ] **Hard Asset Reward Selection:** Verify `VaultModeSelector` shows the 21 live `AssetRegistry`-backed hard assets (`HYPE`, `KNTQ`, `USDC`, `kHYPE`, `UBTC`, `wNVDAx`, `EQSPCX`, `wSPYx`, `EQTSLA`, `wQQQx`, `EQAAPL`, `EQAMZN`, `EQGOOG`, `EQMETA`, `EQMSFT`, `EQMU`, `UETH`, `EQNVDA`, `EQANT`, `EQSPY`, `EQQQQ`) and keeps gold (`XAUt0`) hidden until it has non-zero supply and a live price source on Elysium.
 - [ ] **POUR Split (Vault Mode 5) Verification:** Confirm launching with `VaultMode.POUR_SPLIT` requires two distinct non-zero wallets (`marketing != treasury`) at `1,500 bps` each, locks `dividendRewardAsset = address(0)` (`HYPE`), and routes creator fees `50%` to `PourBuybackVault`, `20%` to `HardAssetDividendVault`, `15%` to marketing, and `15%` to treasury (pull-claimable via `LaunchHook.claimTeamFees`).
 - [ ] **Launch + Metadata Image:** Execute `LaunchFactory.launch` (optional dev buy <= 10% supply / `100,000,000` tokens), confirm signed `PUT /v1/tokens/:addr/image` PNG/JPEG/WebP upload succeeds cleanly, and verify `/token/<address>` opens with immutable `imageUrl`.
 - [ ] **Anti-Sniper Window Check:** During the initial 15-minute post-launch decay window, confirm `ZapTradePanel` displays the amber `Sniper Protection Active` badge with live decaying fee percentage and exact countdown.
