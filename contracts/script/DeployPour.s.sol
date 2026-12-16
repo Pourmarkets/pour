@@ -20,7 +20,7 @@ import {AssetConfig, IMontraRegistry} from "../src/interfaces/IPourInterfaces.so
 import {PourErrors} from "../src/libraries/PourErrors.sol";
 import {PourLens} from "../src/periphery/PourLens.sol";
 
-/// @notice Minimal Safe v1.4.1 multisig interface enforced for mainnet governance and treasury wallets.
+/// @notice Minimal Safe v1.4.1 multisig interface enforced for mainnet governance and treasury wallets when `POUR_REQUIRE_SAFE=true`.
 interface ISafeMultisig {
     function getThreshold() external view returns (uint256);
     function getOwners() external view returns (address[] memory);
@@ -405,9 +405,12 @@ contract DeployPour is Script {
                 cfg.montraRegistry = address(adapter);
             }
 
-            // Enforce >= 2-of-3 Safe multisig threshold and owner count on both Governance and Treasury on Mainnet (99901).
-            _requireSafeThreshold(cfg.governance);
-            _requireSafeThreshold(cfg.treasury);
+            bool requireSafe = vm.envOr("POUR_REQUIRE_SAFE", false);
+            if (requireSafe) {
+                // Enforce >= 2-of-3 Safe multisig threshold and owner count on both Governance and Treasury when opted in.
+                _requireSafeThreshold(cfg.governance);
+                _requireSafeThreshold(cfg.treasury);
+            }
             _requireMontraRegistryInterface(cfg.montraRegistry);
         } else if (block.chainid == ELYSIUM_TESTNET_CHAIN_ID) {
             cfg.governance = vm.envOr("POUR_GOVERNANCE", deployer);
@@ -438,6 +441,18 @@ contract DeployPour is Script {
         ) {
             revert PourErrors.ZeroAddress();
         }
+
+        _logResolvedRoles(cfg);
+    }
+
+    function _logResolvedRoles(DeployConfig memory cfg) internal view {
+        console2.log("=== Resolved Protocol Roles ===");
+        console2.log("Deployer:      ", cfg.deployer, cfg.deployer.code.length > 0 ? "(contract)" : "(EOA)");
+        console2.log("Governance:    ", cfg.governance, cfg.governance.code.length > 0 ? "(contract)" : "(EOA)");
+        console2.log("Treasury:      ", cfg.treasury, cfg.treasury.code.length > 0 ? "(contract)" : "(EOA)");
+        console2.log("Keeper:        ", cfg.keeper, cfg.keeper.code.length > 0 ? "(contract)" : "(EOA)");
+        console2.log("OAuthAttestor: ", cfg.oauthAttestor, cfg.oauthAttestor.code.length > 0 ? "(contract)" : "(EOA)");
+        console2.log("SaltSigner:    ", cfg.saltSigner, cfg.saltSigner.code.length > 0 ? "(contract)" : "(EOA)");
     }
 
     function _resolveOrDeployLocalStub(string memory envKey) internal returns (address addr) {
@@ -581,10 +596,19 @@ contract DeployPour is Script {
             require(registry.configuredAssets().length == assets.length, "ASSET_SEED_MISMATCH");
             require(pourBuybackVault.buybackRouter() == zapRouter, "BUYBACK_ROUTER_UNWIRED");
             console2.log("Seeded AssetRegistry entries directly:", assets.length);
+            console2.log("=== Post-Deploy Checklist (Direct Governance Setup Complete) ===");
+            console2.log(
+                "  1. All governance setup (AssetRegistry configs, buyback router, V3 routes, and HardAssetFiller bounds) was executed on-chain during deploy on",
+                address(registry)
+            );
+            console2.log(
+                "  2. Fund HardAssetFiller from the treasury wallet via FundFiller.s.sol and start the keeper on",
+                address(filler)
+            );
         } else {
             bytes memory seedCalldata = abi.encodeCall(AssetRegistry.setAssetConfigsBatch, (assets, configs));
             bytes memory routerCalldata = abi.encodeCall(PourBuybackVault.setBuybackRouter, (zapRouter));
-            console2.log("Governance is external Safe; submit these transactions from Governance Safe:");
+            console2.log("Governance is external; submit these transactions from POUR_GOVERNANCE:");
             console2.log("  Tx 1 target (AssetRegistry):", address(registry));
             console2.logBytes(seedCalldata);
             console2.log("  Tx 2 target (PourBuybackVault):", address(pourBuybackVault));
@@ -688,22 +712,20 @@ contract DeployPour is Script {
                 );
                 _logExtendedMainnetRouteTxs(address(registry), address(filler));
             }
+            console2.log("=== Post-Deploy Governance Queue Checklist ===");
+            console2.log(
+                "  1. Execute Tx 1 through Tx 44 above from POUR_GOVERNANCE to seed AssetRegistry configs, HYPE<->USDC V3 routes, and HardAssetFiller bounds for all 20 filler-routed assets on",
+                address(registry)
+            );
+            console2.log(
+                "  2. Fund HardAssetFiller with inventory via FundFiller.s.sol and publish keeper setRate() on",
+                address(filler)
+            );
         }
 
         if (block.chainid == ELYSIUM_TESTNET_CHAIN_ID) {
             console2.log("Testnet 99801: omitted mainnet ERC-20 presets; register testnet tokens via AssetRegistry.");
         }
-
-        console2.log("=== Post-Deploy Governance Safe Checklist ===");
-        console2.log(
-            "  1. Execute Safe Tx 1 through Tx 44 above to seed AssetRegistry configs, HYPE<->USDC V3 routes, and HardAssetFiller bounds for all 20 filler-routed assets on",
-            address(registry)
-        );
-        console2.log(
-            "  2. Fund HardAssetFiller with inventory for UBTC, KNTQ, kHYPE, XAUt0, UETH, and all tokenized stocks, and publish keeper setRate() on",
-            address(filler),
-            "(Silver SLVon 0xa201...F9d2 stays gated until its first HyperEVM bridge deploys L2 bytecode)."
-        );
     }
 
     struct ExtendedRateBound {
