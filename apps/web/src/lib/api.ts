@@ -138,8 +138,12 @@ function createBodyPayload(file: Blob | Uint8Array): BodyInit {
 /** Creates a Zod-validated POUR REST API client with automatic read fallback to preview fixtures. */
 export function createApiClient(options: ApiClientOptions = {}) {
   const resolveBaseUrl = (): string | null => {
-    const resolved = options.apiUrl !== undefined ? options.apiUrl : getWebConfig().apiUrl;
-    return resolved ? resolved.replace(/\/+$/, '') : null;
+    if (options.apiUrl === undefined) {
+      const cfg = getWebConfig();
+      if (!cfg.appLive) return null;
+      return cfg.apiUrl ? cfg.apiUrl.replace(/\/+$/, '') : null;
+    }
+    return options.apiUrl ? options.apiUrl.replace(/\/+$/, '') : null;
   };
   const fetchFn: typeof fetch = (input, init) => (options.fetchImpl ?? fetch)(input, init);
 

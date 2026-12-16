@@ -5,9 +5,10 @@ import { deriveWsUrl, getWebConfig, isContractsConfigured } from '@/lib/config';
 import { createWagmiConfig } from '@/lib/wagmi';
 
 describe('getWebConfig and contract helpers', () => {
-  it('defaults safely to mainnet, https://pourmarkets.xyz, null API/WS, and zeroAddress contracts', () => {
+  it('defaults safely to mainnet, appLive=false, https://pourmarkets.xyz, null API/WS, and zeroAddress contracts', () => {
     const cfg = getWebConfig({});
 
+    expect(cfg.appLive).toBe(false);
     expect(cfg.chainId).toBe(99901);
     expect(cfg.chain.id).toBe(ELYSIUM_MAINNET.id);
     expect(cfg.rpcUrl).toBe(ELYSIUM_MAINNET.rpcUrls.default.http[0]);
@@ -89,6 +90,14 @@ describe('getWebConfig and contract helpers', () => {
     expect(cfg.wsUrl).toBeNull();
     expect(cfg.rpcUrl).toBe(ELYSIUM_MAINNET.rpcUrls.default.http[0]);
     expect(cfg.contracts.launchFactory).toBe(zeroAddress);
+  });
+
+  it('parses NEXT_PUBLIC_APP_LIVE strictly (only "true" enables live mode)', () => {
+    expect(getWebConfig({ NEXT_PUBLIC_APP_LIVE: undefined }).appLive).toBe(false);
+    expect(getWebConfig({ NEXT_PUBLIC_APP_LIVE: 'false' }).appLive).toBe(false);
+    expect(getWebConfig({ NEXT_PUBLIC_APP_LIVE: '1' }).appLive).toBe(false);
+    expect(getWebConfig({ NEXT_PUBLIC_APP_LIVE: 'true' }).appLive).toBe(true);
+    expect(getWebConfig({ NEXT_PUBLIC_APP_LIVE: ' TRUE ' }).appLive).toBe(true);
   });
 });
 

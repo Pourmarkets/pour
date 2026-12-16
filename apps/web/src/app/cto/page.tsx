@@ -1,5 +1,7 @@
 import type { Metadata } from 'next';
 import { CtoVerifyFlow } from '@/components/cto/CtoVerifyFlow';
+import { OpeningSoonGate } from '@/components/layout/OpeningSoonGate';
+import { getWebConfig } from '@/lib/config';
 
 export const metadata: Metadata = {
   title: 'Migrate from Montra · Verified CTO',
@@ -8,6 +10,15 @@ export const metadata: Metadata = {
 };
 
 export default function CtoPage() {
+  if (!getWebConfig().appLive) {
+    return (
+      <OpeningSoonGate
+        section="Verified CTO"
+        description="Montra CTO verification and relaunches open once Pour contracts deploy on Elysium."
+      />
+    );
+  }
+
   return (
     <div className="pour-page" data-tone="paper">
       <div className="mx-auto w-full max-w-[1240px] px-6">

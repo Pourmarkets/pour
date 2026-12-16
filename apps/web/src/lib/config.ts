@@ -15,6 +15,7 @@ export interface WebContractAddresses {
 }
 
 export interface WebConfig {
+  readonly appLive: boolean;
   readonly apiUrl: string | null;
   readonly wsUrl: string | null;
   readonly chainId: SupportedChainId;
@@ -26,6 +27,7 @@ export interface WebConfig {
 }
 
 export interface WebEnvInput {
+  readonly NEXT_PUBLIC_APP_LIVE?: string;
   readonly NEXT_PUBLIC_API_URL?: string;
   readonly NEXT_PUBLIC_WS_URL?: string;
   readonly NEXT_PUBLIC_CHAIN_ID?: string;
@@ -46,6 +48,7 @@ const DEFAULT_SITE_URL = 'https://pourmarkets.xyz';
 function readProcessWebEnv(): WebEnvInput {
   // Literal member accesses allow Next.js to inline NEXT_PUBLIC_* variables into client bundles.
   return {
+    NEXT_PUBLIC_APP_LIVE: process.env.NEXT_PUBLIC_APP_LIVE,
     NEXT_PUBLIC_API_URL: process.env.NEXT_PUBLIC_API_URL,
     NEXT_PUBLIC_WS_URL: process.env.NEXT_PUBLIC_WS_URL,
     NEXT_PUBLIC_CHAIN_ID: process.env.NEXT_PUBLIC_CHAIN_ID,
@@ -116,6 +119,7 @@ export function isContractsConfigured(contracts: WebContractAddresses): boolean 
 /** Reads and normalizes typed `@pour/web` runtime configuration from `NEXT_PUBLIC_*` environment variables. */
 export function getWebConfig(env?: WebEnvInput): WebConfig {
   const source = env ?? readProcessWebEnv();
+  const appLive = source.NEXT_PUBLIC_APP_LIVE?.trim().toLowerCase() === 'true';
   const chainId: SupportedChainId = source.NEXT_PUBLIC_CHAIN_ID?.trim() === '99801' ? 99801 : 99901;
   const chain = chainId === 99801 ? ELYSIUM_TESTNET : ELYSIUM_MAINNET;
   const defaultRpc = chain.rpcUrls.default.http[0] ?? 'https://rpc.elysium.network';
@@ -139,6 +143,7 @@ export function getWebConfig(env?: WebEnvInput): WebConfig {
   };
 
   return {
+    appLive,
     apiUrl,
     wsUrl,
     chainId,

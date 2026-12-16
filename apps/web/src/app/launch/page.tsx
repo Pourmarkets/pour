@@ -1,6 +1,8 @@
 import type { Metadata } from 'next';
 import { Suspense } from 'react';
 import { LaunchForm } from '@/components/launch/LaunchForm';
+import { OpeningSoonGate } from '@/components/layout/OpeningSoonGate';
+import { getWebConfig } from '@/lib/config';
 
 export const metadata: Metadata = {
   title: 'Launch a token · POUR',
@@ -23,6 +25,15 @@ function LaunchFormSkeleton() {
 }
 
 export default function LaunchPage() {
+  if (!getWebConfig().appLive) {
+    return (
+      <OpeningSoonGate
+        section="Launchpad"
+        description="Token launches open once Pour contracts deploy on Elysium. Read the docs to see how fees, dividends, and locked pools work."
+      />
+    );
+  }
+
   return (
     <div className="pour-page" data-tone="paper">
       <div className="mx-auto w-full max-w-[1240px] px-6">

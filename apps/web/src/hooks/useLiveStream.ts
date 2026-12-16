@@ -299,10 +299,11 @@ export interface UseLiveStreamResult {
 export function useLiveStream(options: UseLiveStreamOptions = {}): UseLiveStreamResult {
   const mounted = useMounted();
   const queryClient = useQueryClient();
-  const enabled = options.enabled ?? true;
+  const cfg = getWebConfig();
+  const enabled = (options.enabled ?? true) && (options.wsUrl !== undefined || cfg.appLive);
   const subscribeArena = options.subscribeArena ?? true;
   const subscribeTrades = options.subscribeTrades ?? false;
-  const resolvedWsUrl = options.wsUrl !== undefined ? options.wsUrl : getWebConfig().wsUrl;
+  const resolvedWsUrl = options.wsUrl !== undefined ? options.wsUrl : cfg.wsUrl;
   const normalizedToken =
     options.tokenAddress && isAddress(options.tokenAddress)
       ? getAddress(options.tokenAddress)

@@ -1,6 +1,8 @@
 import type { Metadata } from 'next';
 import { getAddress, isAddress } from 'viem';
+import { OpeningSoonGate } from '@/components/layout/OpeningSoonGate';
 import { TokenDetailView } from '@/components/token/TokenDetailView';
+import { getWebConfig } from '@/lib/config';
 import { shortenAddress } from '@/lib/format';
 
 export interface TokenPageProps {
@@ -18,6 +20,15 @@ export async function generateMetadata({ params }: TokenPageProps): Promise<Meta
 }
 
 export default async function TokenDetailPage({ params }: TokenPageProps) {
+  if (!getWebConfig().appLive) {
+    return (
+      <OpeningSoonGate
+        section="Token terminal"
+        description="Trading and dividend claims open once Pour contracts deploy on Elysium."
+      />
+    );
+  }
+
   const { address } = await params;
   return (
     <div className="mx-auto w-full max-w-[1240px] px-6 pt-6 pb-24 lg:py-8">

@@ -1,5 +1,7 @@
 import type { Metadata } from 'next';
 import { ArenaView } from '@/components/arena/ArenaView';
+import { OpeningSoonGate } from '@/components/layout/OpeningSoonGate';
+import { getWebConfig } from '@/lib/config';
 
 export const metadata: Metadata = {
   title: 'Daily HYPE Buyback Arena',
@@ -8,6 +10,15 @@ export const metadata: Metadata = {
 };
 
 export default function ArenaPage() {
+  if (!getWebConfig().appLive) {
+    return (
+      <OpeningSoonGate
+        section="Daily Arena"
+        description="Daily HYPE buyback leaderboards and prizes open once Pour contracts deploy on Elysium."
+      />
+    );
+  }
+
   return (
     <div className="pour-page" data-tone="paper">
       <div className="mx-auto w-full max-w-[1240px] px-6">
