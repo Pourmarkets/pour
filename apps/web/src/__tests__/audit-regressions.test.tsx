@@ -27,7 +27,7 @@ import {
   getPreviewArenaLeaderboard,
   getPreviewStats,
   listPreviewUnclaimedXVaults,
-} from '@/lib/previewData';
+} from './fixtures/previewData';
 import { OAuthStartResponseSchema } from '@/lib/schemas';
 import { formatWalletError } from '@/lib/walletError';
 

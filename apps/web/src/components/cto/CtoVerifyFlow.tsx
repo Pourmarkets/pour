@@ -3,7 +3,6 @@
 import {
   ANTI_WASH_CAP_BPS,
   CTO_BOOST_DURATION,
-  DEAD_ADDRESS,
   LAUNCH_FACTORY_ABI,
 } from '@pour/shared';
 import {
@@ -24,7 +23,6 @@ import { CopyAddress } from '@/components/ui/CopyAddress';
 import { useMounted } from '@/hooks/useMounted';
 import { getWebConfig } from '@/lib/config';
 import { MONTRA_REGISTRY_ABI } from '@/lib/pool';
-import { PREVIEW_TOKENS } from '@/lib/previewData';
 
 type CtoEligibilityStatus =
   | 'empty'
@@ -34,15 +32,6 @@ type CtoEligibilityStatus =
   | 'eligible'
   | 'already-migrated'
   | 'not-registered';
-
-const PREVIEW_MIGRATED_ORIGINS = new Set<string>(
-  PREVIEW_TOKENS.filter((t) => t.ctoOriginAddress !== null).map((t) =>
-    getAddress(t.ctoOriginAddress!).toLowerCase(),
-  ),
-);
-
-const SAMPLE_ELIGIBLE_ORIGIN = getAddress('0x7777000000000000000000000000000000000099');
-const SAMPLE_MIGRATED_ORIGIN = getAddress('0x7777000000000000000000000000000000000001');
 
 export interface CtoVerifyFlowProps {
   readonly className?: string;
@@ -127,46 +116,39 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
     if (trimmed.length === 0) return 'empty';
     if (invalidInput || validOrigin === null) return 'invalid';
 
-    if (contractsReady) {
-      if ((needsFactoryRegistryLookup && factoryRegistryLoading) || ctoUsedLoading) {
-        return 'checking';
-      }
-      if (ctoUsedData === true) {
-        return 'already-migrated';
-      }
-      if (
-        factoryRegistryError ||
-        ctoUsedError ||
-        registeredError ||
-        resolvedRegistry === zeroAddress
-      ) {
-        return 'unverified';
-      }
-      if (registeredLoading) {
-        return 'checking';
-      }
-      if (registeredData === false) {
-        return 'not-registered';
-      }
-      if (
-        !factoryRegistryLoading &&
-        resolvedRegistry !== zeroAddress &&
-        ctoUsedData === false &&
-        registeredData === true
-      ) {
-        return 'eligible';
-      }
-      return 'checking';
+    if (!contractsReady) {
+      return 'unverified';
     }
 
-    const lower = validOrigin.toLowerCase();
-    if (PREVIEW_MIGRATED_ORIGINS.has(lower)) {
+    if ((needsFactoryRegistryLookup && factoryRegistryLoading) || ctoUsedLoading) {
+      return 'checking';
+    }
+    if (ctoUsedData === true) {
       return 'already-migrated';
     }
-    if (lower === DEAD_ADDRESS.toLowerCase()) {
+    if (
+      factoryRegistryError ||
+      ctoUsedError ||
+      registeredError ||
+      resolvedRegistry === zeroAddress
+    ) {
+      return 'unverified';
+    }
+    if (registeredLoading) {
+      return 'checking';
+    }
+    if (registeredData === false) {
       return 'not-registered';
     }
-    return 'eligible';
+    if (
+      !factoryRegistryLoading &&
+      resolvedRegistry !== zeroAddress &&
+      ctoUsedData === false &&
+      registeredData === true
+    ) {
+      return 'eligible';
+    }
+    return 'checking';
   }, [
     contractsReady,
     ctoUsedData,
@@ -232,37 +214,10 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
                 type="text"
                 value={rawOrigin}
                 onChange={(event) => setRawOrigin(event.target.value)}
-                placeholder="0x7777000000000000000000000000000000000099"
+                placeholder="0x..."
                 className="input-porcelain w-full rounded-2xl py-3 pr-4 pl-10 font-mono text-sm placeholder:text-ink-muted"
               />
             </div>
-
-            {!contractsReady && (
-              <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
-                <span className="font-semibold text-ink-secondary">Quick samples:</span>
-                <button
-                  type="button"
-                  onClick={() => setRawOrigin(SAMPLE_ELIGIBLE_ORIGIN)}
-                  className="btn-porcelain cursor-pointer rounded-xl px-2.5 py-1 text-[11px]"
-                >
-                  Sample: Eligible
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setRawOrigin(SAMPLE_MIGRATED_ORIGIN)}
-                  className="btn-porcelain cursor-pointer rounded-xl px-2.5 py-1 text-[11px]"
-                >
-                  Sample: Migrated
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setRawOrigin(DEAD_ADDRESS)}
-                  className="btn-porcelain cursor-pointer rounded-xl px-2.5 py-1 text-[11px]"
-                >
-                  Sample: Unregistered
-                </button>
-              </div>
-            )}
           </div>
 
           {invalidInput && (
@@ -317,9 +272,7 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
                       Eligible for Verified Montra CTO · 1.2x Day-1 Arena Ranking Boost
                     </h2>
                     <p className="mt-1 text-xs text-[var(--pour-positive)]">
-                      {contractsReady
-                        ? 'Verified as a Montra token and available for a one-time migration.'
-                        : 'Preview check: valid unused origin ready to prefill Launch Wizard.'}
+                      Verified as a Montra token and available for a one-time migration.
                     </p>
                   </div>
                 </div>

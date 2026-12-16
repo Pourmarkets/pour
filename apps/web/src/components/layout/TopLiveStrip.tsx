@@ -4,10 +4,10 @@ import { useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
 import { FreshnessPill } from '@/components/ui/FreshnessPill';
 import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
-import { fetchStats, fetchTokens } from '@/lib/api';
-import { formatCompactUsd, formatHypeFromWei, formatUsd } from '@/lib/format';
-import { getPreviewStats, listPreviewTokens } from '@/lib/previewData';
 import { useUtcCountdown } from '@/hooks/useUtcCountdown';
+import { fetchStats, fetchTokens } from '@/lib/api';
+import { getWebConfig } from '@/lib/config';
+import { formatCompactUsd, formatHypeFromWei, formatUsd } from '@/lib/format';
 
 export interface TopLiveStripProps {
   readonly className?: string;
@@ -15,28 +15,30 @@ export interface TopLiveStripProps {
 
 /** Slim live market ticker tape pairing real Elysium markets with Daily Buyback Pot telemetry. */
 export function TopLiveStrip({ className = '' }: TopLiveStripProps) {
-  useLiveStream();
+  const { appLive } = getWebConfig();
+  useLiveStream({ enabled: appLive });
   const countdown = useUtcCountdown();
 
   const { data: statsResult } = useQuery({
     queryKey: pourQueryKeys.stats(),
     queryFn: fetchStats,
-    placeholderData: () => ({ data: getPreviewStats(), isPreview: true }),
+    enabled: appLive,
+    retry: false,
   });
 
   const { data: tickerResult } = useQuery({
     queryKey: pourQueryKeys.tokens({ filter: 'all', sort: 'trending', limit: 8 }),
     queryFn: () => fetchTokens({ filter: 'all', sort: 'trending', limit: 8 }),
-    placeholderData: () => ({
-      data: listPreviewTokens({ filter: 'all', sort: 'trending', limit: 8 }),
-      isPreview: true,
-    }),
+    enabled: appLive,
+    retry: false,
   });
 
-  const stats = statsResult?.data ?? getPreviewStats();
-  const isPreview = statsResult?.isPreview ?? true;
-  const tickerTokens = tickerResult?.data.items ?? [];
+  const stats = statsResult?.data ?? null;
+  if (!appLive || !stats) {
+    return null;
+  }
 
+  const tickerTokens = tickerResult?.data.items ?? [];
   const marqueeItems = tickerTokens.length > 0 ? [...tickerTokens, ...tickerTokens] : [];
 
   return (
@@ -93,7 +95,6 @@ export function TopLiveStrip({ className = '' }: TopLiveStripProps) {
         <FreshnessPill
           state={stats.freshnessState}
           indexedBlock={stats.indexedBlock}
-          isPreview={isPreview}
           className="shrink-0 py-0.5 text-[10px]"
         />
       </div>

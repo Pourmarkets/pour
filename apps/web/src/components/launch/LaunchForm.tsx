@@ -827,7 +827,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
       if (!preparedIcon) return;
       setUploadStatus(null);
       if (!webConfig.apiUrl) {
-        setUploadStatus('Preview mode — artwork uploads open once the live server is active.');
+        setUploadStatus('Artwork uploads require a live POUR API connection.');
         return;
       }
 
@@ -851,8 +851,8 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
         void queryClient.invalidateQueries({ queryKey: pourQueryKeys.tokensAll() });
         void queryClient.invalidateQueries({ queryKey: pourQueryKeys.tokenDetail(targetToken) });
       } catch (error) {
-        if (error instanceof ApiClientError && error.code === 'PREVIEW_MODE_READONLY') {
-          setUploadStatus('Preview mode — artwork uploads open once the live server is active.');
+        if (error instanceof ApiClientError && error.code === 'API_UNAVAILABLE') {
+          setUploadStatus('Artwork uploads require a live POUR API connection.');
         } else {
           setUploadStatus(
             formatWalletError(error, 'Artwork upload failed — click retry below.'),

@@ -15,7 +15,7 @@ import { CopyAddress } from '@/components/ui/CopyAddress';
 import { FreshnessPill } from '@/components/ui/FreshnessPill';
 import { TokenAvatar } from '@/components/ui/TokenAvatar';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
-import { getPreviewStats } from '@/lib/previewData';
+import { getPreviewStats } from './fixtures/previewData';
 
 const navigationMock = vi.hoisted(() => ({
   pathname: '/',
@@ -303,18 +303,19 @@ describe('CopyAddress', () => {
 });
 
 describe('TopLiveStrip', () => {
-  it('renders live Buyback Pot ticker with hydration-safe --:--:-- on SSR and live UTC countdown on client', async () => {
+  it('renders live Buyback Pot ticker with hydration-safe --:--:-- on SSR when stats are loaded, and renders nothing without stats', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-10T23:59:45Z'));
 
     try {
-      const ssrHtml = renderToString(
-        <Providers>
-          <TopLiveStrip />
-        </Providers>,
-      );
-      expect(ssrHtml).toContain('Buyback Pot');
-      expect(ssrHtml).toContain('--:--:--');
+      // Without cached live stats, TopLiveStrip renders nothing (zero fabricated values)
+      expect(
+        renderToString(
+          <Providers>
+            <TopLiveStrip />
+          </Providers>,
+        ),
+      ).toBe('');
 
       const queryClient = new QueryClient();
       const customStats = {
@@ -326,6 +327,14 @@ describe('TopLiveStrip', () => {
         data: customStats,
         isPreview: false,
       });
+
+      const ssrHtml = renderToString(
+        <Providers queryClient={queryClient}>
+          <TopLiveStrip />
+        </Providers>,
+      );
+      expect(ssrHtml).toContain('Buyback Pot');
+      expect(ssrHtml).toContain('--:--:--');
 
       render(
         <Providers queryClient={queryClient}>

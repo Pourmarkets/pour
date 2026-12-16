@@ -57,7 +57,6 @@ import {
   quoteFromSqrtPriceX96,
   resolveV3FeeTier,
 } from '@/lib/pool';
-import { getPreviewStats } from '@/lib/previewData';
 import type { TokenSummary } from '@/lib/schemas';
 import { formatWalletError } from '@/lib/walletError';
 
@@ -119,7 +118,7 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
   const { data: statsResult } = useQuery({
     queryKey: pourQueryKeys.stats(),
     queryFn: fetchStats,
-    placeholderData: () => ({ data: getPreviewStats(), isPreview: true }),
+    retry: false,
   });
   const hypeUsdPrice = deriveHypeUsdPrice(statsResult?.data);
 

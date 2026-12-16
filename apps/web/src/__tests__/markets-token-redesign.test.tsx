@@ -9,7 +9,8 @@ import { TradeAndDividendFeed } from '@/components/token/TradeAndDividendFeed';
 import { ZapTradePanel } from '@/components/token/ZapTradePanel';
 import { patchTokenTradeInCache, pourQueryKeys } from '@/hooks/useLiveStream';
 import { getLiveEventsSnapshot, resetLiveFeedForTests } from '@/lib/liveFeed';
-import { PREVIEW_TOKENS, getPreviewTokenDetail } from '@/lib/previewData';
+import { installFixtureApiMock } from './fixtures/mockApi';
+import { PREVIEW_TOKENS, getPreviewTokenDetail } from './fixtures/previewData';
 
 const wagmiMock = vi.hoisted(() => ({
   address: undefined as `0x${string}` | undefined,
@@ -135,44 +136,51 @@ describe('patchTokenTradeInCache & live event feed', () => {
 });
 
 describe('MarketsPage (/markets) and LiveStatusPill', () => {
-  it('renders header, 4 stats cards, all 7 filter chips, 5 sorts, filtering, and sleeping-cat empty state', () => {
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(
-      <Providers queryClient={qc}>
-        <MarketsPage />
-      </Providers>,
-    );
+  it('renders header, 4 stats cards, all 7 filter chips, 5 sorts, filtering, and sleeping-cat empty state', async () => {
+    const restoreApi = installFixtureApiMock();
+    try {
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      render(
+        <Providers queryClient={qc}>
+          <MarketsPage />
+        </Providers>,
+      );
 
-    expect(screen.getByRole('heading', { level: 1, name: 'Markets' })).toBeInTheDocument();
-    const statsRegion = screen.getByLabelText('Protocol market metrics');
-    expect(within(statsRegion).getByText('24h volume')).toBeInTheDocument();
-    expect(within(statsRegion).getByText('Tokens launched')).toBeInTheDocument();
-    expect(within(statsRegion).getByText('Paid to holders')).toBeInTheDocument();
-    expect(within(statsRegion).getByText('Arena pot')).toBeInTheDocument();
+      expect(screen.getByRole('heading', { level: 1, name: 'Markets' })).toBeInTheDocument();
+      const statsRegion = screen.getByLabelText('Protocol market metrics');
+      expect(within(statsRegion).getByText('24h volume')).toBeInTheDocument();
+      expect(within(statsRegion).getByText('Tokens launched')).toBeInTheDocument();
+      expect(within(statsRegion).getByText('Paid to holders')).toBeInTheDocument();
+      expect(within(statsRegion).getByText('Arena pot')).toBeInTheDocument();
 
-    const filterGroup = screen.getByRole('group', { name: 'Filter markets' });
-    for (const label of ['All', 'Gold', 'Bitcoin', 'Stocks', 'Ether', 'X accounts', 'Burn']) {
-      expect(within(filterGroup).getByRole('button', { name: label })).toBeInTheDocument();
+      const filterGroup = screen.getByRole('group', { name: 'Filter markets' });
+      for (const label of ['All', 'Gold', 'Bitcoin', 'Stocks', 'Ether', 'X accounts', 'Burn']) {
+        expect(within(filterGroup).getByRole('button', { name: label })).toBeInTheDocument();
+      }
+
+      const list = screen.getByTestId('markets-list');
+      await waitFor(() => {
+        expect(within(list).getByText('Aurelia Bullion')).toBeInTheDocument();
+      });
+
+      fireEvent.click(within(filterGroup).getByRole('button', { name: 'Gold' }));
+      expect(within(list).getByText('Aurelia Bullion')).toBeInTheDocument();
+      expect(within(list).queryByText('Orbital Foundry')).not.toBeInTheDocument();
+
+      fireEvent.click(within(filterGroup).getByRole('button', { name: 'Stocks' }));
+      expect(within(list).getByText('Jensen Compute')).toBeInTheDocument();
+
+      fireEvent.click(within(filterGroup).getByRole('button', { name: 'X accounts' }));
+      expect(within(list).getByText('Orbital Foundry')).toBeInTheDocument();
+
+      fireEvent.click(within(filterGroup).getByRole('button', { name: 'All' }));
+      const search = screen.getByPlaceholderText('Search name or ticker');
+      fireEvent.change(search, { target: { value: 'NO_SUCH_TOKEN_999' } });
+      expect(screen.getByText('No tokens match that yet.')).toBeInTheDocument();
+      expect(screen.getByRole('img', { name: 'Sleeping Pour cat' })).toBeInTheDocument();
+    } finally {
+      restoreApi();
     }
-
-    const list = screen.getByTestId('markets-list');
-    expect(within(list).getByText('Aurelia Bullion')).toBeInTheDocument();
-
-    fireEvent.click(within(filterGroup).getByRole('button', { name: 'Gold' }));
-    expect(within(list).getByText('Aurelia Bullion')).toBeInTheDocument();
-    expect(within(list).queryByText('Orbital Foundry')).not.toBeInTheDocument();
-
-    fireEvent.click(within(filterGroup).getByRole('button', { name: 'Stocks' }));
-    expect(within(list).getByText('Jensen Compute')).toBeInTheDocument();
-
-    fireEvent.click(within(filterGroup).getByRole('button', { name: 'X accounts' }));
-    expect(within(list).getByText('Orbital Foundry')).toBeInTheDocument();
-
-    fireEvent.click(within(filterGroup).getByRole('button', { name: 'All' }));
-    const search = screen.getByPlaceholderText('Search name or ticker');
-    fireEvent.change(search, { target: { value: 'NO_SUCH_TOKEN_999' } });
-    expect(screen.getByText('No tokens match that yet.')).toBeInTheDocument();
-    expect(screen.getByRole('img', { name: 'Sleeping Pour cat' })).toBeInTheDocument();
   });
 
   it('matches Bitcoin, Ether, and Burn filter modes accurately', () => {

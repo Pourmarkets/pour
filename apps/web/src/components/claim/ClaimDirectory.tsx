@@ -16,7 +16,6 @@ import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { fetchStats, fetchUnclaimedXVaults } from '@/lib/api';
 import { formatUsd } from '@/lib/format';
-import { getPreviewStats } from '@/lib/previewData';
 
 type ClaimSort = 'amount' | 'expiring';
 
@@ -116,13 +115,13 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
     setModalOpen(true);
   }, [mounted]);
 
-  const { data: statsResult } = useQuery({
+  const statsQuery = useQuery({
     queryKey: pourQueryKeys.stats(),
     queryFn: fetchStats,
-    placeholderData: () => ({ data: getPreviewStats(), isPreview: true }),
+    retry: false,
   });
 
-  const stats = statsResult?.data ?? getPreviewStats();
+  const stats = statsQuery.data?.data ?? null;
 
   const activeQuery = {
     q: debouncedQ.length > 0 ? debouncedQ : undefined,
@@ -150,13 +149,13 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
       }),
     getNextPageParam: (lastPage) =>
       lastPage.data.hasMore ? (lastPage.data.nextCursor ?? undefined) : undefined,
+    retry: false,
   });
 
   const vaults = useMemo(
     () => data?.pages.flatMap((page) => page.data.items) ?? [],
     [data],
   );
-  const isPreview = data?.pages[0]?.isPreview ?? statsResult?.isPreview ?? true;
 
   const handleOpenClaimModal = useCallback((vault: UnclaimedXVault): void => {
     setOauthAlert(null);
@@ -204,7 +203,7 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
             Total Unclaimed X Fees
           </p>
           <p className="mt-1 font-display text-3xl font-extrabold tabular-nums text-[var(--ink)] sm:text-4xl">
-            {formatUsd(stats.totalUnclaimedXUsd)}
+            {stats ? formatUsd(stats.totalUnclaimedXUsd) : '—'}
           </p>
         </div>
         <p className="flex items-center gap-2 text-sm font-medium text-[var(--ink2)]">
@@ -316,9 +315,9 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
             ))}
           </div>
         ) : isError ? (
-          <div className="card-porcelain rounded-2xl p-8 text-center">
+          <div role="alert" className="card-porcelain rounded-2xl p-8 text-center">
             <p className="font-display text-base font-bold text-ink">
-              Unable to load X fee vaults
+              Live data is unavailable right now.
             </p>
             <p className="mt-1 text-sm text-ink-secondary">
               {error instanceof Error ? error.message : 'Please retry in a moment.'}
@@ -327,6 +326,7 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
               type="button"
               onClick={() => {
                 void refetch();
+                void statsQuery.refetch();
               }}
               className="btn-porcelain mt-4 inline-flex cursor-pointer items-center rounded-xl px-4 py-2 text-sm"
             >
@@ -337,7 +337,9 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
           <div className="pour-card-lg flex flex-col items-center px-6 py-12 text-center">
             <PourMark size={64} title="No matching X vaults" />
             <h2 className="mt-4 font-display text-2xl text-[var(--ink)]">
-              No unclaimed X vaults match your search
+              {debouncedQ.length > 0
+                ? 'No unclaimed X vaults match your search'
+                : 'No unclaimed X vaults yet.'}
             </h2>
             <p className="mt-1 max-w-md text-sm text-[var(--ink2)]">
               Try searching a different X handle or toggling expired vaults into view.
@@ -360,7 +362,6 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
                 <UnclaimedVaultCard
                   key={`${vault.handleHash}-${vault.token}-${vault.quoteAsset}`}
                   vault={vault}
-                  isPreview={isPreview}
                   onOpenClaimModal={handleOpenClaimModal}
                 />
               ))}

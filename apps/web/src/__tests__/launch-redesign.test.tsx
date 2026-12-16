@@ -33,7 +33,7 @@ import {
   isDividendAssetPayable,
   parseTeamSplitsTextarea,
 } from '@/lib/launch';
-import { PREVIEW_TOKENS } from '@/lib/previewData';
+import { PREVIEW_TOKENS } from './fixtures/previewData';
 import type { TokenSummary } from '@/lib/schemas';
 
 const navigationMock = vi.hoisted(() => ({

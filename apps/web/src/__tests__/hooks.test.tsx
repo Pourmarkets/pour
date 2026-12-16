@@ -9,7 +9,7 @@ import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { useReferral } from '@/hooks/useReferral';
 import { useUtcCountdown } from '@/hooks/useUtcCountdown';
-import { getPreviewArenaLeaderboard, getPreviewStats } from '@/lib/previewData';
+import { getPreviewArenaLeaderboard, getPreviewStats } from './fixtures/previewData';
 import type { WsConstructor, WsLike } from '@/lib/ws';
 
 function CountdownHarness({ target }: { readonly target?: number }) {

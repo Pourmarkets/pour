@@ -5,6 +5,7 @@ import { HomeArenaSection } from '@/components/home/HomeArenaSection';
 import { PickWhatsInsideSection } from '@/components/home/PickWhatsInsideSection';
 import { PouringNowSection } from '@/components/home/PouringNowSection';
 import { StepsSection } from '@/components/home/StepsSection';
+import { getWebConfig } from '@/lib/config';
 
 export const metadata: Metadata = {
   title: 'POUR · Memes with something real inside',
@@ -13,14 +14,16 @@ export const metadata: Metadata = {
 };
 
 export default function HomePage() {
+  const { appLive } = getWebConfig();
+
   return (
     <div className="pour-home">
       <HeroSection />
       <PickWhatsInsideSection />
       <StepsSection />
       <FeesSection />
-      <PouringNowSection />
-      <HomeArenaSection />
+      {appLive && <PouringNowSection />}
+      {appLive && <HomeArenaSection />}
     </div>
   );
 }

@@ -9,35 +9,36 @@ import { WordReveal } from '@/components/motion/MotionPrimitives';
 import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { fetchTokens } from '@/lib/api';
-import { PREVIEW_NOW_SECONDS, listPreviewTokens } from '@/lib/previewData';
+import { getWebConfig } from '@/lib/config';
 
 const HOME_MARKETS_QUERY = { filter: 'all', sort: 'trending', limit: 5 } as const;
 
 /** Top 5 trending tokens on the home page, sharing MarketTokenRow with /markets. */
 export function PouringNowSection() {
+  const { appLive } = getWebConfig();
   const mounted = useMounted();
-  const { connected, status } = useLiveStream({ subscribeArena: false, subscribeTrades: true });
-  const [nowSeconds, setNowSeconds] = useState<number>(PREVIEW_NOW_SECONDS);
+  const { connected, status } = useLiveStream({
+    subscribeArena: false,
+    subscribeTrades: true,
+    enabled: appLive,
+  });
+  const [nowSeconds, setNowSeconds] = useState<number>(0);
 
-  const { data: result } = useQuery({
+  const {
+    data: result,
+    isPending,
+    isError,
+    refetch,
+  } = useQuery({
     queryKey: pourQueryKeys.tokens(HOME_MARKETS_QUERY),
     queryFn: () => fetchTokens(HOME_MARKETS_QUERY),
-    placeholderData: () => ({
-      data: listPreviewTokens(HOME_MARKETS_QUERY),
-      isPreview: true,
-    }),
+    enabled: appLive,
+    retry: false,
     refetchInterval: connected ? false : 15_000,
   });
 
-  const isPreview = result?.isPreview ?? true;
-  const items = result?.data.items ?? listPreviewTokens(HOME_MARKETS_QUERY).items;
-
   useEffect(() => {
     if (!mounted) return;
-    if (isPreview) {
-      setNowSeconds(PREVIEW_NOW_SECONDS);
-      return;
-    }
     const tick = (): void => {
       setNowSeconds(Math.floor(Date.now() / 1000));
     };
@@ -46,7 +47,14 @@ export function PouringNowSection() {
     return () => {
       window.clearInterval(timer);
     };
-  }, [isPreview, mounted]);
+  }, [mounted]);
+
+  if (!appLive) {
+    return null;
+  }
+
+  const items = result?.data.items ?? [];
+  const showLiveBadge = status === 'connected' && !isError && !isPending;
 
   return (
     <section id="pouring" data-tone="paper" className="pour-markets">
@@ -54,7 +62,7 @@ export function PouringNowSection() {
         <div className="pour-mhead">
           <WordReveal text="Pouring now." as="h2" />
           <div className="flex flex-wrap items-center gap-4">
-            <LiveStatusPill status={status === 'disabled' ? 'connected' : status} />
+            {showLiveBadge && <LiveStatusPill status="connected" />}
             <Link href="/markets" className="pour-btn">
               All markets
             </Link>
@@ -62,10 +70,47 @@ export function PouringNowSection() {
         </div>
 
         <div className="pour-list" data-testid="pouring-now-list">
-          <MarketListHeader />
-          {items.slice(0, 5).map((token) => (
-            <MarketTokenRow key={token.address} token={token} nowSeconds={nowSeconds} />
-          ))}
+          {isPending ? (
+            <div data-testid="pouring-now-loading" aria-label="Loading live markets" className="space-y-3 py-6">
+              {Array.from({ length: 3 }, (_, idx) => (
+                <div
+                  key={idx}
+                  className="h-14 animate-pulse rounded-xl bg-[var(--pour-surface-secondary)]"
+                />
+              ))}
+            </div>
+          ) : isError ? (
+            <div
+              role="alert"
+              data-testid="pouring-now-error"
+              className="pour-empty py-10 text-center"
+            >
+              <p>Live data is unavailable right now.</p>
+              <button
+                type="button"
+                onClick={() => {
+                  void refetch();
+                }}
+                className="pour-btn pour-btn-sm mt-4"
+              >
+                Retry
+              </button>
+            </div>
+          ) : items.length === 0 ? (
+            <div data-testid="pouring-now-empty" className="pour-empty py-10 text-center">
+              <p>No tokens have launched yet.</p>
+              <Link href="/launch" className="pour-btn pour-btn-solid pour-btn-sm mt-4">
+                Launch the first token
+              </Link>
+            </div>
+          ) : (
+            <>
+              <MarketListHeader />
+              {items.slice(0, 5).map((token) => (
+                <MarketTokenRow key={token.address} token={token} nowSeconds={nowSeconds} />
+              ))}
+            </>
+          )}
         </div>
       </div>
     </section>

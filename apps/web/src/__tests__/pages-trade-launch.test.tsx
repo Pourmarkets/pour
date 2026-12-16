@@ -22,11 +22,12 @@ import { TradeAndDividendFeed } from '@/components/token/TradeAndDividendFeed';
 import { XBeneficiaryCard } from '@/components/token/XBeneficiaryCard';
 import { ZapTradePanel } from '@/components/token/ZapTradePanel';
 import type { TeamSplitRowInput, VaultModeId } from '@/lib/launch';
+import { installFixtureApiMock } from './fixtures/mockApi';
 import {
   getPreviewTokenCandles,
   getPreviewTokenDetail,
   PREVIEW_TOKENS,
-} from '@/lib/previewData';
+} from './fixtures/previewData';
 
 const navigationMock = vi.hoisted(() => ({
   pathname: '/launch',
@@ -288,40 +289,62 @@ describe('LaunchForm (/launch single-page redesign)', () => {
 });
 
 describe('Verified Montra CTO page (/cto)', () => {
-  it('rejects invalid EVM addresses, resolves preview eligibility states, and links to /launch?cto=...', () => {
-    renderWithProviders(<CtoPage />);
+  it('rejects invalid EVM addresses, resolves live registry eligibility states, and links to /launch?cto=...', async () => {
+    const { unmount } = renderWithProviders(<CtoPage />);
 
     expect(
       screen.getByRole('heading', { name: /Migrate a Token from Montra/i }),
     ).toBeInTheDocument();
 
-    const input = screen.getByLabelText(/Montra Origin Token Address/i);
+    const unconfiguredInput = screen.getByLabelText(/Montra Origin Token Address/i);
 
     // Invalid EVM address rejection
-    fireEvent.change(input, { target: { value: 'not-an-address' } });
+    fireEvent.change(unconfiguredInput, { target: { value: 'not-an-address' } });
     expect(screen.getByRole('alert')).toHaveTextContent(/valid token address/i);
 
-    // Already Migrated preview CTO origin from PREVIEW_TOKENS
+    // Unconfigured contracts surface unavailable instead of fabricated status
     const migratedOrigin = getAddress('0x7777000000000000000000000000000000000001');
-    fireEvent.change(input, { target: { value: migratedOrigin } });
-    expect(screen.getByText('Already Migrated')).toBeInTheDocument();
+    fireEvent.change(unconfiguredInput, { target: { value: migratedOrigin } });
+    expect(screen.getByText('Registry Check Unavailable')).toBeInTheDocument();
+    unmount();
 
-    // Unregistered preview address
-    fireEvent.change(input, {
-      target: { value: '0x000000000000000000000000000000000000dEaD' },
+    await withConfiguredContracts(() => {
+      // Already Migrated (ctoUsed == true)
+      wagmiMock.readContractByFn = { ctoUsed: true, isRegistered: true };
+      const { rerender } = renderWithProviders(<CtoPage />);
+      const input = screen.getByLabelText(/Montra Origin Token Address/i);
+      fireEvent.change(input, { target: { value: migratedOrigin } });
+      expect(screen.getByText('Already Migrated')).toBeInTheDocument();
+
+      // Unregistered address (ctoUsed == false, isRegistered == false)
+      wagmiMock.readContractByFn = { ctoUsed: false, isRegistered: false };
+      rerender(
+        <Providers>
+          <CtoPage />
+        </Providers>,
+      );
+      fireEvent.change(input, {
+        target: { value: '0x000000000000000000000000000000000000dEaD' },
+      });
+      expect(screen.getByText('Not Registered on Montra')).toBeInTheDocument();
+
+      // Eligible Montra origin (ctoUsed == false, isRegistered == true)
+      wagmiMock.readContractByFn = { ctoUsed: false, isRegistered: true };
+      rerender(
+        <Providers>
+          <CtoPage />
+        </Providers>,
+      );
+      const eligibleOrigin = getAddress('0x7777000000000000000000000000000000000099');
+      fireEvent.change(input, { target: { value: eligibleOrigin } });
+      expect(
+        screen.getByText(/Eligible for Verified Montra CTO · 1\.2x Day-1 Arena Ranking Boost/i),
+      ).toBeInTheDocument();
+      expect(screen.getByText(/50% anti-wash cap unchanged/i)).toBeInTheDocument();
+
+      const ctaLink = screen.getByRole('link', { name: /Launch Verified CTO/i });
+      expect(ctaLink).toHaveAttribute('href', `/launch?cto=${eligibleOrigin}`);
     });
-    expect(screen.getByText('Not Registered on Montra')).toBeInTheDocument();
-
-    // Eligible Montra origin -> shows 1.2x Day-1 Boost and /launch?cto= link
-    const eligibleOrigin = getAddress('0x7777000000000000000000000000000000000099');
-    fireEvent.change(input, { target: { value: eligibleOrigin } });
-    expect(
-      screen.getByText(/Eligible for Verified Montra CTO · 1\.2x Day-1 Arena Ranking Boost/i),
-    ).toBeInTheDocument();
-    expect(screen.getByText(/50% anti-wash cap unchanged/i)).toBeInTheDocument();
-
-    const ctaLink = screen.getByRole('link', { name: /Launch Verified CTO/i });
-    expect(ctaLink).toHaveAttribute('href', `/launch?cto=${eligibleOrigin}`);
   });
 });
 
@@ -497,46 +520,56 @@ describe('TradeAndDividendFeed', () => {
 
 describe('Token Detail Trading Terminal (/token/[address])', () => {
   it('renders invalid-address and not-found fallbacks cleanly with back-to-explore links', async () => {
-    const invalidUi = await TokenDetailPage({
-      params: Promise.resolve({ address: 'invalid-token-address' }),
-    });
-    const { rerender } = renderWithProviders(invalidUi);
-    expect(screen.getByText(/Invalid Token Address/i)).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /All markets/i })).toHaveAttribute('href', '/markets');
+    const restoreApi = installFixtureApiMock();
+    try {
+      const invalidUi = await TokenDetailPage({
+        params: Promise.resolve({ address: 'invalid-token-address' }),
+      });
+      const { rerender } = renderWithProviders(invalidUi);
+      expect(screen.getByText(/Invalid Token Address/i)).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: /All markets/i })).toHaveAttribute('href', '/markets');
 
-    const unknownUi = await TokenDetailPage({
-      params: Promise.resolve({ address: '0x9999000000000000000000000000000000009999' }),
-    });
-    rerender(<Providers>{unknownUi}</Providers>);
-    await waitFor(() => {
-      expect(screen.getByText(/Token Not Found/i)).toBeInTheDocument();
-    });
-    expect(screen.getByRole('link', { name: /All markets/i })).toHaveAttribute('href', '/markets');
+      const unknownUi = await TokenDetailPage({
+        params: Promise.resolve({ address: '0x9999000000000000000000000000000000009999' }),
+      });
+      rerender(<Providers>{unknownUi}</Providers>);
+      await waitFor(() => {
+        expect(screen.getByText(/Token Not Found/i)).toBeInTheDocument();
+      });
+      expect(screen.getByRole('link', { name: /All markets/i })).toHaveAttribute('href', '/markets');
+    } finally {
+      restoreApi();
+    }
   });
 
   it('composes full trading terminal with header, OHLCV chart, Zap panel, dividends, X card, referral box, and feed', async () => {
-    // PREVIEW_TOKENS[2] = Jensen Compute (vaultMode: 2 Combo 50/50, isCto: true, xHandle: 'kinetiq_ai')
-    const comboCtoToken = PREVIEW_TOKENS[2]!;
-    const pageUi = await TokenDetailPage({
-      params: Promise.resolve({ address: comboCtoToken.address }),
-    });
+    const restoreApi = installFixtureApiMock();
+    try {
+      // PREVIEW_TOKENS[2] = Jensen Compute (vaultMode: 2 Combo 50/50, isCto: true, xHandle: 'kinetiq_ai')
+      const comboCtoToken = PREVIEW_TOKENS[2]!;
+      const pageUi = await TokenDetailPage({
+        params: Promise.resolve({ address: comboCtoToken.address }),
+      });
 
-    const { container } = renderWithProviders(pageUi);
+      const { container } = renderWithProviders(pageUi);
 
-    await waitFor(() => {
-      expect(screen.getByRole('heading', { name: /Jensen Compute/i })).toBeInTheDocument();
-    });
+      await waitFor(() => {
+        expect(screen.getByRole('heading', { name: /Jensen Compute/i })).toBeInTheDocument();
+      });
 
-    expect(screen.getAllByText(/\$JENSN/i).length).toBeGreaterThan(0);
-    expect(screen.getByText('Montra CTO')).toBeInTheDocument();
-    expect(screen.getByText('@kinetiq_ai')).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: /What's inside/i })).toBeInTheDocument();
-    expect(
-      screen.getByRole('button', { name: /Copy Referral Link · Earn 25% Instant HYPE/i }),
-    ).toBeInTheDocument();
-    expect(screen.getAllByTestId('ohlcv-candle').length).toBeGreaterThan(0);
-    expect(screen.getByRole('tab', { name: /Recent Swaps/i })).toBeInTheDocument();
-    expect(container.innerHTML).not.toContain('data:');
+      expect(screen.getAllByText(/\$JENSN/i).length).toBeGreaterThan(0);
+      expect(screen.getByText('Montra CTO')).toBeInTheDocument();
+      expect(screen.getByText('@kinetiq_ai')).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: /What's inside/i })).toBeInTheDocument();
+      expect(
+        screen.getByRole('button', { name: /Copy Referral Link · Earn 25% Instant HYPE/i }),
+      ).toBeInTheDocument();
+      expect(screen.getAllByTestId('ohlcv-candle').length).toBeGreaterThan(0);
+      expect(screen.getByRole('tab', { name: /Recent Swaps/i })).toBeInTheDocument();
+      expect(container.innerHTML).not.toContain('data:');
+    } finally {
+      restoreApi();
+    }
   });
 });
 

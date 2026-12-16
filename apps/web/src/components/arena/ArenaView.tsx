@@ -11,7 +11,6 @@ import { ArenaTokenTable } from '@/components/arena/ArenaTokenTable';
 import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { fetchArenaLeaderboard } from '@/lib/api';
-import { getPreviewArenaLeaderboard } from '@/lib/previewData';
 
 /** Interactive Daily HYPE Buyback Arena view wired to live WebSocket updates and epoch selection. */
 export function ArenaView() {
@@ -32,30 +31,81 @@ export function ArenaView() {
     };
   }, [mounted]);
 
-  const { data: currentResult } = useQuery({
+  const currentQuery = useQuery({
     queryKey: pourQueryKeys.arena(),
     queryFn: () => fetchArenaLeaderboard(),
-    placeholderData: () => ({ data: getPreviewArenaLeaderboard(), isPreview: true }),
+    retry: false,
   });
 
-  const currentEpoch = (currentResult?.data ?? getPreviewArenaLeaderboard()).epoch;
-
-  const { data: activeResult } = useQuery({
+  const activeQuery = useQuery({
     queryKey: pourQueryKeys.arena(selectedEpoch),
     queryFn: () => fetchArenaLeaderboard(selectedEpoch),
-    placeholderData: () => ({
-      data: getPreviewArenaLeaderboard(selectedEpoch),
-      isPreview: true,
-    }),
+    retry: false,
   });
 
-  const arena = activeResult?.data ?? getPreviewArenaLeaderboard(selectedEpoch);
-  const isPreview = activeResult?.isPreview ?? true;
+  if (activeQuery.isPending) {
+    return (
+      <div className="space-y-8">
+        <header className="pour-ph">
+          <div>
+            <h1>Daily HYPE Buyback Arena</h1>
+          </div>
+          <p>
+            Every native HYPE swap feeds today&apos;s pot. After UTC midnight, anyone can propose
+            top contenders during the 15-minute challenge window and finalize payouts on-chain.
+          </p>
+        </header>
+        <div aria-label="Loading Daily Arena" data-testid="arena-loading" className="space-y-6">
+          <div className="pour-box h-44 animate-pulse" />
+          <div className="pour-box h-64 animate-pulse" />
+        </div>
+      </div>
+    );
+  }
+
+  if (activeQuery.isError || !activeQuery.data) {
+    return (
+      <div className="space-y-8">
+        <header className="pour-ph">
+          <div>
+            <h1>Daily HYPE Buyback Arena</h1>
+          </div>
+          <p>
+            Every native HYPE swap feeds today&apos;s pot. After UTC midnight, anyone can propose
+            top contenders during the 15-minute challenge window and finalize payouts on-chain.
+          </p>
+        </header>
+        <div role="alert" data-testid="arena-error" className="pour-box py-10 text-center">
+          <p className="font-display text-2xl text-[var(--ink)]">
+            Live data is unavailable right now.
+          </p>
+          <p className="mt-2 text-sm text-[var(--ink2)]">
+            {activeQuery.error instanceof Error
+              ? activeQuery.error.message
+              : 'Please retry in a moment.'}
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              void currentQuery.refetch();
+              void activeQuery.refetch();
+            }}
+            className="pour-btn pour-btn-solid pour-btn-sm mt-5"
+          >
+            Retry
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const arena = activeQuery.data.data;
+  const currentEpoch = currentQuery.data?.data.epoch ?? arena.epoch;
   const isCurrentSelection = selectedEpoch === undefined || selectedEpoch === currentEpoch;
 
   const status = resolveArenaEpochStatus({
     finalized: arena.finalized,
-    isPreview,
+    isPreview: false,
     isCurrentSelection,
     mounted,
     nowSeconds,
@@ -71,7 +121,7 @@ export function ArenaView() {
         selectedEpoch={selectedEpoch}
         onSelectEpoch={setSelectedEpoch}
         status={status}
-        isPreview={isPreview}
+        isPreview={false}
       />
       <ArenaTokenTable arena={arena} status={status} />
       <ArenaReferrerTable arena={arena} status={status} />
