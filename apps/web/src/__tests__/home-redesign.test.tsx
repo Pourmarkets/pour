@@ -142,9 +142,9 @@ describe('PickWhatsInsideSection tabs and keyboard navigation', () => {
       vi.advanceTimersByTime(450);
     });
 
-    expect(screen.getByText('UBTC')).toBeInTheDocument();
+    expect(screen.getByText('UETH')).toBeInTheDocument();
     expect(
-      screen.getByText('Hold a meme, collect bitcoin. Paid pro rata to your bag.'),
+      screen.getByText('Every trade drips ether into the vault for holders.'),
     ).toBeInTheDocument();
     expect(screen.getByTestId('inside-cat-liquid')).toHaveStyle({ transform: 'translateY(38px)' });
 
@@ -152,7 +152,7 @@ describe('PickWhatsInsideSection tabs and keyboard navigation', () => {
     act(() => {
       vi.advanceTimersByTime(450);
     });
-    expect(screen.getByText('XAUt0')).toBeInTheDocument();
+    expect(screen.getByText('UBTC')).toBeInTheDocument();
   });
 
   it('swaps tabs immediately without drain delay under prefers-reduced-motion', () => {

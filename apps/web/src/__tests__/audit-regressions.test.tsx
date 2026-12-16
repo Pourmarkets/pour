@@ -334,6 +334,7 @@ describe('Whole-branch audit regressions', () => {
         const [splits, setSplits] = useState<readonly TeamSplitRowInput[]>([
           { account: '0x1111111111111111111111111111111111111111', bps: '10000' },
         ]);
+        const liveGold = new Set<string>([ELYSIUM_ADDRESSES.XAUT0.toLowerCase()]);
         return (
           <VaultModeSelector
             vaultMode={mode}
@@ -341,6 +342,7 @@ describe('Whole-branch audit regressions', () => {
             quoteAsset={ELYSIUM_ADDRESSES.XAUT0}
             dividendRewardAsset={reward}
             onDividendRewardAssetChange={setReward}
+            liveGoldAddresses={liveGold}
             xHandle={xHandle}
             onXHandleChange={setXHandle}
             teamSplits={splits}
@@ -381,7 +383,7 @@ describe('Whole-branch audit regressions', () => {
       expect(built.params.dividendRewardAsset).toBe(ELYSIUM_ADDRESSES.XAUT0);
     });
 
-    it('defaults LaunchForm dividendRewardAsset to the active pair (HYPE native zeroAddress, or Gold XAUt0 when Gold pair selected)', async () => {
+    it('defaults LaunchForm dividendRewardAsset to the active pair (HYPE native zeroAddress, or UBTC when Bitcoin pair selected) and hides unbacked Gold', async () => {
       await withConfiguredEnv(async () => {
         wagmiMock.isConnected = true;
         wagmiMock.address = getAddress('0x8888000000000000000000000000000000000001');
@@ -398,14 +400,22 @@ describe('Whole-branch audit regressions', () => {
             ?.checked,
         ).toBe(true);
 
-        // Selecting Gold (XAUt0) pair defaults Pay holders in to XAUt0 with zero Preview badge
-        const goldPair = document.querySelector<HTMLInputElement>(
-          'input[name="pair"][value="XAUt0"]',
+        // Gold (XAUt0) stays hidden until live supply and price source are confirmed on-chain
+        expect(document.querySelector('input[name="pair"][value="XAUt0"]')).toBeNull();
+        expect(
+          document.querySelector(
+            `input[name="asset"][value="${getAddress(ELYSIUM_ADDRESSES.XAUT0)}"]`,
+          ),
+        ).toBeNull();
+
+        // Selecting Bitcoin (UBTC) pair defaults Pay holders in to UBTC with zero Preview badge
+        const ubtcPair = document.querySelector<HTMLInputElement>(
+          'input[name="pair"][value="UBTC"]',
         )!;
-        fireEvent.click(goldPair);
+        fireEvent.click(ubtcPair);
         expect(
           document.querySelector<HTMLInputElement>(
-            `input[name="asset"][value="${getAddress(ELYSIUM_ADDRESSES.XAUT0)}"]`,
+            `input[name="asset"][value="${getAddress(ELYSIUM_ADDRESSES.UBTC)}"]`,
           )?.checked,
         ).toBe(true);
         expect(screen.queryByText('Preview')).not.toBeInTheDocument();
