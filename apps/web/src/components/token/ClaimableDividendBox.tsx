@@ -1,6 +1,6 @@
 'use client';
 
-import { HARD_ASSET_DIVIDEND_VAULT_ABI } from '@pour/shared';
+import { HARD_ASSET_DIVIDEND_VAULT_ABI, getExplorerTxUrl } from '@pour/shared';
 import { useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, ExternalLink } from 'lucide-react';
 import { useEffect, useId, useMemo, useState } from 'react';
@@ -17,7 +17,6 @@ import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { getWebConfig } from '@/lib/config';
 import { formatTokenAmount, formatUsd } from '@/lib/format';
-import { EXPLORER_BASE } from '@/lib/launch';
 import { getAssetDecimals } from '@/lib/pool';
 import type { TokenDividendItem, TokenSummary } from '@/lib/schemas';
 import { formatWalletError } from '@/lib/walletError';
@@ -263,7 +262,7 @@ export function ClaimableDividendBox({
                 <span>{isConfirmed ? 'Dividends claimed!' : 'Claim pending...'}</span>
               </span>
               <a
-                href={`${EXPLORER_BASE}/tx/${txHash}`}
+                href={getExplorerTxUrl(txHash, webConfig.chainId)}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 font-mono underline"

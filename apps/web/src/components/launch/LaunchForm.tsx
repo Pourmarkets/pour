@@ -8,6 +8,7 @@ import {
   HARD_ASSET_FILLER_ABI,
   LAUNCH_FACTORY_ABI,
   MULTICALL3_ABI,
+  getExplorerTxUrl,
   hashXHandle,
   normalizeXHandle,
 } from '@pour/shared';
@@ -58,7 +59,6 @@ import {
   type AllowedImageMimeType,
   DIRECT_QUOTE_OPTIONS,
   DIVIDEND_REWARD_OPTIONS,
-  EXPLORER_BASE,
   type FillerRateSnapshot,
   GOLD_ASSET_ADDRESSES,
   LAUNCH_FEE_TIERS,
@@ -1785,7 +1785,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                     <div className="flex flex-wrap items-center justify-center gap-2">
                       {launchTxHash && (
                         <a
-                          href={`${EXPLORER_BASE}/tx/${launchTxHash}`}
+                          href={getExplorerTxUrl(launchTxHash, webConfig.chainId)}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="inline-flex items-center gap-1 rounded-full border border-[color-mix(in_srgb,var(--paper)_30%,transparent)] px-3 py-1.5 text-xs font-semibold text-[var(--paper)]"

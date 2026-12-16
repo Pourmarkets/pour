@@ -102,7 +102,7 @@ Verify every deployed contract (`MontraRegistryAdapter`, `AssetRegistry`, `MemeT
 forge verify-contract \
   --chain-id 99901 \
   --verifier blockscout \
-  --verifier-url "https://explorer.elysium.kinetiq.xyz/api/" \
+  --verifier-url "https://elysium.kinetiq.xyz/api/" \
   --compiler-version 0.8.28 \
   --num-of-optimizations 200 \
   --via-ir \

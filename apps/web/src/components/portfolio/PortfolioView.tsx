@@ -4,6 +4,7 @@ import {
   DAILY_ARENA_ABI,
   LAUNCH_HOOK_ABI,
   REFERRAL_VAULT_ABI,
+  getExplorerTxUrl,
 } from '@pour/shared';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -39,7 +40,7 @@ import { useMounted } from '@/hooks/useMounted';
 import { fetchTokens } from '@/lib/api';
 import { getWebConfig } from '@/lib/config';
 import { formatCompactUsd, formatHypeFromWei, formatTokenAmount, formatUsd } from '@/lib/format';
-import { DIRECT_QUOTE_OPTIONS, EXPLORER_BASE } from '@/lib/launch';
+import { DIRECT_QUOTE_OPTIONS } from '@/lib/launch';
 import { buildReferralUrl } from '@/lib/referral';
 import { formatWalletError } from '@/lib/walletError';
 
@@ -395,7 +396,7 @@ export function PortfolioView() {
                 <span>Claim confirmed on {webConfig.chain.name}.</span>
                 {claimTxHash && (
                   <a
-                    href={`${EXPLORER_BASE}/tx/${claimTxHash}`}
+                    href={getExplorerTxUrl(claimTxHash, webConfig.chainId)}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1 font-mono underline"

@@ -1,13 +1,14 @@
 'use client';
 
+import { getExplorerTxUrl } from '@pour/shared';
 import { Activity, Coins, ExternalLink } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { SegmentedPill } from '@/components/motion/MotionPrimitives';
 import { AssetBadge, resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { CopyAddress } from '@/components/ui/CopyAddress';
 import { formatCandleTimeUtc } from '@/lib/candles';
+import { getWebConfig } from '@/lib/config';
 import { formatBps, formatTokenAmount, formatUsd } from '@/lib/format';
-import { EXPLORER_BASE } from '@/lib/launch';
 import { getAssetDecimals } from '@/lib/pool';
 import type { TokenDividendItem, TokenSummary, TokenSwapItem } from '@/lib/schemas';
 
@@ -26,6 +27,7 @@ export function TradeAndDividendFeed({
   className = '',
 }: TradeAndDividendFeedProps) {
   const [tab, setTab] = useState<'swaps' | 'dividends'>('swaps');
+  const webConfig = getWebConfig();
   const seenIdsRef = useRef<Set<string> | null>(null);
   const [flashingIds, setFlashingIds] = useState<ReadonlyMap<string, 'up' | 'down'>>(new Map());
 
@@ -169,7 +171,7 @@ export function TradeAndDividendFeed({
 
                       <td className="py-2.5 pl-3 text-right whitespace-nowrap">
                         <a
-                          href={`${EXPLORER_BASE}/tx/${swap.txHash}`}
+                          href={getExplorerTxUrl(swap.txHash, webConfig.chainId)}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="inline-flex items-center gap-1 font-mono text-[11px] text-[var(--ink2)] underline hover:text-[var(--ink)]"
@@ -229,7 +231,7 @@ export function TradeAndDividendFeed({
                     </td>
                     <td className="py-2.5 pl-3 text-right whitespace-nowrap">
                       <a
-                        href={`${EXPLORER_BASE}/tx/${conv.txHash}`}
+                        href={getExplorerTxUrl(conv.txHash, webConfig.chainId)}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="inline-flex items-center gap-1 font-mono text-[11px] text-[var(--ink2)] underline hover:text-[var(--ink)]"

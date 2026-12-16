@@ -1,6 +1,11 @@
 'use client';
 
-import { type ArenaLeaderboard, DAILY_ARENA_ABI, MIN_UNIQUE_BUYERS_TOKEN } from '@pour/shared';
+import {
+  type ArenaLeaderboard,
+  DAILY_ARENA_ABI,
+  MIN_UNIQUE_BUYERS_TOKEN,
+  getExplorerTxUrl,
+} from '@pour/shared';
 import { useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, ExternalLink, Gavel, Trophy } from 'lucide-react';
 import Link from 'next/link';
@@ -18,7 +23,6 @@ import { formatHypeFromWei, formatTokenAmount } from '@/lib/format';
 import { formatWalletError } from '@/lib/walletError';
 
 const MIN_BUYERS = Number(MIN_UNIQUE_BUYERS_TOKEN);
-import { EXPLORER_BASE } from '@/lib/launch';
 
 export interface ArenaTokenTableProps {
   readonly arena: ArenaLeaderboard;
@@ -165,7 +169,7 @@ export function ArenaTokenTable({ arena, status, className = '' }: ArenaTokenTab
             </span>
           </span>
           <a
-            href={`${EXPLORER_BASE}/tx/${txHash}`}
+            href={getExplorerTxUrl(txHash, webConfig.chainId)}
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1 font-mono underline hover:opacity-80"

@@ -12,7 +12,7 @@ Reference checklist for registering POUR ecosystem tokens, Uniswap V4 pools, and
 | Chain ID | `99901` (`0x1863d`) |
 | Native Currency | `HYPE` (18 decimals, zero-address sentinel `0x0000000000000000000000000000000000000000`) |
 | Wrapped Native Currency (`WHYPE`) | `0xbA876237B0F021A6c6D852d6c26E107997cC5E81` |
-| Block Explorer | `https://explorer.elysium.kinetiq.xyz` |
+| Block Explorer | `https://elysium.kinetiq.xyz` |
 | DEX Protocol | Uniswap V4 (`PoolManager` at `0xE2e105d3F7209A9DA11f83cCf3E7398a753823F1`) |
 | Canonical Tick Spacing | `200` |
 | Token Fixed Supply | `1,000,000,000` (`18` decimals, immutable, minted into permanent single-sided V4 LP) |

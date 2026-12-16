@@ -11,6 +11,9 @@ import {
   ELYSIUM_TESTNET,
   HARD_ASSET_CATALOG,
   assertRpcChainId,
+  getExplorerAddressUrl,
+  getExplorerBaseUrl,
+  getExplorerTxUrl,
 } from '../chain.js';
 
 describe('Elysium chain configuration & canonical addresses', () => {
@@ -148,6 +151,51 @@ describe('Elysium chain configuration & canonical addresses', () => {
       if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) continue;
       const content = fs.readFileSync(fullPath, 'utf8');
       if (content.includes(forbiddenHost)) {
+        offenders.push(relPath);
+      }
+    }
+
+    expect(offenders).toEqual([]);
+  });
+
+  it('builds tx and address explorer links from blockExplorers.default and forbids dead explorer host outside tests', () => {
+    const sampleHash = '0x' + 'ab'.repeat(32);
+    const sampleAddr = '0x1111000000000000000000000000000000000001';
+
+    expect(getExplorerBaseUrl()).toBe('https://elysium.kinetiq.xyz');
+    expect(getExplorerBaseUrl(99_801)).toBe('https://testnet.elysium.kinetiq.xyz');
+    expect(getExplorerTxUrl(sampleHash)).toBe(`https://elysium.kinetiq.xyz/tx/${sampleHash}`);
+    expect(getExplorerAddressUrl(sampleAddr)).toBe(
+      `https://elysium.kinetiq.xyz/address/${sampleAddr}`,
+    );
+    expect(getExplorerTxUrl(sampleHash, 99_801)).toBe(
+      `https://testnet.elysium.kinetiq.xyz/tx/${sampleHash}`,
+    );
+    expect(getExplorerAddressUrl(sampleAddr, 99_801)).toBe(
+      `https://testnet.elysium.kinetiq.xyz/address/${sampleAddr}`,
+    );
+
+    const repoRoot = path.resolve(import.meta.dirname, '..', '..', '..', '..');
+    const forbiddenExplorer = ['explorer', 'elysium', 'kinetiq', 'xyz'].join('.');
+    const trackedFiles = execFileSync('git', ['ls-files'], { cwd: repoRoot, encoding: 'utf8' })
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(
+        (line) =>
+          line.length > 0 &&
+          line !== 'pnpm-lock.yaml' &&
+          !line.includes('__tests__') &&
+          !line.endsWith('.test.ts') &&
+          !line.endsWith('.test.tsx'),
+      );
+
+    const offenders: string[] = [];
+    for (const relPath of trackedFiles) {
+      if (/\.(png|jpe?g|webp|woff2?|ico)$/i.test(relPath)) continue;
+      const fullPath = path.join(repoRoot, relPath);
+      if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) continue;
+      const content = fs.readFileSync(fullPath, 'utf8');
+      if (content.includes(forbiddenExplorer)) {
         offenders.push(relPath);
       }
     }

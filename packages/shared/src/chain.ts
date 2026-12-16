@@ -84,6 +84,22 @@ export const ELYSIUM_TESTNET: Chain = defineChain({
   testnet: true,
 });
 
+/** Returns the canonical block explorer base URL from chain `blockExplorers.default` (no trailing slash). */
+export function getExplorerBaseUrl(chainId: number = ELYSIUM_MAINNET.id): string {
+  const chain = chainId === ELYSIUM_TESTNET.id ? ELYSIUM_TESTNET : ELYSIUM_MAINNET;
+  return chain.blockExplorers!.default.url.replace(/\/+$/, '');
+}
+
+/** Builds the canonical Elysium block explorer transaction URL (`/tx/<hash>`). */
+export function getExplorerTxUrl(txHash: string, chainId: number = ELYSIUM_MAINNET.id): string {
+  return `${getExplorerBaseUrl(chainId)}/tx/${txHash}`;
+}
+
+/** Builds the canonical Elysium block explorer address URL (`/address/<addr>`). */
+export function getExplorerAddressUrl(address: string, chainId: number = ELYSIUM_MAINNET.id): string {
+  return `${getExplorerBaseUrl(chainId)}/address/${address}`;
+}
+
 /** Verifies at service startup that the configured RPC answers `eth_chainId` with `expectedChainId`. */
 export async function assertRpcChainId(
   client: { getChainId(): Promise<number> },

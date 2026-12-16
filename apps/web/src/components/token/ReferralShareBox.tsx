@@ -1,6 +1,6 @@
 'use client';
 
-import { REFERRAL_VAULT_ABI } from '@pour/shared';
+import { REFERRAL_VAULT_ABI, getExplorerTxUrl } from '@pour/shared';
 import { Check, CheckCircle2, Copy, ExternalLink, Gift, Share2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { type Address, getAddress, isAddress, zeroAddress } from 'viem';
@@ -15,7 +15,6 @@ import { resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { useMounted } from '@/hooks/useMounted';
 import { getWebConfig } from '@/lib/config';
 import { formatHypeFromWei, formatTokenAmount } from '@/lib/format';
-import { EXPLORER_BASE } from '@/lib/launch';
 import { getAssetDecimals } from '@/lib/pool';
 import { buildReferralUrl } from '@/lib/referral';
 import { formatWalletError } from '@/lib/walletError';
@@ -300,7 +299,7 @@ export function ReferralShareBox({
             <span>{isConfirmed ? 'Referral rewards claimed!' : 'Claim pending...'}</span>
           </span>
           <a
-            href={`${EXPLORER_BASE}/tx/${txHash}`}
+            href={getExplorerTxUrl(txHash, webConfig.chainId)}
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1 font-mono underline"

@@ -1,6 +1,6 @@
 'use client';
 
-import { SOCIAL_FEE_VAULT_ABI, type UnclaimedXVault } from '@pour/shared';
+import { SOCIAL_FEE_VAULT_ABI, type UnclaimedXVault, getExplorerTxUrl } from '@pour/shared';
 import { useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, Clock, ExternalLink, Lock, ShieldCheck } from 'lucide-react';
 import Link from 'next/link';
@@ -23,7 +23,6 @@ import {
   formatUsd,
   shortenAddress,
 } from '@/lib/format';
-import { EXPLORER_BASE } from '@/lib/launch';
 import { getAssetDecimals } from '@/lib/pool';
 import { formatWalletError } from '@/lib/walletError';
 
@@ -280,7 +279,7 @@ export function UnclaimedVaultCard({
               <span>{isConfirmed ? 'Claimed!' : 'Claim pending...'}</span>
             </span>
             <a
-              href={`${EXPLORER_BASE}/tx/${txHash}`}
+              href={getExplorerTxUrl(txHash, webConfig.chainId)}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1 font-mono underline"

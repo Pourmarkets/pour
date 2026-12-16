@@ -7,6 +7,7 @@ import {
   SNIPER_DECAY_DURATION,
   ZAP_ROUTER_ABI,
   computeEffectiveFeeBps,
+  getExplorerTxUrl,
 } from '@pour/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -43,7 +44,6 @@ import { useMounted } from '@/hooks/useMounted';
 import { useReferral } from '@/hooks/useReferral';
 import { getWebConfig } from '@/lib/config';
 import { formatBps, formatTokenAmount, formatUsd, shortenAddress } from '@/lib/format';
-import { EXPLORER_BASE } from '@/lib/launch';
 import {
   type V4PoolKey,
   applySlippageMinOut,
@@ -870,7 +870,7 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
               <span>{isApproveConfirmed ? 'Approval confirmed!' : 'Approval pending...'}</span>
             </span>
             <a
-              href={`${EXPLORER_BASE}/tx/${approveTxHash}`}
+              href={getExplorerTxUrl(approveTxHash, webConfig.chainId)}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1 font-mono underline"
@@ -891,7 +891,7 @@ export function ZapTradePanel({ token, className = '' }: ZapTradePanelProps) {
               <span>{isConfirmed ? 'Swap confirmed!' : 'Swap pending...'}</span>
             </span>
             <a
-              href={`${EXPLORER_BASE}/tx/${swapTxHash}`}
+              href={getExplorerTxUrl(swapTxHash, webConfig.chainId)}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1 font-mono underline"

@@ -1,11 +1,10 @@
 'use client';
 
-import { ELYSIUM_ADDRESSES } from '@pour/shared';
+import { ELYSIUM_ADDRESSES, getExplorerAddressUrl } from '@pour/shared';
 import Link from 'next/link';
 import { type CSSProperties, type KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { type Address, zeroAddress } from 'viem';
 import { getWebConfig } from '@/lib/config';
-import { EXPLORER_BASE } from '@/lib/launch';
 
 const CAT_BODY_PATH =
   'M50 90 C29 90 14 78 14 59 C14 51 16 45 19 40 L22 9 L45 27 C47 26.6 48.5 26.5 50 26.5 C51.5 26.5 53 26.6 55 27 L78 9 L81 40 C84 45 86 51 86 59 C86 78 71 90 50 90 Z';
@@ -747,7 +746,7 @@ export function DocsView() {
                         <td>{contract.label}</td>
                         <td className="font-mono">
                           <a
-                            href={`${EXPLORER_BASE}/address/${contract.address}`}
+                            href={getExplorerAddressUrl(contract.address, webConfig.chainId)}
                             target="_blank"
                             rel="noopener noreferrer"
                             title={contract.address}
