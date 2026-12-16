@@ -698,7 +698,11 @@ export function DocsView() {
                 </tr>
                 <tr>
                   <td>X login signer</td>
-                  <td>Signs first-time X claims. Replacing it takes a 24-hour waiting period.</td>
+                  <td>
+                    Signs first-time X claims. If the key leaks, governance can revoke it
+                    immediately to pause new bindings while already-linked accounts keep claiming,
+                    then rotate to a replacement after a 24-hour waiting period.
+                  </td>
                 </tr>
                 <tr>
                   <td>Creator</td>

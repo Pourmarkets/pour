@@ -708,4 +708,68 @@ contract SocialFeeVaultTest is Test {
         assertEq(vault.unclaimed(TOKEN_A, HANDLE_A, address(fot)), 950e18);
         assertEq(fot.balanceOf(address(vault)), 950e18);
     }
+
+    function test_emergency_revoke_attestor_is_instant_blocks_attestations_and_preserves_bound_claims() public {
+        _wireHook();
+
+        // Credit HANDLE_A (bound before revoke) and HANDLE_B (still unbound when key leaks).
+        mockHook.creditNative{value: 1 ether}(vault, TOKEN_A, HANDLE_A, 1 ether);
+        mockHook.creditNative{value: 2 ether}(vault, TOKEN_A, HANDLE_B, 2 ether);
+
+        uint256 deadline1 = block.timestamp + 120;
+        bytes memory sigA = _signClaim(ATTESTOR_PK, HANDLE_A, X_USER_ID_A, ALICE, 0, deadline1);
+        vault.claimWithAttestation(TOKEN_A, HANDLE_A, X_USER_ID_A, NATIVE_HYPE, ALICE, deadline1, sigA);
+        assertEq(vault.boundWallet(HANDLE_A), ALICE);
+
+        // Credit additional fees to already-bound HANDLE_A.
+        mockHook.creditNative{value: 1.25 ether}(vault, TOKEN_A, HANDLE_A, 1.25 ether);
+
+        // Only governance can revoke.
+        vm.prank(STRANGER);
+        vm.expectRevert(PourErrors.Unauthorized.selector);
+        vault.emergencyRevokeAttestor();
+
+        // Governance revokes immediately with zero delay.
+        vm.prank(GOVERNANCE);
+        vm.expectEmit(true, false, false, false);
+        emit SocialFeeVault.AttestorRevoked(attestor);
+        vault.emergencyRevokeAttestor();
+        assertEq(vault.oauthAttestor(), address(0));
+
+        // Attested claims for unbound handles fail cleanly while revoked.
+        uint256 deadline2 = block.timestamp + 120;
+        bytes memory sigB = _signClaim(ATTESTOR_PK, HANDLE_B, X_USER_ID_B, ALICE_COLD, 0, deadline2);
+        vm.expectRevert(PourErrors.Unauthorized.selector);
+        vault.claimWithAttestation(TOKEN_A, HANDLE_B, X_USER_ID_B, NATIVE_HYPE, ALICE_COLD, deadline2, sigB);
+        assertEq(vault.boundWallet(HANDLE_B), address(0));
+
+        // Already-bound handles keep claiming trustlessly via claimBound while attestor is zeroed.
+        uint256 aliceBefore = ALICE.balance;
+        vm.prank(ALICE);
+        vault.claimBound(TOKEN_A, HANDLE_A, NATIVE_HYPE);
+        assertEq(ALICE.balance - aliceBefore, 1.25 ether);
+
+        // Installing a replacement attestor still enforces the full 24-hour timelock.
+        vm.prank(GOVERNANCE);
+        vault.scheduleAttestorRotation(newAttestor);
+
+        uint256 tAfterTimelock = START_TS + vault.ATTESTOR_ROTATION_TIMELOCK();
+        vm.warp(tAfterTimelock - 1);
+        vm.prank(GOVERNANCE);
+        vm.expectRevert(PourErrors.CooldownActive.selector);
+        vault.executeAttestorRotation();
+
+        vm.warp(tAfterTimelock);
+        vm.prank(GOVERNANCE);
+        vault.executeAttestorRotation();
+        assertEq(vault.oauthAttestor(), newAttestor);
+
+        // New attestor can now attest unbound handles again.
+        uint256 deadline3 = tAfterTimelock + 120;
+        bytes memory sigBNew = _signClaim(NEW_ATTESTOR_PK, HANDLE_B, X_USER_ID_B, ALICE_COLD, 0, deadline3);
+        uint256 coldBefore = ALICE_COLD.balance;
+        vault.claimWithAttestation(TOKEN_A, HANDLE_B, X_USER_ID_B, NATIVE_HYPE, ALICE_COLD, deadline3, sigBNew);
+        assertEq(vault.boundWallet(HANDLE_B), ALICE_COLD);
+        assertEq(ALICE_COLD.balance - coldBefore, 2 ether);
+    }
 }
