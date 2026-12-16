@@ -1,7 +1,7 @@
 'use client';
 
 import { HARD_ASSET_DIVIDEND_VAULT_ABI, getExplorerTxUrl } from '@pour/shared';
-import { useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, ExternalLink } from 'lucide-react';
 import { useEffect, useId, useMemo, useState } from 'react';
 import { getAddress, zeroAddress } from 'viem';
@@ -109,6 +109,7 @@ export function ClaimableDividendBox({
         Boolean(address) &&
         contractsReady &&
         supportsDividends,
+      placeholderData: keepPreviousData,
     },
   });
 

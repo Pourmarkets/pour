@@ -1,6 +1,6 @@
 'use client';
 
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
 import { FreshnessPill } from '@/components/ui/FreshnessPill';
 import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
@@ -28,6 +28,8 @@ export function TopLiveStrip({ className = '' }: TopLiveStripProps) {
     queryFn: fetchStats,
     enabled: appLive,
     retry: false,
+    placeholderData: keepPreviousData,
+    refetchInterval: 15_000,
   });
 
   const { data: tickerResult } = useQuery({
@@ -35,6 +37,8 @@ export function TopLiveStrip({ className = '' }: TopLiveStripProps) {
     queryFn: () => fetchTokens({ filter: 'all', sort: 'trending', limit: 8 }),
     enabled: appLive,
     retry: false,
+    placeholderData: keepPreviousData,
+    refetchInterval: 15_000,
   });
 
   const { snapshot: protocolSnapshot } = useProtocolSnapshot(appLive);

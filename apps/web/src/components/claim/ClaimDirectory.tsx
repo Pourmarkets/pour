@@ -1,7 +1,7 @@
 'use client';
 
 import { POUR_LENS_ABI, UnclaimedXVaultSchema, type UnclaimedXVault } from '@pour/shared';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Clock, Search, ShieldCheck, Sparkles, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { type Hex, getAddress, zeroAddress } from 'viem';
@@ -14,7 +14,7 @@ import {
   XClaimModal,
 } from '@/components/claim/XClaimModal';
 import { SegmentedPill } from '@/components/motion/MotionPrimitives';
-import { pourQueryKeys } from '@/hooks/useLiveStream';
+import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { fetchStats, fetchUnclaimedXVaults } from '@/lib/api';
 import { getWebConfig } from '@/lib/config';
@@ -67,6 +67,7 @@ export interface ClaimDirectoryProps {
 /** Unclaimed X-handle escrow directory with 60-day expiry filtering, cursor pagination, and OAuth callback claim modal. */
 export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
   const mounted = useMounted();
+  useLiveStream({ subscribeArena: false, subscribeClaims: true });
   const [searchInput, setSearchInput] = useState('');
   const [debouncedQ, setDebouncedQ] = useState('');
   const [sort, setSort] = useState<ClaimSort>('amount');
@@ -124,6 +125,7 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
     queryKey: pourQueryKeys.stats(),
     queryFn: fetchStats,
     retry: false,
+    placeholderData: keepPreviousData,
     refetchInterval: 15_000,
   });
 
@@ -158,6 +160,8 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
     getNextPageParam: (lastPage) =>
       lastPage.data.hasMore ? (lastPage.data.nextCursor ?? undefined) : undefined,
     retry: false,
+    placeholderData: keepPreviousData,
+    refetchInterval: 15_000,
   });
 
   const rawVaults = useMemo(
@@ -186,6 +190,7 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
     chainId: webConfig.chainId,
     query: {
       enabled: mounted && lensReady && lensVaultQueries.length > 0,
+      placeholderData: keepPreviousData,
     },
   });
 

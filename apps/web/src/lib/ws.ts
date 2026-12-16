@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   ArenaLeaderboardSchema,
   CanonicalStatsSchema,
+  ClaimEventItemSchema,
   TokenSummarySchema,
   TokenSwapItemSchema,
 } from './schemas';
@@ -13,7 +14,14 @@ export const WS_HEARTBEAT_INTERVAL_MS = 25_000;
 export const WS_PONG_TIMEOUT_MS = 10_000;
 const WS_OPEN_STATE = 1;
 
-export type WsChannel = 'stats' | 'arena' | 'launches' | 'trades' | `token:${string}`;
+export type WsChannel =
+  | 'stats'
+  | 'arena'
+  | 'launches'
+  | 'trades'
+  | 'dividend'
+  | 'claim'
+  | `token:${string}`;
 export type WsConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'closed';
 
 export const WsTradeDataSchema = z.object({
@@ -28,6 +36,25 @@ export const WsTradeDataSchema = z.object({
 });
 
 export type WsTradeData = z.infer<typeof WsTradeDataSchema>;
+
+export const WsDividendDataSchema = z.object({
+  id: z.string().min(1),
+  token: z.string().refine((v) => isAddress(v), 'Expected EVM address'),
+  blockNumber: z.number().int().nonnegative(),
+  blockTimestamp: z.number().int().nonnegative(),
+  quoteAsset: z.string().refine((v) => isAddress(v), 'Expected EVM address'),
+  rewardAsset: z.string().refine((v) => isAddress(v), 'Expected EVM address'),
+  quoteSpent: z.string().min(1),
+  rewardReceived: z.string().min(1),
+  amountUsd: z.string().min(1),
+  viaFiller: z.boolean(),
+  isEmergency: z.boolean(),
+  txHash: z.string().min(1),
+});
+
+export type WsDividendData = z.infer<typeof WsDividendDataSchema>;
+export const WsClaimDataSchema = ClaimEventItemSchema;
+export type WsClaimData = z.infer<typeof WsClaimDataSchema>;
 
 export interface WsLike {
   readyState: number;
@@ -67,6 +94,16 @@ const WsBroadcastMessageSchema = z.discriminatedUnion('type', [
     channel: z.literal('trades'),
     data: WsTradeDataSchema,
   }),
+  z.object({
+    type: z.literal('dividend'),
+    channel: z.union([z.literal('dividend'), z.string().startsWith('token:')]),
+    data: WsDividendDataSchema,
+  }),
+  z.object({
+    type: z.literal('claim'),
+    channel: z.union([z.literal('claim'), z.string().startsWith('token:')]),
+    data: WsClaimDataSchema,
+  }),
 ]);
 
 export type WsServerMessage = z.infer<typeof WsBroadcastMessageSchema>;
@@ -79,7 +116,14 @@ export interface PourWsClientOptions {
 
 /** Validates and checksum-normalizes a WebSocket channel matching `services/api` `WsChannelSchema`. */
 export function normalizeWsChannel(raw: string): WsChannel {
-  if (raw === 'stats' || raw === 'arena' || raw === 'launches' || raw === 'trades') {
+  if (
+    raw === 'stats' ||
+    raw === 'arena' ||
+    raw === 'launches' ||
+    raw === 'trades' ||
+    raw === 'dividend' ||
+    raw === 'claim'
+  ) {
     return raw;
   }
   if (raw.startsWith('token:')) {
@@ -218,7 +262,9 @@ export class PourWsClient {
       if (!subs || subs.size === 0) return;
 
       const msg: WsServerMessage =
-        parsed.data.type === 'swap'
+        parsed.data.type === 'swap' ||
+        parsed.data.type === 'dividend' ||
+        parsed.data.type === 'claim'
           ? { ...parsed.data, channel: channelKey }
           : parsed.data;
 

@@ -8,7 +8,7 @@ import {
   REFERRAL_VAULT_ABI,
   getExplorerTxUrl,
 } from '@pour/shared';
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowUpRight,
   Check,
@@ -38,7 +38,7 @@ import { TokenAvatar } from '@/components/ui/TokenAvatar';
 import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { useOnChainHypeUsdSlot0 } from '@/hooks/usePourLens';
-import { fetchStats, fetchTokens } from '@/lib/api';
+import { fetchClaims, fetchStats, fetchTokens } from '@/lib/api';
 import { getWebConfig } from '@/lib/config';
 import { formatHypeFromWei, formatTokenAmount } from '@/lib/format';
 import { DIRECT_QUOTE_OPTIONS } from '@/lib/launch';
@@ -49,11 +49,21 @@ import {
 } from '@/lib/lens';
 import { formatUsdForAsset, getAssetDecimals } from '@/lib/pool';
 import { buildReferralUrl } from '@/lib/referral';
+import type { ClaimKind } from '@/lib/schemas';
 import { formatWalletError } from '@/lib/walletError';
+
+const CLAIM_KIND_LABELS: Record<ClaimKind, string> = {
+  dividend: 'Dividend',
+  social: 'X Escrow',
+  referral: 'Referral',
+  arena: 'Arena Prize',
+  team: 'Team Fee',
+};
 
 /** Dedicated Portfolio dashboard for wallet balances, token holdings, dividends, referrals, arena prizes, and team fees. */
 export function PortfolioView() {
   const mounted = useMounted();
+  const queryClient = useQueryClient();
   const { address, isConnected, chainId: accountChainId } = useAccount();
   const fallbackChainId = useChainId();
   const chainId = accountChainId ?? fallbackChainId;
@@ -68,19 +78,36 @@ export function PortfolioView() {
   const pourLensAddress = webConfig.contracts.pourLens;
   const lensReady = pourLensAddress !== zeroAddress;
 
-  useLiveStream({ subscribeArena: false, enabled: showConnected && webConfig.appLive });
+  const { connected: streamConnected } = useLiveStream({
+    subscribeArena: false,
+    subscribeDividends: true,
+    subscribeClaims: true,
+    enabled: showConnected && webConfig.appLive,
+  });
 
   const tokensQuery = useQuery({
     queryKey: pourQueryKeys.tokens({ filter: 'all', sort: 'trending', limit: 24 }),
     queryFn: () => fetchTokens({ filter: 'all', sort: 'trending', limit: 24 }),
     retry: false,
+    placeholderData: keepPreviousData,
+    refetchInterval: 15_000,
   });
   const tokensResult = tokensQuery.data;
+
+  const claimsQuery = useQuery({
+    queryKey: pourQueryKeys.claims(address ? { account: address, limit: 20 } : undefined),
+    queryFn: () => fetchClaims({ account: address!, limit: 20 }),
+    enabled: showConnected && Boolean(address) && webConfig.appLive,
+    retry: false,
+    placeholderData: keepPreviousData,
+    refetchInterval: streamConnected ? false : 15_000,
+  });
 
   const statsQuery = useQuery({
     queryKey: pourQueryKeys.stats(),
     queryFn: fetchStats,
     retry: false,
+    placeholderData: keepPreviousData,
     refetchInterval: 15_000,
   });
   const { sqrtPriceX96: onChainHypeSqrtPriceX96 } = useOnChainHypeUsdSlot0(showConnected);
@@ -103,6 +130,7 @@ export function PortfolioView() {
     chainId: webConfig.chainId,
     query: {
       enabled: showConnected && Boolean(address) && lensReady,
+      placeholderData: keepPreviousData,
     },
   });
 
@@ -113,7 +141,8 @@ export function PortfolioView() {
   useEffect(() => {
     if (!isClaimConfirmed) return;
     void refetchPortfolio();
-  }, [isClaimConfirmed, refetchPortfolio]);
+    void queryClient.invalidateQueries({ queryKey: pourQueryKeys.claimsAll() });
+  }, [isClaimConfirmed, queryClient, refetchPortfolio]);
 
   const lensPortfolio = portfolioData as PourLensAccountPortfolio | undefined;
   const nativeBalanceWei = lensPortfolio?.nativeBalance ?? 0n;
@@ -659,6 +688,73 @@ export function PortfolioView() {
                                   <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
                                 </Link>
                               </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+
+            {/* Live Claim History */}
+            <section aria-label="Recent claims" className="space-y-3" data-testid="portfolio-claim-history">
+              <h2 className="font-display text-2xl text-[var(--ink)]">Recent Claims</h2>
+              {claimsQuery.isPending && !claimsQuery.data ? (
+                <div className="pour-card space-y-3 p-5" aria-label="Loading recent claims">
+                  {Array.from({ length: 2 }, (_, idx) => (
+                    <div
+                      key={idx}
+                      className="h-9 animate-pulse rounded-lg bg-[var(--pour-surface-secondary)]"
+                    />
+                  ))}
+                </div>
+              ) : claimsQuery.isError && !claimsQuery.data ? (
+                <div role="alert" className="pour-card p-6 text-center text-sm text-[var(--ink2)]">
+                  Claim history is unavailable right now.
+                </div>
+              ) : (claimsQuery.data?.data.items.length ?? 0) === 0 ? (
+                <div className="pour-card p-6 text-center text-sm text-[var(--ink2)]">
+                  No claims recorded yet.
+                </div>
+              ) : (
+                <div className="pour-dtable">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Type</th>
+                        <th>Amount</th>
+                        <th>Block</th>
+                        <th className="text-right">Receipt</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(claimsQuery.data?.data.items ?? []).map((claim) => {
+                        const assetMeta = resolveAssetMeta(claim.asset);
+                        const decimals = getAssetDecimals(claim.asset);
+                        const amountWei = BigInt(claim.amount);
+                        return (
+                          <tr key={claim.id} data-testid={`portfolio-claim-row-${claim.id}`}>
+                            <td className="text-xs font-semibold text-[var(--ink)]">
+                              {CLAIM_KIND_LABELS[claim.kind]}
+                            </td>
+                            <td className="font-mono text-xs font-semibold tabular-nums text-[var(--up)]">
+                              {formatTokenAmount(amountWei, decimals, 6)} {assetMeta.symbol}
+                            </td>
+                            <td className="font-mono text-xs tabular-nums text-[var(--ink2)]">
+                              #{claim.blockNumber}
+                            </td>
+                            <td className="text-right">
+                              <a
+                                href={getExplorerTxUrl(claim.txHash, webConfig.chainId)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 font-mono text-xs text-[var(--ink2)] underline hover:text-[var(--ink)]"
+                              >
+                                <span>Tx</span>
+                                <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                              </a>
                             </td>
                           </tr>
                         );

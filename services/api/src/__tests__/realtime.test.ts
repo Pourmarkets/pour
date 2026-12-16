@@ -1,8 +1,8 @@
-import type { ArenaLeaderboard, CanonicalStats, TokenSummary } from '@pour/shared';
+import type { ArenaLeaderboard, CanonicalStats, ClaimEventItem, TokenSummary } from '@pour/shared';
 import { type Address, getAddress, zeroAddress, zeroHash } from 'viem';
 import { describe, expect, it, vi } from 'vitest';
 import { createRealtimeBroadcaster } from '../realtime.js';
-import type { PourApiRepository, TokenDetailResult, TokenSwapItem } from '../store.js';
+import type { PourApiRepository, RecentDividendConversion, TokenDetailResult, TokenSwapItem } from '../store.js';
 import type { WsHub } from '../ws.js';
 
 const TOKEN_A = getAddress('0x000000000000000000000000000000000001901d');
@@ -102,11 +102,42 @@ describe('createRealtimeBroadcaster', () => {
     expect(getCanonicalStats).not.toHaveBeenCalled();
   });
 
-  it('fans out newly launched tokens, new swaps, stats changes, and arena updates to WsHub', async () => {
+  it('fans out newly launched tokens, new swaps, dividends, claims, stats changes, and arena updates to WsHub', async () => {
     let stats = makeStats({ indexedBlock: 100, totalLaunches: 1 });
     let tokens = [makeToken(TOKEN_A, 'AURE')];
     let swaps = [makeSwap('swap-1')];
     let arena = makeArena(20432, '10000000000000000000');
+    const holder = getAddress('0x3333333333333333333333333333333333333333');
+    const usdc = getAddress('0x4444444444444444444444444444444444444444');
+    let dividends: RecentDividendConversion[] = [
+      {
+        id: 'div-1',
+        token: TOKEN_A,
+        blockNumber: 100,
+        blockTimestamp: 1_765_400_100,
+        quoteAsset: zeroAddress,
+        rewardAsset: usdc,
+        quoteSpent: '1000000000000000000',
+        rewardReceived: '64000000',
+        amountUsd: '64.00',
+        viaFiller: false,
+        isEmergency: false,
+        txHash: `0x${'bb'.repeat(32)}`,
+      },
+    ];
+    let claims: ClaimEventItem[] = [
+      {
+        id: 'claim-1',
+        kind: 'dividend',
+        account: holder,
+        token: TOKEN_A,
+        asset: usdc,
+        amount: '10000000',
+        blockNumber: 100,
+        blockTimestamp: 1_765_400_110,
+        txHash: `0x${'cc'.repeat(32)}`,
+      },
+    ];
 
     const repo = {
       getCanonicalStats: vi.fn(async () => stats),
@@ -119,6 +150,8 @@ describe('createRealtimeBroadcaster', () => {
           recentConversions: [],
         }),
       ),
+      listRecentDividendConversions: vi.fn(async () => dividends),
+      listRecentClaims: vi.fn(async () => claims),
     } as unknown as PourApiRepository;
 
     const broadcastStats = vi.fn();
@@ -126,6 +159,8 @@ describe('createRealtimeBroadcaster', () => {
     const broadcastLaunch = vi.fn();
     const broadcastTokenSwap = vi.fn();
     const broadcastTrade = vi.fn();
+    const broadcastDividend = vi.fn();
+    const broadcastClaim = vi.fn();
 
     const wsHub = {
       getClientCount: () => 2,
@@ -136,23 +171,54 @@ describe('createRealtimeBroadcaster', () => {
       broadcastLaunch,
       broadcastTokenSwap,
       broadcastTrade,
+      broadcastDividend,
+      broadcastClaim,
     } as unknown as WsHub;
 
     const broadcaster = createRealtimeBroadcaster({ repo, wsHub });
 
-    // First poll seeds baseline state without duplicating historical launches/swaps
+    // First poll seeds baseline state without duplicating historical events
     await broadcaster.pollOnce();
     expect(broadcastStats).not.toHaveBeenCalled();
     expect(broadcastLaunch).not.toHaveBeenCalled();
     expect(broadcastTokenSwap).not.toHaveBeenCalled();
     expect(broadcastTrade).not.toHaveBeenCalled();
+    expect(broadcastDividend).not.toHaveBeenCalled();
+    expect(broadcastClaim).not.toHaveBeenCalled();
 
-    // New launch + new swap + new block arrive in Postgres
+    // New launch + new swap + new dividend + new claim + new block arrive in Postgres
     const launchedToken = makeToken(TOKEN_B, 'NEWB');
     const newSwap = makeSwap('swap-2');
+    const newDividend: RecentDividendConversion = {
+      id: 'div-2',
+      token: TOKEN_A,
+      blockNumber: 101,
+      blockTimestamp: 1_765_400_130,
+      quoteAsset: zeroAddress,
+      rewardAsset: usdc,
+      quoteSpent: '2000000000000000000',
+      rewardReceived: '128000000',
+      amountUsd: '128.00',
+      viaFiller: false,
+      isEmergency: false,
+      txHash: `0x${'dd'.repeat(32)}`,
+    };
+    const newClaim: ClaimEventItem = {
+      id: 'claim-2',
+      kind: 'dividend',
+      account: holder,
+      token: TOKEN_A,
+      asset: usdc,
+      amount: '42000000',
+      blockNumber: 101,
+      blockTimestamp: 1_765_400_135,
+      txHash: `0x${'ee'.repeat(32)}`,
+    };
     stats = makeStats({ indexedBlock: 101, totalLaunches: 2, dailyPotHype: '15000000000000000000' });
     tokens = [launchedToken, ...tokens];
     swaps = [newSwap, ...swaps];
+    dividends = [newDividend, ...dividends];
+    claims = [newClaim, ...claims];
     arena = makeArena(20432, '15000000000000000000');
 
     await broadcaster.pollOnce();
@@ -162,6 +228,8 @@ describe('createRealtimeBroadcaster', () => {
     expect(broadcastArena).toHaveBeenCalledWith(arena);
     expect(broadcastTokenSwap).toHaveBeenCalledWith(TOKEN_A, newSwap);
     expect(broadcastTrade).toHaveBeenCalledWith(TOKEN_A, newSwap);
+    expect(broadcastDividend).toHaveBeenCalledWith(newDividend);
+    expect(broadcastClaim).toHaveBeenCalledWith(newClaim);
   });
 
   it('negative-caches nonexistent token channels so realtime polling does not repeatedly query Postgres', async () => {
@@ -172,6 +240,8 @@ describe('createRealtimeBroadcaster', () => {
       listTokens: vi.fn(async () => ({ items: [], nextCursor: null, hasMore: false, limit: 10 })),
       getArenaLeaderboard: vi.fn(async () => makeArena(20432, '0')),
       getTokenDetail,
+      listRecentDividendConversions: vi.fn(async () => []),
+      listRecentClaims: vi.fn(async () => []),
     } as unknown as PourApiRepository;
 
     const wsHub = {
@@ -183,6 +253,8 @@ describe('createRealtimeBroadcaster', () => {
       broadcastLaunch: vi.fn(),
       broadcastTokenSwap: vi.fn(),
       broadcastTrade: vi.fn(),
+      broadcastDividend: vi.fn(),
+      broadcastClaim: vi.fn(),
     } as unknown as WsHub;
 
     const broadcaster = createRealtimeBroadcaster({ repo, wsHub });

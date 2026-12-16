@@ -7,7 +7,7 @@ import {
   REFERRER_WEIGHT_BPS,
   getExplorerTxUrl,
 } from '@pour/shared';
-import { useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useQueryClient } from '@tanstack/react-query';
 import { Award, CheckCircle2, ExternalLink, Gift, Sparkles } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { type Address, zeroAddress } from 'viem';
@@ -68,6 +68,7 @@ export function ArenaReferrerTable({
     chainId: webConfig.chainId,
     query: {
       enabled: !hasLensClaimable && mounted && isConnected && Boolean(address) && contractsReady,
+      placeholderData: keepPreviousData,
     },
   });
 

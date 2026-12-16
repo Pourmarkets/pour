@@ -1,6 +1,6 @@
 'use client';
 
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { MarketListHeader, MarketTokenRow } from '@/components/markets/MarketTokenRow';
@@ -36,6 +36,7 @@ export function PouringNowSection() {
     queryFn: () => fetchTokens(HOME_MARKETS_QUERY),
     enabled: appLive,
     retry: false,
+    placeholderData: keepPreviousData,
     refetchInterval: connected ? false : 15_000,
   });
 
@@ -44,7 +45,8 @@ export function PouringNowSection() {
     queryFn: fetchStats,
     enabled: appLive,
     retry: false,
-    refetchInterval: connected ? 15_000 : 15_000,
+    placeholderData: keepPreviousData,
+    refetchInterval: 15_000,
   });
 
   useEffect(() => {

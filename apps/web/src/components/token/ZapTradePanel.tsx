@@ -9,7 +9,7 @@ import {
   computeEffectiveFeeBps,
   getExplorerTxUrl,
 } from '@pour/shared';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   CheckCircle2,
   ExternalLink,
@@ -211,6 +211,7 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
     chainId: webConfig.chainId,
     query: {
       enabled: mounted && isConnected && Boolean(address) && contractsReady,
+      placeholderData: keepPreviousData,
     },
   });
 
@@ -222,6 +223,7 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
     chainId: webConfig.chainId,
     query: {
       enabled: mounted && isConnected && Boolean(address) && contractsReady && side === 'sell',
+      placeholderData: keepPreviousData,
     },
   });
 

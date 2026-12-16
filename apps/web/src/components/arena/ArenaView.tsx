@@ -1,7 +1,7 @@
 'use client';
 
 import { ELYSIUM_V3_WHYPE_USDC_500, POUR_LENS_ABI } from '@pour/shared';
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useState } from 'react';
 import { type Address, getAddress, zeroAddress } from 'viem';
 import { useAccount, useReadContracts } from 'wagmi';
@@ -25,7 +25,7 @@ import {
 
 /** Interactive Daily HYPE Buyback Arena view wired to live WebSocket updates and epoch selection. */
 export function ArenaView() {
-  useLiveStream({ subscribeArena: true });
+  useLiveStream({ subscribeArena: true, subscribeClaims: true });
   const mounted = useMounted();
   const { address: account, isConnected } = useAccount();
   const webConfig = getWebConfig();
@@ -50,18 +50,23 @@ export function ArenaView() {
     queryKey: pourQueryKeys.arena(),
     queryFn: () => fetchArenaLeaderboard(),
     retry: false,
+    placeholderData: keepPreviousData,
+    refetchInterval: 15_000,
   });
 
   const activeQuery = useQuery({
     queryKey: pourQueryKeys.arena(selectedEpoch),
     queryFn: () => fetchArenaLeaderboard(selectedEpoch),
     retry: false,
+    placeholderData: keepPreviousData,
+    refetchInterval: 15_000,
   });
 
   const statsQuery = useQuery({
     queryKey: pourQueryKeys.stats(),
     queryFn: fetchStats,
     retry: false,
+    placeholderData: keepPreviousData,
     refetchInterval: 15_000,
   });
 
@@ -126,6 +131,7 @@ export function ArenaView() {
     contracts: lensContracts as never,
     query: {
       enabled: mounted && lensConfigured,
+      placeholderData: keepPreviousData,
     },
   });
 

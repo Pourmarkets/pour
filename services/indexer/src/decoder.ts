@@ -132,6 +132,14 @@ export type DecodedPourEvent = EventEnvelope &
         };
       }
     | {
+        readonly kind: 'TeamFeesClaimed';
+        readonly args: {
+          readonly recipient: Address;
+          readonly asset: Address;
+          readonly amount: bigint;
+        };
+      }
+    | {
         readonly kind: 'PoolInitialized';
         readonly args: {
           readonly id: Hex;
@@ -592,6 +600,16 @@ export function decodePourLog(
               quoteAsset: getAddress(d.args.quoteAsset as Address),
               quoteSpent: d.args.quoteSpent as bigint,
               tokenBurned: d.args.tokenBurned as bigint,
+            },
+          };
+        case 'TeamFeesClaimed':
+          return {
+            ...envelope,
+            kind: 'TeamFeesClaimed',
+            args: {
+              recipient: getAddress(d.args.recipient as Address),
+              asset: getAddress(d.args.asset as Address),
+              amount: d.args.amount as bigint,
             },
           };
         default:

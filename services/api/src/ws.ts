@@ -3,6 +3,7 @@ import {
   AddressSchema,
   type ArenaLeaderboard,
   type CanonicalStats,
+  type ClaimEventItem,
   type TokenSummary,
 } from '@pour/shared';
 import type { FastifyInstance } from 'fastify';
@@ -29,7 +30,14 @@ export const WsChannelSchema = z
   .min(1)
   .max(64)
   .transform((raw, ctx): string => {
-    if (raw === 'stats' || raw === 'arena' || raw === 'launches' || raw === 'trades') {
+    if (
+      raw === 'stats' ||
+      raw === 'arena' ||
+      raw === 'launches' ||
+      raw === 'trades' ||
+      raw === 'dividend' ||
+      raw === 'claim'
+    ) {
       return raw;
     }
     if (raw.startsWith(TOKEN_CHANNEL_PREFIX)) {
@@ -76,6 +84,23 @@ export interface TradeBroadcastInput {
   readonly txHash: string;
 }
 
+export interface DividendBroadcastInput {
+  readonly id: string;
+  readonly token: Address;
+  readonly quoteAsset: Address;
+  readonly rewardAsset: Address;
+  readonly quoteSpent: string;
+  readonly rewardReceived: string;
+  readonly amountUsd: string;
+  readonly viaFiller: boolean;
+  readonly isEmergency: boolean;
+  readonly blockNumber: number;
+  readonly blockTimestamp: number;
+  readonly txHash: string;
+}
+
+export type ClaimBroadcastInput = ClaimEventItem;
+
 export interface WsHub {
   registerRoute(app: FastifyInstance): void;
   handleSocket(socket: WebSocket, clientIp?: string): void;
@@ -84,6 +109,8 @@ export interface WsHub {
   broadcastLaunch(token: TokenSummary): void;
   broadcastTokenSwap(tokenAddress: Address, swap: unknown): void;
   broadcastTrade(tokenAddress: Address, swap: TradeBroadcastInput): void;
+  broadcastDividend(dividend: DividendBroadcastInput): void;
+  broadcastClaim(claim: ClaimBroadcastInput): void;
   getClientCount(): number;
   getChannelSubscriberCount(channel: string): number;
   getSubscribedTokenAddresses(): readonly Address[];
@@ -604,6 +631,43 @@ export function createWsHub(options: WsHubOptions = {}): WsHub {
         return;
       }
       broadcastChannel('trades', envelope);
+    },
+    broadcastDividend(dividend: DividendBroadcastInput): void {
+      const normalizedToken = getAddress(dividend.token);
+      const data = {
+        ...dividend,
+        token: normalizedToken,
+        quoteAsset: getAddress(dividend.quoteAsset),
+        rewardAsset: getAddress(dividend.rewardAsset),
+      };
+      const globalEnvelope = { type: 'dividend' as const, channel: 'dividend' as const, data };
+      if (Buffer.byteLength(JSON.stringify(globalEnvelope), 'utf8') <= MAX_WS_MESSAGE_BYTES) {
+        broadcastChannel('dividend', globalEnvelope);
+      }
+      const tokenChannel = `${TOKEN_CHANNEL_PREFIX}${normalizedToken}`;
+      const tokenEnvelope = { type: 'dividend' as const, channel: tokenChannel, data };
+      if (Buffer.byteLength(JSON.stringify(tokenEnvelope), 'utf8') <= MAX_WS_MESSAGE_BYTES) {
+        broadcastChannel(tokenChannel, tokenEnvelope);
+      }
+    },
+    broadcastClaim(claim: ClaimBroadcastInput): void {
+      const data: ClaimEventItem = {
+        ...claim,
+        account: getAddress(claim.account),
+        token: claim.token ? getAddress(claim.token) : null,
+        asset: getAddress(claim.asset),
+      };
+      const globalEnvelope = { type: 'claim' as const, channel: 'claim' as const, data };
+      if (Buffer.byteLength(JSON.stringify(globalEnvelope), 'utf8') <= MAX_WS_MESSAGE_BYTES) {
+        broadcastChannel('claim', globalEnvelope);
+      }
+      if (data.token) {
+        const tokenChannel = `${TOKEN_CHANNEL_PREFIX}${data.token}`;
+        const tokenEnvelope = { type: 'claim' as const, channel: tokenChannel, data };
+        if (Buffer.byteLength(JSON.stringify(tokenEnvelope), 'utf8') <= MAX_WS_MESSAGE_BYTES) {
+          broadcastChannel(tokenChannel, tokenEnvelope);
+        }
+      }
     },
     getClientCount(): number {
       return clientChannels.size;

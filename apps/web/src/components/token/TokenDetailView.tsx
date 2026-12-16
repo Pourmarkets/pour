@@ -1,7 +1,7 @@
 'use client';
 
 import { ELYSIUM_V3_WHYPE_USDC_500, ERC20_ABI, POUR_LENS_ABI } from '@pour/shared';
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { ShieldAlert } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
@@ -167,6 +167,7 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
     contracts: lensContracts as never,
     query: {
       enabled: mounted && normalizedAddress !== null && lensConfigured,
+      placeholderData: keepPreviousData,
     },
   });
 
@@ -175,6 +176,8 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
     queryFn: () => fetchTokenDetail(normalizedAddress!),
     enabled: normalizedAddress !== null,
     retry: false,
+    placeholderData: keepPreviousData,
+    refetchInterval: 15_000,
   });
 
   const candlesQuery = useQuery({
@@ -182,6 +185,8 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
     queryFn: () => fetchTokenCandles(normalizedAddress!, { limit: 240 }),
     enabled: normalizedAddress !== null,
     retry: false,
+    placeholderData: keepPreviousData,
+    refetchInterval: 15_000,
   });
 
   const statsQuery = useQuery({
@@ -189,6 +194,7 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
     queryFn: fetchStats,
     enabled: normalizedAddress !== null,
     retry: false,
+    placeholderData: keepPreviousData,
     refetchInterval: 15_000,
   });
 

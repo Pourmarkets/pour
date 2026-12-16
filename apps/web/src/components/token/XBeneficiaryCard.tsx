@@ -1,6 +1,7 @@
 'use client';
 
 import { POUR_LENS_ABI } from '@pour/shared';
+import { keepPreviousData } from '@tanstack/react-query';
 import { ArrowRight, AtSign, Clock, ShieldCheck } from 'lucide-react';
 import Link from 'next/link';
 import { type Hex, getAddress, zeroAddress } from 'viem';
@@ -35,6 +36,7 @@ export function XBeneficiaryCard({ token, className = '' }: XBeneficiaryCardProp
     chainId: webConfig.chainId,
     query: {
       enabled: mounted && contractsReady && isXMode,
+      placeholderData: keepPreviousData,
     },
   });
 

@@ -13,6 +13,7 @@ import {
   dailyArenaEpochs,
   dividendConversions,
   fillerFills,
+  indexedEvents,
   indexerState,
   preminedSalts,
   swaps,
@@ -28,6 +29,7 @@ import {
   CHALLENGE_WINDOW,
   type CanonicalStats,
   type Candle1m,
+  type ClaimEventItem,
   CursorStringSchema,
   DecimalStringSchema,
   ELYSIUM_ADDRESSES,
@@ -121,6 +123,16 @@ export interface TokenDividendItem {
   readonly viaFiller: boolean;
   readonly isEmergency: boolean;
   readonly txHash: Hex;
+}
+
+export interface RecentDividendConversion extends TokenDividendItem {
+  readonly token: Address;
+}
+
+export interface ClaimsQuery {
+  readonly account?: Address;
+  readonly token?: Address;
+  readonly limit?: number;
 }
 
 export interface TokenDetailResult {
@@ -220,6 +232,8 @@ export interface PourApiRepository {
   deleteSalt(userSalt: Hex): Promise<void>;
   getSaltPoolStats(nowSeconds: number): Promise<SaltPoolStats>;
   getFillerFillStats(windowStartTimestamp: number): Promise<ReadonlyMap<Address, FillerFillStats>>;
+  listRecentDividendConversions(limit?: number): Promise<readonly RecentDividendConversion[]>;
+  listRecentClaims(query?: ClaimsQuery): Promise<readonly ClaimEventItem[]>;
 }
 
 interface NormalizedRepoContext {
@@ -1479,6 +1493,64 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
     }
     return stats;
   }
+
+  async listRecentDividendConversions(limit: number = 25): Promise<readonly RecentDividendConversion[]> {
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+    const rows = await this.db
+      .select()
+      .from(dividendConversions)
+      .orderBy(desc(dividendConversions.blockNumber), desc(dividendConversions.id))
+      .limit(safeLimit);
+
+    return rows.map((row) => ({
+      id: row.id,
+      token: getAddress(row.tokenAddress),
+      blockNumber: Number(row.blockNumber),
+      blockTimestamp: row.blockTimestamp,
+      quoteAsset: getAddress(row.quoteAsset),
+      rewardAsset: getAddress(row.rewardAsset),
+      quoteSpent: row.quoteSpent,
+      rewardReceived: row.rewardReceived,
+      amountUsd: normalizeDecimalString(row.amountUsd),
+      viaFiller: row.viaFiller,
+      isEmergency: row.isEmergency,
+      txHash: row.txHash as Hex,
+    }));
+  }
+
+  async listRecentClaims(query: ClaimsQuery = {}): Promise<readonly ClaimEventItem[]> {
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(query.limit ?? 30)));
+    const claimKinds = [
+      'DividendClaimed',
+      'SocialFeeClaimed',
+      'ReferralClaimed',
+      'PrizeClaimed',
+      'TeamFeesClaimed',
+    ];
+    const conditions: SQL[] = [inArray(indexedEvents.kind, claimKinds)];
+    if (query.token) {
+      conditions.push(eq(indexedEvents.tokenAddress, getAddress(query.token)));
+    }
+
+    const fetchCap = query.account ? Math.min(500, safeLimit * 10) : safeLimit;
+    const rows = await this.db
+      .select()
+      .from(indexedEvents)
+      .where(and(...conditions))
+      .orderBy(desc(indexedEvents.blockNumber), desc(indexedEvents.logIndex))
+      .limit(fetchCap);
+
+    const targetAccount = query.account ? getAddress(query.account).toLowerCase() : null;
+    const items: ClaimEventItem[] = [];
+    for (const row of rows) {
+      const normalized = parseClaimFromIndexedEventRow(row);
+      if (!normalized) continue;
+      if (targetAccount && normalized.account.toLowerCase() !== targetAccount) continue;
+      items.push(normalized);
+      if (items.length >= safeLimit) break;
+    }
+    return items;
+  }
 }
 
 function mapSaltRow(row: schema.PreminedSaltRow): ReservedSaltRecord {
@@ -1532,6 +1604,7 @@ export class InMemoryApiRepository implements PourApiRepository {
     readonly rewardOut: bigint;
     readonly blockTimestamp: number;
   }> = [];
+  readonly claimEvents: ClaimEventItem[] = [];
 
   dbDown = false;
   freshnessState: FreshnessState = 'live';
@@ -1965,6 +2038,137 @@ export class InMemoryApiRepository implements PourApiRepository {
       });
     }
     return stats;
+  }
+
+  async listRecentDividendConversions(limit: number = 25): Promise<readonly RecentDividendConversion[]> {
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+    const items: RecentDividendConversion[] = [];
+    for (const [token, list] of this.conversionsByToken.entries()) {
+      const checksumToken = getAddress(token);
+      for (const row of list) {
+        items.push({
+          ...row,
+          token: checksumToken,
+          quoteAsset: getAddress(row.quoteAsset),
+          rewardAsset: getAddress(row.rewardAsset),
+          amountUsd: normalizeDecimalString(row.amountUsd),
+        });
+      }
+    }
+    return items
+      .sort((a, b) => b.blockNumber - a.blockNumber || b.id.localeCompare(a.id))
+      .slice(0, safeLimit);
+  }
+
+  async listRecentClaims(query: ClaimsQuery = {}): Promise<readonly ClaimEventItem[]> {
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(query.limit ?? 30)));
+    const targetAccount = query.account ? getAddress(query.account).toLowerCase() : null;
+    const targetToken = query.token ? getAddress(query.token).toLowerCase() : null;
+    return [...this.claimEvents]
+      .filter((item) => {
+        if (targetAccount && item.account.toLowerCase() !== targetAccount) return false;
+        if (targetToken && item.token?.toLowerCase() !== targetToken) return false;
+        return true;
+      })
+      .sort((a, b) => b.blockNumber - a.blockNumber || b.id.localeCompare(a.id))
+      .slice(0, safeLimit);
+  }
+}
+
+function extractSerializedBigInt(value: unknown): string {
+  if (typeof value === 'bigint') return value.toString();
+  if (typeof value === 'number' && Number.isFinite(value)) return Math.trunc(value).toString();
+  if (typeof value === 'string' && UINT_PATTERN.test(value)) return value;
+  if (
+    typeof value === 'object' &&
+    value !== null &&
+    '__bigint' in value &&
+    typeof (value as { __bigint?: unknown }).__bigint === 'string'
+  ) {
+    return (value as { __bigint: string }).__bigint;
+  }
+  return '0';
+}
+
+function parseClaimFromIndexedEventRow(row: schema.IndexedEventRow): ClaimEventItem | null {
+  let parsed: { args?: Record<string, unknown> };
+  try {
+    parsed = JSON.parse(row.payloadJson) as { args?: Record<string, unknown> };
+  } catch {
+    return null;
+  }
+  const args = parsed.args ?? {};
+  const amount = extractSerializedBigInt(args.amount);
+  const blockNumber = Number(row.blockNumber);
+  const txHash = row.txHash as Hex;
+
+  try {
+    switch (row.kind) {
+      case 'DividendClaimed':
+        return {
+          id: row.id,
+          kind: 'dividend',
+          account: getAddress(args.account as Address),
+          token: getAddress(args.token as Address),
+          asset: getAddress(args.rewardAsset as Address),
+          amount,
+          blockNumber,
+          blockTimestamp: row.blockTimestamp,
+          txHash,
+        };
+      case 'SocialFeeClaimed':
+        return {
+          id: row.id,
+          kind: 'social',
+          account: getAddress(args.recipient as Address),
+          token: getAddress(args.token as Address),
+          asset: getAddress(args.quoteAsset as Address),
+          amount,
+          blockNumber,
+          blockTimestamp: row.blockTimestamp,
+          txHash,
+        };
+      case 'ReferralClaimed':
+        return {
+          id: row.id,
+          kind: 'referral',
+          account: getAddress(args.referrer as Address),
+          token: null,
+          asset: getAddress(args.asset as Address),
+          amount,
+          blockNumber,
+          blockTimestamp: row.blockTimestamp,
+          txHash,
+        };
+      case 'PrizeClaimed':
+        return {
+          id: row.id,
+          kind: 'arena',
+          account: getAddress(args.referrer as Address),
+          token: null,
+          asset: zeroAddress,
+          amount,
+          blockNumber,
+          blockTimestamp: row.blockTimestamp,
+          txHash,
+        };
+      case 'TeamFeesClaimed':
+        return {
+          id: row.id,
+          kind: 'team',
+          account: getAddress(args.recipient as Address),
+          token: null,
+          asset: getAddress(args.asset as Address),
+          amount,
+          blockNumber,
+          blockTimestamp: row.blockTimestamp,
+          txHash,
+        };
+      default:
+        return null;
+    }
+  } catch {
+    return null;
   }
 }
 

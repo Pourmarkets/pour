@@ -1,6 +1,6 @@
 'use client';
 
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatUnits } from 'viem';
@@ -43,6 +43,8 @@ export function HomeArenaSection() {
     queryFn: () => fetchArenaLeaderboard(),
     enabled: appLive,
     retry: false,
+    placeholderData: keepPreviousData,
+    refetchInterval: 15_000,
   });
 
   const statsQuery = useQuery({
@@ -50,6 +52,8 @@ export function HomeArenaSection() {
     queryFn: fetchStats,
     enabled: appLive,
     retry: false,
+    placeholderData: keepPreviousData,
+    refetchInterval: 15_000,
   });
 
   const { snapshot: protocolSnapshot, isPending: protocolPending } = useProtocolSnapshot(appLive);

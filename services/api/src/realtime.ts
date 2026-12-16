@@ -2,9 +2,11 @@ import type { Address } from 'viem';
 import type { PourApiRepository } from './store.js';
 import type { WsHub } from './ws.js';
 
-export const DEFAULT_REALTIME_POLL_MS = 2_000;
+export const DEFAULT_REALTIME_POLL_MS = 1_000;
 export const MAX_SEEN_LAUNCHES = 1_000;
 const MAX_LAUNCH_BATCH = 10;
+const MAX_SEEN_EVENTS = 500;
+const MAX_EVENT_BATCH = 25;
 const MISSING_TOKEN_CACHE_MAX = 500;
 const MISSING_TOKEN_CACHE_TTL_MS = 60_000;
 
@@ -32,11 +34,27 @@ export function createRealtimeBroadcaster(
   let timer: ReturnType<typeof setInterval> | null = null;
   let running = false;
   let initialized = false;
+  let dividendsInitialized = false;
+  let claimsInitialized = false;
   let lastStatsKey: string | null = null;
   let lastArenaKey: string | null = null;
   const seenLaunches = new Set<string>();
+  const seenDividends = new Set<string>();
+  const seenClaims = new Set<string>();
   const seenSwapsByToken = new Map<string, Set<string>>();
   const missingTokenCache = new Map<string, number>();
+
+  function recordBounded(set: Set<string>, id: string, limit: number): void {
+    if (set.has(id)) {
+      set.delete(id);
+    }
+    set.add(id);
+    while (set.size > limit) {
+      const oldest = set.values().next().value;
+      if (oldest === undefined) break;
+      set.delete(oldest);
+    }
+  }
 
   function recordSeenLaunch(addrLower: string): void {
     if (seenLaunches.has(addrLower)) {
@@ -166,6 +184,44 @@ export function createRealtimeBroadcaster(
               const keep = new Set(detail.recentSwaps.map((swap) => swap.id));
               seenSwapsByToken.set(key, keep);
             }
+          }
+        }
+      }
+
+      if (
+        (wsHub.getChannelSubscriberCount('dividend') > 0 || subscribedTokens.length > 0) &&
+        (!dividendsInitialized || statsChanged)
+      ) {
+        const recentDividends = await repo.listRecentDividendConversions(MAX_EVENT_BATCH);
+        if (!dividendsInitialized) {
+          for (const div of recentDividends) {
+            recordBounded(seenDividends, div.id, MAX_SEEN_EVENTS);
+          }
+          dividendsInitialized = true;
+        } else {
+          const freshDividends = recentDividends.filter((div) => !seenDividends.has(div.id)).reverse();
+          for (const div of freshDividends) {
+            recordBounded(seenDividends, div.id, MAX_SEEN_EVENTS);
+            wsHub.broadcastDividend(div);
+          }
+        }
+      }
+
+      if (
+        (wsHub.getChannelSubscriberCount('claim') > 0 || subscribedTokens.length > 0) &&
+        (!claimsInitialized || statsChanged)
+      ) {
+        const recentClaims = await repo.listRecentClaims({ limit: MAX_EVENT_BATCH });
+        if (!claimsInitialized) {
+          for (const claim of recentClaims) {
+            recordBounded(seenClaims, claim.id, MAX_SEEN_EVENTS);
+          }
+          claimsInitialized = true;
+        } else {
+          const freshClaims = recentClaims.filter((claim) => !seenClaims.has(claim.id)).reverse();
+          for (const claim of freshClaims) {
+            recordBounded(seenClaims, claim.id, MAX_SEEN_EVENTS);
+            wsHub.broadcastClaim(claim);
           }
         }
       }

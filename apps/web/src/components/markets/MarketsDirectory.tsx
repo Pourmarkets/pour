@@ -1,7 +1,7 @@
 'use client';
 
 import { ELYSIUM_ADDRESSES, HARD_ASSET_CATALOG } from '@pour/shared';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useState } from 'react';
 import { MarketListHeader, MarketTokenRow } from '@/components/markets/MarketTokenRow';
 import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
@@ -147,6 +147,7 @@ export function MarketsDirectory() {
     queryKey: pourQueryKeys.stats(),
     queryFn: fetchStats,
     retry: false,
+    placeholderData: keepPreviousData,
     refetchInterval: connected ? false : 15_000,
   });
 
@@ -174,6 +175,7 @@ export function MarketsDirectory() {
     getNextPageParam: (lastPage) =>
       lastPage.data.hasMore ? (lastPage.data.nextCursor ?? undefined) : undefined,
     retry: false,
+    placeholderData: keepPreviousData,
     refetchInterval: connected ? false : 15_000,
   });
 

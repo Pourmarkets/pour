@@ -325,4 +325,91 @@ describe('Live Fastify /ws WebSocket server integration', () => {
     await new Promise((r) => setTimeout(r, 30));
     await app.close();
   });
+
+  it('supports dividend and claim WS topics and serves filtered claims via GET /v1/claims', async () => {
+    const config = loadApiConfig({
+      NODE_ENV: 'test',
+      DATABASE_URL: 'postgres://pour:pour@localhost:5432/pour',
+    });
+    const repo = new InMemoryApiRepository();
+    const tokenAddr = getAddress('0x000000000000000000000000000000000001901d');
+    const holder = getAddress('0x3333333333333333333333333333333333333333');
+    const usdc = getAddress('0x4444444444444444444444444444444444444444');
+    repo.seedToken({ address: tokenAddr, poolId: `0x${'01'.repeat(32)}`, name: 'Alpha', symbol: 'ALPH' });
+    repo.claimEvents.push({
+      id: 'claim-1',
+      kind: 'dividend',
+      account: holder,
+      token: tokenAddr,
+      asset: usdc,
+      amount: '12500000',
+      blockNumber: 55,
+      blockTimestamp: 1_765_400_500,
+      txHash: `0x${'cd'.repeat(32)}`,
+    });
+
+    const { app, wsHub } = buildApiApp({ config, repo });
+    const address = await app.listen({ port: 0, host: '127.0.0.1' });
+    const wsUrl = address.replace(/^http/, 'ws') + '/ws';
+
+    const client = await connectWs(wsUrl);
+    const ackDiv = nextWsJson(client);
+    client.send(JSON.stringify({ type: 'subscribe', channel: 'dividend' }));
+    expect(await ackDiv).toEqual({ type: 'subscribed', channel: 'dividend' });
+
+    const ackClaim = nextWsJson(client);
+    client.send(JSON.stringify({ type: 'subscribe', channel: 'claim' }));
+    expect(await ackClaim).toEqual({ type: 'subscribed', channel: 'claim' });
+
+    const divPromise = nextWsJson(client);
+    wsHub.broadcastDividend({
+      id: 'div-99',
+      token: tokenAddr,
+      blockNumber: 54,
+      blockTimestamp: 1_765_400_400,
+      quoteAsset: getAddress('0x0000000000000000000000000000000000000000'),
+      rewardAsset: usdc,
+      quoteSpent: '1000000000000000000',
+      rewardReceived: '64000000',
+      amountUsd: '64.00',
+      viaFiller: false,
+      isEmergency: false,
+      txHash: `0x${'de'.repeat(32)}`,
+    });
+    const divMsg = await divPromise;
+    expect(divMsg).toMatchObject({
+      type: 'dividend',
+      channel: 'dividend',
+      data: { id: 'div-99', token: tokenAddr, rewardAsset: usdc, rewardReceived: '64000000' },
+    });
+
+    const claimPromise = nextWsJson(client);
+    wsHub.broadcastClaim({
+      id: 'claim-1',
+      kind: 'dividend',
+      account: holder,
+      token: tokenAddr,
+      asset: usdc,
+      amount: '12500000',
+      blockNumber: 55,
+      blockTimestamp: 1_765_400_500,
+      txHash: `0x${'cd'.repeat(32)}`,
+    });
+    const claimMsg = await claimPromise;
+    expect(claimMsg).toMatchObject({
+      type: 'claim',
+      channel: 'claim',
+      data: { id: 'claim-1', kind: 'dividend', account: holder, token: tokenAddr, amount: '12500000' },
+    });
+
+    const claimsRes = await fetch(`${address}/v1/claims?account=${holder}`);
+    expect(claimsRes.status).toBe(200);
+    const claimsBody = (await claimsRes.json()) as { items: Array<{ id: string; amount: string }> };
+    expect(claimsBody.items).toHaveLength(1);
+    expect(claimsBody.items[0]).toMatchObject({ id: 'claim-1', amount: '12500000' });
+
+    client.close();
+    await new Promise((r) => setTimeout(r, 30));
+    await app.close();
+  });
 });

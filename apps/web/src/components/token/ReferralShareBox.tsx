@@ -1,6 +1,7 @@
 'use client';
 
 import { REFERRAL_VAULT_ABI, getExplorerTxUrl } from '@pour/shared';
+import { keepPreviousData } from '@tanstack/react-query';
 import { Check, CheckCircle2, Copy, ExternalLink, Gift, Share2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { type Address, getAddress, isAddress, zeroAddress } from 'viem';
@@ -75,6 +76,7 @@ export function ReferralShareBox({
     chainId: webConfig.chainId,
     query: {
       enabled: !hasLensNative && mounted && isConnected && Boolean(address) && contractsReady,
+      placeholderData: keepPreviousData,
     },
   });
 
@@ -92,6 +94,7 @@ export function ReferralShareBox({
         Boolean(address) &&
         contractsReady &&
         hasNonNativeQuote,
+      placeholderData: keepPreviousData,
     },
   });
 

@@ -147,6 +147,24 @@ export const UnclaimedXVaultSchema = z.object({
   expired: z.boolean(),
 });
 
+export const ClaimKindSchema = z.enum(['dividend', 'social', 'referral', 'arena', 'team']);
+
+export const ClaimEventItemSchema = z.object({
+  id: z.string().min(1),
+  kind: ClaimKindSchema,
+  account: AddressSchema,
+  token: AddressSchema.nullable(),
+  asset: AddressSchema,
+  amount: UintStringSchema,
+  blockNumber: z.number().int().nonnegative(),
+  blockTimestamp: z.number().int().nonnegative(),
+  txHash: Bytes32Schema,
+});
+
+export const ClaimsResponseSchema = z.object({
+  items: z.array(ClaimEventItemSchema),
+});
+
 export type FreshnessState = z.infer<typeof FreshnessStateSchema>;
 export type CanonicalStats = z.infer<typeof CanonicalStatsSchema>;
 export type CursorPageQuery = z.infer<typeof CursorPageQuerySchema>;
@@ -159,3 +177,6 @@ export type ArenaTokenEntry = z.infer<typeof ArenaTokenEntrySchema>;
 export type ArenaReferrerEntry = z.infer<typeof ArenaReferrerEntrySchema>;
 export type ArenaLeaderboard = z.infer<typeof ArenaLeaderboardSchema>;
 export type UnclaimedXVault = z.infer<typeof UnclaimedXVaultSchema>;
+export type ClaimKind = z.infer<typeof ClaimKindSchema>;
+export type ClaimEventItem = z.infer<typeof ClaimEventItemSchema>;
+export type ClaimsResponse = z.infer<typeof ClaimsResponseSchema>;

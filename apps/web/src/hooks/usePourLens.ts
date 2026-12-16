@@ -1,6 +1,7 @@
 'use client';
 
 import { ELYSIUM_V3_WHYPE_USDC_500, POUR_LENS_ABI } from '@pour/shared';
+import { keepPreviousData } from '@tanstack/react-query';
 import { type Address, zeroAddress } from 'viem';
 import { useReadContract } from 'wagmi';
 import { useMounted } from '@/hooks/useMounted';
@@ -24,6 +25,7 @@ export function useOnChainHypeUsdSlot0(enabled: boolean = true) {
     chainId: webConfig.chainId,
     query: {
       enabled: isEnabled,
+      placeholderData: keepPreviousData,
     },
   });
 
@@ -55,6 +57,7 @@ export function useProtocolSnapshot(
     chainId: webConfig.chainId,
     query: {
       enabled: isEnabled,
+      placeholderData: keepPreviousData,
     },
   });
 
