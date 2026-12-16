@@ -86,6 +86,9 @@ describe('DocsView (/docs) — 22 sections in 7 groups, search, links, and dynam
       screen.getByText(/Pour's contract addresses will be listed here after mainnet deployment/i),
     ).toBeInTheDocument();
     expect(screen.getByText('Network: Elysium mainnet, chain ID 99901.')).toBeInTheDocument();
+    expect(
+      screen.getByText(/After a sweep, the 60-day timer resets so any new fees start their own 60-day claim window/i),
+    ).toBeInTheDocument();
     expect(container.innerHTML).not.toContain('data:');
   });
 

@@ -605,7 +605,8 @@ export function DocsView() {
             </li>
             <li>
               If nobody claims within 60 days of the first fee, anyone can turn the balance into a
-              buyback and burn of the token.
+              buyback and burn of the token. After a sweep, the 60-day timer resets so any new fees
+              start their own 60-day claim window.
             </li>
           </ul>
           <p>

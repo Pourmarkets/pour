@@ -315,6 +315,7 @@ contract SocialFeeVault is ISocialFeeVault, EIP712, ReentrancyGuard {
         if (amount == 0) revert PourErrors.NothingToClaim();
 
         unclaimed[token][handleHash][quoteAsset] = 0;
+        firstAccruedAt[token][handleHash] = 0;
 
         emit ExpiredSocialFeeSwept(token, handleHash, quoteAsset, amount);
 
