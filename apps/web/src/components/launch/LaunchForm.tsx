@@ -2,6 +2,7 @@
 
 import {
   ASSET_REGISTRY_ABI,
+  ELYSIUM_ADDRESSES,
   ERC20_ABI,
   HARD_ASSET_DIVIDEND_VAULT_ABI,
   HARD_ASSET_FILLER_ABI,
@@ -57,6 +58,8 @@ import {
   DIRECT_QUOTE_OPTIONS,
   DIVIDEND_REWARD_OPTIONS,
   EXPLORER_BASE,
+  type FillerRateSnapshot,
+  GOLD_ASSET_ADDRESSES,
   LAUNCH_FEE_TIERS,
   LAUNCH_PAIR_GROUPS,
   type LaunchFeeTier,
@@ -70,12 +73,32 @@ import {
   formatLaunchRewardPhrase,
   getLaunchDividendRewardOptions,
   getLaunchRewardRouteCandidates,
+  isFillerRateFresh,
+  isGoldAssetAddress,
+  isGoldAssetLive,
   resolveLaunchAssetDisplay,
   validateTeamSplits,
   validateTokenImageBuffer,
 } from '@/lib/launch';
 import { recordTokenLaunchEnter } from '@/lib/liveFeed';
 import { formatWalletError } from '@/lib/walletError';
+
+const EMPTY_ADDRESS_SET: ReadonlySet<string> = new Set<string>();
+const USDC_ADDRESS: Address = getAddress(ELYSIUM_ADDRESSES.USDC);
+
+function parseFillerRateTuple(result: unknown): FillerRateSnapshot | null {
+  if (!Array.isArray(result) || result.length < 3) return null;
+  const rewardPerQuoteE18 = typeof result[0] === 'bigint' ? result[0] : 0n;
+  const updatedAt = Number(result[1] ?? 0);
+  const maxAge = Number(result[2] ?? 0);
+  if (!Number.isFinite(updatedAt) || !Number.isFinite(maxAge)) return null;
+  return { rewardPerQuoteE18, updatedAt, maxAge };
+}
+
+function hasNonZeroRoutePool(result: unknown): boolean {
+  const twapPool = Array.isArray(result) ? result[0] : undefined;
+  return typeof twapPool === 'string' && isAddress(twapPool) && getAddress(twapPool) !== zeroAddress;
+}
 
 const CAT_BODY_PATH =
   'M50 90 C29 90 14 78 14 59 C14 51 16 45 19 40 L22 9 L45 27 C47 26.6 48.5 26.5 50 26.5 C51.5 26.5 53 26.6 55 27 L78 9 L81 40 C84 45 86 51 86 59 C86 78 71 90 50 90 Z';
@@ -230,7 +253,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     [rewardRouteCandidates],
   );
 
-  // Read quote flags, reward flags, pair routes, and filler bounds in one single multicall.
+  // Read quote flags, reward flags, pair routes, filler bounds, and live gold supply/pricing in one multicall.
   const registryContracts = useMemo(() => {
     if (!assetRegistryAddress) return [];
     const normalizedPair = getAddress(quoteAsset);
@@ -265,6 +288,59 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
             chainId: webConfig.chainId,
           }))
         : []),
+      ...GOLD_ASSET_ADDRESSES.map((goldAddr) => ({
+        address: goldAddr,
+        abi: ERC20_ABI,
+        functionName: 'totalSupply' as const,
+        args: [] as const,
+        chainId: webConfig.chainId,
+      })),
+      ...GOLD_ASSET_ADDRESSES.map((goldAddr) => ({
+        address: assetRegistryAddress,
+        abi: ASSET_REGISTRY_ABI,
+        functionName: 'getPairRoute' as const,
+        args: [zeroAddress, goldAddr] as const,
+        chainId: webConfig.chainId,
+      })),
+      ...GOLD_ASSET_ADDRESSES.map((goldAddr) => ({
+        address: assetRegistryAddress,
+        abi: ASSET_REGISTRY_ABI,
+        functionName: 'getPairRoute' as const,
+        args: [USDC_ADDRESS, goldAddr] as const,
+        chainId: webConfig.chainId,
+      })),
+      ...(fillerAddress
+        ? [
+            ...GOLD_ASSET_ADDRESSES.map((goldAddr) => ({
+              address: goldAddr,
+              abi: ERC20_ABI,
+              functionName: 'balanceOf' as const,
+              args: [fillerAddress] as const,
+              chainId: webConfig.chainId,
+            })),
+            ...GOLD_ASSET_ADDRESSES.map((goldAddr) => ({
+              address: fillerAddress,
+              abi: HARD_ASSET_FILLER_ABI,
+              functionName: 'rates' as const,
+              args: [normalizedPair, goldAddr] as const,
+              chainId: webConfig.chainId,
+            })),
+            ...GOLD_ASSET_ADDRESSES.map((goldAddr) => ({
+              address: fillerAddress,
+              abi: HARD_ASSET_FILLER_ABI,
+              functionName: 'rates' as const,
+              args: [zeroAddress, goldAddr] as const,
+              chainId: webConfig.chainId,
+            })),
+            ...GOLD_ASSET_ADDRESSES.map((goldAddr) => ({
+              address: fillerAddress,
+              abi: HARD_ASSET_FILLER_ABI,
+              functionName: 'rates' as const,
+              args: [USDC_ADDRESS, goldAddr] as const,
+              chainId: webConfig.chainId,
+            })),
+          ]
+        : []),
     ];
   }, [
     assetRegistryAddress,
@@ -282,12 +358,21 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     },
   });
 
-  const { enabledQuoteSet, enabledRewardSet, routableRewardSet } = useMemo(() => {
+  const {
+    enabledQuoteSet,
+    enabledRewardSet,
+    routableRewardSet,
+    liveGoldPairSet,
+    liveGoldRewardSet,
+  } = useMemo(() => {
     const quoteCount = DIRECT_QUOTE_OPTIONS.length;
     const rewardCount = DIVIDEND_REWARD_OPTIONS.length;
     const routeCount = rewardRouteCandidates.length;
     const fillerCount = fillerAddress ? fillerRouteCandidates.length : 0;
-    const expectedCount = quoteCount + rewardCount + routeCount + fillerCount;
+    const goldCount = GOLD_ASSET_ADDRESSES.length;
+    const goldFillerChecks = fillerAddress ? goldCount * 4 : 0;
+    const expectedCount =
+      quoteCount + rewardCount + routeCount + fillerCount + goldCount * 3 + goldFillerChecks;
 
     if (
       !contractsReady ||
@@ -299,22 +384,41 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
         enabledQuoteSet: null as ReadonlySet<string> | null,
         enabledRewardSet: null as ReadonlySet<string> | null,
         routableRewardSet: null as ReadonlySet<string> | null,
+        liveGoldPairSet: EMPTY_ADDRESS_SET,
+        liveGoldRewardSet: EMPTY_ADDRESS_SET,
       };
     }
 
-    const quoteResults = registryMulticallData.slice(0, quoteCount);
-    const rewardResults = registryMulticallData.slice(quoteCount, quoteCount + rewardCount);
-    const routeResults = registryMulticallData.slice(
-      quoteCount + rewardCount,
-      quoteCount + rewardCount + routeCount,
-    );
-    const fillerResults =
-      fillerCount > 0
-        ? registryMulticallData.slice(
-            quoteCount + rewardCount + routeCount,
-            quoteCount + rewardCount + routeCount + fillerCount,
-          )
-        : [];
+    let cursor = 0;
+    const quoteResults = registryMulticallData.slice(cursor, cursor + quoteCount);
+    cursor += quoteCount;
+    const rewardResults = registryMulticallData.slice(cursor, cursor + rewardCount);
+    cursor += rewardCount;
+    const routeResults = registryMulticallData.slice(cursor, cursor + routeCount);
+    cursor += routeCount;
+    const fillerResults = registryMulticallData.slice(cursor, cursor + fillerCount);
+    cursor += fillerCount;
+    const goldSupplyResults = registryMulticallData.slice(cursor, cursor + goldCount);
+    cursor += goldCount;
+    const goldHypeRouteResults = registryMulticallData.slice(cursor, cursor + goldCount);
+    cursor += goldCount;
+    const goldUsdcRouteResults = registryMulticallData.slice(cursor, cursor + goldCount);
+    cursor += goldCount;
+    const goldFillerBalResults = fillerAddress
+      ? registryMulticallData.slice(cursor, cursor + goldCount)
+      : [];
+    cursor += fillerAddress ? goldCount : 0;
+    const goldActivePairRateResults = fillerAddress
+      ? registryMulticallData.slice(cursor, cursor + goldCount)
+      : [];
+    cursor += fillerAddress ? goldCount : 0;
+    const goldHypeRateResults = fillerAddress
+      ? registryMulticallData.slice(cursor, cursor + goldCount)
+      : [];
+    cursor += fillerAddress ? goldCount : 0;
+    const goldUsdcRateResults = fillerAddress
+      ? registryMulticallData.slice(cursor, cursor + goldCount)
+      : [];
 
     const hasQuoteSuccess = quoteResults.some((item) => item?.status === 'success');
     const hasRewardSuccess = rewardResults.some((item) => item?.status === 'success');
@@ -326,6 +430,8 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
         enabledQuoteSet: null as ReadonlySet<string> | null,
         enabledRewardSet: null as ReadonlySet<string> | null,
         routableRewardSet: null as ReadonlySet<string> | null,
+        liveGoldPairSet: EMPTY_ADDRESS_SET,
+        liveGoldRewardSet: EMPTY_ADDRESS_SET,
       };
     }
 
@@ -345,18 +451,16 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
       }
     }
 
+    const v3Routable = new Set<string>();
+    const fillerBounded = new Set<string>();
     const routable = new Set<string>();
     for (let i = 0; i < routeCount; i += 1) {
       const item = routeResults[i];
       if (item?.status !== 'success') continue;
-      const result = item.result;
-      const twapPool = Array.isArray(result) ? result[0] : undefined;
-      if (
-        typeof twapPool === 'string' &&
-        isAddress(twapPool) &&
-        getAddress(twapPool) !== zeroAddress
-      ) {
-        routable.add(getAddress(rewardRouteCandidates[i]!.address).toLowerCase());
+      if (hasNonZeroRoutePool(item.result)) {
+        const lower = getAddress(rewardRouteCandidates[i]!.address).toLowerCase();
+        v3Routable.add(lower);
+        routable.add(lower);
       }
     }
 
@@ -372,7 +476,78 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
         minRateE18 > 0n &&
         maxRateE18 >= minRateE18
       ) {
-        routable.add(getAddress(fillerRouteCandidates[i]!.address).toLowerCase());
+        const lower = getAddress(fillerRouteCandidates[i]!.address).toLowerCase();
+        fillerBounded.add(lower);
+        routable.add(lower);
+      }
+    }
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const normalizedPair = getAddress(quoteAsset);
+    const liveGoldPairs = new Set<string>();
+    const liveGoldRewards = new Set<string>();
+
+    for (let i = 0; i < goldCount; i += 1) {
+      const goldAddr = GOLD_ASSET_ADDRESSES[i]!;
+      const goldLower = goldAddr.toLowerCase();
+      const supplyItem = goldSupplyResults[i];
+      const totalSupply =
+        supplyItem?.status === 'success' && typeof supplyItem.result === 'bigint'
+          ? supplyItem.result
+          : 0n;
+
+      const hasHypeRoute =
+        goldHypeRouteResults[i]?.status === 'success' &&
+        hasNonZeroRoutePool(goldHypeRouteResults[i]?.result);
+      const hasUsdcRoute =
+        goldUsdcRouteResults[i]?.status === 'success' &&
+        hasNonZeroRoutePool(goldUsdcRouteResults[i]?.result);
+
+      const balItem = goldFillerBalResults[i];
+      const fillerBalance =
+        balItem?.status === 'success' && typeof balItem.result === 'bigint' ? balItem.result : 0n;
+
+      const hypeRate =
+        goldHypeRateResults[i]?.status === 'success'
+          ? parseFillerRateTuple(goldHypeRateResults[i]?.result)
+          : null;
+      const usdcRate =
+        goldUsdcRateResults[i]?.status === 'success'
+          ? parseFillerRateTuple(goldUsdcRateResults[i]?.result)
+          : null;
+      const activePairRate =
+        goldActivePairRateResults[i]?.status === 'success'
+          ? parseFillerRateTuple(goldActivePairRateResults[i]?.result)
+          : null;
+
+      const pairFillerRate = isFillerRateFresh(hypeRate, nowSec) ? hypeRate : usdcRate;
+      const pairLive = isGoldAssetLive(
+        {
+          totalSupply,
+          hasPairRoute: hasHypeRoute || hasUsdcRoute,
+          fillerBalance,
+          fillerRate: pairFillerRate,
+        },
+        nowSec,
+      );
+      if (pairLive) {
+        liveGoldPairs.add(goldLower);
+      }
+
+      const rewardLive =
+        normalizedPair === goldAddr
+          ? pairLive
+          : isGoldAssetLive(
+              {
+                totalSupply,
+                hasPairRoute: v3Routable.has(goldLower),
+                fillerBalance: fillerBounded.has(goldLower) ? fillerBalance : 0n,
+                fillerRate: activePairRate,
+              },
+              nowSec,
+            );
+      if (rewardLive) {
+        liveGoldRewards.add(goldLower);
       }
     }
 
@@ -380,12 +555,15 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
       enabledQuoteSet: hasQuoteSuccess ? quotes : null,
       enabledRewardSet: hasRewardSuccess ? rewards : null,
       routableRewardSet: hasRouteSuccess || hasFillerSuccess ? routable : null,
+      liveGoldPairSet: liveGoldPairs,
+      liveGoldRewardSet: liveGoldRewards,
     };
   }, [
     assetRegistryAddress,
     contractsReady,
     fillerAddress,
     fillerRouteCandidates,
+    quoteAsset,
     registryMulticallData,
     rewardRouteCandidates,
   ]);
@@ -396,12 +574,17 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
         .map((sym) => DIRECT_QUOTE_OPTIONS.find((opt) => opt.symbol === sym))
         .filter((opt): opt is (typeof DIRECT_QUOTE_OPTIONS)[number] => Boolean(opt))
         .filter((opt) => {
+          const addr = getAddress(opt.address);
+          const addrLower = addr.toLowerCase();
+          if (isGoldAssetAddress(addr) && !liveGoldPairSet.has(addrLower)) {
+            return false;
+          }
           if (!enabledQuoteSet) return true;
-          return enabledQuoteSet.has(getAddress(opt.address).toLowerCase());
+          return enabledQuoteSet.has(addrLower);
         });
       return { label: group.label, items };
     }).filter((group) => group.items.length > 0);
-  }, [enabledQuoteSet]);
+  }, [enabledQuoteSet, liveGoldPairSet]);
 
   const enabledQuoteOptions = useMemo(
     () => visiblePairGroups.flatMap((group) => group.items),
@@ -423,8 +606,14 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
   }, [enabledQuoteOptions, quoteAsset]);
 
   const dividendRewardOptions = useMemo(
-    () => getLaunchDividendRewardOptions(quoteAsset, enabledRewardSet, routableRewardSet),
-    [enabledRewardSet, quoteAsset, routableRewardSet],
+    () =>
+      getLaunchDividendRewardOptions(
+        quoteAsset,
+        enabledRewardSet,
+        routableRewardSet,
+        liveGoldRewardSet,
+      ),
+    [enabledRewardSet, liveGoldRewardSet, quoteAsset, routableRewardSet],
   );
 
   // Keep selected dividend reward aligned with offered options (resetting to the pair asset if no longer offered).
@@ -1182,6 +1371,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                 rewardOptions={dividendRewardOptions}
                 enabledRewardAddresses={enabledRewardSet}
                 routableRewardAddresses={routableRewardSet}
+                liveGoldAddresses={liveGoldRewardSet}
                 xHandle={xHandle}
                 onXHandleChange={(nextX) => {
                   setXHandle(nextX);

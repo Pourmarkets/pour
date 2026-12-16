@@ -55,6 +55,7 @@ export interface VaultModeSelectorProps {
   readonly rewardOptions?: readonly LaunchDividendRewardOption[];
   readonly enabledRewardAddresses?: ReadonlySet<string> | null;
   readonly routableRewardAddresses?: ReadonlySet<string> | null;
+  readonly liveGoldAddresses?: ReadonlySet<string> | null;
   readonly xHandle: string;
   readonly onXHandleChange: (raw: string) => void;
   readonly teamSplits: readonly TeamSplitRowInput[];
@@ -72,6 +73,7 @@ export function VaultModeSelector({
   rewardOptions: rewardOptionsProp,
   enabledRewardAddresses,
   routableRewardAddresses,
+  liveGoldAddresses,
   xHandle,
   onXHandleChange,
   teamSplits,
@@ -109,8 +111,15 @@ export function VaultModeSelector({
         quoteAsset,
         enabledRewardAddresses,
         routableRewardAddresses,
+        liveGoldAddresses,
       ),
-    [enabledRewardAddresses, quoteAsset, rewardOptionsProp, routableRewardAddresses],
+    [
+      enabledRewardAddresses,
+      liveGoldAddresses,
+      quoteAsset,
+      rewardOptionsProp,
+      routableRewardAddresses,
+    ],
   );
 
   const rewardGroups = useMemo(

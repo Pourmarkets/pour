@@ -27,7 +27,7 @@ export const metadata: Metadata = {
     template: '%s · POUR',
   },
   description:
-    'Launch tokens backed by real assets on Kinetiq Elysium. Zero launch fee, locked Uniswap V4 pools, SpaceX & Gold dividends, and X-claimable creator vaults.',
+    'Launch tokens backed by real assets on Kinetiq Elysium. Zero launch fee, locked Uniswap V4 pools, Bitcoin & stock dividends, and X-claimable creator vaults.',
   keywords: [
     'POUR',
     'pourmarkets.xyz',

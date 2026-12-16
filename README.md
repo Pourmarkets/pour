@@ -55,14 +55,14 @@ Every token locks its creator fee route immutably at launch across one of six no
 
 | Mode | Vault | Creator Fee Routing | Claim / Settlement |
 | :--- | :--- | :--- | :--- |
-| **0** | **Hard-Asset Dividends** | Converts swap fees into any of 22 on-chain assets (10 direct quotes: `HYPE`, `KNTQ`, `USDC`, `kHYPE`, `UBTC`, `wNVDAx`, `EQSPCX`, `wSPYx`, `EQTSLA`, `wQQQx`; plus 12 dividend rewards: `XAUt0` Gold, `UETH`, `EQANT`, `EQNVDA`, `EQSPY`, `EQQQQ`, `EQAAPL`, `EQAMZN`, `EQGOOG`, `EQMETA`, `EQMSFT`, `EQMU`) | Linearly streamed pro-rata `O(1)` pull claims (`HardAssetDividendVault`) |
+| **0** | **Hard-Asset Dividends** | Converts swap fees into live on-chain assets registered in `AssetRegistry` (10 direct quotes: `HYPE`, `KNTQ`, `USDC`, `kHYPE`, `UBTC`, `wNVDAx`, `EQSPCX`, `wSPYx`, `EQTSLA`, `wQQQx`; plus 11 live dividend rewards: `UETH`, `EQANT`, `EQNVDA`, `EQSPY`, `EQQQQ`, `EQAAPL`, `EQAMZN`, `EQGOOG`, `EQMETA`, `EQMSFT`, `EQMU`; `XAUt0` is pre-registered but hidden in the web until live supply and pricing exist on Elysium) | Linearly streamed pro-rata `O(1)` pull claims (`HardAssetDividendVault`) |
 | **1** | **X Creator Vault** | Escrows creator fees to any `@handle` on X | Self-custodial wallet binding via EIP-712 attestation; 60-day unclaimed burn fallback |
 | **2** | **50/50 Combo** | Splits creator fees `50%` to holder hard-asset dividends and `50%` to an X `@handle` | Both pull-claim vaults settle independently |
 | **3** | **Buyback & Burn** | Uses `100%` of creator fees to buy the token from its own V4 pool and burn to `0x...dEaD` | Permissionless fee-exempt execution on `LaunchHook` |
 | **4** | **Team / CTO Split** | Splits creator fees across 1–5 wallets totaling `100%` | Direct pull claims anytime via `LaunchHook.claimTeamFees` |
 | **5** | **POUR Split (50/20/15/15)** | Routes `50%` to `$POUR` buyback-and-burn (`PourBuybackVault`), `20%` to `HYPE` holder dividends (`HardAssetDividendVault`), `15%` marketing wallet, `15%` treasury wallet | Immutable wallets pull via `LaunchHook.claimTeamFees`; dividends stream on-chain |
 
-> **Filler Conversion Scope:** Reward-only assets routed through `HardAssetFiller` (`XAUt0`, `UETH`, `EQNVDA`, `EQANT`, `EQSPY`, `EQQQQ`) currently convert only from `HYPE` and `USDC` pools.
+> **Filler Conversion Scope:** Reward-only assets routed through `HardAssetFiller` (`UETH`, `EQNVDA`, `EQANT`, `EQSPY`, `EQQQQ`, plus `XAUt0` once live supply and pricing exist on Elysium) currently convert only from `HYPE` and `USDC` pools.
 
 ## Fee Economics & Fairness
 

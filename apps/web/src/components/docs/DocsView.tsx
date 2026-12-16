@@ -271,8 +271,9 @@ export function DocsView() {
           </p>
           <p>
             Every trade pays a small fee. Part of it runs the protocol, and the rest goes wherever
-            the creator chose at launch. One of those choices pays holders in real assets like gold,
-            bitcoin or stocks. That is the idea behind the name: memes with something real inside.
+            the creator chose at launch. One of those choices pays holders in real assets like
+            bitcoin, ether or stocks. That is the idea behind the name: memes with something real
+            inside.
           </p>
           <div className="pour-dfacts">
             <div>
@@ -416,8 +417,9 @@ export function DocsView() {
             </table>
           </div>
           <p>
-            Governance can list more pairs, like gold or ether, and adjust presets. A change only
-            applies to tokens launched after it. Existing pools keep the range they started with.
+            Governance can list more pairs once they have live supply and liquidity on Elysium, and
+            adjust presets. A change only applies to tokens launched after it. Existing pools keep
+            the range they started with.
           </p>
         </section>
 
@@ -567,7 +569,7 @@ export function DocsView() {
 
         <section id="d-assets">
           <h2>Reward assets</h2>
-          <p>22 assets can be paid to holders today.</p>
+          <p>21 live assets can be paid to holders today.</p>
           <div className="pour-dchips">
             <span>HYPE</span>
             <span>kHYPE</span>
@@ -575,7 +577,6 @@ export function DocsView() {
             <span>USDC</span>
             <span>Bitcoin</span>
             <span>Ether</span>
-            <span>Gold</span>
             <span>NVIDIA</span>
             <span>SpaceX</span>
             <span>Tesla</span>
@@ -595,7 +596,9 @@ export function DocsView() {
           <p className="pour-dsmall">
             Some assets have little trading on Elysium. For those, a filler contract holds the asset
             and swaps it at a published rate, with a spread capped at 3% in code. The rate must stay
-            inside a range set by governance.
+            inside a range set by governance. Gold (XAUt0) is registered in the contracts, but
+            remains hidden in the launch app until it has live supply and a live price source on
+            Elysium.
           </p>
         </section>
 
@@ -835,7 +838,10 @@ export function DocsView() {
           <p>Stated plainly so nobody is surprised later.</p>
           <ul className="pour-dlist">
             <li>No external audit has been done yet. The code has unit, invariant and fork tests.</li>
-            <li>Gold (XAUt0) on Elysium is bridged from HyperEVM.</li>
+            <li>
+              Gold (XAUt0) currently has zero live supply and no active pool on Elysium, so gold
+              pairs and gold dividends stay hidden until live supply and pricing exist.
+            </li>
             <li>
               Assets paid through the filler have no public backup conversion, so they wait if the
               keeper stops.

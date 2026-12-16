@@ -176,7 +176,7 @@ describe('VaultModeSelector', () => {
   it('switches across modes 0-4, validates X handle and team split textarea, and hides mode 5', () => {
     function Harness() {
       const [mode, setMode] = useState<VaultModeId>(0);
-      const [rewardAsset, setRewardAsset] = useState<Address>(ELYSIUM_ADDRESSES.XAUT0);
+      const [rewardAsset, setRewardAsset] = useState<Address>(ELYSIUM_ADDRESSES.UBTC);
       const [xHandle, setXHandle] = useState('');
       const [teamSplits, setTeamSplits] = useState<readonly TeamSplitRowInput[]>([
         { account: '0x1111111111111111111111111111111111111111', bps: '6000' },
@@ -187,7 +187,7 @@ describe('VaultModeSelector', () => {
         <VaultModeSelector
           vaultMode={mode}
           onVaultModeChange={setMode}
-          quoteAsset={ELYSIUM_ADDRESSES.XAUT0}
+          quoteAsset={ELYSIUM_ADDRESSES.UBTC}
           dividendRewardAsset={rewardAsset}
           onDividendRewardAssetChange={setRewardAsset}
           xHandle={xHandle}

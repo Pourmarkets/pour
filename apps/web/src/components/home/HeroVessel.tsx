@@ -45,7 +45,7 @@ void main(){vec2 uv=gl_FragCoord.xy/uR;A=uR.x/uR.y;vec2 p=vec2(uv.x*A,uv.y);
 
 export const HERO_CAPTIONS = [
   'Empty: just a meme.',
-  'Pouring: fees, swapped into gold.',
+  'Pouring: fees, swapped into real assets.',
   'Full: holders get paid. Purr.',
 ] as const;
 
@@ -102,12 +102,12 @@ function prefersReducedMotion(): boolean {
 }
 
 const DEFAULT_TOASTS = [
-  '+0.0004 XAUt0 to holders',
+  '+0.0004 UBTC to holders',
   'Buy 12.0 HYPE',
   '+1 holder',
-  'Gold landed',
+  'Bitcoin landed',
   'Buy 3.2 HYPE',
-  '+0.0011 XAUt0 to holders',
+  '+0.0011 UBTC to holders',
 ] as const;
 
 export interface HeroVesselProps {
