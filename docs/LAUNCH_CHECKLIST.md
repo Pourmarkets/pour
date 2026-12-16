@@ -97,7 +97,7 @@ All contract verifications on Elysium Blockscout MUST use the exact compiler pro
 | Optimizer | `enabled = true`, `runs = 200` |
 | IR Pipeline | `via_ir = true` |
 
-Verify every deployed contract (`MontraRegistryAdapter`, `AssetRegistry`, `MemeToken`, `ReferralVault`, `SocialFeeVault`, `HardAssetFiller`, `HardAssetDividendVault`, `DailyArena`, `PourBuybackVault`, `LaunchHook`, `LaunchFactory`, `ZapRouter`, `PourLens`):
+Verify every deployed contract (`MontraRegistryAdapter`, `AssetRegistry`, `MemeToken`, `ReferralVault`, `SocialFeeVault`, `HardAssetFiller`, `HardAssetDividendVault`, `DailyArena`, `PourBuybackVault`, `LaunchHookFeeRouter`, `LaunchHook`, `LaunchFactory`, `ZapRouter`, `PourLens`):
 
 ```bash
 forge verify-contract \

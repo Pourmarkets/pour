@@ -33,5 +33,8 @@ jobs:
       - name: Build contracts and inspect bytecode sizes
         run: forge build --sizes
 
+      - name: Enforce 22,000-byte contract runtime size ceiling
+        run: node ../scripts/check-contract-sizes.mjs
+
       - name: Run Foundry test suite
         run: forge test -vv
