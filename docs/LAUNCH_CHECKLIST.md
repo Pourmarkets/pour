@@ -50,14 +50,19 @@ Complete operational checklist for deploying, verifying, and launching **POUR** 
    ```bash
    forge script script/DeployPour.s.sol:DeployPour --rpc-url "$ELYSIUM_RPC_URL" --broadcast --slow -vvvv
    ```
-4. **Governance Safe Post-Deploy Queue:** When `deployer != POUR_GOVERNANCE`, execute Safe **Tx 1 through Tx 14** emitted by `DeployPour` from the Governance Safe:
+4. **Governance Safe Post-Deploy Queue:** When `deployer != POUR_GOVERNANCE`, execute Safe **Tx 1 through Tx 44** emitted by `DeployPour` from the Governance Safe:
    - **Tx 1:** `AssetRegistry.setAssetConfigsBatch(assets, configs)` — seeds all **22** canonical Tier 1–3 Elysium assets (`HYPE`, `KNTQ`, `USDC`, `kHYPE`, `UBTC`, `wNVDAx`, `EQSPCX`, `wSPYx`, `EQTSLA`, `wQQQx`, `EQAAPL`, `EQAMZN`, `EQGOOG`, `EQMETA`, `EQMSFT`, `EQMU`, `XAUt0`, `UETH`, `EQNVDA`, `EQANT`, `EQSPY`, `EQQQQ`).
    - **Tx 2:** `PourBuybackVault.setBuybackRouter(zapRouter)`.
    - **Tx 3–Tx 4:** `HardAssetFiller.setRateBounds` for `HYPE -> XAUt0` and `USDC -> XAUt0`.
    - **Tx 5–Tx 9:** `HardAssetFiller.setRateBounds` for `HYPE -> UETH`, `HYPE -> EQNVDA`, `HYPE -> EQANT`, `HYPE -> EQSPY`, and `HYPE -> EQQQQ`.
    - **Tx 10–Tx 14:** `HardAssetFiller.setRateBounds` for `USDC -> UETH`, `USDC -> EQNVDA`, `USDC -> EQANT`, `USDC -> EQSPY`, and `USDC -> EQQQQ`.
-5. Configure live Uniswap V3 TWAP/swap routes on `AssetRegistry.setPairRoute(quote, reward, twapPool, v3FeeTier)` for each active dividend route.
-6. Fund `HardAssetFiller` with Treasury inventory for `XAUt0`, `UETH`, `EQNVDA`, `EQANT`, `EQSPY`, and `EQQQQ`, and publish initial keeper `setRate()` quotes within the Tx 3–Tx 14 governance collars.
+   - **Tx 15–Tx 16:** `AssetRegistry.setPairRoute` for live Uniswap V3 `WHYPE/USDC` (`0xDa1D723b149736fD1D33373D5596612070c9eFBc`, fee `500`) in both directions (`HYPE -> USDC` and `USDC -> HYPE`).
+   - **Tx 17–Tx 18:** `HardAssetFiller.setRateBounds` for Bitcoin (`HYPE -> UBTC` and `USDC -> UBTC`).
+   - **Tx 19–Tx 22:** `HardAssetFiller.setRateBounds` for V4-liquid core crypto (`HYPE -> KNTQ`, `USDC -> KNTQ`, `HYPE -> kHYPE`, `USDC -> kHYPE`).
+   - **Tx 23–Tx 32:** `HardAssetFiller.setRateBounds` for Tier-2 stocks from `HYPE` and `USDC` (`wNVDAx`, `EQSPCX`, `wSPYx`, `EQTSLA`, `wQQQx`).
+   - **Tx 33–Tx 44:** `HardAssetFiller.setRateBounds` for Tier-3 stocks from `HYPE` and `USDC` (`EQAAPL`, `EQAMZN`, `EQGOOG`, `EQMETA`, `EQMSFT`, `EQMU`).
+5. Configure any additional future Uniswap V3 TWAP/swap routes on `AssetRegistry.setPairRoute(quote, reward, twapPool, v3FeeTier)` if deep V3 pools launch for additional pairs.
+6. Fund `HardAssetFiller` with Treasury inventory for all **20** filler-routed assets (`UBTC`, `KNTQ`, `kHYPE`, `XAUt0`, `UETH`, `wNVDAx`, `EQSPCX`, `wSPYx`, `EQTSLA`, `wQQQx`, `EQAAPL`, `EQAMZN`, `EQGOOG`, `EQMETA`, `EQMSFT`, `EQMU`, `EQNVDA`, `EQANT`, `EQSPY`, `EQQQQ`), and publish initial keeper `setRate()` quotes within the Tx 3–Tx 14 and Tx 17–Tx 44 governance collars.
 
 ---
 
