@@ -47,7 +47,7 @@ describe('getWebConfig and contract helpers', () => {
   it('supports testnet 99801, checksums valid contract addresses, and reports isContractsConfigured', () => {
     const lowerAddrs = {
       NEXT_PUBLIC_CHAIN_ID: '99801',
-      NEXT_PUBLIC_RPC_URL: 'https://custom-testnet.elysium.network/',
+      NEXT_PUBLIC_RPC_URL: 'https://custom-testnet-rpc.kinetiq.xyz/',
       NEXT_PUBLIC_SITE_URL: 'https://testnet.pourmarkets.xyz/',
       NEXT_PUBLIC_LAUNCH_FACTORY_ADDRESS: '0x1111111111111111111111111111111111111111',
       NEXT_PUBLIC_LAUNCH_HOOK_ADDRESS: '0x22222222222222222222222222222222222220cc',
@@ -62,7 +62,7 @@ describe('getWebConfig and contract helpers', () => {
     const cfg = getWebConfig(lowerAddrs);
     expect(cfg.chainId).toBe(99801);
     expect(cfg.chain.id).toBe(ELYSIUM_TESTNET.id);
-    expect(cfg.rpcUrl).toBe('https://custom-testnet.elysium.network');
+    expect(cfg.rpcUrl).toBe('https://custom-testnet-rpc.kinetiq.xyz');
     expect(cfg.siteUrl).toBe('https://testnet.pourmarkets.xyz');
     expect(cfg.contractsConfigured).toBe(true);
     expect(isContractsConfigured(cfg.contracts)).toBe(true);

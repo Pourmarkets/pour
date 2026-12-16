@@ -1,3 +1,6 @@
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { getAddress, zeroAddress } from 'viem';
 import {
@@ -7,11 +10,14 @@ import {
   ELYSIUM_MAINNET,
   ELYSIUM_TESTNET,
   HARD_ASSET_CATALOG,
+  assertRpcChainId,
 } from '../chain.js';
 
 describe('Elysium chain configuration & canonical addresses', () => {
   it('defines Elysium Mainnet (99901) and Testnet (99801) viem chains', () => {
     expect(ELYSIUM_MAINNET.id).toBe(99_901);
+    expect(ELYSIUM_MAINNET.rpcUrls.default.http).toEqual(['https://rpc.elysium.kinetiq.xyz']);
+    expect(ELYSIUM_MAINNET.blockExplorers?.default.url).toBe('https://elysium.kinetiq.xyz');
     expect(ELYSIUM_MAINNET.nativeCurrency).toEqual({
       name: 'HYPE',
       symbol: 'HYPE',
@@ -20,6 +26,8 @@ describe('Elysium chain configuration & canonical addresses', () => {
     expect(ELYSIUM_MAINNET.contracts?.multicall3?.address).toBe(ELYSIUM_ADDRESSES.Multicall3);
 
     expect(ELYSIUM_TESTNET.id).toBe(99_801);
+    expect(ELYSIUM_TESTNET.rpcUrls.default.http).toEqual(['https://testnet-rpc.elysium.kinetiq.xyz']);
+    expect(ELYSIUM_TESTNET.blockExplorers?.default.url).toBe('https://testnet.elysium.kinetiq.xyz');
     expect(ELYSIUM_TESTNET.nativeCurrency).toEqual({
       name: 'HYPE',
       symbol: 'HYPE',
@@ -101,5 +109,49 @@ describe('Elysium chain configuration & canonical addresses', () => {
         staleAbove: 600,
       },
     });
+  });
+
+  it('verifies eth_chainId at service startup and rejects mismatches or unreachable RPCs', async () => {
+    await expect(
+      assertRpcChainId({ getChainId: async () => 99_901 }, 99_901, 'api'),
+    ).resolves.toBe(99_901);
+
+    await expect(
+      assertRpcChainId({ getChainId: async () => 1 }, 99_901, 'indexer'),
+    ).rejects.toThrow(/chainId mismatch.*expected 99901.*received 1/i);
+
+    await expect(
+      assertRpcChainId(
+        {
+          getChainId: async () => {
+            throw new Error('ECONNREFUSED');
+          },
+        },
+        99_901,
+        'keeper',
+      ),
+    ).rejects.toThrow(/eth_chainId check failed.*ECONNREFUSED/i);
+  });
+
+  it('contains zero references to the dead elysium.network RPC host anywhere in the repository', () => {
+    const repoRoot = path.resolve(import.meta.dirname, '..', '..', '..', '..');
+    const forbiddenHost = ['rpc', 'elysium', 'network'].join('.');
+    const trackedFiles = execFileSync('git', ['ls-files'], { cwd: repoRoot, encoding: 'utf8' })
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0 && line !== 'pnpm-lock.yaml');
+
+    const offenders: string[] = [];
+    for (const relPath of trackedFiles) {
+      if (/\.(png|jpe?g|webp|woff2?|ico)$/i.test(relPath)) continue;
+      const fullPath = path.join(repoRoot, relPath);
+      if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) continue;
+      const content = fs.readFileSync(fullPath, 'utf8');
+      if (content.includes(forbiddenHost)) {
+        offenders.push(relPath);
+      }
+    }
+
+    expect(offenders).toEqual([]);
   });
 });

@@ -1,8 +1,15 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { IndexerDbHandle } from '@pour/indexer/db';
-import { ELYSIUM_ADDRESSES, EPOCH_DURATION, sanitizeErrorMessage } from '@pour/shared';
-import { type PublicClient, zeroAddress } from 'viem';
+import {
+  ELYSIUM_ADDRESSES,
+  ELYSIUM_MAINNET,
+  ELYSIUM_TESTNET,
+  EPOCH_DURATION,
+  assertRpcChainId,
+  sanitizeErrorMessage,
+} from '@pour/shared';
+import { type PublicClient, createPublicClient, http, zeroAddress } from 'viem';
 import { LowGasAlerter } from './alerts.js';
 import { loadKeeperConfig } from './config.js';
 import {
@@ -33,16 +40,34 @@ export interface KeeperServiceHandle {
 export interface StartKeeperServiceOptions {
   readonly dbHandle?: IndexerDbHandle;
   readonly publicClient?: PublicClient;
+  readonly skipChainIdCheck?: boolean;
 }
 
 /** Boots the POUR keeper service with bounded-concurrency RPC, serialized tx queue, and low-gas ops alerts. */
-export function startKeeperService(
+export async function startKeeperService(
   env: NodeJS.ProcessEnv = process.env,
   options: StartKeeperServiceOptions = {},
-): KeeperServiceHandle {
+): Promise<KeeperServiceHandle> {
   const config = loadKeeperConfig(env);
   const ownsDb = !options.dbHandle;
   const dbHandle = options.dbHandle ?? (config.databaseUrl ? createKeeperDbHandle(config.databaseUrl) : null);
+  const chain = config.chainId === 99801 ? ELYSIUM_TESTNET : ELYSIUM_MAINNET;
+  const publicClient =
+    options.publicClient ??
+    createPublicClient({
+      chain,
+      transport: http(config.rpcUrl, { timeout: 15_000 }),
+    });
+  if (!options.skipChainIdCheck) {
+    try {
+      await assertRpcChainId(publicClient, config.chainId, 'keeper');
+    } catch (error) {
+      if (ownsDb && dbHandle) {
+        await dbHandle.close();
+      }
+      throw error;
+    }
+  }
 
   const targetsProvider: KeeperTargetsProvider = dbHandle
     ? new PostgresKeeperTargetsProvider(dbHandle.db)
@@ -78,7 +103,7 @@ export function startKeeperService(
     config,
     undefined,
     dbHandle ? (windowStart) => queryRecentFillerFillsSummary(dbHandle.db, windowStart) : undefined,
-    options.publicClient,
+    publicClient,
   );
   const lowGasAlerter = new LowGasAlerter({
     chainId: config.chainId,
@@ -140,25 +165,26 @@ function isMainModule(): boolean {
 }
 
 if (isMainModule()) {
-  try {
-    const service = startKeeperService();
-    let shuttingDown = false;
-    const handleSignal = async (signal: string): Promise<void> => {
-      if (shuttingDown) return;
-      shuttingDown = true;
-      console.info(`[keeper] received ${signal}, shutting down cleanly`);
-      try {
-        await service.shutdown();
-        process.exit(0);
-      } catch (err: unknown) {
-        console.error('[keeper] error during shutdown:', sanitizeErrorMessage(err));
-        process.exit(1);
-      }
-    };
-    process.once('SIGINT', () => void handleSignal('SIGINT'));
-    process.once('SIGTERM', () => void handleSignal('SIGTERM'));
-  } catch (error: unknown) {
-    console.error('[keeper] fatal startup error:', sanitizeErrorMessage(error));
-    process.exit(1);
-  }
+  startKeeperService()
+    .then((service) => {
+      let shuttingDown = false;
+      const handleSignal = async (signal: string): Promise<void> => {
+        if (shuttingDown) return;
+        shuttingDown = true;
+        console.info(`[keeper] received ${signal}, shutting down cleanly`);
+        try {
+          await service.shutdown();
+          process.exit(0);
+        } catch (err: unknown) {
+          console.error('[keeper] error during shutdown:', sanitizeErrorMessage(err));
+          process.exit(1);
+        }
+      };
+      process.once('SIGINT', () => void handleSignal('SIGINT'));
+      process.once('SIGTERM', () => void handleSignal('SIGTERM'));
+    })
+    .catch((error: unknown) => {
+      console.error('[keeper] fatal startup error:', sanitizeErrorMessage(error));
+      process.exit(1);
+    });
 }

@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { ELYSIUM_MAINNET, ELYSIUM_TESTNET, sanitizeErrorMessage } from '@pour/shared';
+import { ELYSIUM_MAINNET, ELYSIUM_TESTNET, assertRpcChainId, sanitizeErrorMessage } from '@pour/shared';
 import { type PublicClient, createPublicClient, http } from 'viem';
 import { loadIndexerConfig } from './config.js';
 import { createIndexerDb, type IndexerDbHandle } from './db/client.js';
@@ -25,6 +25,7 @@ export interface IndexerServiceHandle {
 export interface StartIndexerServiceOptions {
   readonly dbHandle?: IndexerDbHandle;
   readonly publicClient?: PublicClient;
+  readonly skipChainIdCheck?: boolean;
 }
 
 /** Boots the Drizzle-backed 108ms Elysium indexer service with deterministic shutdown. */
@@ -42,6 +43,16 @@ export async function startIndexerService(
       chain,
       transport: http(config.rpcUrl, { timeout: 10_000 }),
     });
+  if (!options.skipChainIdCheck) {
+    try {
+      await assertRpcChainId(publicClient, config.chainId, 'indexer');
+    } catch (error) {
+      if (ownsDb) {
+        await dbHandle.close();
+      }
+      throw error;
+    }
+  }
   const rpc = createViemIndexerRpcClient(publicClient);
   const store = new PostgresIndexerStore(dbHandle.db);
 

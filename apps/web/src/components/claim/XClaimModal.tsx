@@ -31,7 +31,7 @@ import type { ClaimAttestationResponse } from '@/lib/schemas';
 import { formatWalletError } from '@/lib/walletError';
 
 export const PENDING_X_CLAIM_STORAGE_KEY = 'pour:x-claim-pending';
-const EXPLORER_BASE = 'https://explorer.elysium.kinetiq.xyz';
+import { EXPLORER_BASE } from '@/lib/launch';
 
 export interface OAuthCallbackParams {
   readonly code: string;

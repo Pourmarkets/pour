@@ -16,6 +16,7 @@ export interface AddEthereumChainParams {
     readonly decimals: number;
   };
   readonly rpcUrls: readonly [string];
+  readonly blockExplorerUrls: readonly [string];
 }
 
 const MOBILE_UA_PATTERN = /android|iphone|ipad|ipod|iemobile|opera mini|mobile/i;
@@ -138,7 +139,8 @@ export function buildAddElysiumChainParams(
   rpcUrlOverride?: string,
 ): AddEthereumChainParams {
   const chain = chainId === 99801 ? ELYSIUM_TESTNET : ELYSIUM_MAINNET;
-  const rpcUrl = rpcUrlOverride ?? chain.rpcUrls.default.http[0] ?? 'https://rpc.elysium.network';
+  const rpcUrl = rpcUrlOverride ?? chain.rpcUrls.default.http[0] ?? 'https://rpc.elysium.kinetiq.xyz';
+  const explorerUrl = chain.blockExplorers?.default.url ?? 'https://elysium.kinetiq.xyz';
 
   return {
     chainId: `0x${chain.id.toString(16)}`,
@@ -149,5 +151,6 @@ export function buildAddElysiumChainParams(
       decimals: chain.nativeCurrency.decimals,
     },
     rpcUrls: [rpcUrl],
+    blockExplorerUrls: [explorerUrl],
   };
 }

@@ -26,7 +26,7 @@ import { formatHypeFromWei } from '@/lib/format';
 import { formatWalletError } from '@/lib/walletError';
 
 const MIN_REF_USERS = Number(MIN_UNIQUE_USERS_REFERRER);
-const EXPLORER_BASE = 'https://explorer.elysium.kinetiq.xyz';
+import { EXPLORER_BASE } from '@/lib/launch';
 
 function formatWeightLabel(rank: number): string {
   const bps = REFERRER_WEIGHT_BPS[rank] ?? 0n;

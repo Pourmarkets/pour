@@ -17,8 +17,6 @@ import { DEFAULT_FILLER_LOW_STOCK_DAYS } from '@pour/shared';
 const PUBLIC_ELYSIUM_RPC_HOSTS: ReadonlySet<string> = new Set([
   'rpc.elysium.kinetiq.xyz',
   'testnet-rpc.elysium.kinetiq.xyz',
-  'rpc.elysium.network',
-  'testnet-rpc.elysium.network',
   new URL(ELYSIUM_MAINNET.rpcUrls.default.http[0]!).hostname.toLowerCase(),
   new URL(ELYSIUM_TESTNET.rpcUrls.default.http[0]!).hostname.toLowerCase(),
 ]);

@@ -18,7 +18,7 @@ import { formatHypeFromWei, formatTokenAmount } from '@/lib/format';
 import { formatWalletError } from '@/lib/walletError';
 
 const MIN_BUYERS = Number(MIN_UNIQUE_BUYERS_TOKEN);
-const EXPLORER_BASE = 'https://explorer.elysium.kinetiq.xyz';
+import { EXPLORER_BASE } from '@/lib/launch';
 
 export interface ArenaTokenTableProps {
   readonly arena: ArenaLeaderboard;

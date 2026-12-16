@@ -122,7 +122,7 @@ export function getWebConfig(env?: WebEnvInput): WebConfig {
   const appLive = source.NEXT_PUBLIC_APP_LIVE?.trim().toLowerCase() === 'true';
   const chainId: SupportedChainId = source.NEXT_PUBLIC_CHAIN_ID?.trim() === '99801' ? 99801 : 99901;
   const chain = chainId === 99801 ? ELYSIUM_TESTNET : ELYSIUM_MAINNET;
-  const defaultRpc = chain.rpcUrls.default.http[0] ?? 'https://rpc.elysium.network';
+  const defaultRpc = chain.rpcUrls.default.http[0] ?? 'https://rpc.elysium.kinetiq.xyz';
 
   const apiUrl = parseOptionalUrl(source.NEXT_PUBLIC_API_URL, ['http:', 'https:']);
   const explicitWsUrl = parseOptionalUrl(source.NEXT_PUBLIC_WS_URL, ['ws:', 'wss:']);

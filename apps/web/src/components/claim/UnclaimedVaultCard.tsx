@@ -28,7 +28,7 @@ import { PREVIEW_NOW_SECONDS } from '@/lib/previewData';
 import { formatWalletError } from '@/lib/walletError';
 
 const ESCROW_WINDOW_SECONDS = 60 * 86_400;
-const EXPLORER_BASE = 'https://explorer.elysium.kinetiq.xyz';
+import { EXPLORER_BASE } from '@/lib/launch';
 
 export function resolveVaultQuoteDecimals(quoteAsset: string): number {
   return getAssetDecimals(quoteAsset);

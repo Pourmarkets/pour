@@ -5,6 +5,7 @@ import {
   DEFAULT_VANITY_MASK,
   DEFAULT_VANITY_SUFFIX,
   ELYSIUM_ADDRESSES,
+  ELYSIUM_MAINNET,
   HARD_ASSET_CATALOG,
   POUR_SPLIT_BURN_BPS,
   POUR_SPLIT_DIVIDEND_BPS,
@@ -24,7 +25,7 @@ import {
   zeroHash,
 } from 'viem';
 
-export const EXPLORER_BASE = 'https://explorer.elysium.kinetiq.xyz';
+export const EXPLORER_BASE = ELYSIUM_MAINNET.blockExplorers?.default.url ?? 'https://elysium.kinetiq.xyz';
 export const MAX_TOKEN_IMAGE_BYTES = 2 * 1024 * 1024;
 export const MAX_TEAM_SPLITS = 5;
 

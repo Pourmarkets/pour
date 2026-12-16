@@ -69,7 +69,10 @@ describe('startBackendService', () => {
   it('starts only enabled components, shares one DB pool and one viem client, and shuts down in strict order (keeper -> indexer -> api -> db)', async () => {
     const shutdownOrder: string[] = [];
     const sharedDb = createFakeDb(shutdownOrder);
-    const sharedClient = { chain: { id: 99901 } } as unknown as PublicClient;
+    const sharedClient = {
+      chain: { id: 99901 },
+      getChainId: vi.fn(async () => 99901),
+    } as unknown as PublicClient;
 
     const createDb = vi.fn(() => sharedDb);
     const rpcCache = createSharedRpcClientCache(() => sharedClient);
@@ -141,7 +144,9 @@ describe('startBackendService', () => {
       },
       {
         createDb: () => createFakeDb(shutdownOrder),
-        rpcCache: createSharedRpcClientCache(() => ({}) as unknown as PublicClient),
+        rpcCache: createSharedRpcClientCache(
+          () => ({ getChainId: vi.fn(async () => 99901) }) as unknown as PublicClient,
+        ),
         startApi,
         startIndexer,
         startKeeper,
@@ -178,7 +183,9 @@ describe('startBackendService', () => {
     await expect(
       startBackendService(baseEnv, {
         createDb: () => createFakeDb(shutdownOrder),
-        rpcCache: createSharedRpcClientCache(() => ({}) as unknown as PublicClient),
+        rpcCache: createSharedRpcClientCache(
+          () => ({ getChainId: vi.fn(async () => 99901) }) as unknown as PublicClient,
+        ),
         startApi,
         startIndexer,
         startKeeper,
@@ -186,5 +193,23 @@ describe('startBackendService', () => {
     ).rejects.toThrow('keeper boom');
 
     expect(shutdownOrder).toEqual(['indexer', 'api', 'db']);
+  });
+
+  it('rejects startup and closes shared DB when RPC eth_chainId does not match expected CHAIN_ID', async () => {
+    const shutdownOrder: string[] = [];
+    const startApi = vi.fn();
+
+    await expect(
+      startBackendService(baseEnv, {
+        createDb: () => createFakeDb(shutdownOrder),
+        rpcCache: createSharedRpcClientCache(
+          () => ({ getChainId: vi.fn(async () => 1) }) as unknown as PublicClient,
+        ),
+        startApi,
+      }),
+    ).rejects.toThrow(/chainId mismatch/i);
+
+    expect(startApi).not.toHaveBeenCalled();
+    expect(shutdownOrder).toEqual(['db']);
   });
 });
