@@ -403,7 +403,11 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
         address rewardAsset = state.rewardAsset;
         AssetConfig memory quoteCfg = assetRegistry.getAssetConfig(quoteAsset);
         AssetConfig memory rewardCfg = assetRegistry.getAssetConfig(rewardAsset);
-        _validateClip(state, quoteCfg, clipAmount);
+        PairRoute memory route;
+        if (quoteAsset != rewardAsset) {
+            route = assetRegistry.getPairRoute(quoteAsset, rewardAsset);
+        }
+        _validateClip(state, quoteCfg, route, clipAmount);
 
         if (
             state.lastConvertAt != 0
@@ -420,7 +424,6 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
             if (clipAmount < minRewardOut) revert PourErrors.SlippageExceeded();
             received = clipAmount;
         } else {
-            PairRoute memory route = assetRegistry.getPairRoute(quoteAsset, rewardAsset);
             if (route.venue == RouteVenue.V4) {
                 received = _swapViaV4(quoteAsset, rewardAsset, route, clipAmount, minRewardOut);
             } else if (route.venue == RouteVenue.V3) {
@@ -451,8 +454,13 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
         address rewardAsset = state.rewardAsset;
         AssetConfig memory quoteCfg = assetRegistry.getAssetConfig(quoteAsset);
         AssetConfig memory rewardCfg = assetRegistry.getAssetConfig(rewardAsset);
+        PairRoute memory route;
+        if (quoteAsset != rewardAsset) {
+            route = assetRegistry.getPairRoute(quoteAsset, rewardAsset);
+        }
+        uint128 maxClip = _effectiveMaxClip(quoteCfg, route);
 
-        if (quoteCfg.minConvertAmount == 0 || quoteCfg.maxClipQuote < quoteCfg.minConvertAmount) {
+        if (quoteCfg.minConvertAmount == 0 || maxClip < quoteCfg.minConvertAmount) {
             revert PourErrors.InvalidClipConfig();
         }
         if (
@@ -462,7 +470,7 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
             revert PourErrors.CooldownActive();
         }
 
-        uint256 clipAmount = Math.min(state.pendingQuote, uint256(quoteCfg.maxClipQuote));
+        uint256 clipAmount = Math.min(state.pendingQuote, uint256(maxClip));
         if (clipAmount < quoteCfg.minConvertAmount) revert PourErrors.InvalidClipConfig();
 
         _consumePendingClip(state, quoteCfg.minConvertAmount, clipAmount, false);
@@ -471,7 +479,6 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
         if (quoteAsset == rewardAsset) {
             received = clipAmount;
         } else {
-            PairRoute memory route = assetRegistry.getPairRoute(quoteAsset, rewardAsset);
             if (route.venue == RouteVenue.V4) {
                 received = _emergencyFillViaFiller(quoteAsset, rewardAsset, clipAmount);
             } else if (route.venue == RouteVenue.V3) {
@@ -591,16 +598,27 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
         _transferOut(rewardAsset, account, owed);
     }
 
-    /// @dev Validates clip bounds against the quote asset's `AssetRegistry` configuration and accrued `pendingQuote`.
-    function _validateClip(TokenDividendState storage state, AssetConfig memory quoteCfg, uint256 clipAmount)
-        internal
-        view
-    {
-        if (quoteCfg.minConvertAmount == 0 || quoteCfg.maxClipQuote < quoteCfg.minConvertAmount) {
+    /// @dev Computes effective clip ceiling `min(quoteCfg.maxClipQuote, route.maxClipQuote)` when a route cap is set.
+    function _effectiveMaxClip(AssetConfig memory quoteCfg, PairRoute memory route) internal pure returns (uint128) {
+        if (route.maxClipQuote != 0 && route.maxClipQuote < quoteCfg.maxClipQuote) {
+            return route.maxClipQuote;
+        }
+        return quoteCfg.maxClipQuote;
+    }
+
+    /// @dev Validates clip bounds against the quote asset and route clip ceiling and accrued `pendingQuote`.
+    function _validateClip(
+        TokenDividendState storage state,
+        AssetConfig memory quoteCfg,
+        PairRoute memory route,
+        uint256 clipAmount
+    ) internal view {
+        uint128 maxClip = _effectiveMaxClip(quoteCfg, route);
+        if (quoteCfg.minConvertAmount == 0 || maxClip < quoteCfg.minConvertAmount) {
             revert PourErrors.InvalidClipConfig();
         }
         if (clipAmount == 0) revert PourErrors.ZeroAmount();
-        if (clipAmount > quoteCfg.maxClipQuote) revert PourErrors.ExceedsMaxClip();
+        if (clipAmount > maxClip) revert PourErrors.ExceedsMaxClip();
         if (clipAmount < quoteCfg.minConvertAmount || clipAmount > state.pendingQuote) {
             revert PourErrors.InvalidClipConfig();
         }

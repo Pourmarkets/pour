@@ -32,9 +32,15 @@ export interface FillerPairQuoteState {
   readonly inventoryBalance: bigint;
 }
 
+export interface PairRouteInfo {
+  readonly venue: number;
+  readonly maxClipQuote: bigint;
+}
+
 export interface DividendLoopGateway {
   getTokenState(token: Address): Promise<DividendTokenOnChainState | null>;
   getQuoteAssetConfig(quoteAsset: Address): Promise<QuoteAssetClipConfig | null>;
+  getPairRoute?(quoteAsset: Address, rewardAsset: Address): Promise<PairRouteInfo | null>;
   getFillerQuoteState(quoteAsset: Address, rewardAsset: Address): Promise<FillerPairQuoteState | null>;
   quoteDexSwap(params: {
     readonly quoteAsset: Address;
@@ -132,20 +138,26 @@ export async function runDividendLoop(options: DividendLoopOptions): Promise<rea
         continue;
       }
 
-      const [quoteCfg, rewardCfg] = await Promise.all([
+      const sameAsset = getAddress(state.rewardAsset) === getAddress(state.quoteAsset);
+      const [quoteCfg, rewardCfg, pairRoute] = await Promise.all([
         options.gateway.getQuoteAssetConfig(state.quoteAsset),
-        getAddress(state.rewardAsset) === getAddress(state.quoteAsset)
+        sameAsset ? Promise.resolve(null) : options.gateway.getQuoteAssetConfig(state.rewardAsset),
+        sameAsset || !options.gateway.getPairRoute
           ? Promise.resolve(null)
-          : options.gateway.getQuoteAssetConfig(state.rewardAsset),
+          : options.gateway.getPairRoute(state.quoteAsset, state.rewardAsset).catch(() => null),
       ]);
       const effectiveRewardCfg = rewardCfg ?? quoteCfg;
+      const effectiveMaxClip =
+        quoteCfg && pairRoute && pairRoute.maxClipQuote > 0n && pairRoute.maxClipQuote < quoteCfg.maxClipQuote
+          ? pairRoute.maxClipQuote
+          : (quoteCfg?.maxClipQuote ?? 0n);
 
-      // Matches HardAssetDividendVault._validateClip (quoteAsset bounds) + rewardAsset cooldown
+      // Matches HardAssetDividendVault._validateClip (min(quoteCfg.maxClipQuote, route.maxClipQuote)) + rewardAsset cooldown
       if (
         !quoteCfg ||
         quoteCfg.minConvertAmount <= 0n ||
-        quoteCfg.maxClipQuote <= 0n ||
-        quoteCfg.maxClipQuote < quoteCfg.minConvertAmount
+        effectiveMaxClip <= 0n ||
+        effectiveMaxClip < quoteCfg.minConvertAmount
       ) {
         reports.push({ token, action: 'skipped_invalid_clip_config' });
         continue;
@@ -166,8 +178,7 @@ export async function runDividendLoop(options: DividendLoopOptions): Promise<rea
         continue;
       }
 
-      const clipAmount =
-        state.pendingQuote > quoteCfg.maxClipQuote ? quoteCfg.maxClipQuote : state.pendingQuote;
+      const clipAmount = state.pendingQuote > effectiveMaxClip ? effectiveMaxClip : state.pendingQuote;
       const deadline = BigInt(nowSeconds + options.txDeadlineSeconds);
 
       let minRewardOut = 0n;

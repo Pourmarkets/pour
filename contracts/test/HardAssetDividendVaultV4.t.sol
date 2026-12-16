@@ -469,4 +469,58 @@ contract HardAssetDividendVaultV4Test is Test {
         vault.claim(address(token));
         assertEq(ubtc.balanceOf(alice), expectedOut);
     }
+
+    function test_effective_clip_cap_follows_thinner_route_cap_in_normal_and_emergency_conversion() public {
+        // HYPE quoteCfg.maxClipQuote = 50 ether, while HYPE -> UBTC route.maxClipQuote = 8 ether.
+        MemeToken token = _deployToken(address(0), address(ubtc));
+
+        vm.deal(launchHook, 20 ether);
+        vm.prank(launchHook);
+        vault.accrueQuote{value: 20 ether}(address(token), 20 ether);
+
+        // Clip of 9 ether (<= 50 ether quote cap, > 8 ether route cap) MUST revert ExceedsMaxClip.
+        vm.prank(keeper);
+        vm.expectRevert(PourErrors.ExceedsMaxClip.selector);
+        vault.convertAndDistribute(address(token), 9 ether, 1, block.timestamp + 60);
+
+        // Clip of exactly 8 ether succeeds and leaves 12 ether pending.
+        vm.prank(keeper);
+        vault.convertAndDistribute(address(token), 8 ether, 7 ether, block.timestamp + 60);
+        (,,,, uint256 pendingAfterFirst,,,,,) = vault.tokenStates(address(token));
+        assertEq(pendingAfterFirst, 12 ether);
+
+        // Advance past 24h stall window and stock filler: emergencyConvertWithTwap MUST cap clip at 8 ether (leaving 4 ether pending).
+        skip(vault.EMERGENCY_STALL_WINDOW() + 1);
+        vm.prank(governance);
+        filler.setRateBounds(address(0), address(ubtc), 0.5e18, 2e18);
+        vm.prank(keeper);
+        filler.setRate(address(0), address(ubtc), 1e18, 600, 100);
+        ubtc.mint(address(filler), 100 ether);
+
+        uint256 treasuryBefore = treasury.balance;
+        vm.prank(stranger);
+        vault.emergencyConvertWithTwap(address(token));
+
+        assertEq(treasury.balance - treasuryBefore, 8 ether);
+        (,,,, uint256 pendingAfterEmergency,,,,,) = vault.tokenStates(address(token));
+        assertEq(pendingAfterEmergency, 4 ether);
+
+        // Route cap larger than quoteCfg.maxClipQuote (or zero) falls back to quoteCfg.maxClipQuote.
+        PairRoute memory wideRoute;
+        wideRoute.venue = RouteVenue.V4;
+        wideRoute.hop1 = hypeUbtcKey;
+        wideRoute.maxClipQuote = 100 ether;
+        vm.prank(governance);
+        registry.setPairRoute(address(0), address(ubtc), wideRoute);
+
+        vm.deal(launchHook, 60 ether);
+        vm.prank(launchHook);
+        vault.accrueQuote{value: 60 ether}(address(token), 60 ether);
+        skip(301);
+
+        // 51 ether exceeds quoteCfg.maxClipQuote (50 ether) even though route.maxClipQuote is 100 ether.
+        vm.prank(keeper);
+        vm.expectRevert(PourErrors.ExceedsMaxClip.selector);
+        vault.convertAndDistribute(address(token), 51 ether, 1, vm.getBlockTimestamp() + 60);
+    }
 }

@@ -606,13 +606,19 @@ contract PourLens {
         if (emergencyReady) {
             AssetConfig memory quoteCfg = assetRegistry.getAssetConfig(quoteAsset);
             AssetConfig memory rewardCfg = assetRegistry.getAssetConfig(rewardAsset);
-            bool clipValid = quoteCfg.minConvertAmount > 0 && quoteCfg.maxClipQuote >= quoteCfg.minConvertAmount
+            PairRoute memory route;
+            if (quoteAsset != rewardAsset) {
+                route = assetRegistry.getPairRoute(quoteAsset, rewardAsset);
+            }
+            uint128 effectiveMaxClip = route.maxClipQuote != 0 && route.maxClipQuote < quoteCfg.maxClipQuote
+                ? route.maxClipQuote
+                : quoteCfg.maxClipQuote;
+            bool clipValid = quoteCfg.minConvertAmount > 0 && effectiveMaxClip >= quoteCfg.minConvertAmount
                 && pendingQuote >= quoteCfg.minConvertAmount;
             bool cooldownElapsed =
                 lastConvertAt == 0 || block.timestamp >= uint256(lastConvertAt) + uint256(rewardCfg.cooldownSeconds);
             bool routeValid = true;
             if (quoteAsset != rewardAsset) {
-                PairRoute memory route = assetRegistry.getPairRoute(quoteAsset, rewardAsset);
                 if (route.venue == RouteVenue.V3) {
                     routeValid = route.twapPool != address(0) && route.v3FeeTier != 0;
                 } else if (route.venue == RouteVenue.V4) {

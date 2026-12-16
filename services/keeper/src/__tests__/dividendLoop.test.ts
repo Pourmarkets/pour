@@ -169,4 +169,47 @@ describe('runDividendLoop', () => {
     });
     expect(gw.sendConvertAndDistribute).not.toHaveBeenCalled();
   });
+
+  it('caps clipAmount at min(quoteCfg.maxClipQuote, route.maxClipQuote) for thin routes', async () => {
+    const now = 1_700_000_500;
+    const gw = makeGateway(
+      { [TOK_A]: baseState({ pendingQuote: parseEther('40') }) },
+      {
+        getQuoteAssetConfig: vi.fn(async () => ({
+          minConvertAmount: parseEther('1'),
+          maxClipQuote: parseEther('50'),
+          cooldownSeconds: 300,
+          maxImpactBps: 300,
+        })),
+        getPairRoute: vi.fn(async () => ({
+          venue: 2,
+          maxClipQuote: parseEther('8'),
+        })),
+        quoteDexSwap: vi.fn(async ({ clipAmount }) => clipAmount * 2n),
+      },
+    );
+
+    const reports = await runDividendLoop({
+      gateway: gw,
+      candidateTokens: [TOK_A],
+      slippageBps: 100,
+      txDeadlineSeconds: 120,
+      dryRun: false,
+      now: () => now,
+    });
+
+    expect(reports[0]?.action).toBe('converted');
+    expect(reports[0]?.clipAmount).toBe(parseEther('8'));
+    expect(gw.quoteDexSwap).toHaveBeenCalledWith({
+      quoteAsset: zeroAddress,
+      rewardAsset: REWARD_GOLD,
+      clipAmount: parseEther('8'),
+    });
+    expect(gw.sendConvertAndDistribute).toHaveBeenCalledWith({
+      token: TOK_A,
+      clipAmount: parseEther('8'),
+      minRewardOut: (parseEther('16') * 9900n) / 10000n,
+      deadline: BigInt(now + 120),
+    });
+  });
 });

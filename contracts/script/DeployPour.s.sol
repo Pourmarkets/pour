@@ -225,6 +225,28 @@ contract DeployPour is Script {
     uint128 public constant DEFAULT_POUR_BUYBACK_MAX_CLIP_HYPE = 50 ether;
     uint32 public constant DEFAULT_POUR_BUYBACK_COOLDOWN = 300;
 
+    // Per-route maxClipQuote caps keeping single-clip price impact under 1% on Elysium 99901 (block 26,010,736).
+    // HYPE -> asset (1-hop V4):
+    uint128 public constant MAX_CLIP_HYPE_KHYPE = 50 ether; // 0.0013% impact
+    uint128 public constant MAX_CLIP_HYPE_KNTQ = 50 ether; // 0.1474% impact
+    uint128 public constant MAX_CLIP_HYPE_USDC = 50 ether; // 0.2886% impact
+    uint128 public constant MAX_CLIP_HYPE_WSPYX = 50 ether; // 0.7996% impact
+    uint128 public constant MAX_CLIP_HYPE_WNVDAX = 35 ether; // 0.7723% impact (50 HYPE = 1.10%)
+    uint128 public constant MAX_CLIP_HYPE_WQQQX = 35 ether; // 0.8567% impact (50 HYPE = 1.16%)
+    uint128 public constant MAX_CLIP_HYPE_EQSPCX = 35 ether; // 0.6891% impact (50 HYPE = 1.06%)
+    uint128 public constant MAX_CLIP_HYPE_EQTSLA = 20 ether; // 0.7773% impact (25 HYPE = 0.97%)
+    uint128 public constant MAX_CLIP_HYPE_UBTC = 8 ether; // 0.8279% impact (10 HYPE = 1.03%)
+    // USDC -> HYPE (1-hop V4) and USDC -> HYPE -> asset (2-hop V4):
+    uint128 public constant MAX_CLIP_USDC_HYPE = 2500e6; // ~0.20% impact (2k = 0.16%, 3k = 0.24%)
+    uint128 public constant MAX_CLIP_USDC_KHYPE = 2500e6; // ~0.17% impact (2k = 0.13%, 3k = 0.20%)
+    uint128 public constant MAX_CLIP_USDC_KNTQ = 2500e6; // ~0.32% impact (2k = 0.25%, 3k = 0.38%)
+    uint128 public constant MAX_CLIP_USDC_WSPYX = 2000e6; // 0.7265% impact (3k = 1.01%)
+    uint128 public constant MAX_CLIP_USDC_WNVDAX = 2000e6; // 0.8664% impact (3k = 1.28%)
+    uint128 public constant MAX_CLIP_USDC_WQQQX = 2000e6; // 0.9583% impact (3k = 1.35%)
+    uint128 public constant MAX_CLIP_USDC_EQSPCX = 2000e6; // 0.7692% impact (3k = 1.26%)
+    uint128 public constant MAX_CLIP_USDC_EQTSLA = 1000e6; // 0.6943% impact (1.5k = 1.05%)
+    uint128 public constant MAX_CLIP_USDC_UBTC = 500e6; // 0.8514% impact (1k = 1.71%)
+
     /// @notice Resolved external dependencies and protocol role addresses for a single deployment run.
     struct DeployConfig {
         address deployer;
