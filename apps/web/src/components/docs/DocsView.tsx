@@ -553,8 +553,9 @@ export function DocsView() {
             of it goes to real holders.
           </p>
           <p>
-            On the launch form you can pay holders in the pair asset, HYPE or KNTQ. The choice is
-            fixed at launch, and the vault has no withdraw function.
+            On the launch form you can pay holders in the pair asset or any active asset Pour can
+            convert the fees into. The choice is fixed at launch, and the vault has no withdraw
+            function.
           </p>
           <h3>If conversions stop</h3>
           <p>
