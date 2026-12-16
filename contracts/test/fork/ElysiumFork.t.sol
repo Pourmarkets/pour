@@ -67,8 +67,12 @@ contract ElysiumForkTest is Test {
     address internal constant SAFE_L2 = 0x29fcB43b46531BcA003ddC8FCB67FFE91900C762;
     address internal constant ARACHNID_CREATE2 = 0x4e59b44847b379578588920cA78FbF26c0B4956C;
     address internal constant MONTRA_PROTOCOL_REGISTRY = 0xF1E2FA75422F889e565F3142bdbf60B28dce2aa7;
+    address internal constant MONTRA_FACTORY_V2 = 0x38D3ef3A06D18fA3286Fb5dEAfe611be725fcD15;
     address internal constant MONTRA_METAKID = 0xC172756E82cDA7d36dFb48EF1702D22f40B3cD31;
     address internal constant MONTRA_LIQUITITTY = 0xFdEb23F6F3D9bce2775A7325192d12CefD481ff0;
+    // Pre-12-Dec launch(params) token (block 22,021,365) and post-12-Dec launchWith(params, choice) token (block 25,692,933).
+    address internal constant MONTRA_PRE_DEC12_CALLOUT = 0x3054f71a4c6556Eb8cF407A0d057C4A940eFe619;
+    address internal constant MONTRA_POST_DEC12_ACHI = 0x9cBe9A8E3d0e4F1437672607511F7f18B6e20904;
 
     // Canonical Elysium (99901) bridged quotes and hard assets.
     address internal constant WHYPE = 0xbA876237B0F021A6c6D852d6c26E107997cC5E81;
@@ -298,6 +302,65 @@ contract ElysiumForkTest is Test {
         vm.prank(creator);
         vm.expectRevert(PourErrors.CtoAlreadyClaimed.selector);
         s.factory.launch(duplicateParams);
+    }
+
+    function test_montraRegistryAdapterPreAndPostDec12LaunchWith() public {
+        ForkStack memory s = _deployForkStack();
+        IMontraProtocolDirectory dir = IMontraProtocolDirectory(MONTRA_PROTOCOL_REGISTRY);
+
+        assertEq(dir.get(dir.FACTORY()), MONTRA_FACTORY_V2, "Montra factory mismatch");
+        address resolvedLens = s.montraAdapter.resolveLens();
+        assertEq(resolvedLens, dir.get(dir.LENS()), "resolved lens mismatch");
+        assertGt(resolvedLens.code.length, 0, "resolved lens missing bytecode");
+
+        address[2] memory origins = [MONTRA_PRE_DEC12_CALLOUT, MONTRA_POST_DEC12_ACHI];
+        for (uint256 i; i < origins.length; ++i) {
+            address origin = origins[i];
+            assertTrue(s.montraAdapter.isRegistered(origin), "expected Montra origin registered");
+            (bool registered, PoolKey memory key) = s.montraAdapter.getMontraPoolKey(origin);
+            assertTrue(registered, "getMontraPoolKey must return true");
+            address c0 = Currency.unwrap(key.currency0);
+            address c1 = Currency.unwrap(key.currency1);
+            assertTrue(c0 == origin || c1 == origin, "PoolKey must contain origin token");
+            assertTrue(c0 < c1, "PoolKey currencies must be sorted");
+            assertTrue(dir.isKnownHook(address(key.hooks)), "PoolKey hook must be known Montra hook");
+        }
+
+        assertFalse(s.montraAdapter.isRegistered(USDC), "non-Montra token must return false");
+        (bool usdcReg,) = s.montraAdapter.getMontraPoolKey(USDC);
+        assertFalse(usdcReg, "non-Montra getMontraPoolKey must return false");
+
+        // Verify CTO relaunch works on-chain for the post-12-Dec launchWith token.
+        vm.deal(creator, 10 ether);
+        SplitRecipient[] memory splits = new SplitRecipient[](1);
+        splits[0] = SplitRecipient({account: creator, bps: 10_000});
+        (bytes32 salt,) = _mineClientSalt(address(s.memeImpl), address(s.factory), creator, 1);
+
+        vm.prank(creator);
+        (address ctoToken, bytes32 rawPoolId) = s.factory.launch(
+            LaunchParams({
+                name: "Achi CTO",
+                symbol: "ACTO",
+                quoteAsset: address(0),
+                totalFeeBps: 200,
+                antiSniperEnabled: false,
+                vaultMode: VaultMode.TEAM_CTO_SPLIT,
+                dividendRewardAsset: address(0),
+                xHandleHash: bytes32(0),
+                teamSplits: splits,
+                ctoOriginAddress: MONTRA_POST_DEC12_ACHI,
+                userSalt: salt,
+                saltSig: "",
+                saltDeadline: 0,
+                devBuyQuote: 0,
+                minDevTokensOut: 0
+            })
+        );
+
+        (,,,,,,, bool isCto,,,,) = s.hook.poolConfigs(PoolId.wrap(rawPoolId));
+        assertTrue(isCto, "post-Dec-12 CTO launch must set isCto");
+        assertEq(s.factory.tokenCtoOrigin(ctoToken), MONTRA_POST_DEC12_ACHI, "tokenCtoOrigin mismatch");
+        assertTrue(s.factory.ctoUsed(MONTRA_POST_DEC12_ACHI), "ctoUsed must be marked");
     }
 
     function test_fullPourStackEndToEndOnLiveElysiumPoolManager() public {
