@@ -35,6 +35,7 @@ import {
   dailyArenaEntries,
   dailyArenaEpochs,
   dividendConversions,
+  fillerFills,
   indexedBlocks,
   indexedEvents,
   indexerState,
@@ -189,6 +190,18 @@ export interface DividendConversionRecord {
   readonly viaFiller: boolean;
   readonly isEmergency: boolean;
   readonly txHash: Hex;
+}
+
+export interface FillerFillRecord {
+  readonly id: string;
+  readonly blockNumber: bigint;
+  readonly blockTimestamp: number;
+  readonly txHash: Hex;
+  readonly logIndex: number;
+  readonly quoteAsset: Address;
+  readonly rewardAsset: Address;
+  readonly quoteIn: string;
+  readonly rewardOut: string;
 }
 
 export interface XVaultBalanceRecord {
@@ -748,11 +761,13 @@ function processIncomingBatchEvents(
   readonly acceptedEvents: DecodedPourEvent[];
   readonly newSwaps: SwapRecord[];
   readonly newDividends: DividendConversionRecord[];
+  readonly newFillerFills: FillerFillRecord[];
   readonly dirtyTokens: Set<Address>;
 } {
   const acceptedEvents: DecodedPourEvent[] = [];
   const newSwaps: SwapRecord[] = [];
   const newDividends: DividendConversionRecord[] = [];
+  const newFillerFills: FillerFillRecord[] = [];
   const dirtyTokens = new Set<Address>();
   const pendingDividendRewards = new Map<Address, Address>();
   const devBuyBypassByPool = new Map<Hex, boolean>();
@@ -804,24 +819,47 @@ function processIncomingBatchEvents(
       }
       acceptedEvents.push(event);
 
+      if (event.kind === 'FillerFilled') {
+        newFillerFills.push({
+          id: event.id,
+          blockNumber: event.blockNumber,
+          blockTimestamp: event.blockTimestamp,
+          txHash: event.txHash,
+          logIndex: event.logIndex,
+          quoteAsset: getAddress(event.args.quoteAsset),
+          rewardAsset: getAddress(event.args.rewardAsset),
+          quoteIn: event.args.quoteIn.toString(),
+          rewardOut: event.args.rewardOut.toString(),
+        });
+        continue;
+      }
+
       if (event.kind === 'DividendsDistributed') {
         const tokenAddr = getAddress(event.args.token);
+        const quoteAssetAddr = getAddress(event.args.quoteAsset);
+        const rewardAssetAddr = getAddress(event.args.rewardAsset);
         const quoteDecimals = getAssetDecimals(event.args.quoteAsset);
         const quotePriceUsd = getQuotePrice(event.args.quoteAsset, quoteUsdPrices, defaultQuoteUsdPrice);
         const quoteSpentFormatted = formatDecimalFromBigInt(event.args.quoteClip, quoteDecimals, 18);
         const amountUsd = multiplyDecimals(quoteSpentFormatted, quotePriceUsd, 18);
+        const viaFiller = txEvents.some(
+          (ev) =>
+            ev.kind === 'FillerFilled' &&
+            getAddress(ev.args.quoteAsset) === quoteAssetAddr &&
+            getAddress(ev.args.rewardAsset) === rewardAssetAddr,
+        );
 
         newDividends.push({
           id: event.id,
           blockNumber: event.blockNumber,
           blockTimestamp: event.blockTimestamp,
           tokenAddress: tokenAddr,
-          quoteAsset: getAddress(event.args.quoteAsset),
-          rewardAsset: getAddress(event.args.rewardAsset),
+          quoteAsset: quoteAssetAddr,
+          rewardAsset: rewardAssetAddr,
           quoteSpent: event.args.quoteClip.toString(),
           rewardReceived: event.args.rewardDistributed.toString(),
           amountUsd,
-          viaFiller: false,
+          viaFiller,
           isEmergency: event.args.isEmergency,
           txHash: event.txHash,
         });
@@ -965,7 +1003,7 @@ function processIncomingBatchEvents(
     }
   }
 
-  return { acceptedEvents, newSwaps, newDividends, dirtyTokens };
+  return { acceptedEvents, newSwaps, newDividends, newFillerFills, dirtyTokens };
 }
 
 function reconstructTokenStateFromEvents(
@@ -1451,6 +1489,7 @@ export class InMemoryIndexerStore implements IndexerStore {
   readonly swaps = new Map<string, SwapRecord>();
   readonly candles = new Map<string, Candle1mRecord>();
   readonly dividendConversions = new Map<string, DividendConversionRecord>();
+  readonly fillerFills = new Map<string, FillerFillRecord>();
   readonly xVaultBalances = new Map<string, XVaultBalanceRecord>();
   readonly dailyArenaEpochs = new Map<string, DailyArenaEpochRecord>();
   readonly dailyArenaEntries = new Map<string, DailyArenaEntryRecord>();
@@ -1513,7 +1552,7 @@ export class InMemoryIndexerStore implements IndexerStore {
 
     const sortedIncoming = [...batch.events].sort(compareEvents);
     const existingIds = new Set<string>(this.events.keys());
-    const { acceptedEvents: newEvents, newSwaps, newDividends } = processIncomingBatchEvents(
+    const { acceptedEvents: newEvents, newSwaps, newDividends, newFillerFills } = processIncomingBatchEvents(
       sortedIncoming,
       existingIds,
       this.tokens,
@@ -1532,6 +1571,9 @@ export class InMemoryIndexerStore implements IndexerStore {
     }
     for (const div of newDividends) {
       this.dividendConversions.set(div.id, div);
+    }
+    for (const fill of newFillerFills) {
+      this.fillerFills.set(fill.id, fill);
     }
 
     if (newSwaps.length > 0) {
@@ -1660,6 +1702,11 @@ export class InMemoryIndexerStore implements IndexerStore {
       if (div.blockNumber >= fromBlock) {
         this.dividendConversions.delete(id);
         affectedTokens.add(div.tokenAddress);
+      }
+    }
+    for (const [id, fill] of this.fillerFills.entries()) {
+      if (fill.blockNumber >= fromBlock) {
+        this.fillerFills.delete(id);
       }
     }
 
@@ -2058,15 +2105,16 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
           });
         }
 
-        const { acceptedEvents: newEvents, newSwaps, newDividends, dirtyTokens } = processIncomingBatchEvents(
-          sortedIncoming,
-          existingIds,
-          tokensByAddress,
-          poolToToken,
-          batch.tokenMetadata,
-          batch.quoteUsdPrices,
-          batch.defaultQuoteUsdPrice ?? '0',
-        );
+        const { acceptedEvents: newEvents, newSwaps, newDividends, newFillerFills, dirtyTokens } =
+          processIncomingBatchEvents(
+            sortedIncoming,
+            existingIds,
+            tokensByAddress,
+            poolToToken,
+            batch.tokenMetadata,
+            batch.quoteUsdPrices,
+            batch.defaultQuoteUsdPrice ?? '0',
+          );
 
         const journalRows = newEvents.map((event) => {
           const meta = extractEventIndexMeta(event, poolToToken);
@@ -2141,6 +2189,9 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
 
         for (const divChunk of chunkArray(newDividends)) {
           await tx.insert(dividendConversions).values(divChunk).onConflictDoNothing();
+        }
+        for (const fillChunk of chunkArray(newFillerFills)) {
+          await tx.insert(fillerFills).values(fillChunk).onConflictDoNothing();
         }
 
         // Recompute 24h volume for swap-touched tokens
@@ -2320,6 +2371,7 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
       await tx.delete(indexedEvents).where(gte(indexedEvents.blockNumber, fromBlock));
       await tx.delete(swaps).where(gte(swaps.blockNumber, fromBlock));
       await tx.delete(dividendConversions).where(gte(dividendConversions.blockNumber, fromBlock));
+      await tx.delete(fillerFills).where(gte(fillerFills.blockNumber, fromBlock));
       await tx.delete(tokens).where(gte(tokens.launchBlock, fromBlock));
       await tx.delete(indexedBlocks).where(gte(indexedBlocks.blockNumber, fromBlock));
 

@@ -253,6 +253,26 @@ export const preminedSalts = pgTable(
   (table) => [index('premined_salts_available_idx').on(table.consumedTxHash, table.reservationExpiresAt)],
 );
 
+/** 12. Inventory conversion fills emitted by `HardAssetFiller`. */
+export const fillerFills = pgTable(
+  'filler_fills',
+  {
+    id: text('id').primaryKey(),
+    blockNumber: bigint('block_number', { mode: 'bigint' }).notNull(),
+    blockTimestamp: bigint('block_timestamp', { mode: 'number' }).notNull(),
+    txHash: text('tx_hash').notNull(),
+    logIndex: integer('log_index').notNull(),
+    quoteAsset: text('quote_asset').notNull(),
+    rewardAsset: text('reward_asset').notNull(),
+    quoteIn: numeric('quote_in', { precision: 78, scale: 0 }).notNull(),
+    rewardOut: numeric('reward_out', { precision: 78, scale: 0 }).notNull(),
+  },
+  (table) => [
+    index('filler_fills_block_idx').on(table.blockNumber),
+    index('filler_fills_reward_time_idx').on(table.rewardAsset, table.blockTimestamp),
+  ],
+);
+
 /** Canonical decoded event journal supporting deterministic reorg rollback and idempotent replay. */
 export const indexedEvents = pgTable(
   'indexed_events',
@@ -302,3 +322,5 @@ export type PreminedSaltRow = typeof preminedSalts.$inferSelect;
 export type NewPreminedSaltRow = typeof preminedSalts.$inferInsert;
 export type IndexedEventRow = typeof indexedEvents.$inferSelect;
 export type NewIndexedEventRow = typeof indexedEvents.$inferInsert;
+export type FillerFillRow = typeof fillerFills.$inferSelect;
+export type NewFillerFillRow = typeof fillerFills.$inferInsert;
