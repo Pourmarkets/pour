@@ -1,7 +1,13 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { render, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { PourLogo } from '@/components/brand/PourLogo';
 import { PourMark } from '@/components/brand/PourMark';
+
+vi.mock('next/font/local', () => ({
+  default: () => ({ variable: 'mock-font' }),
+}));
 
 describe('PourLogo', () => {
   it('renders light/dark brandkit lockup SVGs at 337:100 aspect ratio and the domain pill by default', () => {
@@ -69,5 +75,41 @@ describe('PourMark', () => {
     expect(img).toHaveAttribute('src', expectedSrc);
     expect(img).toHaveAttribute('width', '48');
     expect(img).toHaveAttribute('height', '48');
+  });
+});
+
+describe('RootLayout social share metadata', () => {
+  it('configures absolute 1200x630 Open Graph and summary_large_image Twitter metadata and preserves brand assets', async () => {
+    const { metadata } = await import('@/app/layout');
+    const expectedUrl = 'https://pourmarkets.xyz/brand/pour-og-1200x630.png';
+    const expectedAlt = 'POUR: Memes with something real inside.';
+
+    const ogImages = Array.isArray(metadata.openGraph?.images)
+      ? metadata.openGraph.images
+      : metadata.openGraph?.images
+        ? [metadata.openGraph.images]
+        : [];
+    expect(ogImages).toHaveLength(1);
+    expect(ogImages[0]).toEqual({
+      url: expectedUrl,
+      width: 1200,
+      height: 630,
+      alt: expectedAlt,
+    });
+
+    const twitter = metadata.twitter as { card?: string; images?: unknown };
+    expect(twitter?.card).toBe('summary_large_image');
+    const twImages = Array.isArray(twitter?.images) ? twitter.images : [twitter?.images];
+    expect(twImages).toEqual([{ url: expectedUrl, alt: expectedAlt }]);
+
+    const ogPath = path.resolve(process.cwd(), 'public/brand/pour-og-1200x630.png');
+    const png = fs.readFileSync(ogPath);
+    expect(png.readUInt32BE(16)).toBe(1200);
+    expect(png.readUInt32BE(20)).toBe(630);
+    expect(png.length).toBeLessThan(300 * 1024);
+
+    // Keep the 1500x500 X header banner intact in public/brand.
+    const bannerPath = path.resolve(process.cwd(), 'public/brand/pour-banner-x-cream-1500x500.png');
+    expect(fs.existsSync(bannerPath)).toBe(true);
   });
 });

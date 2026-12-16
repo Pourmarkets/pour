@@ -8,7 +8,8 @@ import { anybody, instrumentSans, jetbrains } from './fonts';
 import './globals.css';
 
 const SITE_URL = 'https://pourmarkets.xyz';
-const SOCIAL_CARD_IMAGE = '/brand/pour-banner-x-cream-1500x500.png';
+const SOCIAL_CARD_IMAGE = new URL('/brand/pour-og-1200x630.png', SITE_URL).toString();
+const SOCIAL_CARD_ALT = 'POUR: Memes with something real inside.';
 
 export const viewport: Viewport = {
   width: 'device-width',
@@ -48,9 +49,9 @@ export const metadata: Metadata = {
     images: [
       {
         url: SOCIAL_CARD_IMAGE,
-        width: 1500,
-        height: 500,
-        alt: 'POUR — Hard-Asset Token Markets on Elysium',
+        width: 1200,
+        height: 630,
+        alt: SOCIAL_CARD_ALT,
       },
     ],
   },
@@ -59,7 +60,12 @@ export const metadata: Metadata = {
     title: 'POUR — Hard-Asset Token Markets on Elysium',
     description:
       'Launch tokens backed by real assets on Kinetiq Elysium. Zero launch fee, locked Uniswap V4 pools, and X-claimable creator vaults.',
-    images: [SOCIAL_CARD_IMAGE],
+    images: [
+      {
+        url: SOCIAL_CARD_IMAGE,
+        alt: SOCIAL_CARD_ALT,
+      },
+    ],
   },
 };
 
