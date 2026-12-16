@@ -7,6 +7,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
+import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {AssetRegistry} from "../src/AssetRegistry.sol";
 import {DailyArena} from "../src/DailyArena.sol";
@@ -18,7 +19,8 @@ import {
     ISwapRouter02,
     IWHYPE,
     PoolConfig,
-    SplitRecipient
+    SplitRecipient,
+    VaultMode
 } from "../src/interfaces/IPourInterfaces.sol";
 import {PourErrors} from "../src/libraries/PourErrors.sol";
 
@@ -160,6 +162,73 @@ contract MockLaunchHook is ILaunchHook {
     uint256 public lastBuybackAmount;
     uint256 public buybackCalls;
 
+    address public override launchFactory;
+    mapping(PoolId poolId => bool) public override poolAuthorized;
+    mapping(address token => PoolId) public override tokenToPoolId;
+    mapping(PoolId poolId => PoolConfig) private _configs;
+    MockPourBuybackRouter public buybackTarget;
+
+    function setMockFactoryAndRouter(address factory_, MockPourBuybackRouter router_) external {
+        launchFactory = factory_;
+        buybackTarget = router_;
+    }
+
+    function authorizeMockPourPool(address token, bytes32 poolId, address quoteAsset) external {
+        PoolId id = PoolId.wrap(poolId);
+        poolAuthorized[id] = true;
+        tokenToPoolId[token] = id;
+        _configs[id] = PoolConfig({
+            token: token,
+            quoteAsset: quoteAsset,
+            creator: address(1),
+            launchedAt: uint40(block.timestamp),
+            totalFeeBps: 200,
+            feeLocked: false,
+            antiSniperEnabled: false,
+            isCto: false,
+            tokenIsCurrency0: true,
+            vaultMode: VaultMode.POUR_SPLIT,
+            dividendRewardAsset: address(0),
+            xHandleHash: bytes32(0)
+        });
+    }
+
+    function poolConfigs(PoolId poolId)
+        external
+        view
+        override
+        returns (
+            address token,
+            address quoteAsset,
+            address creator,
+            uint40 launchedAt,
+            uint16 totalFeeBps,
+            bool feeLocked,
+            bool antiSniperEnabled,
+            bool isCto,
+            bool tokenIsCurrency0,
+            VaultMode vaultMode,
+            address dividendRewardAsset,
+            bytes32 xHandleHash
+        )
+    {
+        PoolConfig storage c = _configs[poolId];
+        return (
+            c.token,
+            c.quoteAsset,
+            c.creator,
+            c.launchedAt,
+            c.totalFeeBps,
+            c.feeLocked,
+            c.antiSniperEnabled,
+            c.isCto,
+            c.tokenIsCurrency0,
+            c.vaultMode,
+            c.dividendRewardAsset,
+            c.xHandleHash
+        );
+    }
+
     function registerPool(PoolKey calldata, PoolConfig calldata, SplitRecipient[] calldata) external pure override {}
 
     function setDevBuyBypass(bytes32, bool) external pure override {}
@@ -173,10 +242,17 @@ contract MockLaunchHook is ILaunchHook {
         return BalanceDelta.wrap(0);
     }
 
-    function setLaunchFactoryOnce(address) external pure override {}
+    function setLaunchFactoryOnce(address factory_) external override {
+        launchFactory = factory_;
+    }
 
-    function executePourBuybackBurn(bytes32, address, uint256) external payable override returns (uint256) {
-        return 0;
+    function executePourBuybackBurn(bytes32 poolId, address pourToken, uint256 minPourOut)
+        external
+        payable
+        override
+        returns (uint256)
+    {
+        return buybackTarget.buyExactHypeToDead{value: msg.value}(poolId, pourToken, minPourOut);
     }
 
     function accrueTokenBuyback(address token, address quoteAsset, uint256 amount) external payable override {
@@ -275,6 +351,9 @@ contract DailyArenaAndPourBuybackTest is Test {
         vault = new PourBuybackVault(
             governance, keeper, address(registry), address(swapRouter), address(whype), 25 ether, 10 minutes
         );
+        mockHook.setMockFactoryAndRouter(makeAddr("launchFactory"), buybackRouter);
+        mockHook.authorizeMockPourPool(address(pourToken), pourPoolId, address(0));
+        vault.setHookOnce(address(mockHook));
 
         // Fund mocks with liquidity.
         vm.deal(address(mockHook), 1000 ether);
@@ -608,48 +687,50 @@ contract DailyArenaAndPourBuybackTest is Test {
         vm.expectRevert(PourErrors.PoolNotAuthorized.selector);
         vault.executeBuybackBurn(10 ether, 1 ether, block.timestamp + 100);
 
-        // setPourPoolOnce reverts ZeroAddress if buybackRouter is not yet set.
-        vm.prank(governance);
-        vm.expectRevert(PourErrors.ZeroAddress.selector);
-        vault.setPourPoolOnce(address(pourToken), pourPoolId);
+        // Propose buybackRouter & authorized POUR pool, warp 48h, and lock permanently.
+        uint256 tLockStart = vm.getBlockTimestamp();
+        uint256 tLocked = tLockStart + vault.CONFIG_TIMELOCK();
+        vm.startPrank(governance);
+        vault.proposeBuybackRouter(address(buybackRouter));
+        vault.proposePourPool(address(pourToken), pourPoolId);
+        vm.stopPrank();
 
-        // Configure buybackRouter while unlocked, then permanently lock POUR pool.
-        vm.prank(governance);
-        vault.setBuybackRouter(address(buybackRouter));
-
-        vm.prank(governance);
-        vault.setPourPoolOnce(address(pourToken), pourPoolId);
+        vm.warp(tLocked);
+        vm.startPrank(governance);
+        vault.executeBuybackRouter();
+        vault.executePourPool();
+        vm.stopPrank();
         assertTrue(vault.configLocked());
         assertEq(vault.pourToken(), address(pourToken));
         assertEq(vault.pourPoolId(), pourPoolId);
 
-        // Second setPourPoolOnce MUST revert ConfigLocked.
+        // Second proposePourPool MUST revert ConfigLocked.
         vm.prank(governance);
         vm.expectRevert(PourErrors.ConfigLocked.selector);
-        vault.setPourPoolOnce(makeAddr("otherToken"), keccak256("OTHER"));
+        vault.proposePourPool(makeAddr("otherToken"), keccak256("OTHER"));
 
-        // setBuybackRouter MUST revert ConfigLocked post-lock.
+        // proposeBuybackRouter MUST revert ConfigLocked post-lock.
         vm.prank(governance);
         vm.expectRevert(PourErrors.ConfigLocked.selector);
-        vault.setBuybackRouter(makeAddr("evilRouter"));
+        vault.proposeBuybackRouter(makeAddr("evilRouter"));
 
         // Non-keeper cannot execute burn.
         vm.prank(stranger);
         vm.expectRevert(PourErrors.Unauthorized.selector);
-        vault.executeBuybackBurn(10 ether, 1 ether, block.timestamp + 100);
+        vault.executeBuybackBurn(10 ether, 1 ether, tLocked + 100);
 
         // Clip > maxClipHype (25 HYPE) reverts ExceedsMaxClip.
         vm.prank(keeper);
         vm.expectRevert(PourErrors.ExceedsMaxClip.selector);
-        vault.executeBuybackBurn(26 ether, 1 ether, block.timestamp + 100);
+        vault.executeBuybackBurn(26 ether, 1 ether, tLocked + 100);
 
         // Past deadline reverts SignatureExpired.
         vm.prank(keeper);
         vm.expectRevert(PourErrors.SignatureExpired.selector);
-        vault.executeBuybackBurn(10 ether, 1 ether, block.timestamp - 1);
+        vault.executeBuybackBurn(10 ether, 1 ether, tLocked - 1);
 
         // Execute valid Day-1 clip (15 HYPE).
-        uint256 t0 = block.timestamp;
+        uint256 t0 = tLocked;
         buybackRouter.setNextBurnOut(1500 ether);
         vm.prank(keeper);
         vault.executeBuybackBurn(15 ether, 1000 ether, t0 + 100);
@@ -680,10 +761,17 @@ contract DailyArenaAndPourBuybackTest is Test {
     //////////////////////////////////////////////////////////////*/
 
     function test_pour_buyback_converts_erc20_fees_and_burns_to_dead_address() public {
-        // Lock POUR buyback router & pool.
+        // Lock POUR buyback router & pool after 48h timelock.
+        uint256 tStart = block.timestamp;
         vm.startPrank(governance);
-        vault.setBuybackRouter(address(buybackRouter));
-        vault.setPourPoolOnce(address(pourToken), pourPoolId);
+        vault.proposeBuybackRouter(address(buybackRouter));
+        vault.proposePourPool(address(pourToken), pourPoolId);
+        vm.stopPrank();
+        uint256 tReady = tStart + vault.CONFIG_TIMELOCK();
+        vm.warp(tReady);
+        vm.startPrank(governance);
+        vault.executeBuybackRouter();
+        vault.executePourPool();
         vm.stopPrank();
 
         // Accrue 5 HYPE native + 2,000 USDC (6 decimals).
@@ -705,24 +793,24 @@ contract DailyArenaAndPourBuybackTest is Test {
         // Convert 2,000 USDC -> 10 HYPE via SwapRouter02 + WHYPE unwrap.
         swapRouter.setNextAmountOut(10 ether, true);
         vm.prank(keeper);
-        vault.convertErc20ToHype(address(usdc), 2000e6, 9.5 ether, block.timestamp + 100);
+        vault.convertErc20ToHype(address(usdc), 2000e6, 9.5 ether, tReady + 100);
 
         assertEq(vault.pendingErc20(address(usdc)), 0);
         assertEq(vault.pendingHype(), 15 ether);
         assertEq(swapRouter.lastFeeTier(), 500);
         assertEq(swapRouter.lastAmountIn(), 2000e6);
 
-        // Lying router that returns >= minPourOut while delivering < minPourOut to DEAD_ADDRESS MUST revert!
+        // Lying hook/router that returns >= minPourOut while delivering < minPourOut to DEAD_ADDRESS MUST revert!
         buybackRouter.setLyingBurnOut(499 ether, 1000 ether);
         vm.prank(keeper);
         vm.expectRevert(PourErrors.SlippageExceeded.selector);
-        vault.executeBuybackBurn(15 ether, 500 ether, block.timestamp + 100);
+        vault.executeBuybackBurn(15 ether, 500 ether, tReady + 100);
 
         // Honest burn: verify exact DEAD_ADDRESS balance delta.
         uint256 deadBefore = pourToken.balanceOf(DEAD_ADDRESS);
         buybackRouter.setNextBurnOut(7500 ether);
         vm.prank(keeper);
-        vault.executeBuybackBurn(15 ether, 7000 ether, block.timestamp + 100);
+        vault.executeBuybackBurn(15 ether, 7000 ether, tReady + 100);
 
         uint256 deadDelta = pourToken.balanceOf(DEAD_ADDRESS) - deadBefore;
         assertEq(deadDelta, 7500 ether);
@@ -911,17 +999,17 @@ contract DailyArenaAndPourBuybackTest is Test {
     }
 
     function test_pourBuyback_erc20_conversion_cooldown_and_eoa_lock_rejection() public {
-        // EOA typos for buybackRouter or pourToken MUST revert ZeroAddress before permanent lock.
+        // EOA typos for buybackRouter or pourToken MUST revert ZeroAddress before proposal.
         vm.prank(governance);
         vm.expectRevert(PourErrors.ZeroAddress.selector);
-        vault.setBuybackRouter(makeAddr("eoaRouter"));
+        vault.proposeBuybackRouter(makeAddr("eoaRouter"));
 
         vm.prank(governance);
-        vault.setBuybackRouter(address(buybackRouter));
+        vault.proposeBuybackRouter(address(buybackRouter));
 
         vm.prank(governance);
         vm.expectRevert(PourErrors.ZeroAddress.selector);
-        vault.setPourPoolOnce(makeAddr("eoaPourToken"), pourPoolId);
+        vault.proposePourPool(makeAddr("eoaPourToken"), pourPoolId);
 
         // Accrue 4,000 USDC (configured cooldownSeconds = 300 in setUp).
         usdc.mint(address(this), 4000e6);

@@ -660,8 +660,10 @@ export function DocsView() {
           <p>
             0.14% of every trade, plus the shares redirected above, buys $POUR and sends it to the
             burn address. The vault that holds this money has no withdraw function, so it can only
-            ever become burned $POUR. Running totals of HYPE spent and $POUR burned are public
-            on-chain.
+            ever become burned $POUR. Locking the $POUR pool or updating the buyback router before
+            lock takes a public 48-hour waiting period, and only a token launched through Pour&apos;s
+            factory with an authorized HYPE pool can be locked. Running totals of HYPE spent and
+            $POUR burned are public on-chain.
           </p>
         </section>
 
@@ -679,15 +681,14 @@ export function DocsView() {
                 <tr>
                   <td>Governance</td>
                   <td>
-                    A multisig wallet that needs at least 2 of 3 signers. Lists assets and pairs,
-                    sets conversion limits and filler rate ranges, and replaces the keeper.
+                    Lists assets and pairs, sets conversion limits and filler rate ranges, and
+                    replaces the keeper. Locking the $POUR buyback pool or changing the buyback
+                    router before lock requires a 48-hour public timelock.
                   </td>
                 </tr>
                 <tr>
                   <td>Treasury</td>
-                  <td>
-                    A separate multisig. Receives the 0.10% treasury fee and funds the filler.
-                  </td>
+                  <td>Receives the 0.10% treasury fee and funds the filler.</td>
                 </tr>
                 <tr>
                   <td>Keeper</td>

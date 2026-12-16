@@ -2,6 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
+import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 
 /// @notice Fee distribution mode selected at token launch and immutable for the lifetime of the pool.
@@ -227,8 +228,14 @@ interface IPourBuybackVault {
     /// @notice One-time wiring setter authorizing the canonical `LaunchHook` for fee-exempt protocol buybacks.
     function setHookOnce(address hook) external;
 
-    /// @notice One-time wiring setter configuring the protocol token and its Uniswap V4 pool identifier.
-    function setPourPoolOnce(address pourToken, bytes32 poolId) external;
+    /// @notice Proposes the protocol token and its authorized Uniswap V4 pool subject to a 48-hour timelock.
+    function proposePourPool(address pourToken, bytes32 poolId) external;
+
+    /// @notice Permanently locks the proposed protocol token and pool once the 48-hour timelock elapses.
+    function executePourPool() external;
+
+    /// @notice Cancels a pending protocol token pool proposal prior to execution.
+    function cancelPourPoolProposal() external;
 }
 
 /// @title IPourBuybackRouter
@@ -267,6 +274,34 @@ interface ILaunchHook {
 
     /// @notice One-time wiring setter authorizing the canonical `LaunchFactory`.
     function setLaunchFactoryOnce(address factory) external;
+
+    /// @notice Returns the canonical `LaunchFactory` bound to this hook.
+    function launchFactory() external view returns (address);
+
+    /// @notice Returns true if `poolId` was registered through `launchFactory`.
+    function poolAuthorized(PoolId poolId) external view returns (bool);
+
+    /// @notice Returns the authorized `PoolId` for a launched `token`.
+    function tokenToPoolId(address token) external view returns (PoolId);
+
+    /// @notice Returns the stored immutable configuration for `poolId`.
+    function poolConfigs(PoolId poolId)
+        external
+        view
+        returns (
+            address token,
+            address quoteAsset,
+            address creator,
+            uint40 launchedAt,
+            uint16 totalFeeBps,
+            bool feeLocked,
+            bool antiSniperEnabled,
+            bool isCto,
+            bool tokenIsCurrency0,
+            VaultMode vaultMode,
+            address dividendRewardAsset,
+            bytes32 xHandleHash
+        );
 }
 
 /// @title IMontraRegistry

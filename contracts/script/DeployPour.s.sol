@@ -577,7 +577,7 @@ contract DeployPour is Script {
 
         if (cfg.deployer == cfg.governance) {
             registry.setAssetConfigsBatch(assets, configs);
-            pourBuybackVault.setBuybackRouter(zapRouter);
+            pourBuybackVault.proposeBuybackRouter(zapRouter);
             if (seedMainnetAssets) {
                 filler.setRateBounds(address(0), ELYSIUM_XAUT0, XAUT0_HYPE_MIN_RATE_E18, XAUT0_HYPE_MAX_RATE_E18);
                 filler.setRateBounds(ELYSIUM_USDC, ELYSIUM_XAUT0, XAUT0_USDC_MIN_RATE_E18, XAUT0_USDC_MAX_RATE_E18);
@@ -594,20 +594,24 @@ contract DeployPour is Script {
                 _applyExtendedMainnetRoutes(registry, filler);
             }
             require(registry.configuredAssets().length == assets.length, "ASSET_SEED_MISMATCH");
-            require(pourBuybackVault.buybackRouter() == zapRouter, "BUYBACK_ROUTER_UNWIRED");
+            require(pourBuybackVault.pendingBuybackRouter() == zapRouter, "BUYBACK_ROUTER_PROPOSAL_UNWIRED");
             console2.log("Seeded AssetRegistry entries directly:", assets.length);
             console2.log("=== Post-Deploy Checklist (Direct Governance Setup Complete) ===");
             console2.log(
-                "  1. All governance setup (AssetRegistry configs, buyback router, V3 routes, and HardAssetFiller bounds) was executed on-chain during deploy on",
+                "  1. AssetRegistry configs, V3 routes, HardAssetFiller bounds, and PourBuybackVault router proposal were executed during deploy on",
                 address(registry)
             );
             console2.log(
-                "  2. Fund HardAssetFiller from the treasury wallet via FundFiller.s.sol and start the keeper on",
+                "  2. After 48 hours, call executeBuybackRouter() (optional reference) and, once $POUR launches, call proposePourPool(pourToken, poolId) then executePourPool() after 48 hours on",
+                address(pourBuybackVault)
+            );
+            console2.log(
+                "  3. Fund HardAssetFiller from the treasury wallet via FundFiller.s.sol and start the keeper on",
                 address(filler)
             );
         } else {
             bytes memory seedCalldata = abi.encodeCall(AssetRegistry.setAssetConfigsBatch, (assets, configs));
-            bytes memory routerCalldata = abi.encodeCall(PourBuybackVault.setBuybackRouter, (zapRouter));
+            bytes memory routerCalldata = abi.encodeCall(PourBuybackVault.proposeBuybackRouter, (zapRouter));
             console2.log("Governance is external; submit these transactions from POUR_GOVERNANCE:");
             console2.log("  Tx 1 target (AssetRegistry):", address(registry));
             console2.logBytes(seedCalldata);
