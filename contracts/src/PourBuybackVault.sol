@@ -4,11 +4,11 @@ pragma solidity 0.8.28;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {
     AssetConfig,
     IAssetRegistry,
     ILaunchHook,
-    IPourBuybackRouter,
     IPourBuybackVault,
     ISwapRouter02,
     IWHYPE
@@ -23,6 +23,9 @@ contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
 
     /// @notice Canonical burn address verified on-chain for every protocol token buyback-and-burn.
     address public constant DEAD_ADDRESS = 0x000000000000000000000000000000000000dEaD;
+
+    /// @notice Mandatory timelock delay before a proposed `$POUR` pool or buyback router takes effect.
+    uint256 public constant CONFIG_TIMELOCK = 48 hours;
 
     /// @notice Canonical asset registry supplying clip bounds and Uniswap V3 routing tiers for ERC-20 fees.
     IAssetRegistry public immutable assetRegistry;
@@ -48,10 +51,16 @@ contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
     /// @notice Canonical `LaunchHook` executing fee-exempt native `HYPE -> $POUR` buyback-and-burns.
     address public launchHook;
 
-    /// @notice Fallback V4 swap router executing `HYPE -> $POUR` burns (immutable once `configLocked` is true).
+    /// @notice Configured V4 buyback router reference (immutable once `configLocked` is true).
     address public buybackRouter;
 
-    /// @notice Permanently true after `setPourPoolOnce` locks `pourToken`, `pourPoolId`, and `buybackRouter`.
+    /// @notice Proposed buyback router pending completion of the 48-hour timelock.
+    address public pendingBuybackRouter;
+
+    /// @notice Earliest timestamp when `pendingBuybackRouter` may be executed.
+    uint256 public buybackRouterReadyAt;
+
+    /// @notice Permanently true after `executePourPool` locks `pourToken`, `pourPoolId`, and `buybackRouter`.
     bool public configLocked;
 
     /// @notice Protocol token permanently targeted for buyback-and-burn.
@@ -59,6 +68,15 @@ contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
 
     /// @notice Uniswap V4 pool identifier permanently bound for `$POUR` buybacks.
     bytes32 public pourPoolId;
+
+    /// @notice Proposed protocol token pending completion of the 48-hour timelock.
+    address public pendingPourToken;
+
+    /// @notice Proposed Uniswap V4 pool identifier pending completion of the 48-hour timelock.
+    bytes32 public pendingPourPoolId;
+
+    /// @notice Earliest timestamp when `pendingPourToken` / `pendingPourPoolId` may be locked.
+    uint256 public pourPoolReadyAt;
 
     /// @notice Maximum native `HYPE` spent in a single clipped buyback-and-burn execution.
     uint128 public maxClipHype;
@@ -99,8 +117,20 @@ contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
     /// @notice Emitted once when the canonical `LaunchHook` is permanently bound for fee-exempt buybacks.
     event HookSet(address indexed hook);
 
-    /// @notice Emitted when governance updates the pre-TGE buyback swap router prior to permanent lock.
+    /// @notice Emitted when governance proposes a buyback router change subject to the 48-hour timelock.
+    event BuybackRouterProposed(address indexed currentRouter, address indexed proposedRouter, uint256 readyAt);
+
+    /// @notice Emitted when governance cancels a pending buyback router proposal.
+    event BuybackRouterProposalCancelled(address indexed cancelledRouter);
+
+    /// @notice Emitted when a timelocked buyback router update executes prior to permanent lock.
     event BuybackRouterUpdated(address indexed previousRouter, address indexed newRouter);
+
+    /// @notice Emitted when governance proposes the `$POUR` token and authorized V4 pool subject to the 48-hour timelock.
+    event PourPoolProposed(address indexed pourToken, bytes32 indexed poolId, uint256 readyAt);
+
+    /// @notice Emitted when governance cancels a pending `$POUR` pool proposal.
+    event PourPoolProposalCancelled(address indexed pourToken, bytes32 indexed poolId);
 
     /// @notice Emitted once when the protocol token, V4 pool identifier, and router are permanently locked.
     event PourPoolLocked(address indexed pourToken, bytes32 indexed poolId, address indexed buybackRouter);
@@ -217,32 +247,110 @@ contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
         emit HookSet(hook);
     }
 
-    /// @notice Configures the V4 buyback swap router prior to permanent lock via `setPourPoolOnce`.
-    /// @param router_ Non-zero deployed contract implementing `IPourBuybackRouter`.
-    function setBuybackRouter(address router_) external onlyGovernance {
+    /// @notice Proposes a V4 buyback router update prior to permanent lock, subject to `CONFIG_TIMELOCK` (48 hours).
+    /// @param router_ Non-zero deployed contract address.
+    function proposeBuybackRouter(address router_) external onlyGovernance {
         if (configLocked) revert PourErrors.ConfigLocked();
         if (router_ == address(0) || router_.code.length == 0) revert PourErrors.ZeroAddress();
 
+        uint256 readyAt = block.timestamp + CONFIG_TIMELOCK;
+        pendingBuybackRouter = router_;
+        buybackRouterReadyAt = readyAt;
+
+        emit BuybackRouterProposed(buybackRouter, router_, readyAt);
+    }
+
+    /// @notice Executes the pending buyback router proposal once the 48-hour timelock has elapsed.
+    function executeBuybackRouter() external onlyGovernance {
+        if (configLocked) revert PourErrors.ConfigLocked();
+        address nextRouter = pendingBuybackRouter;
+        if (nextRouter == address(0)) revert PourErrors.ZeroAddress();
+        if (block.timestamp < buybackRouterReadyAt) revert PourErrors.CooldownActive();
+
         address previousRouter = buybackRouter;
-        buybackRouter = router_;
-        emit BuybackRouterUpdated(previousRouter, router_);
+        buybackRouter = nextRouter;
+        delete pendingBuybackRouter;
+        delete buybackRouterReadyAt;
+
+        emit BuybackRouterUpdated(previousRouter, nextRouter);
+    }
+
+    /// @notice Cancels any pending buyback router proposal.
+    function cancelBuybackRouterProposal() external onlyGovernance {
+        address cancelled = pendingBuybackRouter;
+        if (cancelled == address(0)) revert PourErrors.ZeroAddress();
+
+        delete pendingBuybackRouter;
+        delete buybackRouterReadyAt;
+
+        emit BuybackRouterProposalCancelled(cancelled);
     }
 
     /// @inheritdoc IPourBuybackVault
-    function setPourPoolOnce(address pourToken_, bytes32 poolId_) external override onlyGovernance {
+    function proposePourPool(address pourToken_, bytes32 poolId_) external override onlyGovernance {
         if (configLocked) revert PourErrors.ConfigLocked();
-        if (
-            pourToken_ == address(0) || pourToken_.code.length == 0 || poolId_ == bytes32(0)
-                || (buybackRouter == address(0) && launchHook == address(0))
-        ) {
-            revert PourErrors.ZeroAddress();
-        }
+        _validatePourPool(pourToken_, poolId_);
 
-        pourToken = pourToken_;
-        pourPoolId = poolId_;
+        uint256 readyAt = block.timestamp + CONFIG_TIMELOCK;
+        pendingPourToken = pourToken_;
+        pendingPourPoolId = poolId_;
+        pourPoolReadyAt = readyAt;
+
+        emit PourPoolProposed(pourToken_, poolId_, readyAt);
+    }
+
+    /// @inheritdoc IPourBuybackVault
+    function executePourPool() external override onlyGovernance {
+        if (configLocked) revert PourErrors.ConfigLocked();
+        address token = pendingPourToken;
+        bytes32 poolId = pendingPourPoolId;
+        if (token == address(0) || poolId == bytes32(0)) revert PourErrors.ZeroAddress();
+        if (block.timestamp < pourPoolReadyAt) revert PourErrors.CooldownActive();
+
+        _validatePourPool(token, poolId);
+
+        pourToken = token;
+        pourPoolId = poolId;
         configLocked = true;
 
-        emit PourPoolLocked(pourToken_, poolId_, buybackRouter);
+        delete pendingPourToken;
+        delete pendingPourPoolId;
+        delete pourPoolReadyAt;
+        delete pendingBuybackRouter;
+        delete buybackRouterReadyAt;
+
+        emit PourPoolLocked(token, poolId, buybackRouter);
+    }
+
+    /// @inheritdoc IPourBuybackVault
+    function cancelPourPoolProposal() external override onlyGovernance {
+        address token = pendingPourToken;
+        bytes32 poolId = pendingPourPoolId;
+        if (token == address(0)) revert PourErrors.ZeroAddress();
+
+        delete pendingPourToken;
+        delete pendingPourPoolId;
+        delete pourPoolReadyAt;
+
+        emit PourPoolProposalCancelled(token, poolId);
+    }
+
+    /// @dev Verifies `pourToken_` was launched through `LaunchFactory` and `poolId_` is its authorized native-HYPE pool on `launchHook`.
+    function _validatePourPool(address pourToken_, bytes32 poolId_) internal view {
+        address hook = launchHook;
+        if (hook == address(0) || pourToken_ == address(0) || pourToken_.code.length == 0 || poolId_ == bytes32(0)) {
+            revert PourErrors.ZeroAddress();
+        }
+        if (ILaunchHook(hook).launchFactory() == address(0)) revert PourErrors.PoolNotAuthorized();
+
+        PoolId id = PoolId.wrap(poolId_);
+        if (!ILaunchHook(hook).poolAuthorized(id)) revert PourErrors.PoolNotAuthorized();
+        if (PoolId.unwrap(ILaunchHook(hook).tokenToPoolId(pourToken_)) != poolId_) {
+            revert PourErrors.PoolNotAuthorized();
+        }
+
+        (address cfgToken, address cfgQuote,,,,,,,,,,) = ILaunchHook(hook).poolConfigs(id);
+        if (cfgToken != pourToken_ || cfgQuote != address(0)) revert PourErrors.PoolNotAuthorized();
     }
 
     /// @inheritdoc IPourBuybackVault
@@ -380,11 +488,8 @@ contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
         uint256 deadBefore = IERC20(token).balanceOf(DEAD_ADDRESS);
 
         address hook = launchHook;
-        if (hook != address(0)) {
-            ILaunchHook(hook).executePourBuybackBurn{value: clipAmount}(poolId, token, minPourOut);
-        } else {
-            IPourBuybackRouter(buybackRouter).buyExactHypeToDead{value: clipAmount}(poolId, token, minPourOut);
-        }
+        if (hook == address(0)) revert PourErrors.ZeroAddress();
+        ILaunchHook(hook).executePourBuybackBurn{value: clipAmount}(poolId, token, minPourOut);
 
         uint256 burned = IERC20(token).balanceOf(DEAD_ADDRESS) - deadBefore;
         if (burned < minPourOut) revert PourErrors.SlippageExceeded();

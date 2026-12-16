@@ -316,7 +316,9 @@ contract PourLensTest is Test {
                 v3FeeTier: 3000
             })
         );
-        pourBuybackVault.setBuybackRouter(address(zapRouter));
+        pourBuybackVault.proposeBuybackRouter(address(zapRouter));
+        vm.warp(block.timestamp + pourBuybackVault.CONFIG_TIMELOCK());
+        pourBuybackVault.executeBuybackRouter();
         vm.stopPrank();
 
         vm.deal(creator, 1000 ether);

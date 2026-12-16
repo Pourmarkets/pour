@@ -32,6 +32,7 @@ import {
     SplitRecipient,
     VaultMode
 } from "./interfaces/IPourInterfaces.sol";
+import {LaunchHookFeeRouter} from "./libraries/LaunchHookFeeRouter.sol";
 import {LaunchHookMath} from "./libraries/LaunchHookMath.sol";
 import {PourErrors} from "./libraries/PourErrors.sol";
 
@@ -615,28 +616,9 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         override
         nonReentrant
     {
-        PoolId poolId = tokenToPoolId[token];
-        if (PoolId.unwrap(poolId) == bytes32(0) || !poolAuthorized[poolId]) revert PourErrors.PoolNotAuthorized();
-
-        PoolConfig storage cfg = poolConfigs[poolId];
-        if (cfg.quoteAsset != quoteAsset) revert PourErrors.PoolNotAuthorized();
-        if (amount == 0) revert PourErrors.ZeroAmount();
-
-        uint256 credited;
-        if (quoteAsset == address(0)) {
-            if (msg.value != amount) revert PourErrors.ZeroAmount();
-            tokenBuybackPending[token][address(0)] += amount;
-            credited = amount;
-        } else {
-            if (msg.value != 0) revert PourErrors.ZeroAmount();
-            uint256 balBefore = IERC20(quoteAsset).balanceOf(address(this));
-            IERC20(quoteAsset).safeTransferFrom(msg.sender, address(this), amount);
-            credited = IERC20(quoteAsset).balanceOf(address(this)) - balBefore;
-            if (credited == 0) revert PourErrors.ZeroAmount();
-            tokenBuybackPending[token][quoteAsset] += credited;
-        }
-
-        emit TokenBuybackAccrued(token, quoteAsset, msg.sender, credited);
+        LaunchHookFeeRouter.accrueTokenBuyback(
+            token, quoteAsset, amount, tokenToPoolId, poolAuthorized, poolConfigs, tokenBuybackPending
+        );
     }
 
     /// @notice Executes a keeper-bounded token buyback-and-burn on `token`'s own pool, burning directly to `DEAD_ADDRESS`.
@@ -717,18 +699,7 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
     /// @notice Pull-claims the caller's accrued team/CTO split or protocol treasury fees in `asset`.
     /// @param asset Token address to claim, or `address(0)` for native `HYPE`.
     function claimTeamFees(address asset) external nonReentrant {
-        uint256 amount = teamClaimable[msg.sender][asset];
-        if (amount == 0) revert PourErrors.NothingToClaim();
-
-        teamClaimable[msg.sender][asset] = 0;
-        emit TeamFeesClaimed(msg.sender, asset, amount);
-
-        if (asset == address(0)) {
-            (bool ok,) = msg.sender.call{value: amount}("");
-            if (!ok) revert PourErrors.NativeTransferFailed();
-        } else {
-            IERC20(asset).safeTransfer(msg.sender, amount);
-        }
+        LaunchHookFeeRouter.claimTeamFees(asset, teamClaimable);
     }
 
     /*//////////////////////////////////////////////////////////////
@@ -1056,140 +1027,42 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         uint16 effectiveFeeBps,
         bytes calldata hookData
     ) internal {
-        address quoteAsset = cfg.quoteAsset;
-        bool isNativeHype = (quoteAsset == address(0));
-        // solhint-disable-next-line avoid-tx-origin
-        address referrer = LaunchHookMath.decodeReferrer(hookData, sender, tx.origin);
-        bool isCtoDayOne = cfg.isCto && block.timestamp < uint256(cfg.launchedAt) + CTO_BOOST_DURATION;
-        uint256 buyQuoteVolume = isBuyingMeme ? grossQuoteVolume : 0;
-
-        if (totalFee == 0) {
-            if (isNativeHype) {
-                // solhint-disable-next-line avoid-tx-origin
-                dailyArena.recordHypeSwap{value: 0}(cfg.token, tx.origin, referrer, buyQuoteVolume, 0, 0, isCtoDayOne);
-            }
-            return;
-        }
-
-        LaunchHookMath.FeeSplits memory s =
-            LaunchHookMath.computeSplits(totalFee, effectiveFeeBps, cfg.totalFeeBps, isNativeHype, referrer);
-
-        if (quoteCurrency.balanceOf(address(poolManager)) >= totalFee) {
-            poolManager.take(quoteCurrency, address(this), totalFee);
-
-            if (s.treasuryCut > 0) {
-                teamClaimable[treasury][quoteAsset] += s.treasuryCut;
-            }
-            if (s.actualRefCut > 0) {
-                _creditReferral(referrer, quoteAsset, s.actualRefCut);
-            }
-            if (isNativeHype) {
-                // solhint-disable-next-line avoid-tx-origin
-                dailyArena.recordHypeSwap{value: s.arenaTotal}(
-                    cfg.token, tx.origin, referrer, buyQuoteVolume, s.protocolFee, s.arenaTotal, isCtoDayOne
-                );
-            }
-            if (s.pourCut > 0) {
-                _accruePourBuyback(quoteAsset, s.pourCut);
-            }
-            if (s.creatorFee > 0) {
-                _routeCreatorFee(poolId, cfg, uint8(cfg.vaultMode), quoteAsset, s.creatorFee);
-            }
-
-            emit SwapFeeRouted(poolId, quoteAsset, totalFee, s.protocolFee, s.sniperExcess, s.creatorFee, referrer);
-            return;
-        }
-
-        // Flash-accounting fallback: mint ERC-6909 claims into O(1) isolated buckets.
-        poolManager.mint(address(this), quoteCurrency.toId(), totalFee);
-
-        if (isNativeHype) {
-            // Record buyer, volume, referrer, and protocol fee synchronously in the exact swap UTC epoch.
-            // solhint-disable-next-line avoid-tx-origin
-            dailyArena.recordHypeSwap{value: 0}(
-                cfg.token, tx.origin, referrer, buyQuoteVolume, s.protocolFee, 0, isCtoDayOne
-            );
-            if (s.arenaTotal > 0) {
-                pendingArenaPot[block.timestamp / 1 days] += s.arenaTotal;
-            }
-        }
-        if (s.treasuryCut > 0) {
-            pendingTreasuryFees[quoteAsset] += s.treasuryCut;
-        }
-        if (s.actualRefCut > 0) {
-            pendingReferralFees[referrer][quoteAsset] += s.actualRefCut;
-        }
-        if (s.pourCut > 0) {
-            pendingPourFees[quoteAsset] += s.pourCut;
-        }
-        if (s.creatorFee > 0) {
-            pendingPoolCreatorFees[poolId] += s.creatorFee;
-        }
-
-        emit SwapFeeDeferred(poolId, quoteAsset, totalFee, referrer);
+        LaunchHookFeeRouter.captureAndRouteFee(
+            _vaultTargets(),
+            LaunchHookFeeRouter.CaptureParams({
+                poolId: poolId,
+                quoteCurrency: quoteCurrency,
+                sender: sender,
+                isBuyingMeme: isBuyingMeme,
+                grossQuoteVolume: grossQuoteVolume,
+                totalFee: totalFee,
+                effectiveFeeBps: effectiveFeeBps
+            }),
+            cfg,
+            hookData,
+            _teamSplits,
+            teamClaimable,
+            tokenBuybackPending,
+            pendingPoolCreatorFees,
+            pendingPourFees,
+            pendingTreasuryFees,
+            pendingArenaPot,
+            pendingReferralFees
+        );
     }
 
     /// @dev Routes creator fee according to the pool's immutable `VaultMode`.
     function _routeCreatorFee(PoolId poolId, PoolConfig storage cfg, uint8 mode, address quoteAsset, uint256 creatorFee)
         internal
     {
-        if (mode == uint8(VaultMode.HARD_ASSET_DIVIDEND)) {
-            _accrueDividend(cfg.token, quoteAsset, creatorFee);
-        } else if (mode == uint8(VaultMode.X_HANDLE_SOCIAL)) {
-            _creditSocial(cfg.token, cfg.xHandleHash, quoteAsset, creatorFee);
-        } else if (mode == uint8(VaultMode.COMBO_50_50)) {
-            uint256 socialHalf = creatorFee / 2;
-            uint256 dividendHalf = creatorFee - socialHalf;
-            if (socialHalf > 0) {
-                _creditSocial(cfg.token, cfg.xHandleHash, quoteAsset, socialHalf);
-            }
-            if (dividendHalf > 0) {
-                _accrueDividend(cfg.token, quoteAsset, dividendHalf);
-            }
-        } else if (mode == uint8(VaultMode.BUYBACK_BURN)) {
-            tokenBuybackPending[cfg.token][quoteAsset] += creatorFee;
-        } else if (mode == uint8(VaultMode.TEAM_CTO_SPLIT)) {
-            SplitRecipient[] storage splits = _teamSplits[poolId];
-            uint256 len = splits.length;
-            uint256 distributed;
-            for (uint256 i; i < len; ++i) {
-                uint256 share = (creatorFee * splits[i].bps) / BPS_DENOMINATOR;
-                if (share > 0) {
-                    teamClaimable[splits[i].account][quoteAsset] += share;
-                    distributed += share;
-                }
-            }
-            uint256 remainder = creatorFee - distributed;
-            if (remainder > 0) {
-                teamClaimable[splits[0].account][quoteAsset] += remainder;
-            }
-        } else if (mode == uint8(VaultMode.POUR_SPLIT)) {
-            SplitRecipient[] storage splits = _teamSplits[poolId];
-            uint256 dividendCut = (creatorFee * POUR_SPLIT_DIVIDEND_BPS) / BPS_DENOMINATOR;
-            uint256 marketingCut = (creatorFee * splits[0].bps) / BPS_DENOMINATOR;
-            uint256 treasuryCut = (creatorFee * splits[1].bps) / BPS_DENOMINATOR;
-            uint256 burnCut = creatorFee - dividendCut - marketingCut - treasuryCut;
-
-            if (burnCut > 0) {
-                _accruePourBuyback(quoteAsset, burnCut);
-            }
-            if (dividendCut > 0) {
-                _accrueDividend(cfg.token, quoteAsset, dividendCut);
-            }
-            if (marketingCut > 0) {
-                teamClaimable[splits[0].account][quoteAsset] += marketingCut;
-            }
-            if (treasuryCut > 0) {
-                teamClaimable[splits[1].account][quoteAsset] += treasuryCut;
-            }
-        } else {
-            revert PourErrors.InvalidVaultMode();
-        }
+        LaunchHookFeeRouter.routeCreatorFee(
+            _vaultTargets(), poolId, cfg, mode, quoteAsset, creatorFee, _teamSplits, teamClaimable, tokenBuybackPending
+        );
     }
 
     /// @dev Credits instant referral rewards in native `HYPE` or an ERC-20 quote asset.
     function _creditReferral(address referrer, address quoteAsset, uint256 amount) internal {
-        _callVault(
+        LaunchHookFeeRouter.callVault(
             address(referralVault),
             quoteAsset,
             amount,
@@ -1199,7 +1072,7 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
 
     /// @dev Accrues protocol buyback revenue into `PourBuybackVault`.
     function _accruePourBuyback(address quoteAsset, uint256 amount) internal {
-        _callVault(
+        LaunchHookFeeRouter.callVault(
             address(pourBuybackVault),
             quoteAsset,
             amount,
@@ -1207,44 +1080,17 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         );
     }
 
-    /// @dev Accrues quote fees into `HardAssetDividendVault`.
-    function _accrueDividend(address token, address quoteAsset, uint256 amount) internal {
-        _callVault(
-            address(dividendVault),
-            quoteAsset,
-            amount,
-            abi.encodeCall(IHardAssetDividendVault.accrueQuote, (token, amount))
-        );
-    }
-
-    /// @dev Credits social creator fees into `SocialFeeVault`.
-    function _creditSocial(address token, bytes32 handleHash, address quoteAsset, uint256 amount) internal {
-        _callVault(
-            address(socialFeeVault),
-            quoteAsset,
-            amount,
-            abi.encodeCall(ISocialFeeVault.credit, (token, handleHash, quoteAsset, amount))
-        );
-    }
-
-    /// @dev Dispatches a vault fee call with native `HYPE` or a bounded approve-call-reset cycle for ERC-20 quotes.
-    function _callVault(address target, address quoteAsset, uint256 amount, bytes memory callData) internal {
-        bool ok;
-        bytes memory ret;
-        if (quoteAsset == address(0)) {
-            (ok, ret) = target.call{value: amount}(callData);
-        } else {
-            IERC20(quoteAsset).forceApprove(target, amount);
-            (ok, ret) = target.call(callData);
-            if (ok) {
-                IERC20(quoteAsset).forceApprove(target, 0);
-            }
-        }
-        if (!ok) {
-            assembly ("memory-safe") {
-                revert(add(ret, 32), mload(ret))
-            }
-        }
+    /// @dev Packages immutable vault addresses for delegatecall routing helpers.
+    function _vaultTargets() internal view returns (LaunchHookFeeRouter.VaultTargets memory) {
+        return LaunchHookFeeRouter.VaultTargets({
+            poolManager: poolManager,
+            referralVault: referralVault,
+            socialFeeVault: socialFeeVault,
+            dividendVault: dividendVault,
+            dailyArena: dailyArena,
+            pourBuybackVault: pourBuybackVault,
+            treasury: treasury
+        });
     }
 
     /// @dev Executes an internal fee-free buyback swap into `DEAD_ADDRESS` and returns `(quoteSpent, burned)`.

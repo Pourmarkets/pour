@@ -674,15 +674,23 @@ contract ZapRouterTest is Test {
         (bytes32 salt,) = _mineClientSalt(creator, 100);
         (address pourToken, PoolKey memory pourKey, PoolId pourPoolId) = _launchPool(address(0), "POUR", "POUR", salt);
 
-        // Wire ZapRouter into PourBuybackVault and permanently lock the $POUR pool.
+        // Propose and lock the $POUR pool + router on PourBuybackVault after the 48-hour timelock.
+        uint256 tStart = block.timestamp;
         vm.startPrank(governance);
-        pourBuybackVault.setBuybackRouter(address(zapRouter));
-        pourBuybackVault.setPourPoolOnce(pourToken, PoolId.unwrap(pourPoolId));
+        pourBuybackVault.proposeBuybackRouter(address(zapRouter));
+        pourBuybackVault.proposePourPool(pourToken, PoolId.unwrap(pourPoolId));
+        vm.stopPrank();
+
+        uint256 tLocked = tStart + pourBuybackVault.CONFIG_TIMELOCK();
+        vm.warp(tLocked);
+        vm.startPrank(governance);
+        pourBuybackVault.executeBuybackRouter();
+        pourBuybackVault.executePourPool();
         vm.stopPrank();
 
         // Execute a real swap first so PoolManager holds native HYPE and fees flow into PourBuybackVault.
         vm.prank(trader, trader);
-        zapRouter.buyExactHype{value: 10 ether}(pourKey, 1, address(0), 0, block.timestamp + 60);
+        zapRouter.buyExactHype{value: 10 ether}(pourKey, 1, address(0), 0, tLocked + 60);
 
         // Also accrue 15 HYPE of protocol revenue into PourBuybackVault.
         pourBuybackVault.accrueFee{value: 15 ether}(address(0), 15 ether);
@@ -700,7 +708,7 @@ contract ZapRouterTest is Test {
         uint256 clip = 10 ether;
 
         vm.prank(keeper, keeper);
-        pourBuybackVault.executeBuybackBurn(clip, 1, block.timestamp + 60);
+        pourBuybackVault.executeBuybackBurn(clip, 1, tLocked + 60);
 
         uint256 burned = IERC20(pourToken).balanceOf(DEAD_ADDRESS) - deadBefore;
         assertGt(burned, 0);

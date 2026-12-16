@@ -554,7 +554,7 @@ contract SocialFeeVaultTest is Test {
         vault.sweepExpiredToBurn(TOKEN_A, HANDLE_A, NATIVE_HYPE);
 
         mockHook.creditNative{value: 2.5 ether}(vault, TOKEN_A, HANDLE_A, 2.5 ether);
-        mockHook.creditERC20(vault, TOKEN_A, HANDLE_A, address(usdc), 1200e6);
+        mockHook.creditERC20(vault, TOKEN_B, HANDLE_A, address(usdc), 1200e6);
 
         // HANDLE_B accrues fees, binds to ALICE, then accrues more fees.
         mockHook.creditNative{value: 1 ether}(vault, TOKEN_A, HANDLE_B, 1 ether);
@@ -592,24 +592,26 @@ contract SocialFeeVaultTest is Test {
         assertEq(callAmount, 2.5 ether);
         assertEq(callValue, 2.5 ether);
 
-        // Second sweep of the same asset reverts NothingToClaim.
+        // Second sweep of the same asset reverts ExpiryNotReached because firstAccruedAt was reset.
+        assertEq(vault.firstAccruedAt(TOKEN_A, HANDLE_A), 0);
         vm.prank(STRANGER);
-        vm.expectRevert(PourErrors.NothingToClaim.selector);
+        vm.expectRevert(PourErrors.ExpiryNotReached.selector);
         vault.sweepExpiredToBurn(TOKEN_A, HANDLE_A, NATIVE_HYPE);
 
         // Permissionless caller sweeps unbound ERC-20 USDC into LaunchHook.accrueTokenBuyback with zero residual allowance.
         uint256 hookUsdcBefore = usdc.balanceOf(address(mockHook));
         vm.prank(STRANGER);
         vm.expectEmit(true, true, true, true);
-        emit SocialFeeVault.ExpiredSocialFeeSwept(TOKEN_A, HANDLE_A, address(usdc), 1200e6);
-        vault.sweepExpiredToBurn(TOKEN_A, HANDLE_A, address(usdc));
+        emit SocialFeeVault.ExpiredSocialFeeSwept(TOKEN_B, HANDLE_A, address(usdc), 1200e6);
+        vault.sweepExpiredToBurn(TOKEN_B, HANDLE_A, address(usdc));
 
-        assertEq(vault.unclaimed(TOKEN_A, HANDLE_A, address(usdc)), 0);
+        assertEq(vault.unclaimed(TOKEN_B, HANDLE_A, address(usdc)), 0);
+        assertEq(vault.firstAccruedAt(TOKEN_B, HANDLE_A), 0);
         assertEq(usdc.balanceOf(address(mockHook)) - hookUsdcBefore, 1200e6);
         assertEq(usdc.allowance(address(vault), address(mockHook)), 0);
         assertEq(mockHook.buybackCallCount(), 2);
         (callToken, callQuote, callAmount, callValue) = mockHook.buybackCalls(1);
-        assertEq(callToken, TOKEN_A);
+        assertEq(callToken, TOKEN_B);
         assertEq(callQuote, address(usdc));
         assertEq(callAmount, 1200e6);
         assertEq(callValue, 0);
@@ -707,5 +709,140 @@ contract SocialFeeVaultTest is Test {
         mockHook.creditERC20(vault, TOKEN_A, HANDLE_A, address(fot), 1000e18);
         assertEq(vault.unclaimed(TOKEN_A, HANDLE_A, address(fot)), 950e18);
         assertEq(fot.balanceOf(address(vault)), 950e18);
+    }
+
+    function test_emergency_revoke_attestor_is_instant_blocks_attestations_and_preserves_bound_claims() public {
+        _wireHook();
+
+        // Credit HANDLE_A (bound before revoke) and HANDLE_B (still unbound when key leaks).
+        mockHook.creditNative{value: 1 ether}(vault, TOKEN_A, HANDLE_A, 1 ether);
+        mockHook.creditNative{value: 2 ether}(vault, TOKEN_A, HANDLE_B, 2 ether);
+
+        uint256 deadline1 = block.timestamp + 120;
+        bytes memory sigA = _signClaim(ATTESTOR_PK, HANDLE_A, X_USER_ID_A, ALICE, 0, deadline1);
+        vault.claimWithAttestation(TOKEN_A, HANDLE_A, X_USER_ID_A, NATIVE_HYPE, ALICE, deadline1, sigA);
+        assertEq(vault.boundWallet(HANDLE_A), ALICE);
+
+        // Credit additional fees to already-bound HANDLE_A.
+        mockHook.creditNative{value: 1.25 ether}(vault, TOKEN_A, HANDLE_A, 1.25 ether);
+
+        // Only governance can revoke.
+        vm.prank(STRANGER);
+        vm.expectRevert(PourErrors.Unauthorized.selector);
+        vault.emergencyRevokeAttestor();
+
+        // Governance revokes immediately with zero delay.
+        vm.prank(GOVERNANCE);
+        vm.expectEmit(true, false, false, false);
+        emit SocialFeeVault.AttestorRevoked(attestor);
+        vault.emergencyRevokeAttestor();
+        assertEq(vault.oauthAttestor(), address(0));
+
+        // Attested claims for unbound handles fail cleanly while revoked.
+        uint256 deadline2 = block.timestamp + 120;
+        bytes memory sigB = _signClaim(ATTESTOR_PK, HANDLE_B, X_USER_ID_B, ALICE_COLD, 0, deadline2);
+        vm.expectRevert(PourErrors.Unauthorized.selector);
+        vault.claimWithAttestation(TOKEN_A, HANDLE_B, X_USER_ID_B, NATIVE_HYPE, ALICE_COLD, deadline2, sigB);
+        assertEq(vault.boundWallet(HANDLE_B), address(0));
+
+        // Already-bound handles keep claiming trustlessly via claimBound while attestor is zeroed.
+        uint256 aliceBefore = ALICE.balance;
+        vm.prank(ALICE);
+        vault.claimBound(TOKEN_A, HANDLE_A, NATIVE_HYPE);
+        assertEq(ALICE.balance - aliceBefore, 1.25 ether);
+
+        // Installing a replacement attestor still enforces the full 24-hour timelock.
+        vm.prank(GOVERNANCE);
+        vault.scheduleAttestorRotation(newAttestor);
+
+        uint256 tAfterTimelock = START_TS + vault.ATTESTOR_ROTATION_TIMELOCK();
+        vm.warp(tAfterTimelock - 1);
+        vm.prank(GOVERNANCE);
+        vm.expectRevert(PourErrors.CooldownActive.selector);
+        vault.executeAttestorRotation();
+
+        vm.warp(tAfterTimelock);
+        vm.prank(GOVERNANCE);
+        vault.executeAttestorRotation();
+        assertEq(vault.oauthAttestor(), newAttestor);
+
+        // New attestor can now attest unbound handles again.
+        uint256 deadline3 = tAfterTimelock + 120;
+        bytes memory sigBNew = _signClaim(NEW_ATTESTOR_PK, HANDLE_B, X_USER_ID_B, ALICE_COLD, 0, deadline3);
+        uint256 coldBefore = ALICE_COLD.balance;
+        vault.claimWithAttestation(TOKEN_A, HANDLE_B, X_USER_ID_B, NATIVE_HYPE, ALICE_COLD, deadline3, sigBNew);
+        assertEq(vault.boundWallet(HANDLE_B), ALICE_COLD);
+        assertEq(ALICE_COLD.balance - coldBefore, 2 ether);
+    }
+
+    function test_sweep_resets_60_day_window_for_new_tranche_and_allows_binding_in_between() public {
+        _wireHook();
+
+        uint256 expiry = vault.UNCLAIMED_EXPIRY();
+
+        // Tranche 1 arrives at START_TS for HANDLE_A and HANDLE_B.
+        mockHook.creditNative{value: 1 ether}(vault, TOKEN_A, HANDLE_A, 1 ether);
+        mockHook.creditNative{value: 1 ether}(vault, TOKEN_A, HANDLE_B, 1 ether);
+        assertEq(vault.firstAccruedAt(TOKEN_A, HANDLE_A), START_TS);
+        assertEq(vault.firstAccruedAt(TOKEN_A, HANDLE_B), START_TS);
+
+        // Warp to day 60 and sweep both unbound handles.
+        uint256 tSweep1 = START_TS + expiry;
+        vm.warp(tSweep1);
+        vm.prank(STRANGER);
+        vault.sweepExpiredToBurn(TOKEN_A, HANDLE_A, NATIVE_HYPE);
+        vm.prank(STRANGER);
+        vault.sweepExpiredToBurn(TOKEN_A, HANDLE_B, NATIVE_HYPE);
+
+        // firstAccruedAt is cleared so the next tranche gets a fresh 60-day clock.
+        assertEq(vault.firstAccruedAt(TOKEN_A, HANDLE_A), 0);
+        assertEq(vault.firstAccruedAt(TOKEN_A, HANDLE_B), 0);
+
+        // Tranche 2 arrives 10 days later.
+        uint256 tTranche2 = tSweep1 + 10 days;
+        vm.warp(tTranche2);
+        mockHook.creditNative{value: 2 ether}(vault, TOKEN_A, HANDLE_A, 2 ether);
+        mockHook.creditNative{value: 3 ether}(vault, TOKEN_A, HANDLE_B, 3 ether);
+        assertEq(vault.firstAccruedAt(TOKEN_A, HANDLE_A), tTranche2);
+        assertEq(vault.firstAccruedAt(TOKEN_A, HANDLE_B), tTranche2);
+
+        // Same-block sweep and sweep 1 second before the new 60-day expiry both revert.
+        vm.prank(STRANGER);
+        vm.expectRevert(PourErrors.ExpiryNotReached.selector);
+        vault.sweepExpiredToBurn(TOKEN_A, HANDLE_A, NATIVE_HYPE);
+
+        // HANDLE_B binds and claims mid-window (day 30 of tranche 2) without being sweepable.
+        uint256 tMid = tTranche2 + 30 days;
+        vm.warp(tMid);
+        uint256 deadlineB = tMid + 120;
+        bytes memory sigB = _signClaim(ATTESTOR_PK, HANDLE_B, X_USER_ID_B, ALICE, 0, deadlineB);
+        uint256 aliceBefore = ALICE.balance;
+        vault.claimWithAttestation(TOKEN_A, HANDLE_B, X_USER_ID_B, NATIVE_HYPE, ALICE, deadlineB, sigB);
+        assertEq(vault.boundWallet(HANDLE_B), ALICE);
+        assertEq(ALICE.balance - aliceBefore, 3 ether);
+
+        // Subsequent fees for bound HANDLE_B claim directly via claimBound and can never be swept.
+        mockHook.creditNative{value: 0.5 ether}(vault, TOKEN_A, HANDLE_B, 0.5 ether);
+        uint256 tTranche2Expiry = tTranche2 + expiry;
+        vm.warp(tTranche2Expiry - 1);
+        vm.prank(STRANGER);
+        vm.expectRevert(PourErrors.ExpiryNotReached.selector);
+        vault.sweepExpiredToBurn(TOKEN_A, HANDLE_A, NATIVE_HYPE);
+
+        // At exact 60 days after tranche 2 started, HANDLE_A sweeps cleanly while bound HANDLE_B stays protected.
+        vm.warp(tTranche2Expiry);
+        vm.prank(STRANGER);
+        vault.sweepExpiredToBurn(TOKEN_A, HANDLE_A, NATIVE_HYPE);
+        assertEq(vault.unclaimed(TOKEN_A, HANDLE_A, NATIVE_HYPE), 0);
+        assertEq(vault.firstAccruedAt(TOKEN_A, HANDLE_A), 0);
+
+        vm.prank(STRANGER);
+        vm.expectRevert(PourErrors.HandleAlreadyBound.selector);
+        vault.sweepExpiredToBurn(TOKEN_A, HANDLE_B, NATIVE_HYPE);
+
+        uint256 aliceBefore2 = ALICE.balance;
+        vm.prank(ALICE);
+        vault.claimBound(TOKEN_A, HANDLE_B, NATIVE_HYPE);
+        assertEq(ALICE.balance - aliceBefore2, 0.5 ether);
     }
 }

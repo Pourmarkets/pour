@@ -18,7 +18,6 @@ import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { getWebConfig } from '@/lib/config';
 import {
-  formatDaysHours,
   formatTokenAmount,
   formatUsd,
   shortenAddress,
@@ -40,22 +39,44 @@ export interface VaultExpiryState {
   readonly label: string;
 }
 
-/** Computes hydration-safe 60-day X escrow countdown and progress bar percentage. */
+/** Computes hydration-safe 60-day X escrow countdown and progress bar percentage for the active tranche. */
 export function computeVaultExpiryState(
-  vault: Pick<UnclaimedXVault, 'expiresAt' | 'expired'>,
+  vault: Pick<UnclaimedXVault, 'expiresAt' | 'expired'> & {
+    readonly boundWallet?: string | null;
+  },
   options: {
     readonly mounted: boolean;
     readonly nowSeconds: number | null;
     readonly isPreview?: boolean;
   },
 ): VaultExpiryState {
+  if (vault.boundWallet) {
+    return {
+      mounted: options.mounted,
+      expired: false,
+      secondsRemaining: ESCROW_WINDOW_SECONDS,
+      progressPercent: 100,
+      label: 'Linked · Never expires',
+    };
+  }
+
   if (!options.mounted) {
     return {
       mounted: false,
       expired: vault.expired,
       secondsRemaining: 0,
       progressPercent: 0,
-      label: vault.expired ? 'Expired' : '60d window',
+      label: vault.expired ? 'Expired — Sweepable' : '60-day claim window',
+    };
+  }
+
+  if (vault.expiresAt <= 0) {
+    return {
+      mounted: true,
+      expired: false,
+      secondsRemaining: 0,
+      progressPercent: 0,
+      label: 'New 60-day window starts on next fee',
     };
   }
 
@@ -66,12 +87,23 @@ export function computeVaultExpiryState(
     ? 0
     : Math.min(100, Math.max(4, Math.round((secondsRemaining / ESCROW_WINDOW_SECONDS) * 100)));
 
+  if (expired) {
+    return {
+      mounted: true,
+      expired: true,
+      secondsRemaining: 0,
+      progressPercent: 0,
+      label: 'Expired — Sweepable',
+    };
+  }
+
+  const days = Math.max(1, Math.ceil(secondsRemaining / 86_400));
   return {
     mounted: true,
-    expired,
+    expired: false,
     secondsRemaining,
     progressPercent,
-    label: expired ? 'Expired — Sweepable' : `${formatDaysHours(secondsRemaining)} left`,
+    label: `Burns in ${days} ${days === 1 ? 'day' : 'days'} if unclaimed`,
   };
 }
 

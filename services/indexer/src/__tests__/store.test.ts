@@ -782,4 +782,63 @@ describe('IndexerStore determinism, idempotency, and reorg rollback', () => {
     expect(store.dailyArenaEntries.get(`${epoch.toString()}:referrer:${ref2}`)?.proposedRank).toBe(0);
     expect(store.dailyArenaEntries.get(`${epoch.toString()}:referrer:${REFERRER}`)?.proposedRank).toBe(1);
   });
+
+  it('resets firstAccruedAt and expiresAt on ExpiredSocialFeeSwept so the next tranche gets a fresh 60-day window (H11)', async () => {
+    const store = new InMemoryIndexerStore();
+    const t0 = 1_700_000_000;
+    const tSweep = t0 + 60 * 86_400;
+    const tTranche2 = tSweep + 5 * 86_400;
+
+    await store.applyBatch({
+      chainId: 99901,
+      headBlock: 102n,
+      finalizedBlock: 100n,
+      freshnessState: 'live',
+      blocks: [
+        { blockNumber: 100n, blockHash: blockHash(100), parentHash: blockHash(99), timestamp: t0 },
+        { blockNumber: 101n, blockHash: blockHash(101), parentHash: blockHash(100), timestamp: tSweep },
+        { blockNumber: 102n, blockHash: blockHash(102), parentHash: blockHash(101), timestamp: tTranche2 },
+      ],
+      events: [
+        {
+          id: `${txHash(1)}:0`,
+          kind: 'SocialFeeCredited',
+          blockNumber: 100n,
+          blockTimestamp: t0,
+          txHash: txHash(1),
+          logIndex: 0,
+          address: SOCIAL,
+          args: { token: TOKEN, handleHash: HANDLE_HASH, quoteAsset: zeroAddress, amount: 1_000n },
+        },
+        {
+          id: `${txHash(2)}:0`,
+          kind: 'ExpiredSocialFeeSwept',
+          blockNumber: 101n,
+          blockTimestamp: tSweep,
+          txHash: txHash(2),
+          logIndex: 0,
+          address: SOCIAL,
+          args: { token: TOKEN, handleHash: HANDLE_HASH, quoteAsset: zeroAddress, amount: 1_000n },
+        },
+        {
+          id: `${txHash(3)}:0`,
+          kind: 'SocialFeeCredited',
+          blockNumber: 102n,
+          blockTimestamp: tTranche2,
+          txHash: txHash(3),
+          logIndex: 0,
+          address: SOCIAL,
+          args: { token: TOKEN, handleHash: HANDLE_HASH, quoteAsset: zeroAddress, amount: 2_500n },
+        },
+      ],
+      tokenMetadata: new Map(),
+      quoteUsdPrices: QUOTE_PRICES,
+    });
+
+    const row = store.xVaultBalances.get(`${HANDLE_HASH}:${TOKEN}:${zeroAddress}`);
+    expect(row?.unclaimedAmount).toBe('2500');
+    expect(row?.expiredBurnedAmount).toBe('1000');
+    expect(row?.firstAccruedAt).toBe(tTranche2);
+    expect(row?.expiresAt).toBe(tTranche2 + 60 * 86_400);
+  });
 });

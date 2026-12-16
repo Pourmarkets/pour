@@ -79,6 +79,9 @@ contract SocialFeeVault is ISocialFeeVault, EIP712, ReentrancyGuard {
     /// @notice Emitted when a scheduled OAuth attestor rotation executes after its timelock.
     event AttestorRotated(address indexed previousAttestor, address indexed newAttestor);
 
+    /// @notice Emitted when governance immediately revokes the active OAuth attestor.
+    event AttestorRevoked(address indexed previousAttestor);
+
     /// @notice Emitted whenever `launchHook` credits social creator fees to `(token, handleHash)`.
     event SocialFeeCredited(
         address indexed token, bytes32 indexed handleHash, address indexed quoteAsset, uint256 amount
@@ -174,6 +177,17 @@ contract SocialFeeVault is ISocialFeeVault, EIP712, ReentrancyGuard {
         emit AttestorRotated(previousAttestor, newAttestor);
     }
 
+    /// @notice Immediately revokes the active OAuth attestor with zero delay and clears any pending rotation.
+    /// @dev Blocks new `claimWithAttestation` calls while allowing already-bound handles to claim via `claimBound`.
+    function emergencyRevokeAttestor() external onlyGovernance {
+        address previousAttestor = oauthAttestor;
+        oauthAttestor = address(0);
+        delete pendingAttestor;
+        delete attestorRotationReadyAt;
+
+        emit AttestorRevoked(previousAttestor);
+    }
+
     /// @inheritdoc ISocialFeeVault
     function credit(address token, bytes32 handleHash, address quoteAsset, uint256 amount)
         external
@@ -226,6 +240,8 @@ contract SocialFeeVault is ISocialFeeVault, EIP712, ReentrancyGuard {
         bytes calldata sig
     ) external nonReentrant {
         if (boundWallet[handleHash] != address(0)) revert PourErrors.HandleAlreadyBound();
+        address attestor = oauthAttestor;
+        if (attestor == address(0)) revert PourErrors.Unauthorized();
         if (recipient == address(0)) revert PourErrors.ZeroAddress();
         if (handleHash == bytes32(0) || xUserId == 0) revert PourErrors.ZeroAmount();
         if (block.timestamp > deadline) revert PourErrors.SignatureExpired();
@@ -235,7 +251,7 @@ contract SocialFeeVault is ISocialFeeVault, EIP712, ReentrancyGuard {
         bytes32 structHash = keccak256(abi.encode(CLAIM_TYPEHASH, handleHash, xUserId, recipient, nonce, deadline));
         bytes32 digest = _hashTypedDataV4(structHash);
         (address signer, ECDSA.RecoverError err,) = ECDSA.tryRecoverCalldata(digest, sig);
-        if (err != ECDSA.RecoverError.NoError || signer != oauthAttestor) revert PourErrors.InvalidSignature();
+        if (err != ECDSA.RecoverError.NoError || signer != attestor) revert PourErrors.InvalidSignature();
 
         uint256 amount = unclaimed[token][handleHash][quoteAsset];
 
@@ -299,6 +315,7 @@ contract SocialFeeVault is ISocialFeeVault, EIP712, ReentrancyGuard {
         if (amount == 0) revert PourErrors.NothingToClaim();
 
         unclaimed[token][handleHash][quoteAsset] = 0;
+        firstAccruedAt[token][handleHash] = 0;
 
         emit ExpiredSocialFeeSwept(token, handleHash, quoteAsset, amount);
 

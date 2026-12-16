@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { renderToString } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Providers } from '@/components/Providers';
-import { UnclaimedVaultCard } from '@/components/claim/UnclaimedVaultCard';
+import { UnclaimedVaultCard, computeVaultExpiryState } from '@/components/claim/UnclaimedVaultCard';
 import { TokenDirectory } from '@/components/home/TokenDirectory';
 import ArenaPage from '@/app/arena/page';
 import ClaimPage from '@/app/claim/page';
@@ -443,5 +443,59 @@ describe('Unclaimed X-Handle Fee Vaults page (/claim)', () => {
     } finally {
       restoreApi();
     }
+  });
+
+  it('formats active X vault tranche countdown as "Burns in X days if unclaimed" and preserves bound/reset states (H11)', () => {
+    const now = 1_750_000_000;
+    const active = computeVaultExpiryState(
+      { expiresAt: now + 14 * 86_400 + 3_600, expired: false, boundWallet: null },
+      { mounted: true, nowSeconds: now },
+    );
+    expect(active.expired).toBe(false);
+    expect(active.label).toBe('Burns in 15 days if unclaimed');
+
+    const lastDay = computeVaultExpiryState(
+      { expiresAt: now + 3_600, expired: false, boundWallet: null },
+      { mounted: true, nowSeconds: now },
+    );
+    expect(lastDay.label).toBe('Burns in 1 day if unclaimed');
+
+    const expired = computeVaultExpiryState(
+      { expiresAt: now - 10, expired: true, boundWallet: null },
+      { mounted: true, nowSeconds: now },
+    );
+    expect(expired.expired).toBe(true);
+    expect(expired.label).toBe('Expired — Sweepable');
+
+    const resetAfterSweep = computeVaultExpiryState(
+      { expiresAt: 0, expired: false, boundWallet: null },
+      { mounted: true, nowSeconds: now },
+    );
+    expect(resetAfterSweep.expired).toBe(false);
+    expect(resetAfterSweep.label).toContain('New 60-day window');
+
+    const bound = computeVaultExpiryState(
+      {
+        expiresAt: now - 100,
+        expired: false,
+        boundWallet: '0x8888000000000000000000000000000000000001',
+      },
+      { mounted: true, nowSeconds: now },
+    );
+    expect(bound.expired).toBe(false);
+    expect(bound.label).toBe('Linked · Never expires');
+
+    // Rendered UnclaimedVaultCard displays the active tranche countdown.
+    const sampleVault = listPreviewUnclaimedXVaults({ limit: 1 }).items[0]!;
+    const activeVault = {
+      ...sampleVault,
+      boundWallet: null,
+      expired: false,
+      expiresAt: Math.floor(Date.now() / 1000) + 12 * 86_400,
+    };
+    renderWithProviders(
+      <UnclaimedVaultCard vault={activeVault} onOpenClaimModal={() => {}} />,
+    );
+    expect(screen.getByText(/Burns in \d+ days? if unclaimed/i)).toBeInTheDocument();
   });
 });

@@ -1177,6 +1177,8 @@ function reduceSocialEvents(events: readonly DecodedPourEvent[]): XVaultBalanceR
         const currentUnclaimed = BigInt(row.unclaimedAmount);
         row.unclaimedAmount = (currentUnclaimed >= event.args.amount ? currentUnclaimed - event.args.amount : 0n).toString();
         row.expiredBurnedAmount = (BigInt(row.expiredBurnedAmount) + event.args.amount).toString();
+        row.firstAccruedAt = 0;
+        row.expiresAt = 0;
         row.lastBlockNumber = event.blockNumber;
         break;
       }
