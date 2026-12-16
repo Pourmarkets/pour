@@ -50,12 +50,12 @@ export interface VaultModeSelectorProps {
   readonly vaultMode: VaultModeId;
   readonly onVaultModeChange: (mode: VaultModeId) => void;
   readonly quoteAsset: Address;
-  readonly dividendRewardAsset: Address;
+  readonly dividendRewardAsset: Address | null;
   readonly onDividendRewardAssetChange: (asset: Address) => void;
   readonly rewardOptions?: readonly LaunchDividendRewardOption[];
   readonly enabledRewardAddresses?: ReadonlySet<string> | null;
-  readonly routableRewardAddresses?: ReadonlySet<string> | null;
-  readonly liveGoldAddresses?: ReadonlySet<string> | null;
+  readonly payableRewardAddresses?: ReadonlySet<string> | null;
+  readonly rewardUnavailableMessage?: string | null;
   readonly xHandle: string;
   readonly onXHandleChange: (raw: string) => void;
   readonly teamSplits: readonly TeamSplitRowInput[];
@@ -72,8 +72,8 @@ export function VaultModeSelector({
   onDividendRewardAssetChange,
   rewardOptions: rewardOptionsProp,
   enabledRewardAddresses,
-  routableRewardAddresses,
-  liveGoldAddresses,
+  payableRewardAddresses,
+  rewardUnavailableMessage,
   xHandle,
   onXHandleChange,
   teamSplits,
@@ -110,16 +110,9 @@ export function VaultModeSelector({
       getLaunchDividendRewardOptions(
         quoteAsset,
         enabledRewardAddresses,
-        routableRewardAddresses,
-        liveGoldAddresses,
+        payableRewardAddresses,
       ),
-    [
-      enabledRewardAddresses,
-      liveGoldAddresses,
-      quoteAsset,
-      rewardOptionsProp,
-      routableRewardAddresses,
-    ],
+    [enabledRewardAddresses, payableRewardAddresses, quoteAsset, rewardOptionsProp],
   );
 
   const rewardGroups = useMemo(
@@ -128,11 +121,10 @@ export function VaultModeSelector({
   );
 
   const selectedReward = useMemo(() => {
+    if (!dividendRewardAsset) return null;
     const normalizedReward = getAddress(dividendRewardAsset);
     return (
-      rewardOptions.find((option) => getAddress(option.address) === normalizedReward) ??
-      rewardOptions[0] ??
-      null
+      rewardOptions.find((option) => getAddress(option.address) === normalizedReward) ?? null
     );
   }, [dividendRewardAsset, rewardOptions]);
 
@@ -233,11 +225,19 @@ export function VaultModeSelector({
                   </div>
                 ))}
               </div>
-              <small>
-                {selectedReward?.isSameAsPair
-                  ? 'Paid in the pair asset, so the fees go straight to holders with no swap.'
-                  : `The fees buy ${selectedReward?.label ?? 'the reward asset'} first, then it goes to holders.`}
-              </small>
+              {rewardUnavailableMessage ? (
+                <p role="alert" className="text-xs font-semibold text-[var(--down)]">
+                  {rewardUnavailableMessage}
+                </p>
+              ) : selectedReward ? (
+                <small>
+                  {selectedReward.isSameAsPair
+                    ? 'Paid in the pair asset, so the fees go straight to holders with no swap.'
+                    : `The fees buy ${selectedReward.label} first, then it goes to holders.`}
+                </small>
+              ) : (
+                <small>Pick an asset to pay holders in.</small>
+              )}
             </>
           )}
         </div>

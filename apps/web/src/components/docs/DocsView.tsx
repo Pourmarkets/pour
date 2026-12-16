@@ -272,8 +272,7 @@ export function DocsView() {
           <p>
             Every trade pays a small fee. Part of it runs the protocol, and the rest goes wherever
             the creator chose at launch. One of those choices pays holders in real assets like
-            bitcoin, ether or stocks. That is the idea behind the name: memes with something real
-            inside.
+            bitcoin or stocks. That is the idea behind the name: memes with something real inside.
           </p>
           <div className="pour-dfacts">
             <div>
@@ -569,36 +568,28 @@ export function DocsView() {
 
         <section id="d-assets">
           <h2>Reward assets</h2>
-          <p>21 live assets can be paid to holders today.</p>
+          <p>
+            Every token can pay holders in its own pair asset, or in any asset with a live swap
+            route or stocked filler rate today.
+          </p>
           <div className="pour-dchips">
             <span>HYPE</span>
             <span>kHYPE</span>
             <span>KNTQ</span>
             <span>USDC</span>
             <span>Bitcoin</span>
-            <span>Ether</span>
             <span>NVIDIA</span>
             <span>SpaceX</span>
             <span>Tesla</span>
             <span>S&amp;P 500</span>
             <span>Nasdaq 100</span>
-            <span>Apple</span>
-            <span>Amazon</span>
-            <span>Google</span>
-            <span>Meta</span>
-            <span>Microsoft</span>
-            <span>Micron</span>
-            <span>EQANT</span>
-            <span>NVIDIA (EQNVDA)</span>
-            <span>S&amp;P 500 (EQSPY)</span>
-            <span>Nasdaq 100 (EQQQQ)</span>
           </div>
           <p className="pour-dsmall">
-            Some assets have little trading on Elysium. For those, a filler contract holds the asset
-            and swaps it at a published rate, with a spread capped at 3% in code. The rate must stay
-            inside a range set by governance. Gold (XAUt0) is registered in the contracts, but
-            remains hidden in the launch app until it has live supply and a live price source on
-            Elysium.
+            For assets paid through the filler, the filler contract holds inventory and swaps at a
+            fresh published rate inside governance bounds, with a spread capped at 3% in code.
+            Additional assets registered in the contracts (such as Ether, Gold, and more tokenized
+            stocks) stay hidden on the launch form until they have live supply, filler stock, and a
+            fresh rate — or a live swap route.
           </p>
         </section>
 

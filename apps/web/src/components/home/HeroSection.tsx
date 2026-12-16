@@ -1,5 +1,6 @@
 'use client';
 
+import { ELYSIUM_ADDRESSES } from '@pour/shared';
 import { useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
 import { type CSSProperties, Fragment, useMemo, useRef } from 'react';
@@ -10,6 +11,11 @@ import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
 import { fetchStats, fetchTokens } from '@/lib/api';
 import { useLiveEvents } from '@/lib/liveFeed';
 import { getPreviewStats, listPreviewTokens } from '@/lib/previewData';
+
+const DAY_ONE_UNSTOCKED_PREVIEW = new Set<string>([
+  ELYSIUM_ADDRESSES.XAUT0.toLowerCase(),
+  ELYSIUM_ADDRESSES.UETH.toLowerCase(),
+]);
 
 const HERO_HEADLINE = 'Memes with something real inside.';
 
@@ -54,9 +60,22 @@ export function HeroSection({ className = '' }: HeroSectionProps) {
   });
 
   const stats = statsResult?.data ?? getPreviewStats();
-  const tokens = useMemo(
-    () => tokensResult?.data.items ?? listPreviewTokens({ filter: 'all', sort: 'trending', limit: 6 }).items,
+  const isPreviewTokens = tokensResult?.isPreview ?? true;
+  const rawTokens = useMemo(
+    () =>
+      tokensResult?.data.items ?? listPreviewTokens({ filter: 'all', sort: 'trending', limit: 6 }).items,
     [tokensResult],
+  );
+  const tokens = useMemo(
+    () =>
+      isPreviewTokens
+        ? rawTokens.filter(
+            (token) =>
+              !DAY_ONE_UNSTOCKED_PREVIEW.has(token.dividendRewardAsset.toLowerCase()) &&
+              !DAY_ONE_UNSTOCKED_PREVIEW.has(token.quoteAsset.toLowerCase()),
+          )
+        : rawTokens,
+    [isPreviewTokens, rawTokens],
   );
 
   const toastItems = useMemo(() => {
@@ -103,7 +122,7 @@ export function HeroSection({ className = '' }: HeroSectionProps) {
 
           <p className="pour-hero-lede">
             Launch a token on Elysium in one transaction. Its trading fees can pay holders in
-            bitcoin, ether or stocks. No launch fee, and the liquidity is locked for good.
+            bitcoin or stocks. No launch fee, and the liquidity is locked for good.
           </p>
 
           <div className="pour-hero-ctas">
