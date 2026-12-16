@@ -9,6 +9,7 @@ import {
   type VaultModeId,
   formatTeamSplitsTextarea,
   getLaunchDividendRewardOptions,
+  groupLaunchDividendRewardOptions,
   parseTeamSplitsTextarea,
   validateTeamSplits,
 } from '@/lib/launch';
@@ -53,6 +54,7 @@ export interface VaultModeSelectorProps {
   readonly onDividendRewardAssetChange: (asset: Address) => void;
   readonly rewardOptions?: readonly LaunchDividendRewardOption[];
   readonly enabledRewardAddresses?: ReadonlySet<string> | null;
+  readonly routableRewardAddresses?: ReadonlySet<string> | null;
   readonly xHandle: string;
   readonly onXHandleChange: (raw: string) => void;
   readonly teamSplits: readonly TeamSplitRowInput[];
@@ -69,6 +71,7 @@ export function VaultModeSelector({
   onDividendRewardAssetChange,
   rewardOptions: rewardOptionsProp,
   enabledRewardAddresses,
+  routableRewardAddresses,
   xHandle,
   onXHandleChange,
   teamSplits,
@@ -102,8 +105,17 @@ export function VaultModeSelector({
   const rewardOptions = useMemo(
     () =>
       rewardOptionsProp ??
-      getLaunchDividendRewardOptions(quoteAsset, enabledRewardAddresses),
-    [enabledRewardAddresses, quoteAsset, rewardOptionsProp],
+      getLaunchDividendRewardOptions(
+        quoteAsset,
+        enabledRewardAddresses,
+        routableRewardAddresses,
+      ),
+    [enabledRewardAddresses, quoteAsset, rewardOptionsProp, routableRewardAddresses],
+  );
+
+  const rewardGroups = useMemo(
+    () => groupLaunchDividendRewardOptions(rewardOptions),
+    [rewardOptions],
   );
 
   const selectedReward = useMemo(() => {
@@ -178,30 +190,39 @@ export function VaultModeSelector({
           ) : (
             <>
               <div
-                className="pour-opts"
+                className="pour-pairs"
                 role="radiogroup"
                 aria-labelledby="launch-reward-asset-label"
               >
-                {rewardOptions.map((option) => {
-                  const checked =
-                    selectedReward !== null &&
-                    getAddress(selectedReward.address) === getAddress(option.address);
-                  return (
-                    <label key={option.address} className="pour-opt">
-                      <input
-                        type="radio"
-                        name="asset"
-                        value={option.address}
-                        checked={checked}
-                        onChange={() => onDividendRewardAssetChange(getAddress(option.address))}
-                      />
-                      <span>
-                        {option.label}
-                        <small className="font-mono">{option.sublabel}</small>
-                      </span>
-                    </label>
-                  );
-                })}
+                {rewardGroups.map((group) => (
+                  <div key={group.label} className="pour-pairs-grp">
+                    <span>{group.label}</span>
+                    <div className="pour-opts">
+                      {group.items.map((option) => {
+                        const checked =
+                          selectedReward !== null &&
+                          getAddress(selectedReward.address) === getAddress(option.address);
+                        return (
+                          <label key={option.address} className="pour-opt">
+                            <input
+                              type="radio"
+                              name="asset"
+                              value={option.address}
+                              checked={checked}
+                              onChange={() =>
+                                onDividendRewardAssetChange(getAddress(option.address))
+                              }
+                            />
+                            <span>
+                              {option.label}
+                              <small className="font-mono">{option.sublabel}</small>
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
               </div>
               <small>
                 {selectedReward?.isSameAsPair
