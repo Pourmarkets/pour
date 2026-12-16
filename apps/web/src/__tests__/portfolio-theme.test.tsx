@@ -22,7 +22,7 @@ const wagmiMock = vi.hoisted(() => ({
   isConnected: false,
   chainId: 99901,
   nativeBalanceWei: 0n,
-  readContractByFn: new Map<string, bigint>(),
+  readContractByFn: new Map<string, unknown>(),
   writeContractAsync: vi.fn(),
   txHash: undefined as `0x${string}` | undefined,
   txSuccess: false,
@@ -189,10 +189,20 @@ describe('Portfolio Page (/portfolio)', () => {
     const userAddr = getAddress('0x8888000000000000000000000000000000000001');
     wagmiMock.isConnected = true;
     wagmiMock.address = userAddr;
-    wagmiMock.nativeBalanceWei = parseEther('4.25');
-    wagmiMock.readContractByFn.set('claimable', parseEther('1.5'));
-    wagmiMock.readContractByFn.set('claimablePrizes', parseEther('0.75'));
-    wagmiMock.readContractByFn.set('teamClaimable', parseEther('0.25'));
+    wagmiMock.readContractByFn.set('getAccountPortfolio', {
+      account: userAddr,
+      nativeBalance: parseEther('4.25'),
+      arenaClaimablePrize: parseEther('0.75'),
+      tokenPositions: [],
+      assetClaims: [
+        {
+          asset: zeroAddress,
+          referralClaimable: parseEther('1.5'),
+          pendingDeferredReferral: 0n,
+          teamClaimable: parseEther('0.25'),
+        },
+      ],
+    });
     wagmiMock.writeContractAsync.mockResolvedValueOnce(`0x${'ab'.repeat(32)}`);
 
     const envKeys = [
@@ -204,6 +214,7 @@ describe('Portfolio Page (/portfolio)', () => {
       'NEXT_PUBLIC_REFERRAL_VAULT_ADDRESS',
       'NEXT_PUBLIC_DAILY_ARENA_ADDRESS',
       'NEXT_PUBLIC_MONTRA_REGISTRY_ADDRESS',
+      'NEXT_PUBLIC_POUR_LENS_ADDRESS',
     ] as const;
     const backup = new Map<string, string | undefined>();
     for (const k of envKeys) {
@@ -217,6 +228,7 @@ describe('Portfolio Page (/portfolio)', () => {
     process.env.NEXT_PUBLIC_REFERRAL_VAULT_ADDRESS = '0x1111000000000000000000000000000000000006';
     process.env.NEXT_PUBLIC_DAILY_ARENA_ADDRESS = '0x1111000000000000000000000000000000000007';
     process.env.NEXT_PUBLIC_MONTRA_REGISTRY_ADDRESS = '0x1111000000000000000000000000000000000008';
+    process.env.NEXT_PUBLIC_POUR_LENS_ADDRESS = '0x1111000000000000000000000000000000000009';
 
     const restoreApi = installFixtureApiMock();
     try {

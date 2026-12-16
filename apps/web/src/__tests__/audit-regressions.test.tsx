@@ -217,6 +217,7 @@ const CONTRACT_ENV_KEYS = [
   'NEXT_PUBLIC_REFERRAL_VAULT_ADDRESS',
   'NEXT_PUBLIC_DAILY_ARENA_ADDRESS',
   'NEXT_PUBLIC_MONTRA_REGISTRY_ADDRESS',
+  'NEXT_PUBLIC_POUR_LENS_ADDRESS',
   'NEXT_PUBLIC_API_URL',
 ] as const;
 
@@ -236,6 +237,7 @@ function withConfiguredEnv(
   process.env.NEXT_PUBLIC_REFERRAL_VAULT_ADDRESS = '0x1111000000000000000000000000000000000006';
   process.env.NEXT_PUBLIC_DAILY_ARENA_ADDRESS = '0x1111000000000000000000000000000000000007';
   process.env.NEXT_PUBLIC_MONTRA_REGISTRY_ADDRESS = '0x1111000000000000000000000000000000000008';
+  process.env.NEXT_PUBLIC_POUR_LENS_ADDRESS = '0x1111000000000000000000000000000000000009';
 
   for (const [k, v] of Object.entries(overrides)) {
     if (v === undefined) {
@@ -1121,8 +1123,22 @@ describe('Whole-branch audit regressions', () => {
         };
 
         wagmiMock.readContractHandler = ({ functionName }) => {
-          if (functionName === 'boundWallet') return { data: zeroAddress };
-          if (functionName === 'unclaimed') return { data: 2_500_000n }; // 2.5 USDC (6 dec)
+          if (functionName === 'getXVaultOverview') {
+            return {
+              data: {
+                token: usdcToken.address,
+                handleHash: usdcToken.xHandleHash,
+                quoteAsset: usdcToken.quoteAsset,
+                boundWallet: zeroAddress,
+                boundXUserId: 0n,
+                nonce: 0n,
+                unclaimed: 2_500_000n, // 2.5 USDC (6 dec)
+                firstAccruedAt: 1_765_000_000n,
+                expiresAt: 1_770_184_000n,
+                isExpired: false,
+              },
+            };
+          }
           return { data: undefined };
         };
 
@@ -1130,8 +1146,22 @@ describe('Whole-branch audit regressions', () => {
         expect(screen.getByText(/Escrowed: 2\.5 USDC/i)).toBeInTheDocument();
 
         wagmiMock.readContractHandler = ({ functionName }) => {
-          if (functionName === 'boundWallet') return { data: zeroAddress };
-          if (functionName === 'unclaimed') return { data: 150_000_000n }; // 1.5 EQSPCX (8 dec)
+          if (functionName === 'getXVaultOverview') {
+            return {
+              data: {
+                token: spacexToken.address,
+                handleHash: spacexToken.xHandleHash,
+                quoteAsset: spacexToken.quoteAsset,
+                boundWallet: zeroAddress,
+                boundXUserId: 0n,
+                nonce: 0n,
+                unclaimed: 150_000_000n, // 1.5 EQSPCX (8 dec)
+                firstAccruedAt: 1_765_000_000n,
+                expiresAt: 1_770_184_000n,
+                isExpired: false,
+              },
+            };
+          }
           return { data: undefined };
         };
 

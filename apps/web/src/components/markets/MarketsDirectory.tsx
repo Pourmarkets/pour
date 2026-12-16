@@ -6,9 +6,11 @@ import { useEffect, useMemo, useState } from 'react';
 import { MarketListHeader, MarketTokenRow } from '@/components/markets/MarketTokenRow';
 import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
+import { useOnChainHypeUsdSlot0, useProtocolSnapshot } from '@/hooks/usePourLens';
 import { fetchStats, fetchTokens } from '@/lib/api';
 import { formatHypeFromWei, formatUsd } from '@/lib/format';
-import { formatPriceAge, resolveLiveHypeUsdPrice } from '@/lib/pool';
+import { resolveEffectiveLiveHypeUsd } from '@/lib/lens';
+import { formatPriceAge } from '@/lib/pool';
 import type { TokenSummary } from '@/lib/schemas';
 import type { WsConnectionStatus } from '@/lib/ws';
 
@@ -176,6 +178,21 @@ export function MarketsDirectory() {
   });
 
   const stats = statsQuery.data?.data ?? null;
+  const { snapshot: protocolSnapshot } = useProtocolSnapshot(true);
+  const { sqrtPriceX96: onChainSqrtPriceX96 } = useOnChainHypeUsdSlot0(true);
+  const effectiveNow = nowSeconds > 0 ? nowSeconds : Math.floor(Date.now() / 1000);
+  const livePrice = resolveEffectiveLiveHypeUsd({
+    stats,
+    onChainSqrtPriceX96,
+    nowSeconds: effectiveNow,
+  });
+  const priceAge = formatPriceAge(livePrice.ageSeconds);
+  const totalLaunches = protocolSnapshot
+    ? Number(protocolSnapshot.totalLaunches)
+    : (stats?.totalLaunches ?? null);
+  const arenaPotHype = protocolSnapshot
+    ? protocolSnapshot.currentEpochPot.toString()
+    : (stats?.dailyPotHype ?? null);
 
   useEffect(() => {
     if (!mounted) return;
@@ -236,7 +253,7 @@ export function MarketsDirectory() {
           </div>
           <div className="pour-stat">
             <span>Tokens launched</span>
-            <b>{stats ? stats.totalLaunches.toLocaleString('en-US') : '—'}</b>
+            <b>{totalLaunches !== null ? totalLaunches.toLocaleString('en-US') : '—'}</b>
           </div>
           <div className="pour-stat">
             <span>Paid to holders</span>
@@ -244,7 +261,7 @@ export function MarketsDirectory() {
           </div>
           <div className="pour-stat">
             <span>Arena pot</span>
-            <b>{stats ? `${formatHypeFromWei(stats.dailyPotHype, 1)} HYPE` : '—'}</b>
+            <b>{arenaPotHype !== null ? `${formatHypeFromWei(arenaPotHype, 1)} HYPE` : '—'}</b>
           </div>
         </div>
 
@@ -293,20 +310,15 @@ export function MarketsDirectory() {
           </select>
 
           <LiveStatusPill status={tokensQuery.isError ? 'closed' : status} />
-          {statsQuery.data?.data && (() => {
-            const effectiveNow = nowSeconds > 0 ? nowSeconds : Math.floor(Date.now() / 1000);
-            const livePrice = resolveLiveHypeUsdPrice(statsQuery.data.data, effectiveNow);
-            const priceAge = formatPriceAge(livePrice.ageSeconds);
-            return (
-              <span
-                data-testid="live-hype-price"
-                className="pour-mono text-xs font-medium text-[var(--ink2)]"
-              >
-                HYPE {livePrice.isFresh && livePrice.priceUsd !== null ? formatUsd(livePrice.priceUsd, 2) : '—'}
-                {livePrice.isFresh && priceAge ? ` · ${priceAge}` : ''}
-              </span>
-            );
-          })()}
+          {(stats || livePrice.isFresh) && (
+            <span
+              data-testid="live-hype-price"
+              className="pour-mono text-xs font-medium text-[var(--ink2)]"
+            >
+              HYPE {livePrice.isFresh && livePrice.priceUsd !== null ? formatUsd(livePrice.priceUsd, 2) : '—'}
+              {livePrice.isFresh && priceAge ? ` · ${priceAge}` : ''}
+            </span>
+          )}
         </div>
 
         <div className="pour-list" data-testid="markets-list">
@@ -336,20 +348,14 @@ export function MarketsDirectory() {
           ) : filteredTokens.length > 0 ? (
             <>
               <MarketListHeader />
-              {filteredTokens.map((token) => {
-                const effectiveNow = nowSeconds > 0 ? nowSeconds : Math.floor(Date.now() / 1000);
-                const livePrice = statsQuery.data?.data
-                  ? resolveLiveHypeUsdPrice(statsQuery.data.data, effectiveNow)
-                  : undefined;
-                return (
-                  <MarketTokenRow
-                    key={token.address}
-                    token={token}
-                    nowSeconds={nowSeconds}
-                    livePrice={livePrice}
-                  />
-                );
-              })}
+              {filteredTokens.map((token) => (
+                <MarketTokenRow
+                  key={token.address}
+                  token={token}
+                  nowSeconds={nowSeconds}
+                  livePrice={stats || livePrice.isFresh ? livePrice : undefined}
+                />
+              ))}
             </>
           ) : (
             <div className="pour-empty" data-testid="markets-empty">

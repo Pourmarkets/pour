@@ -1,9 +1,11 @@
 'use client';
 
-import { UnclaimedXVaultSchema, type UnclaimedXVault } from '@pour/shared';
+import { POUR_LENS_ABI, UnclaimedXVaultSchema, type UnclaimedXVault } from '@pour/shared';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Clock, Search, ShieldCheck, Sparkles, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { type Hex, getAddress, zeroAddress } from 'viem';
+import { useReadContract } from 'wagmi';
 import { PourMark } from '@/components/brand/PourMark';
 import { UnclaimedVaultCard } from '@/components/claim/UnclaimedVaultCard';
 import {
@@ -15,7 +17,9 @@ import { SegmentedPill } from '@/components/motion/MotionPrimitives';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { fetchStats, fetchUnclaimedXVaults } from '@/lib/api';
+import { getWebConfig } from '@/lib/config';
 import { formatUsd } from '@/lib/format';
+import { type PourLensXVaultOverview, mergeXVaultsWithLens } from '@/lib/lens';
 import { formatPriceAge, resolveLiveHypeUsdPrice } from '@/lib/pool';
 
 type ClaimSort = 'amount' | 'expiring';
@@ -156,9 +160,43 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
     retry: false,
   });
 
-  const vaults = useMemo(
+  const rawVaults = useMemo(
     () => data?.pages.flatMap((page) => page.data.items) ?? [],
     [data],
+  );
+
+  const webConfig = getWebConfig();
+  const pourLensAddress = webConfig.contracts.pourLens;
+  const lensReady = pourLensAddress !== zeroAddress;
+  const lensVaultQueries = useMemo(
+    () =>
+      rawVaults.map((v) => ({
+        token: getAddress(v.token),
+        handleHash: v.handleHash as Hex,
+        quoteAsset: getAddress(v.quoteAsset),
+      })),
+    [rawVaults],
+  );
+
+  const { data: lensVaultsData } = useReadContract({
+    address: pourLensAddress,
+    abi: POUR_LENS_ABI,
+    functionName: 'getXVaultsOverview',
+    args: [lensVaultQueries],
+    chainId: webConfig.chainId,
+    query: {
+      enabled: mounted && lensReady && lensVaultQueries.length > 0,
+    },
+  });
+
+  const vaults = useMemo(
+    () =>
+      mergeXVaultsWithLens({
+        indexerVaults: rawVaults,
+        lensOverviews: lensVaultsData as readonly PourLensXVaultOverview[] | undefined,
+        livePrice,
+      }),
+    [lensVaultsData, livePrice, rawVaults],
   );
 
   const handleOpenClaimModal = useCallback((vault: UnclaimedXVault): void => {

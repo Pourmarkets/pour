@@ -36,6 +36,8 @@ function formatWeightLabel(rank: number): string {
 export interface ArenaReferrerTableProps {
   readonly arena: ArenaLeaderboard;
   readonly status?: ArenaEpochStatus;
+  readonly lensClaimablePrize?: bigint;
+  readonly onRefetchLens?: () => void;
   readonly className?: string;
 }
 
@@ -43,6 +45,8 @@ export interface ArenaReferrerTableProps {
 export function ArenaReferrerTable({
   arena,
   status = 'active',
+  lensClaimablePrize,
+  onRefetchLens,
   className = '',
 }: ArenaReferrerTableProps) {
   const mounted = useMounted();
@@ -55,6 +59,7 @@ export function ArenaReferrerTable({
   const contractsReady = webConfig.contractsConfigured && dailyArenaAddress !== zeroAddress;
   const onConfiguredChain = chainId === webConfig.chainId;
 
+  const hasLensClaimable = lensClaimablePrize !== undefined;
   const { data: claimableData, refetch } = useReadContract({
     address: dailyArenaAddress,
     abi: DAILY_ARENA_ABI,
@@ -62,7 +67,7 @@ export function ArenaReferrerTable({
     args: address ? [address] : undefined,
     chainId: webConfig.chainId,
     query: {
-      enabled: mounted && isConnected && Boolean(address) && contractsReady,
+      enabled: !hasLensClaimable && mounted && isConnected && Boolean(address) && contractsReady,
     },
   });
 
@@ -76,13 +81,22 @@ export function ArenaReferrerTable({
 
   useEffect(() => {
     if (isConfirmed) {
-      void refetch();
+      if (onRefetchLens) {
+        onRefetchLens();
+      } else {
+        void refetch();
+      }
       void queryClient.invalidateQueries({ queryKey: pourQueryKeys.arenaAll() });
       void queryClient.invalidateQueries({ queryKey: pourQueryKeys.stats() });
     }
-  }, [isConfirmed, queryClient, refetch]);
+  }, [isConfirmed, onRefetchLens, queryClient, refetch]);
 
-  const claimableWei = typeof claimableData === 'bigint' ? claimableData : 0n;
+  const claimableWei =
+    lensClaimablePrize !== undefined
+      ? lensClaimablePrize
+      : typeof claimableData === 'bigint'
+        ? claimableData
+        : 0n;
   const txBusy = isWriting || isConfirming;
   const showWalletReady = mounted && isConnected && Boolean(address);
   const walletReady = showWalletReady && onConfiguredChain;

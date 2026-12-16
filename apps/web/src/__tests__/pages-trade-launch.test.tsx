@@ -618,6 +618,7 @@ const CONTRACT_ENV_KEYS = [
   'NEXT_PUBLIC_REFERRAL_VAULT_ADDRESS',
   'NEXT_PUBLIC_DAILY_ARENA_ADDRESS',
   'NEXT_PUBLIC_MONTRA_REGISTRY_ADDRESS',
+  'NEXT_PUBLIC_POUR_LENS_ADDRESS',
 ] as const;
 
 function withConfiguredContracts(fn: () => Promise<void> | void): Promise<void> {
@@ -633,6 +634,7 @@ function withConfiguredContracts(fn: () => Promise<void> | void): Promise<void> 
   process.env.NEXT_PUBLIC_REFERRAL_VAULT_ADDRESS = '0x1111000000000000000000000000000000000006';
   process.env.NEXT_PUBLIC_DAILY_ARENA_ADDRESS = '0x1111000000000000000000000000000000000007';
   process.env.NEXT_PUBLIC_MONTRA_REGISTRY_ADDRESS = '0x1111000000000000000000000000000000000008';
+  process.env.NEXT_PUBLIC_POUR_LENS_ADDRESS = '0x1111000000000000000000000000000000000009';
 
   return Promise.resolve(fn()).finally(() => {
     for (const [key, prev] of backup.entries()) {

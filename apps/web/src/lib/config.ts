@@ -12,6 +12,7 @@ export interface WebContractAddresses {
   readonly referralVault: Address;
   readonly dailyArena: Address;
   readonly montraRegistry: Address;
+  readonly pourLens: Address;
 }
 
 export interface WebConfig {
@@ -41,6 +42,7 @@ export interface WebEnvInput {
   readonly NEXT_PUBLIC_REFERRAL_VAULT_ADDRESS?: string;
   readonly NEXT_PUBLIC_DAILY_ARENA_ADDRESS?: string;
   readonly NEXT_PUBLIC_MONTRA_REGISTRY_ADDRESS?: string;
+  readonly NEXT_PUBLIC_POUR_LENS_ADDRESS?: string;
 }
 
 const DEFAULT_SITE_URL = 'https://pourmarkets.xyz';
@@ -62,6 +64,7 @@ function readProcessWebEnv(): WebEnvInput {
     NEXT_PUBLIC_REFERRAL_VAULT_ADDRESS: process.env.NEXT_PUBLIC_REFERRAL_VAULT_ADDRESS,
     NEXT_PUBLIC_DAILY_ARENA_ADDRESS: process.env.NEXT_PUBLIC_DAILY_ARENA_ADDRESS,
     NEXT_PUBLIC_MONTRA_REGISTRY_ADDRESS: process.env.NEXT_PUBLIC_MONTRA_REGISTRY_ADDRESS,
+    NEXT_PUBLIC_POUR_LENS_ADDRESS: process.env.NEXT_PUBLIC_POUR_LENS_ADDRESS,
   };
 }
 
@@ -112,7 +115,8 @@ export function isContractsConfigured(contracts: WebContractAddresses): boolean 
     contracts.dividendVault !== zeroAddress &&
     contracts.socialFeeVault !== zeroAddress &&
     contracts.referralVault !== zeroAddress &&
-    contracts.dailyArena !== zeroAddress
+    contracts.dailyArena !== zeroAddress &&
+    contracts.pourLens !== zeroAddress
   );
 }
 
@@ -140,6 +144,7 @@ export function getWebConfig(env?: WebEnvInput): WebConfig {
     referralVault: parseOptionalAddress(source.NEXT_PUBLIC_REFERRAL_VAULT_ADDRESS),
     dailyArena: parseOptionalAddress(source.NEXT_PUBLIC_DAILY_ARENA_ADDRESS),
     montraRegistry: parseOptionalAddress(source.NEXT_PUBLIC_MONTRA_REGISTRY_ADDRESS),
+    pourLens: parseOptionalAddress(source.NEXT_PUBLIC_POUR_LENS_ADDRESS),
   };
 
   return {

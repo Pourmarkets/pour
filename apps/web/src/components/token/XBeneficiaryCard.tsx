@@ -1,14 +1,15 @@
 'use client';
 
-import { SOCIAL_FEE_VAULT_ABI } from '@pour/shared';
+import { POUR_LENS_ABI } from '@pour/shared';
 import { ArrowRight, AtSign, Clock, ShieldCheck } from 'lucide-react';
 import Link from 'next/link';
-import { type Address, type Hex, getAddress, zeroAddress } from 'viem';
+import { type Hex, getAddress, zeroAddress } from 'viem';
 import { useReadContract } from 'wagmi';
 import { resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { useMounted } from '@/hooks/useMounted';
 import { getWebConfig } from '@/lib/config';
 import { formatTokenAmount, shortenAddress } from '@/lib/format';
+import type { PourLensXVaultOverview } from '@/lib/lens';
 import { getAssetDecimals } from '@/lib/pool';
 import type { TokenSummary } from '@/lib/schemas';
 
@@ -22,25 +23,14 @@ export function XBeneficiaryCard({ token, className = '' }: XBeneficiaryCardProp
   const mounted = useMounted();
   const isXMode = token.vaultMode === 1 || token.vaultMode === 2;
   const webConfig = getWebConfig();
-  const socialVaultAddress = webConfig.contracts.socialFeeVault;
-  const contractsReady = webConfig.contractsConfigured && socialVaultAddress !== zeroAddress;
+  const pourLensAddress = webConfig.contracts.pourLens;
+  const contractsReady = webConfig.contractsConfigured && pourLensAddress !== zeroAddress;
   const handleHash = token.xHandleHash as Hex;
 
-  const { data: boundWalletData } = useReadContract({
-    address: socialVaultAddress,
-    abi: SOCIAL_FEE_VAULT_ABI,
-    functionName: 'boundWallet',
-    args: [handleHash],
-    chainId: webConfig.chainId,
-    query: {
-      enabled: mounted && contractsReady && isXMode,
-    },
-  });
-
-  const { data: unclaimedData } = useReadContract({
-    address: socialVaultAddress,
-    abi: SOCIAL_FEE_VAULT_ABI,
-    functionName: 'unclaimed',
+  const { data: xVaultOverviewData } = useReadContract({
+    address: pourLensAddress,
+    abi: POUR_LENS_ABI,
+    functionName: 'getXVaultOverview',
     args: [getAddress(token.address), handleHash, getAddress(token.quoteAsset)],
     chainId: webConfig.chainId,
     query: {
@@ -52,11 +42,12 @@ export function XBeneficiaryCard({ token, className = '' }: XBeneficiaryCardProp
     return null;
   }
 
+  const xVaultOverview = xVaultOverviewData as PourLensXVaultOverview | undefined;
   const boundWallet =
-    typeof boundWalletData === 'string' && getAddress(boundWalletData) !== zeroAddress
-      ? getAddress(boundWalletData as Address)
+    xVaultOverview && getAddress(xVaultOverview.boundWallet) !== zeroAddress
+      ? getAddress(xVaultOverview.boundWallet)
       : null;
-  const unclaimedWei = typeof unclaimedData === 'bigint' ? unclaimedData : 0n;
+  const unclaimedWei = xVaultOverview ? xVaultOverview.unclaimed : 0n;
   const handleLabel = token.xHandle ? `@${token.xHandle}` : shortenAddress(token.xHandleHash);
   const quoteMeta = resolveAssetMeta(token.quoteAsset);
   const quoteDecimals = getAssetDecimals(token.quoteAsset);
