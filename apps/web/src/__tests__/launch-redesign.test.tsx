@@ -25,11 +25,12 @@ import {
   DIVIDEND_REWARD_OPTIONS,
   LAUNCH_PAIR_GROUPS,
   MAX_TEAM_SPLITS,
+  REWARD_UNAVAILABLE_MESSAGE,
   type BuiltLaunchContractCall,
   buildLaunchContractArgs,
   getLaunchDividendRewardOptions,
   groupLaunchDividendRewardOptions,
-  isGoldAssetLive,
+  isDividendAssetPayable,
   parseTeamSplitsTextarea,
 } from '@/lib/launch';
 import { PREVIEW_TOKENS } from '@/lib/previewData';
@@ -272,22 +273,25 @@ function assertPassesLaunchFactoryValidate(
 
 const MOCK_V3_POOL = getAddress('0x9999000000000000000000000000000000000123');
 
+const DEFAULT_CHAIN_TIMESTAMP = 1_800_000_000n;
+
 function createMulticallMock(config: {
+  readonly blockTimestamp?: bigint;
   readonly enabledQuoteSymbols: readonly string[];
   readonly enabledRewardSymbols: readonly string[];
   readonly pairRoutes?: Readonly<Record<string, readonly string[]>>;
-  readonly fillerBounds?: Readonly<Record<string, readonly string[]>>;
-  readonly goldTotalSupply?: bigint;
-  readonly goldFillerBalance?: bigint;
-  readonly goldFillerRates?: Readonly<
-    Record<string, readonly [bigint, number, number, number]>
+  readonly fillerBalances?: Readonly<Record<string, bigint>>;
+  readonly fillerRates?: Readonly<
+    Record<string, Readonly<Record<string, readonly [bigint, number, number, number]>>>
   >;
+  readonly goldTotalSupply?: bigint;
 }) {
   const symbolByAddr = new Map<string, string>(
     DIVIDEND_REWARD_OPTIONS.map((opt) => [getAddress(opt.address).toLowerCase(), opt.symbol]),
   );
   const quoteSet = new Set(config.enabledQuoteSymbols);
   const rewardSet = new Set(config.enabledRewardSymbols);
+  const blockTimestamp = config.blockTimestamp ?? DEFAULT_CHAIN_TIMESTAMP;
 
   return (
     contracts: readonly {
@@ -297,6 +301,9 @@ function createMulticallMock(config: {
     }[],
   ) =>
     contracts.map((call) => {
+      if (call.functionName === 'getCurrentBlockTimestamp') {
+        return { status: 'success' as const, result: blockTimestamp };
+      }
       if (call.functionName === 'isDirectQuoteEnabled') {
         const sym = symbolByAddr.get(getAddress(call.args?.[0] as Address).toLowerCase()) ?? '';
         return { status: 'success' as const, result: quoteSet.has(sym) };
@@ -316,27 +323,19 @@ function createMulticallMock(config: {
           result: routed ? ([MOCK_V3_POOL, 3000] as const) : ([zeroAddress, 0] as const),
         };
       }
-      if (call.functionName === 'rateBounds') {
-        const pairSym =
-          symbolByAddr.get(getAddress(call.args?.[0] as Address).toLowerCase()) ?? '';
-        const rewardSym =
-          symbolByAddr.get(getAddress(call.args?.[1] as Address).toLowerCase()) ?? '';
-        const bounded = config.fillerBounds?.[pairSym]?.includes(rewardSym) ?? false;
-        return {
-          status: 'success' as const,
-          result: bounded ? ([1_000n, 1_000_000n] as const) : ([0n, 0n] as const),
-        };
-      }
       if (call.functionName === 'totalSupply') {
         return { status: 'success' as const, result: config.goldTotalSupply ?? 0n };
       }
       if (call.functionName === 'balanceOf') {
-        return { status: 'success' as const, result: config.goldFillerBalance ?? 0n };
+        const sym = call.address ? (symbolByAddr.get(getAddress(call.address).toLowerCase()) ?? '') : '';
+        return { status: 'success' as const, result: config.fillerBalances?.[sym] ?? 0n };
       }
       if (call.functionName === 'rates') {
         const pairSym =
           symbolByAddr.get(getAddress(call.args?.[0] as Address).toLowerCase()) ?? '';
-        const rate = config.goldFillerRates?.[pairSym] ?? ([0n, 0, 0, 0] as const);
+        const rewardSym =
+          symbolByAddr.get(getAddress(call.args?.[1] as Address).toLowerCase()) ?? '';
+        const rate = config.fillerRates?.[pairSym]?.[rewardSym] ?? ([0n, 0, 0, 0] as const);
         return { status: 'success' as const, result: rate };
       }
       return { status: 'failure' as const };
@@ -409,8 +408,7 @@ describe('Launch params builder — dynamic reward options & LaunchFactory._vali
       ELYSIUM_ADDRESSES.WHYPE.toLowerCase(),
     ]);
 
-    const liveGold = new Set<string>([ELYSIUM_ADDRESSES.XAUT0.toLowerCase()]);
-    const options = getLaunchDividendRewardOptions(zeroAddress, enabled, routable, liveGold);
+    const options = getLaunchDividendRewardOptions(zeroAddress, enabled, routable);
 
     // Pair asset first ("same as pair"), native HYPE as address(0), exact canonical order after pair
     expect(options[0]).toMatchObject({
@@ -477,7 +475,6 @@ describe('Launch params builder — dynamic reward options & LaunchFactory._vali
       const pairAddress = getAddress(pair.address);
       const rewardOptions = getLaunchDividendRewardOptions(
         pairAddress,
-        allEnabled,
         allEnabled,
         allEnabled,
       );
@@ -578,7 +575,6 @@ describe('LaunchForm redesign — registry filtering, preview card, validation, 
         enabledQuoteSymbols: ['HYPE'],
         enabledRewardSymbols: ['HYPE', 'KNTQ', 'EQAAPL'],
         pairRoutes: { HYPE: ['KNTQ'] },
-        fillerBounds: {},
       });
 
       renderWithProviders(<LaunchForm />);
@@ -588,16 +584,16 @@ describe('LaunchForm redesign — registry filtering, preview card, validation, 
         expect(screen.queryByText('Stocks')).not.toBeInTheDocument();
       });
 
-      // Verify all lookup types were bundled into one single multicall batch
+      // Verify all lookup types (including on-chain block timestamp) were bundled into one multicall batch
       const batchFnNames = new Set(
         (wagmiMock.lastReadContractsBatch ?? []).map((call) => call.functionName),
       );
       expect(batchFnNames).toEqual(
         new Set([
+          'getCurrentBlockTimestamp',
           'isDirectQuoteEnabled',
           'isDividendRewardEnabled',
           'getPairRoute',
-          'rateBounds',
           'totalSupply',
           'balanceOf',
           'rates',
@@ -633,23 +629,28 @@ describe('LaunchForm redesign — registry filtering, preview card, validation, 
         if (functionName === 'filler') return { data: fillerAddr };
         return { data: undefined };
       };
-      const nowSec = Math.floor(Date.now() / 1000);
+      const chainTs = Number(DEFAULT_CHAIN_TIMESTAMP);
       wagmiMock.readContractsHandler = createMulticallMock({
+        blockTimestamp: DEFAULT_CHAIN_TIMESTAMP,
         enabledQuoteSymbols: ['HYPE', 'XAUt0'],
         enabledRewardSymbols: ['HYPE', 'KNTQ', 'XAUt0', 'UBTC', 'UETH', 'EQNVDA', 'EQAAPL'],
         pairRoutes: {
           HYPE: ['KNTQ', 'UBTC', 'EQMU'],
           XAUt0: [],
         },
-        fillerBounds: {
-          HYPE: ['XAUt0', 'UETH', 'EQNVDA'],
-          XAUt0: [],
+        fillerBalances: {
+          XAUt0: 5_000_000n,
+          UETH: 2_000_000_000_000_000_000n,
+          EQNVDA: 100_000_000n,
+        },
+        fillerRates: {
+          HYPE: {
+            XAUt0: [12_500_000_000_000_000n, chainTs - 60, 3600, 50],
+            UETH: [20_000_000_000_000_000n, chainTs - 60, 3600, 50],
+            EQNVDA: [500_000_000n, chainTs - 60, 3600, 50],
+          },
         },
         goldTotalSupply: 1_000_000_000n,
-        goldFillerBalance: 5_000_000n,
-        goldFillerRates: {
-          HYPE: [12_500_000_000_000_000n, nowSec - 60, 3600, 50],
-        },
       });
 
       renderWithProviders(<LaunchForm />);
@@ -706,52 +707,68 @@ describe('LaunchForm redesign — registry filtering, preview card, validation, 
     });
   });
 
-  it('hides gold pair and Pay holders in gold when XAUt0 has zero supply, empty filler stock, or a stale rate', async () => {
-    const nowSec = Math.floor(Date.now() / 1000);
+  it('enforces the unified payability rule using chain block timestamp: hides unstocked and stale-rate assets, shows fresh-rate, V3-routed, and pair assets, and clears selection if an open pick stops passing', async () => {
+    const chainTs = Number(DEFAULT_CHAIN_TIMESTAMP);
+
+    // Pure rule checks across all branches
     expect(
-      isGoldAssetLive(
-        {
-          totalSupply: 0n,
-          hasPairRoute: true,
-          fillerBalance: 1_000_000n,
-          fillerRate: { rewardPerQuoteE18: 1n, updatedAt: nowSec - 10, maxAge: 3600 },
-        },
-        nowSec,
-      ),
-    ).toBe(false);
-    expect(
-      isGoldAssetLive(
-        {
-          totalSupply: 1_000_000n,
-          hasPairRoute: false,
-          fillerBalance: 0n,
-          fillerRate: { rewardPerQuoteE18: 1n, updatedAt: nowSec - 10, maxAge: 3600 },
-        },
-        nowSec,
-      ),
-    ).toBe(false);
-    expect(
-      isGoldAssetLive(
-        {
-          totalSupply: 1_000_000n,
-          hasPairRoute: false,
-          fillerBalance: 5_000_000n,
-          fillerRate: { rewardPerQuoteE18: 1n, updatedAt: nowSec - 4000, maxAge: 3600 },
-        },
-        nowSec,
-      ),
-    ).toBe(false);
-    expect(
-      isGoldAssetLive(
-        {
-          totalSupply: 1_000_000n,
-          hasPairRoute: false,
-          fillerBalance: 5_000_000n,
-          fillerRate: { rewardPerQuoteE18: 1n, updatedAt: nowSec - 60, maxAge: 3600 },
-        },
-        nowSec,
+      isDividendAssetPayable(
+        { isSameAsPair: true, hasPairRoute: false, fillerBalance: 0n, fillerRate: null },
+        chainTs,
       ),
     ).toBe(true);
+    expect(
+      isDividendAssetPayable(
+        { isSameAsPair: false, hasPairRoute: true, fillerBalance: 0n, fillerRate: null },
+        chainTs,
+      ),
+    ).toBe(true);
+    expect(
+      isDividendAssetPayable(
+        {
+          isSameAsPair: false,
+          hasPairRoute: false,
+          fillerBalance: 0n,
+          fillerRate: { rewardPerQuoteE18: 100n, updatedAt: chainTs - 10, maxAge: 3600 },
+        },
+        chainTs,
+      ),
+    ).toBe(false);
+    expect(
+      isDividendAssetPayable(
+        {
+          isSameAsPair: false,
+          hasPairRoute: false,
+          fillerBalance: 1_000_000n,
+          fillerRate: { rewardPerQuoteE18: 100n, updatedAt: chainTs - 3601, maxAge: 3600 },
+        },
+        chainTs,
+      ),
+    ).toBe(false);
+    expect(
+      isDividendAssetPayable(
+        {
+          isSameAsPair: false,
+          hasPairRoute: false,
+          fillerBalance: 1_000_000n,
+          fillerRate: { rewardPerQuoteE18: 100n, updatedAt: chainTs - 3600, maxAge: 3600 },
+        },
+        chainTs,
+      ),
+    ).toBe(true);
+    // Gold keeps extra non-zero totalSupply check
+    expect(
+      isDividendAssetPayable(
+        {
+          isSameAsPair: false,
+          hasPairRoute: true,
+          fillerBalance: 1_000_000n,
+          fillerRate: { rewardPerQuoteE18: 100n, updatedAt: chainTs - 10, maxAge: 3600 },
+          totalSupply: 0n,
+        },
+        chainTs,
+      ),
+    ).toBe(false);
 
     await withConfiguredContracts(async () => {
       const registryAddr = getAddress('0x2222000000000000000000000000000000000001');
@@ -764,52 +781,117 @@ describe('LaunchForm redesign — registry filtering, preview card, validation, 
         return { data: undefined };
       };
 
-      // Case 1: XAUt0 enabled with filler bounds, but totalSupply === 0 -> hidden everywhere
+      // HYPE pair:
+      // - HYPE (pair asset): always shown
+      // - USDC (V3 route, 0 filler balance): shown
+      // - UBTC (stocked + fresh rate vs chainTs): shown
+      // - EQTSLA (stocked + fresh rate vs chainTs): shown
+      // - UETH (unstocked 0 balance, even with fresh rate): HIDDEN
+      // - EQANT (stocked, stale rate relative to chainTs): HIDDEN
+      // - XAUt0 (totalSupply 0, even with stock + fresh rate): HIDDEN
       wagmiMock.readContractsHandler = createMulticallMock({
-        enabledQuoteSymbols: ['HYPE', 'XAUt0'],
-        enabledRewardSymbols: ['HYPE', 'XAUt0', 'UBTC'],
-        pairRoutes: { HYPE: ['UBTC'] },
-        fillerBounds: { HYPE: ['XAUt0'] },
+        blockTimestamp: DEFAULT_CHAIN_TIMESTAMP,
+        enabledQuoteSymbols: ['HYPE', 'USDC', 'XAUt0'],
+        enabledRewardSymbols: ['HYPE', 'USDC', 'UBTC', 'EQTSLA', 'UETH', 'EQANT', 'XAUt0'],
+        pairRoutes: { HYPE: ['USDC'] },
+        fillerBalances: {
+          USDC: 0n,
+          UBTC: 5_000_000n,
+          EQTSLA: 500_000_000n,
+          UETH: 0n,
+          EQANT: 500_000_000n,
+          XAUt0: 5_000_000n,
+        },
+        fillerRates: {
+          HYPE: {
+            UBTC: [140_000n, chainTs - 30, 3600, 50],
+            EQTSLA: [17_000_000n, chainTs - 30, 3600, 50],
+            UETH: [20_000_000_000_000_000n, chainTs - 30, 3600, 50],
+            EQANT: [5_000_000n, chainTs - 4000, 3600, 50],
+            XAUt0: [12_500_000_000_000_000n, chainTs - 30, 3600, 50],
+          },
+        },
         goldTotalSupply: 0n,
-        goldFillerBalance: 5_000_000n,
-        goldFillerRates: {
-          HYPE: [12_500_000_000_000_000n, nowSec - 60, 3600, 50],
-        },
       });
 
-      const { unmount } = renderWithProviders(<LaunchForm />);
+      const { rerender, queryClient } = renderWithProviders(<LaunchForm />);
       await waitFor(() => {
         const rewardValues = Array.from(
           document.querySelectorAll<HTMLInputElement>('input[name="asset"]'),
         ).map((r) => r.value);
-        expect(rewardValues).toEqual([zeroAddress, getAddress(ELYSIUM_ADDRESSES.UBTC)]);
+        expect(rewardValues).toEqual([
+          zeroAddress,
+          getAddress(ELYSIUM_ADDRESSES.UBTC),
+          getAddress(ELYSIUM_ADDRESSES.USDC),
+          getAddress(ELYSIUM_ADDRESSES.EQTSLA),
+        ]);
       });
       expect(document.querySelector('input[name="pair"][value="XAUt0"]')).toBeNull();
       expect(screen.queryByText('Gold')).not.toBeInTheDocument();
-      unmount();
 
-      // Case 2: XAUt0 has non-zero supply + filler balance, but rate is stale and no V3 route -> hidden
+      // User selects EQTSLA while the form is open
+      const tslaRadio = document.querySelector<HTMLInputElement>(
+        `input[name="asset"][value="${getAddress(ELYSIUM_ADDRESSES.EQTSLA)}"]`,
+      )!;
+      fireEvent.click(tslaRadio);
+      expect(tslaRadio.checked).toBe(true);
+      expect(screen.getByText('Pays holders in Tesla')).toBeInTheDocument();
+
+      // While form stays open, EQTSLA stock is drained to 0 -> selection clears + warning appears
       wagmiMock.readContractsHandler = createMulticallMock({
-        enabledQuoteSymbols: ['HYPE', 'XAUt0'],
-        enabledRewardSymbols: ['HYPE', 'XAUt0', 'UBTC'],
-        pairRoutes: { HYPE: ['UBTC'] },
-        fillerBounds: { HYPE: ['XAUt0'] },
-        goldTotalSupply: 1_000_000n,
-        goldFillerBalance: 5_000_000n,
-        goldFillerRates: {
-          HYPE: [12_500_000_000_000_000n, nowSec - 7200, 3600, 50],
+        blockTimestamp: DEFAULT_CHAIN_TIMESTAMP + 60n,
+        enabledQuoteSymbols: ['HYPE', 'USDC', 'XAUt0'],
+        enabledRewardSymbols: ['HYPE', 'USDC', 'UBTC', 'EQTSLA', 'UETH', 'EQANT', 'XAUt0'],
+        pairRoutes: { HYPE: ['USDC'] },
+        fillerBalances: {
+          USDC: 0n,
+          UBTC: 5_000_000n,
+          EQTSLA: 0n,
+          UETH: 0n,
+          EQANT: 500_000_000n,
+          XAUt0: 5_000_000n,
         },
+        fillerRates: {
+          HYPE: {
+            UBTC: [140_000n, chainTs - 30, 3600, 50],
+            EQTSLA: [17_000_000n, chainTs - 30, 3600, 50],
+            UETH: [20_000_000_000_000_000n, chainTs - 30, 3600, 50],
+            EQANT: [5_000_000n, chainTs - 4000, 3600, 50],
+            XAUt0: [12_500_000_000_000_000n, chainTs - 30, 3600, 50],
+          },
+        },
+        goldTotalSupply: 0n,
       });
 
-      renderWithProviders(<LaunchForm />);
+      rerender(
+        <Providers queryClient={queryClient}>
+          <LaunchForm />
+        </Providers>,
+      );
+
       await waitFor(() => {
-        const rewardValues = Array.from(
-          document.querySelectorAll<HTMLInputElement>('input[name="asset"]'),
-        ).map((r) => r.value);
-        expect(rewardValues).toEqual([zeroAddress, getAddress(ELYSIUM_ADDRESSES.UBTC)]);
+        expect(screen.getByText(REWARD_UNAVAILABLE_MESSAGE)).toBeInTheDocument();
       });
-      expect(document.querySelector('input[name="pair"][value="XAUt0"]')).toBeNull();
-      expect(screen.queryByText('Gold')).not.toBeInTheDocument();
+      // EQTSLA option disappeared and NO reward radio is checked (selection cleared)
+      expect(
+        document.querySelector(
+          `input[name="asset"][value="${getAddress(ELYSIUM_ADDRESSES.EQTSLA)}"]`,
+        ),
+      ).toBeNull();
+      const checkedRewards = Array.from(
+        document.querySelectorAll<HTMLInputElement>('input[name="asset"]'),
+      ).filter((r) => r.checked);
+      expect(checkedRewards).toHaveLength(0);
+      expect(screen.getByText('Pick a reward asset')).toBeInTheDocument();
+
+      // Picking another valid asset (UBTC) clears the warning immediately
+      const ubtcRadio = document.querySelector<HTMLInputElement>(
+        `input[name="asset"][value="${getAddress(ELYSIUM_ADDRESSES.UBTC)}"]`,
+      )!;
+      fireEvent.click(ubtcRadio);
+      expect(ubtcRadio.checked).toBe(true);
+      expect(screen.queryByText(REWARD_UNAVAILABLE_MESSAGE)).not.toBeInTheDocument();
+      expect(screen.getByText('Pays holders in bitcoin')).toBeInTheDocument();
     });
   });
 

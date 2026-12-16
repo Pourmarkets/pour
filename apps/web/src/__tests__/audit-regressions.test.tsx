@@ -334,7 +334,7 @@ describe('Whole-branch audit regressions', () => {
         const [splits, setSplits] = useState<readonly TeamSplitRowInput[]>([
           { account: '0x1111111111111111111111111111111111111111', bps: '10000' },
         ]);
-        const liveGold = new Set<string>([ELYSIUM_ADDRESSES.XAUT0.toLowerCase()]);
+        const payableGold = new Set<string>([ELYSIUM_ADDRESSES.XAUT0.toLowerCase()]);
         return (
           <VaultModeSelector
             vaultMode={mode}
@@ -342,7 +342,7 @@ describe('Whole-branch audit regressions', () => {
             quoteAsset={ELYSIUM_ADDRESSES.XAUT0}
             dividendRewardAsset={reward}
             onDividendRewardAssetChange={setReward}
-            liveGoldAddresses={liveGold}
+            payableRewardAddresses={payableGold}
             xHandle={xHandle}
             onXHandleChange={setXHandle}
             teamSplits={splits}

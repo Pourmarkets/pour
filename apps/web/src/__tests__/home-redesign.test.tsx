@@ -142,9 +142,9 @@ describe('PickWhatsInsideSection tabs and keyboard navigation', () => {
       vi.advanceTimersByTime(450);
     });
 
-    expect(screen.getByText('UETH')).toBeInTheDocument();
+    expect(screen.getByText('EQTSLA')).toBeInTheDocument();
     expect(
-      screen.getByText('Every trade drips ether into the vault for holders.'),
+      screen.getByText('Tokenized Tesla shares, dripped into the vault for holders.'),
     ).toBeInTheDocument();
     expect(screen.getByTestId('inside-cat-liquid')).toHaveStyle({ transform: 'translateY(38px)' });
 
