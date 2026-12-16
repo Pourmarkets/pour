@@ -123,9 +123,9 @@ describe('Zod-validated previewData fixtures and query parity', () => {
     }
 
     // Search strips leading @ and matches handle/symbol/name/address
-    const byHandle = listPreviewTokens({ q: '@pourmarkets' });
+    const byHandle = listPreviewTokens({ q: '@sample_creator' });
     expect(byHandle.items.length).toBeGreaterThan(0);
-    expect(byHandle.items.some((t) => t.xHandle === 'pourmarkets')).toBe(true);
+    expect(byHandle.items.some((t) => t.xHandle === 'sample_creator')).toBe(true);
   });
 });
 

@@ -102,8 +102,8 @@ const RAW_PREVIEW_TOKENS: readonly TokenSummary[] = [
     quoteAsset: zeroAddress,
     vaultMode: 1,
     dividendRewardAsset: ELYSIUM_ADDRESSES.EQSPCX,
-    xHandleHash: hashXHandle('pourmarkets'),
-    xHandle: 'pourmarkets',
+    xHandleHash: hashXHandle('sample_creator'),
+    xHandle: 'sample_creator',
     isCto: false,
     ctoOriginAddress: null,
     totalFeeBps: 200,
@@ -450,8 +450,8 @@ function buildPreviewArenaLeaderboard(epoch: number = PREVIEW_EPOCH): ArenaLeade
 
 const PREVIEW_X_VAULTS: readonly UnclaimedXVault[] = [
   UnclaimedXVaultSchema.parse({
-    handleHash: hashXHandle('pourmarkets'),
-    xHandle: 'pourmarkets',
+    handleHash: hashXHandle('sample_creator'),
+    xHandle: 'sample_creator',
     boundWallet: null,
     boundXUserId: null,
     token: PREVIEW_TOKENS[1]!.address,

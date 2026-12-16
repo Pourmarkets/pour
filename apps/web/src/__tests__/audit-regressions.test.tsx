@@ -847,7 +847,7 @@ describe('Whole-branch audit regressions', () => {
     it('completes single-use claim attestation under StrictMode and parent re-renders without discarding result or sticking attesting=true', async () => {
       const recipient = getAddress('0x8888000000000000000000000000000000000001');
       const vault = listPreviewUnclaimedXVaults({ limit: 1 }).items[0]!;
-      const handleHash = hashXHandle('pourmarkets');
+      const handleHash = hashXHandle('sample_creator');
 
       let resolveFetch!: (res: Response) => void;
       const deferredFetch = new Promise<Response>((resolve) => {
@@ -899,7 +899,7 @@ describe('Whole-branch audit regressions', () => {
             resolveFetch(
               new Response(
                 JSON.stringify({
-                  handle: 'pourmarkets',
+                  handle: 'sample_creator',
                   handleHash,
                   xUserId: '123456789',
                   recipient,
@@ -924,7 +924,7 @@ describe('Whole-branch audit regressions', () => {
             );
 
             await waitFor(() => {
-              expect(screen.getByText(/Verified as @pourmarkets/i)).toBeInTheDocument();
+              expect(screen.getByText(/Verified as @sample_creator/i)).toBeInTheDocument();
             });
             expect(onClearCallback).toHaveBeenCalledTimes(1);
             expect(screen.getByRole('button', { name: /Link Wallet & Claim On-Chain/i })).toBeEnabled();

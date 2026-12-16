@@ -331,18 +331,18 @@ describe('Unclaimed X-Handle Fee Vaults page (/claim)', () => {
 
     // Active vaults visible initially; expired vault hidden by default
     await waitFor(() => {
-      expect(screen.getByText('@pourmarkets')).toBeInTheDocument();
+      expect(screen.getByText('@sample_creator')).toBeInTheDocument();
       expect(screen.getByText('@kinetiq_ai')).toBeInTheDocument();
       expect(screen.getByText('@elysium_gold')).toBeInTheDocument();
     });
     expect(screen.queryByText('@hyper_founder')).not.toBeInTheDocument();
 
-    // Sort by expiring soonest (pourmarkets has earliest expiry among active: +5,174,400 < +5,178,600 < +5,182,200)
+    // Sort by expiring soonest (sample_creator has earliest expiry among active: +5,174,400 < +5,178,600 < +5,182,200)
     fireEvent.click(screen.getByRole('button', { name: /Expiring Soon/i }));
     await waitFor(() => {
       const grid = screen.getByTestId('claim-vault-grid');
       const headings = within(grid).getAllByRole('heading', { level: 3 });
-      expect(headings[0]).toHaveTextContent('@pourmarkets');
+      expect(headings[0]).toHaveTextContent('@sample_creator');
     });
 
     // Toggle Include Expired on to reveal @hyper_founder
@@ -356,7 +356,7 @@ describe('Unclaimed X-Handle Fee Vaults page (/claim)', () => {
     fireEvent.change(searchInput, { target: { value: '@kinetiq_ai' } });
     await waitFor(() => {
       expect(screen.getByText('@kinetiq_ai')).toBeInTheDocument();
-      expect(screen.queryByText('@pourmarkets')).not.toBeInTheDocument();
+      expect(screen.queryByText('@sample_creator')).not.toBeInTheDocument();
     });
 
     // Open XClaimModal and dismiss with Esc
