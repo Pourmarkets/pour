@@ -8,6 +8,7 @@ import type { ApiConfig } from './config.js';
 import { ApiError } from './errors.js';
 import { MAX_TOKEN_IMAGE_BYTES } from './images.js';
 import { registerArenaRoutes } from './routes/arena.js';
+import { type FillerOnChainReader, registerFillerRoutes } from './routes/filler.js';
 import { type UsedSaltChecker, registerSaltRoutes } from './routes/salts.js';
 import {
   OAuthStateStore,
@@ -28,6 +29,7 @@ export interface BuildApiAppDeps {
   readonly xOAuthClient?: XOAuthClient | null;
   readonly socialNonceReader?: SocialNonceReader | null;
   readonly usedSaltChecker?: UsedSaltChecker | null;
+  readonly fillerOnChainReader?: FillerOnChainReader | null;
   readonly now?: () => number;
   readonly logger?: FastifyServerOptions['logger'];
 }
@@ -222,6 +224,12 @@ export function buildApiApp(deps: BuildApiAppDeps): BuiltApiApp {
     });
 
     registerStatsRoutes(app, { repo: deps.repo });
+    registerFillerRoutes(app, {
+      config: deps.config,
+      repo: deps.repo,
+      fillerOnChainReader: deps.fillerOnChainReader ?? null,
+      now,
+    });
     registerTokenRoutes(app, { config: deps.config, repo: deps.repo, now });
     registerArenaRoutes(app, { repo: deps.repo });
     registerSocialRoutes(app, {

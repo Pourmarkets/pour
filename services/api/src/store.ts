@@ -12,6 +12,7 @@ import {
   dailyArenaEntries,
   dailyArenaEpochs,
   dividendConversions,
+  fillerFills,
   indexerState,
   preminedSalts,
   swaps,
@@ -177,6 +178,11 @@ export interface SaltPoolStats {
   readonly suffix: '901d';
 }
 
+export interface FillerFillStats {
+  readonly count: number;
+  readonly totalRewardOut: bigint;
+}
+
 export interface CursorPageResult<T> {
   readonly items: readonly T[];
   readonly nextCursor: string | null;
@@ -211,6 +217,7 @@ export interface PourApiRepository {
   markSaltConsumed(userSalt: Hex, consumedTxHash: Hex): Promise<void>;
   deleteSalt(userSalt: Hex): Promise<void>;
   getSaltPoolStats(nowSeconds: number): Promise<SaltPoolStats>;
+  getFillerFillStats(windowStartTimestamp: number): Promise<ReadonlyMap<Address, FillerFillStats>>;
 }
 
 interface NormalizedRepoContext {
@@ -1392,6 +1399,27 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
       suffix: '901d',
     };
   }
+
+  async getFillerFillStats(windowStartTimestamp: number): Promise<ReadonlyMap<Address, FillerFillStats>> {
+    const rows = await this.db
+      .select({
+        rewardAsset: fillerFills.rewardAsset,
+        rewardOut: fillerFills.rewardOut,
+      })
+      .from(fillerFills)
+      .where(gte(fillerFills.blockTimestamp, windowStartTimestamp));
+
+    const stats = new Map<Address, { count: number; totalRewardOut: bigint }>();
+    for (const row of rows) {
+      const addr = getAddress(row.rewardAsset);
+      const prev = stats.get(addr) ?? { count: 0, totalRewardOut: 0n };
+      stats.set(addr, {
+        count: prev.count + 1,
+        totalRewardOut: prev.totalRewardOut + BigInt(row.rewardOut),
+      });
+    }
+    return stats;
+  }
 }
 
 function mapSaltRow(row: schema.PreminedSaltRow): ReservedSaltRecord {
@@ -1440,6 +1468,11 @@ export class InMemoryApiRepository implements PourApiRepository {
   readonly arenaEpochs = new Map<number, InMemoryArenaSeed>();
   readonly xVaults: InMemoryXVaultSeed[] = [];
   readonly salts = new Map<string, ReservedSaltRecord>();
+  readonly fillerFills: Array<{
+    readonly rewardAsset: Address;
+    readonly rewardOut: bigint;
+    readonly blockTimestamp: number;
+  }> = [];
 
   dbDown = false;
   freshnessState: FreshnessState = 'live';
@@ -1857,6 +1890,20 @@ export class InMemoryApiRepository implements PourApiRepository {
       }
     }
     return { available, reserved, consumed, suffix: '901d' };
+  }
+
+  async getFillerFillStats(windowStartTimestamp: number): Promise<ReadonlyMap<Address, FillerFillStats>> {
+    const stats = new Map<Address, { count: number; totalRewardOut: bigint }>();
+    for (const fill of this.fillerFills) {
+      if (fill.blockTimestamp < windowStartTimestamp) continue;
+      const addr = getAddress(fill.rewardAsset);
+      const prev = stats.get(addr) ?? { count: 0, totalRewardOut: 0n };
+      stats.set(addr, {
+        count: prev.count + 1,
+        totalRewardOut: prev.totalRewardOut + fill.rewardOut,
+      });
+    }
+    return stats;
   }
 }
 
