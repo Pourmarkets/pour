@@ -48,7 +48,7 @@ export function Footer({ className = '' }: FooterProps) {
             <Link href="/launch">Launch</Link>
             <Link href="/arena">Arena</Link>
             <Link href="/docs">Docs</Link>
-            <a href="https://x.com/pourmarkets" target="_blank" rel="noopener noreferrer">
+            <a href="https://x.com/pourmarketsxyz" target="_blank" rel="noopener noreferrer">
               X
             </a>
           </nav>

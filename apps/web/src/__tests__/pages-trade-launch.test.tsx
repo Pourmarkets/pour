@@ -416,10 +416,10 @@ describe('ClaimableDividendBox', () => {
 
 describe('XBeneficiaryCard', () => {
   it('renders @handle, 60-day burn window badge, and Verify & Claim on /claim CTA for X-Escrow tokens', () => {
-    const xToken = PREVIEW_TOKENS[1]!; // Orbital Foundry, vaultMode: 1, xHandle: 'pourmarkets'
+    const xToken = PREVIEW_TOKENS[1]!; // Orbital Foundry, vaultMode: 1, xHandle: 'sample_creator'
     const { container, rerender } = renderWithProviders(<XBeneficiaryCard token={xToken} />);
 
-    expect(screen.getByText('@pourmarkets')).toBeInTheDocument();
+    expect(screen.getByText('@sample_creator')).toBeInTheDocument();
     expect(screen.getByText(/60-Day Burn Window/i)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /Verify & Claim on \/claim/i })).toHaveAttribute(
       'href',

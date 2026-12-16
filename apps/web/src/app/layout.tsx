@@ -57,6 +57,8 @@ export const metadata: Metadata = {
   },
   twitter: {
     card: 'summary_large_image',
+    site: '@pourmarketsxyz',
+    creator: '@pourmarketsxyz',
     title: 'POUR — Hard-Asset Token Markets on Elysium',
     description:
       'Launch tokens backed by real assets on Kinetiq Elysium. Zero launch fee, locked Uniswap V4 pools, and X-claimable creator vaults.',
