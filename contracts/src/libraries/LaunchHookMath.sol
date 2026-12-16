@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.28;
+
+import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
+
+/// @title LaunchHookMath
+/// @notice Pure fee-curve, split-accounting, and referrer-decoding helpers shared by `LaunchHook`.
+library LaunchHookMath {
+    /// @dev Basis points denominator (`100%`).
+    uint16 internal constant BPS_DENOMINATOR = 10_000;
+
+    /// @dev Flat protocol fee charged on every swap in basis points (`0.40%`).
+    uint16 internal constant PROTOCOL_FEE_BPS = 40;
+
+    /// @dev Portion of `PROTOCOL_FEE_BPS` routed to instant on-chain referral kickbacks (`25%` of protocol fee).
+    uint16 internal constant REFERRAL_BPS = 10;
+
+    /// @dev Portion of `PROTOCOL_FEE_BPS` routed to the daily native `HYPE` arena (`15%` of protocol fee).
+    uint16 internal constant ARENA_BPS = 6;
+
+    /// @dev Portion of `PROTOCOL_FEE_BPS` routed to the protocol treasury (`25%` of protocol fee).
+    uint16 internal constant TREASURY_BPS = 10;
+
+    /// @dev Initial anti-sniper buy fee in basis points at `t = 0` (`99%`).
+    uint16 internal constant SNIPER_START_FEE_BPS = 9900;
+
+    /// @dev Linear anti-sniper decay window in seconds (15 minutes).
+    uint256 internal constant SNIPER_DECAY_DURATION = 900;
+
+    /// @dev Computed exact wei split of a swap fee across every protocol, sniper, and creator destination.
+    struct FeeSplits {
+        uint256 protocolFee;
+        uint256 sniperExcess;
+        uint256 creatorFee;
+        uint256 treasuryCut;
+        uint256 actualRefCut;
+        uint256 arenaTotal;
+        uint256 pourCut;
+    }
+
+    /// @dev Computes the effective swap fee in basis points, applying linear anti-sniper decay on early buys.
+    function effectiveFeeBps(
+        uint16 baseFee,
+        bool isBuyingMeme,
+        bool antiSniperEnabled,
+        bool bypassActive,
+        uint40 launchedAt,
+        uint256 currentTimestamp
+    ) internal pure returns (uint16) {
+        if (!isBuyingMeme || !antiSniperEnabled || bypassActive) {
+            return baseFee;
+        }
+
+        uint256 decayEnd = uint256(launchedAt) + SNIPER_DECAY_DURATION;
+        if (currentTimestamp >= decayEnd) {
+            return baseFee;
+        }
+
+        uint256 remaining = decayEnd - currentTimestamp;
+        uint256 excessBps = ((uint256(SNIPER_START_FEE_BPS - baseFee)) * remaining) / SNIPER_DECAY_DURATION;
+        return baseFee + uint16(excessBps);
+    }
+
+    /// @dev Computes `totalFee` and `grossQuoteVolume` from the absolute quote amount and swap direction.
+    function computeSwapFee(uint256 absQuote, uint16 feeBps, bool isExactIn)
+        internal
+        pure
+        returns (uint256 totalFee, uint256 grossQuoteVolume)
+    {
+        totalFee = isExactIn
+            ? FullMath.mulDivRoundingUp(absQuote, feeBps, BPS_DENOMINATOR)
+            : FullMath.mulDivRoundingUp(absQuote, feeBps, BPS_DENOMINATOR - feeBps);
+        grossQuoteVolume = isExactIn ? absQuote : absQuote + totalFee;
+    }
+
+    /// @dev Computes exact wei-conserving fee splits across protocol, sniper excess, and creator destinations.
+    function computeSplits(uint256 totalFee, uint16 effFeeBps, uint16 baseFeeBps, bool isNativeHype, address referrer)
+        internal
+        pure
+        returns (FeeSplits memory s)
+    {
+        uint256 baseFee = effFeeBps > baseFeeBps ? FullMath.mulDiv(totalFee, baseFeeBps, effFeeBps) : totalFee;
+        s.sniperExcess = totalFee - baseFee;
+        s.protocolFee = FullMath.mulDiv(baseFee, PROTOCOL_FEE_BPS, baseFeeBps);
+        s.creatorFee = baseFee - s.protocolFee;
+
+        s.treasuryCut = (s.protocolFee * TREASURY_BPS) / PROTOCOL_FEE_BPS;
+        uint256 refShare = (s.protocolFee * REFERRAL_BPS) / PROTOCOL_FEE_BPS;
+        uint256 arenaShare = (s.protocolFee * ARENA_BPS) / PROTOCOL_FEE_BPS;
+        s.pourCut = s.protocolFee - s.treasuryCut - refShare - arenaShare;
+
+        if (referrer != address(0)) {
+            s.actualRefCut = refShare;
+        } else if (isNativeHype) {
+            uint256 unrefArena = refShare / 2;
+            s.arenaTotal += unrefArena;
+            s.pourCut += refShare - unrefArena;
+        } else {
+            s.pourCut += refShare;
+        }
+
+        if (isNativeHype) {
+            s.arenaTotal += arenaShare;
+        } else {
+            s.pourCut += arenaShare;
+        }
+
+        if (s.sniperExcess > 0) {
+            if (isNativeHype) {
+                uint256 sniperArena = s.sniperExcess / 2;
+                s.arenaTotal += sniperArena;
+                s.pourCut += s.sniperExcess - sniperArena;
+            } else {
+                s.pourCut += s.sniperExcess;
+            }
+        }
+    }
+
+    /// @dev Safely decodes an optional 32-byte ABI-encoded referrer from `hookData` and strips self-referrals.
+    function decodeReferrer(bytes calldata hookData, address sender, address origin)
+        internal
+        pure
+        returns (address referrer)
+    {
+        if (hookData.length == 32) {
+            uint256 word;
+            assembly ("memory-safe") {
+                word := calldataload(hookData.offset)
+            }
+            if ((word >> 160) == 0) {
+                referrer = address(uint160(word));
+            }
+        }
+        if (referrer == origin || referrer == sender) {
+            referrer = address(0);
+        }
+    }
+}
