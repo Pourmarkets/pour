@@ -7,6 +7,9 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     testTimeout: 20_000,
+    env: {
+      NEXT_PUBLIC_APP_LIVE: 'true',
+    },
     setupFiles: ['./src/__tests__/setup.ts'],
     include: ['src/__tests__/**/*.test.{ts,tsx}'],
   },

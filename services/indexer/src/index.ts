@@ -1,7 +1,7 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ELYSIUM_MAINNET, ELYSIUM_TESTNET, sanitizeErrorMessage } from '@pour/shared';
-import { createPublicClient, http } from 'viem';
+import { type PublicClient, createPublicClient, http } from 'viem';
 import { loadIndexerConfig } from './config.js';
 import { createIndexerDb, type IndexerDbHandle } from './db/client.js';
 import { ElysiumIndexer, createViemIndexerRpcClient } from './ingest.js';
@@ -22,15 +22,26 @@ export interface IndexerServiceHandle {
   shutdown(): Promise<void>;
 }
 
+export interface StartIndexerServiceOptions {
+  readonly dbHandle?: IndexerDbHandle;
+  readonly publicClient?: PublicClient;
+}
+
 /** Boots the Drizzle-backed 108ms Elysium indexer service with deterministic shutdown. */
-export async function startIndexerService(env: NodeJS.ProcessEnv = process.env): Promise<IndexerServiceHandle> {
+export async function startIndexerService(
+  env: NodeJS.ProcessEnv = process.env,
+  options: StartIndexerServiceOptions = {},
+): Promise<IndexerServiceHandle> {
   const config = loadIndexerConfig(env);
-  const dbHandle = createIndexerDb(config.databaseUrl);
+  const ownsDb = !options.dbHandle;
+  const dbHandle = options.dbHandle ?? createIndexerDb(config.databaseUrl);
   const chain = config.chainId === 99801 ? ELYSIUM_TESTNET : ELYSIUM_MAINNET;
-  const publicClient = createPublicClient({
-    chain,
-    transport: http(config.rpcUrl, { timeout: 10_000 }),
-  });
+  const publicClient =
+    options.publicClient ??
+    createPublicClient({
+      chain,
+      transport: http(config.rpcUrl, { timeout: 10_000 }),
+    });
   const rpc = createViemIndexerRpcClient(publicClient);
   const store = new PostgresIndexerStore(dbHandle.db);
 
@@ -53,7 +64,9 @@ export async function startIndexerService(env: NodeJS.ProcessEnv = process.env):
       if (!shutdownPromise) {
         shutdownPromise = (async () => {
           await indexer.stop();
-          await dbHandle.close();
+          if (ownsDb) {
+            await dbHandle.close();
+          }
         })();
       }
       return shutdownPromise;

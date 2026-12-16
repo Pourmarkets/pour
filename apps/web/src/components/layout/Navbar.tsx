@@ -70,13 +70,13 @@ export function Navbar({ className = '' }: NavbarProps) {
   const fallbackChainId = useChainId();
   const { disconnect } = useDisconnect();
   const { switchChainAsync, isPending: isSwitching } = useSwitchChain();
-  const targetChainId = getWebConfig().chainId;
+  const { chainId: targetChainId, appLive } = getWebConfig();
 
   const { data: balanceData } = useBalance({
     address,
     chainId: targetChainId,
     query: {
-      enabled: mounted && isConnected && Boolean(address),
+      enabled: appLive && mounted && isConnected && Boolean(address),
     },
   });
 
@@ -88,9 +88,9 @@ export function Navbar({ className = '' }: NavbarProps) {
   const [switchingLocal, setSwitchingLocal] = useState(false);
 
   const chainId = accountChainId ?? fallbackChainId;
-  const showConnected = mounted && isConnected && Boolean(address);
+  const showConnected = appLive && mounted && isConnected && Boolean(address);
   const onSupportedChain = chainId === targetChainId;
-  const isWrongNetwork = showConnected && !onSupportedChain;
+  const isWrongNetwork = appLive && showConnected && !onSupportedChain;
   const switching = isSwitching || switchingLocal;
 
   const updateTone = useCallback((): void => {
@@ -243,7 +243,15 @@ export function Navbar({ className = '' }: NavbarProps) {
               Launch a token
             </Link>
 
-            {isWrongNetwork ? (
+            {!appLive ? (
+              <Link
+                href="/launch"
+                data-testid="wallet-opening-soon"
+                className="pour-btn pour-btn-solid pour-btn-sm"
+              >
+                <span>Opening soon</span>
+              </Link>
+            ) : isWrongNetwork ? (
               <button
                 type="button"
                 disabled={switching}
@@ -419,7 +427,7 @@ export function Navbar({ className = '' }: NavbarProps) {
         </div>
       )}
 
-      <WalletModal open={walletOpen} onClose={() => setWalletOpen(false)} />
+      {appLive && <WalletModal open={walletOpen} onClose={() => setWalletOpen(false)} />}
     </>
   );
 }

@@ -1,8 +1,8 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { sanitizeErrorMessage } from '@pour/shared';
+import { ELYSIUM_MAINNET, ELYSIUM_TESTNET, sanitizeErrorMessage } from '@pour/shared';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { zeroAddress } from 'viem';
+import { type PublicClient, createPublicClient, http, zeroAddress } from 'viem';
 import { buildApiApp } from './app.js';
 import { loadApiConfig } from './config.js';
 import { type RealtimeBroadcaster, createRealtimeBroadcaster } from './realtime.js';
@@ -64,10 +64,26 @@ export function createApiLoggerOptions() {
   };
 }
 
+export interface StartApiServiceOptions {
+  readonly dbHandle?: ApiDbHandle;
+  readonly publicClient?: PublicClient;
+}
+
 /** Boots the Fastify 5 POUR API server with Postgres repository, OAuth client, and graceful shutdown. */
-export async function startApiService(env: NodeJS.ProcessEnv = process.env): Promise<ApiServiceHandle> {
+export async function startApiService(
+  env: NodeJS.ProcessEnv = process.env,
+  options: StartApiServiceOptions = {},
+): Promise<ApiServiceHandle> {
   const config = loadApiConfig(env);
-  const dbHandle = createApiDb(config.databaseUrl);
+  const ownsDb = !options.dbHandle;
+  const dbHandle = options.dbHandle ?? createApiDb(config.databaseUrl);
+  const chain = config.chainId === 99801 ? ELYSIUM_TESTNET : ELYSIUM_MAINNET;
+  const publicClient =
+    options.publicClient ??
+    createPublicClient({
+      chain,
+      transport: http(config.rpcUrl, { timeout: 10_000 }),
+    });
   const repo = new PostgresApiRepository(dbHandle.db, {
     hypeUsdPrice: config.hypeUsdPrice,
     quoteUsdPrices: config.quoteUsdPrices,
@@ -88,6 +104,7 @@ export async function startApiService(env: NodeJS.ProcessEnv = process.env): Pro
           chainId: config.chainId,
           rpcUrl: config.rpcUrl,
           socialFeeVault: config.contracts.socialFeeVault,
+          publicClient,
         })
       : null;
 
@@ -97,6 +114,7 @@ export async function startApiService(env: NodeJS.ProcessEnv = process.env): Pro
           chainId: config.chainId,
           rpcUrl: config.rpcUrl,
           launchFactory: config.contracts.launchFactory,
+          publicClient,
         })
       : null;
 
@@ -106,8 +124,18 @@ export async function startApiService(env: NodeJS.ProcessEnv = process.env): Pro
           chainId: config.chainId,
           rpcUrl: config.rpcUrl,
           hardAssetFiller: config.contracts.hardAssetFiller,
+          publicClient,
         })
       : null;
+
+  const rpcHealthCheck = async () => {
+    try {
+      const blockNumber = await publicClient.getBlockNumber();
+      return { ok: true, blockNumber: blockNumber.toString() };
+    } catch {
+      return { ok: false };
+    }
+  };
 
   const { app, wsHub } = buildApiApp({
     config,
@@ -116,6 +144,7 @@ export async function startApiService(env: NodeJS.ProcessEnv = process.env): Pro
     socialNonceReader,
     usedSaltChecker,
     fillerOnChainReader,
+    rpcHealthCheck,
     logger: config.nodeEnv !== 'test' ? createApiLoggerOptions() : false,
   });
 
@@ -145,7 +174,9 @@ export async function startApiService(env: NodeJS.ProcessEnv = process.env): Pro
           realtime.stop();
           wsHub.closeAll();
           await app.close();
-          await dbHandle.close();
+          if (ownsDb) {
+            await dbHandle.close();
+          }
         })();
       }
       return shutdownPromise;

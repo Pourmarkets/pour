@@ -195,6 +195,16 @@ const DEFAULT_GOLD_ASSET_ADDRESSES: readonly Address[] = HARD_ASSET_CATALOG.filt
   (asset) => asset.category === 'metal',
 ).map((asset) => getAddress(asset.address));
 
+const OptionalAddressEnvSchema = z.preprocess(
+  (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+  AddressSchema.default(zeroAddress),
+);
+
+const OptionalAddressOrUndefinedEnvSchema = z.preprocess(
+  (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+  AddressSchema.optional(),
+);
+
 const RawEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   HOST: z.string().min(1).optional(),
@@ -220,13 +230,14 @@ const RawEnvSchema = z.object({
   ELYSIUM_RPC_URL: z.string().url().optional(),
   ELYSIUM_TESTNET_RPC_URL: z.string().url().optional(),
   ALLOW_PUBLIC_RPC: z.enum(['true', 'false']).optional(),
+  ALLOW_UNCONFIGURED_CONTRACTS: z.enum(['true', 'false']).optional(),
   CORS_ORIGINS: z.string().optional(),
   CORS_ORIGIN: z.string().optional(),
-  LAUNCH_FACTORY_ADDRESS: AddressSchema.default(zeroAddress),
-  SOCIAL_FEE_VAULT_ADDRESS: AddressSchema.default(zeroAddress),
-  HARD_ASSET_FILLER_ADDRESS: AddressSchema.default(zeroAddress),
-  MEME_TOKEN_IMPLEMENTATION_ADDRESS: AddressSchema.optional(),
-  MEME_TOKEN_IMPL_ADDRESS: AddressSchema.optional(),
+  LAUNCH_FACTORY_ADDRESS: OptionalAddressEnvSchema,
+  SOCIAL_FEE_VAULT_ADDRESS: OptionalAddressEnvSchema,
+  HARD_ASSET_FILLER_ADDRESS: OptionalAddressEnvSchema,
+  MEME_TOKEN_IMPLEMENTATION_ADDRESS: OptionalAddressOrUndefinedEnvSchema,
+  MEME_TOKEN_IMPL_ADDRESS: OptionalAddressOrUndefinedEnvSchema,
   FILLER_LOW_STOCK_DAYS: z.coerce.number().int().min(1).max(365).default(DEFAULT_FILLER_LOW_STOCK_DAYS),
   GOLD_ASSET_ADDRESSES: z.string().optional(),
   GOLD_ASSET_ADDRESS: z.string().optional(),
@@ -329,7 +340,7 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     parsed.MEME_TOKEN_IMPLEMENTATION_ADDRESS ?? parsed.MEME_TOKEN_IMPL_ADDRESS ?? zeroAddress,
   );
 
-  if (parsed.NODE_ENV === 'production') {
+  if (parsed.NODE_ENV === 'production' && parsed.ALLOW_UNCONFIGURED_CONTRACTS !== 'true') {
     const requiredContracts: Array<[string, Address]> = [
       ['LAUNCH_FACTORY_ADDRESS', launchFactory],
       ['SOCIAL_FEE_VAULT_ADDRESS', socialFeeVault],

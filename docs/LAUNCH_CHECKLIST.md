@@ -140,3 +140,29 @@ Confirm each Blockscout UI page displays **`Exact match`** (not `Partial match`)
 - [ ] **Anti-Sniper Window Check:** During the initial 15-minute post-launch decay window, confirm `ZapTradePanel` displays the amber `Sniper Protection Active` badge with live decaying fee percentage and exact countdown.
 - [ ] **Trade, Dividend, Social & Arena Flow:** Execute >= `0.25 HYPE` test swaps, verify `HardAssetDividendVault`, `ReferralVault`, and `SocialFeeVault` live balances update via indexer + `/ws`, and verify Daily Arena leaderboard tracking starts immediately.
 - [ ] **404 & Security Headers:** Request a non-existent path (`/does-not-exist`) to confirm the Sunlit Foundry 404 page renders with `Back to Explore`, and verify `X-Content-Type-Options: nosniff` + `X-Frame-Options: DENY` headers on all routes.
+
+---
+
+## 6. Deploy on Railway
+
+POUR is structured to run within Railway's 3-service Free Plan (`postgres`, `backend`, `web`) using `services/backend/railway.json` and `apps/web/railway.json`.
+
+### Service Layout & Deploy Order
+1. **`postgres` (Railway PostgreSQL):** Provision first. Copy the internal/public `DATABASE_URL` reference into `backend`.
+2. **Database Migrations:** Run the Drizzle schema push against the Railway Postgres instance once `DATABASE_URL` is available:
+   ```bash
+   DATABASE_URL="<RAILWAY_DATABASE_URL>" pnpm --filter @pour/indexer db:push
+   ```
+3. **`backend` (`services/backend/Dockerfile` + `services/backend/railway.json`):** Runs API, Indexer, and Keeper inside one Node 22 process (`--max-old-space-size=320`) with a shared Postgres pool (`max: 6`), shared viem client per RPC URL, and `/healthz` readiness check (DB + RPC).
+   - **Pre-launch (before mainnet contracts deploy):** `NODE_ENV=production`, `CHAIN_ID=99901`, `DATABASE_URL` (linked from `postgres`), `RPC_URL`, `ALLOW_PUBLIC_RPC`, `ALLOW_UNCONFIGURED_CONTRACTS=true`, `CORS_ORIGINS`, `TRUST_PROXY=1`, `BACKEND_RUN_API=true`, `BACKEND_RUN_INDEXER=false`, `BACKEND_RUN_KEEPER=false`. Leave all contract address variables and private keys empty.
+   - **Mainnet go-live:** Add `START_BLOCK`, `POOL_MANAGER_ADDRESS`, `ASSET_REGISTRY_ADDRESS`, `MEME_TOKEN_IMPL_ADDRESS`, `REFERRAL_VAULT_ADDRESS`, `SOCIAL_FEE_VAULT_ADDRESS`, `HARD_ASSET_FILLER_ADDRESS`, `HARD_ASSET_DIVIDEND_VAULT_ADDRESS`, `DAILY_ARENA_ADDRESS`, `POUR_BUYBACK_VAULT_ADDRESS`, `LAUNCH_HOOK_ADDRESS`, `LAUNCH_FACTORY_ADDRESS`, `ZAP_ROUTER_ADDRESS`, `POUR_TOKEN_ADDRESS`, plus secrets added by hand (`KEEPER_PRIVATE_KEY`, `SALT_SIGNER_PRIVATE_KEY`, `OAUTH_ATTESTOR_PRIVATE_KEY`, `X_CLIENT_ID`, `X_CLIENT_SECRET`, `X_REDIRECT_URI`, optional `TELEGRAM_OPS_BOT_TOKEN`, `TELEGRAM_OPS_CHAT_ID`), set `ALLOW_UNCONFIGURED_CONTRACTS=false`, `ALLOW_PUBLIC_RPC=false` (with keyed `RPC_URL`), `DRY_RUN=false`, and enable `BACKEND_RUN_INDEXER=true`, `BACKEND_RUN_KEEPER=true`.
+4. **`web` (`apps/web/Dockerfile` + `apps/web/railway.json`):** Next.js standalone server honoring Railway's `PORT` and reading API/WS URLs strictly from env.
+   - **Pre-launch:** `NEXT_PUBLIC_APP_LIVE=false`, `NEXT_PUBLIC_SITE_URL`, `NEXT_PUBLIC_CHAIN_ID=99901`, `NEXT_PUBLIC_API_URL` (optional). Home and Docs stay live while `/launch`, `/markets`, token pages, and wallet actions render an "Opening soon" gate with zero Pour contract RPC calls.
+   - **Mainnet go-live:** Set `NEXT_PUBLIC_APP_LIVE=true`, `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_WS_URL` (optional, derived from API URL), `NEXT_PUBLIC_RPC_URL`, `NEXT_PUBLIC_LAUNCH_FACTORY_ADDRESS`, `NEXT_PUBLIC_LAUNCH_HOOK_ADDRESS`, `NEXT_PUBLIC_ZAP_ROUTER_ADDRESS`, `NEXT_PUBLIC_DIVIDEND_VAULT_ADDRESS`, `NEXT_PUBLIC_SOCIAL_FEE_VAULT_ADDRESS`, `NEXT_PUBLIC_REFERRAL_VAULT_ADDRESS`, `NEXT_PUBLIC_DAILY_ARENA_ADDRESS`, `NEXT_PUBLIC_MONTRA_REGISTRY_ADDRESS`, then redeploy so Next.js bakes them into the bundle.
+
+### Upgrading to Hobby Plan / Splitting Services Later
+When traffic grows past Free Plan limits (512 MB RAM / 1 vCPU / idle sleep), upgrade to Railway Hobby and optionally split `backend` into three independent services from the same image using only environment toggles:
+- **API service:** `BACKEND_RUN_API=true`, `BACKEND_RUN_INDEXER=false`, `BACKEND_RUN_KEEPER=false`
+- **Indexer service:** `BACKEND_RUN_API=false`, `BACKEND_RUN_INDEXER=true`, `BACKEND_RUN_KEEPER=false`
+- **Keeper service:** `BACKEND_RUN_API=false`, `BACKEND_RUN_INDEXER=false`, `BACKEND_RUN_KEEPER=true`
+

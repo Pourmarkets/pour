@@ -11,7 +11,7 @@ import {
   withRetry,
 } from '@pour/shared';
 import type { FastifyInstance } from 'fastify';
-import { type Address, createPublicClient, getAddress, http, zeroAddress } from 'viem';
+import { type Address, type PublicClient, createPublicClient, getAddress, http, zeroAddress } from 'viem';
 import type { ApiConfig } from '../config.js';
 import type { PourApiRepository } from '../store.js';
 
@@ -37,13 +37,16 @@ export function createViemFillerOnChainReader(params: {
   readonly chainId: 99901 | 99801;
   readonly rpcUrl: string;
   readonly hardAssetFiller: Address;
+  readonly publicClient?: PublicClient;
 }): FillerOnChainReader {
   const filler = getAddress(params.hardAssetFiller);
   const chain = params.chainId === 99801 ? ELYSIUM_TESTNET : ELYSIUM_MAINNET;
-  const client = createPublicClient({
-    chain,
-    transport: http(params.rpcUrl, { timeout: 10_000 }),
-  });
+  const client =
+    params.publicClient ??
+    createPublicClient({
+      chain,
+      transport: http(params.rpcUrl, { timeout: 10_000 }),
+    });
   const limiter = createConcurrencyLimiter(3);
   const read = <T>(fn: () => Promise<T>): Promise<T> => limiter(() => withRetry(fn));
 

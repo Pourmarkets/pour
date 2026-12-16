@@ -16,7 +16,8 @@ export interface ProvidersProps {
 }
 
 function createDefaultQueryClient(): QueryClient {
-  const hasLiveApi = Boolean(getWebConfig().apiUrl);
+  const cfg = getWebConfig();
+  const hasLiveApi = cfg.appLive && Boolean(cfg.apiUrl);
   return new QueryClient({
     defaultOptions: {
       queries: {

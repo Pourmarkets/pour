@@ -21,6 +21,11 @@ import { registerTokenRoutes } from './routes/tokens.js';
 import type { PourApiRepository } from './store.js';
 import { MAX_WS_MESSAGE_BYTES, type WsHub, createWsHub } from './ws.js';
 
+export interface RpcHealthCheckResult {
+  readonly ok: boolean;
+  readonly blockNumber?: string;
+}
+
 export interface BuildApiAppDeps {
   readonly config: ApiConfig;
   readonly repo: PourApiRepository;
@@ -30,6 +35,7 @@ export interface BuildApiAppDeps {
   readonly socialNonceReader?: SocialNonceReader | null;
   readonly usedSaltChecker?: UsedSaltChecker | null;
   readonly fillerOnChainReader?: FillerOnChainReader | null;
+  readonly rpcHealthCheck?: () => Promise<RpcHealthCheckResult>;
   readonly now?: () => number;
   readonly logger?: FastifyServerOptions['logger'];
 }
@@ -212,6 +218,21 @@ export function buildApiApp(deps: BuildApiAppDeps): BuiltApiApp {
     app.get('/health', { config: { rateLimit: false } }, async (_request, reply) => {
       const status = await deps.repo.healthCheck();
       return reply.code(status.ok ? 200 : 503).send(status);
+    });
+
+    app.get('/healthz', { config: { rateLimit: false } }, async (_request, reply) => {
+      const [dbStatus, rpcStatus] = await Promise.all([
+        deps.repo.healthCheck().catch(() => ({ ok: false, latestBlock: null, lagSeconds: null })),
+        deps.rpcHealthCheck
+          ? deps.rpcHealthCheck().catch((): RpcHealthCheckResult => ({ ok: false }))
+          : Promise.resolve<RpcHealthCheckResult>({ ok: true }),
+      ]);
+      const ok = dbStatus.ok && rpcStatus.ok;
+      return reply.code(ok ? 200 : 503).send({
+        ok,
+        db: dbStatus,
+        rpc: rpcStatus,
+      });
     });
 
     app.get('/version', async (_request, reply) => {
