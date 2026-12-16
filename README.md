@@ -80,7 +80,7 @@ Every token locks its creator fee route immutably at launch across one of six no
 - **Non-Upgradeable Contracts:** Zero UUPS/transparent proxies across the entire protocol. Liquidity positions lock permanently in `LaunchHook` with no withdraw or pause backdoors.
 - **MEV & Flash-Loan Hardening:** Linear dividend reward streaming (`HardAssetDividendVault`), rounding-up Exact-In fee math (`LaunchHook`), bounded keeper clips with `HardAssetFiller` rate ceilings on normal conversions, 30-minute Uniswap V3 TWAP bounds on the 24-hour emergency dividend fallback (`HardAssetDividendVault.emergencyConvertWithTwap`), and fee-exempt protocol buyback paths.
 - **Privacy-First App & Infrastructure:** Zero analytics SDKs, zero tracking cookies, `localStorage`-only wallet state, `Referrer-Policy: no-referrer`, redacted API request logs, and self-hosted fonts.
-- **Verification & Governance:** Two-step governance transfers, 24-hour timelocked OAuth attestor rotation, `≥ 2-of-3` Safe multisig mainnet deployment gates, invariant fuzzing, and live Elysium fork dry-runs. See [SECURITY.md](SECURITY.md) to report vulnerabilities.
+- **Verification & Governance:** Two-step governance transfers (supporting plain-wallet launch with optional later handoff to a Safe multisig; `LaunchHook` treasury is immutable at deploy), optional `POUR_REQUIRE_SAFE=true` deployment gate, 24-hour timelocked OAuth attestor rotation, invariant fuzzing, and live Elysium fork dry-runs. See [SECURITY.md](SECURITY.md) to report vulnerabilities.
 
 ## Smart Contracts (`contracts/src/`)
 

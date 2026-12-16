@@ -4,19 +4,23 @@ Complete operational checklist for deploying, verifying, and launching **POUR** 
 
 ---
 
-## 1. Pre-Deployment Configuration & Multisig Gates
+## 1. Pre-Deployment Configuration & Wallet Roles
+
+### Mainnet (`99901`) Three-Wallet Setup
+Mainnet deploys with three plain wallets by default (no Safe multisig required):
+- **Deployer / Governance wallet:** broadcasts `DeployPour.s.sol` (`DEPLOYER_PRIVATE_KEY`) and serves as `POUR_GOVERNANCE`. Because `deployer == POUR_GOVERNANCE`, the deploy script executes the full governance setup (all 22 `AssetRegistry` configs, `PourBuybackVault` router, `HYPE <-> USDC` V3 routes, and all `HardAssetFiller` rate bounds) directly inside the deploy run with zero follow-up transactions.
+- **Treasury wallet (`POUR_TREASURY`):** receives protocol treasury fee share and `HardAssetFiller` quote proceeds, and funds `HardAssetFiller` directly via `FundFiller.s.sol`.
+- **Keeper wallet (`POUR_KEEPER`, `POUR_OAUTH_ATTESTOR`, `POUR_SALT_SIGNER`):** single operational hot wallet funded with `HYPE` for dividend conversions, filler rate updates, `$POUR` buybacks, Daily Arena settlement, EIP-712 X-claim attestations, and pre-mined `0x...901d` salt reservations.
+
+> **Optional Safe Upgrade Path:** Setting `POUR_REQUIRE_SAFE=true` opts into `>= 2-of-3` Safe v1.4.1 verification for `POUR_GOVERNANCE` and `POUR_TREASURY`. When launching with plain wallets, governance on every governed contract can be moved later to a Safe using the built-in two-step governance transfer (`transferGovernance` -> `acceptGovernance`). Note that `LaunchHook`'s `treasury` address is immutable and set once at deploy.
 
 ### Testnet (`99801`) Staging Gate
 - Provision a dedicated **keyed RPC endpoint** (`ELYSIUM_TESTNET_RPC_URL` / `RPC_URL`) for `contracts`, `services/indexer`, `services/api`, and `services/keeper`.
-- Configure dedicated operational keys (never reuse deployment EOAs across roles in production):
-  - `DEPLOYER_PRIVATE_KEY` (broadcasts `DeployPour.s.sol` and runs one-time immutable wiring)
-  - `POUR_KEEPER` (EOA funded with `HYPE` for dividend clips, `PourBuybackVault` burns, and Daily Arena finalization)
-  - `POUR_OAUTH_ATTESTOR` (offline/KMS or isolated API signer whose public address matches `SocialFeeVault.oauthAttestor`)
-  - `POUR_SALT_SIGNER` (signer matching `LaunchFactory.saltSigner` for pre-mined `0x...901d` CREATE2 salt reservations)
+- Configure `DEPLOYER_PRIVATE_KEY` and role addresses (`POUR_GOVERNANCE`, `POUR_TREASURY`, `POUR_KEEPER`, `POUR_OAUTH_ATTESTOR`, `POUR_SALT_SIGNER`; on testnet `99801` omitted role addresses default to the deployer).
 - Confirm Testnet external dependencies (`POUR_POOL_MANAGER`, `POUR_SWAP_ROUTER_02`, `POUR_WHYPE`, `POUR_MONTRA_REGISTRY`) all have deployed bytecode on `99801`.
 
-### Mainnet (`99901`) Hard Gates (`DeployPour.s.sol`)
-- **Multisig Enforcement (`>= 2-of-3` Safe v1.4.1):** `DeployPour._requireSafeThreshold` reverts unless **both** `POUR_GOVERNANCE` and `POUR_TREASURY` are deployed Safe multisigs returning `getThreshold() >= 2`, `getOwners().length >= 3`, and `threshold <= owners.length`.
+### Mainnet (`99901`) Deployment Checks (`DeployPour.s.sol`)
+- **Role & Code Checks:** `DeployPour` rejects any zero role address, logs every resolved role with `(EOA)` or `(contract)`, and verifies deployed bytecode on `PoolManager`, `SwapRouter02`, `WHYPE`, and the Montra registry. Safe threshold checks (`_requireSafeThreshold`) run only when `POUR_REQUIRE_SAFE=true` (default `false`).
 - **Trustless `MontraRegistryAdapter` Auto-Deployment:**
   - The canonical Elysium contract at `0xF1E2FA75422F889e565F3142bdbf60B28dce2aa7` (`MontraProtocolDirectory`) is a key-value contract directory and does **not** implement `IMontraRegistry.isRegistered(address) -> bool` (selector `0xc3c5a547`).
   - `contracts/src/adapters/MontraRegistryAdapter.sol` bridges `LaunchFactory` to the live Montra Protocol Directory and Montra Lens (`tokenView(address)` + `isKnownHook(address)` verification) with zero admin keys.
@@ -46,11 +50,11 @@ Complete operational checklist for deploying, verifying, and launching **POUR** 
    forge script script/DeployPour.s.sol:DeployPour --rpc-url "$RPC_URL" -vvvv
    ```
 2. Broadcast on Testnet (`99801`) first, record all 12 deployed addresses (11 core contracts + `PourLens`, plus `MontraRegistryAdapter` on Mainnet), and run end-to-end launch, buy/sell zap, X claim, and arena smoke tests.
-3. Broadcast on Mainnet (`99901`) using the dedicated deployer key and verified `Safe` multisig inputs (omitting `POUR_MONTRA_REGISTRY` auto-deploys `MontraRegistryAdapter`):
+3. Broadcast on Mainnet (`99901`) using the three-wallet configuration (`POUR_GOVERNANCE` = deployer wallet, `POUR_TREASURY` = treasury wallet, `POUR_KEEPER` = `POUR_OAUTH_ATTESTOR` = `POUR_SALT_SIGNER` = keeper wallet; omitting `POUR_MONTRA_REGISTRY` auto-deploys `MontraRegistryAdapter` and `POUR_REQUIRE_SAFE` defaults to `false`):
    ```bash
    forge script script/DeployPour.s.sol:DeployPour --rpc-url "$ELYSIUM_RPC_URL" --broadcast --slow -vvvv
    ```
-4. **Governance Safe Post-Deploy Queue:** When `deployer != POUR_GOVERNANCE`, execute Safe **Tx 1 through Tx 44** emitted by `DeployPour` from the Governance Safe:
+4. **Governance Setup (Applied Automatically When `deployer == POUR_GOVERNANCE`):** When deploying with the three-wallet setup (`POUR_GOVERNANCE` = deployer), `DeployPour` executes all 44 governance setup calls on-chain inside Step 3 with no follow-up transactions needed. Only if you deploy with a separate external governance wallet or Safe (`deployer != POUR_GOVERNANCE`) must you execute printed **Tx 1 through Tx 44** from `POUR_GOVERNANCE`:
    - **Tx 1:** `AssetRegistry.setAssetConfigsBatch(assets, configs)` — seeds all **22** canonical Tier 1–3 Elysium assets (`HYPE`, `KNTQ`, `USDC`, `kHYPE`, `UBTC`, `wNVDAx`, `EQSPCX`, `wSPYx`, `EQTSLA`, `wQQQx`, `EQAAPL`, `EQAMZN`, `EQGOOG`, `EQMETA`, `EQMSFT`, `EQMU`, `XAUt0`, `UETH`, `EQNVDA`, `EQANT`, `EQSPY`, `EQQQQ`).
    - **Tx 2:** `PourBuybackVault.setBuybackRouter(zapRouter)`.
    - **Tx 3–Tx 4:** `HardAssetFiller.setRateBounds` for `HYPE -> XAUt0` and `USDC -> XAUt0`.
@@ -65,16 +69,18 @@ Complete operational checklist for deploying, verifying, and launching **POUR** 
 6. Fund `HardAssetFiller` with Treasury inventory for the first-wave main assets (see **Section 2b** below) so `services/keeper` automatically begins publishing live Uniswap V4 rates within the Tx 3–Tx 14 and Tx 17–Tx 44 governance collars.
 
 ### 2b. `HardAssetFiller` Inventory Operations
-- **First-Wave Stocking (`contracts/script/FundFiller.s.sol`):** Stock the 6 live day-one main dividend assets (`UBTC`, `EQTSLA`, `EQSPCX`, `wNVDAx`, `wSPYx`, `wQQQx`) by setting `POUR_HARD_ASSET_FILLER` and per-asset token amounts (`FUND_UBTC`, `FUND_EQTSLA`, `FUND_EQSPCX`, `FUND_WNVDAX`, `FUND_WSPYX`, `FUND_WQQQX` in human token units, e.g. `0.05`, `2.5`; omit `FUND_XAUT0` while `XAUt0` has zero live supply on Elysium `99901`):
+- **First-Wave Stocking (`contracts/script/FundFiller.s.sol`):** Stock the 6 live day-one main dividend assets (`UBTC`, `EQTSLA`, `EQSPCX`, `wNVDAx`, `wSPYx`, `wQQQx`) by setting `POUR_HARD_ASSET_FILLER`, `TREASURY_PRIVATE_KEY`, and per-asset token amounts (`FUND_UBTC`, `FUND_EQTSLA`, `FUND_EQSPCX`, `FUND_WNVDAX`, `FUND_WSPYX`, `FUND_WQQQX` in human token units, e.g. `0.05`, `2.5`; omit `FUND_XAUT0` while `XAUt0` has zero live supply on Elysium `99901`):
   ```bash
-  # Mainnet Treasury Safe mode (prints numbered Safe transfer transactions + live HYPE valuation):
-  FUND_FILLER_PRINT_SAFE_TXS=true \
-  forge script script/FundFiller.s.sol:FundFiller --rpc-url "$ELYSIUM_RPC_URL" -vv
+  # Direct mode from the plain treasury wallet (sends ERC-20 transfers directly):
+  forge script script/FundFiller.s.sol:FundFiller --rpc-url "$ELYSIUM_RPC_URL" --broadcast -vv
+
+  # Optional Safe output mode if using an external Treasury Safe later:
+  # FUND_FILLER_PRINT_SAFE_TXS=true forge script script/FundFiller.s.sol:FundFiller --rpc-url "$ELYSIUM_RPC_URL" -vv
   ```
-  Execute the printed ERC-20 `transfer(hardAssetFiller, rawAmount)` calls from the Treasury Safe. Unstocked assets (0 balance) are automatically skipped by the keeper and never receive a published rate until funded.
-- **Monitoring & Top-Ups:** `services/keeper` logs a low-stock warning whenever an asset's balance covers fewer than `FILLER_LOW_STOCK_DAYS` (default `3`) days of indexed `HardAssetFiller.Filled` volume (or when a main asset sits at `0` balance with no fills yet). The same figures are exposed read-only at `GET /v1/filler/status`. To top up any asset, re-run `FundFiller.s.sol` with only the target `FUND_*` variables set and execute the generated Treasury Safe transfers.
+  Unstocked assets (0 balance) are automatically skipped by the keeper and never receive a published rate until funded.
+- **Monitoring & Top-Ups:** `services/keeper` logs a low-stock warning whenever an asset's balance covers fewer than `FILLER_LOW_STOCK_DAYS` (default `3`) days of indexed `HardAssetFiller.Filled` volume (or when a main asset sits at `0` balance with no fills yet). The same figures are exposed read-only at `GET /v1/filler/status`. To top up any asset, re-run `FundFiller.s.sol` from the treasury wallet with only the target `FUND_*` variables set.
 - **Quote Proceeds Go Directly to Treasury:** `HardAssetFiller` never retains `HYPE` or `USDC` paid in by dividend fills — `fillQuoteToAsset` forwards every quote payment directly to `POUR_TREASURY` atomically inside the fill transaction.
-- **Withdrawing Idle Inventory:** To pull excess or idle stock back to `POUR_TREASURY` (or disable an asset), execute `HardAssetFiller.withdrawInventory(tokenAddress, amount)` from the Treasury Safe. Once an asset's balance reaches `0`, the keeper stops refreshing its rate automatically.
+- **Withdrawing Idle Inventory:** To pull excess or idle stock back to `POUR_TREASURY` (or disable an asset), call `HardAssetFiller.withdrawInventory(tokenAddress, amount)` from `POUR_TREASURY`. Once an asset's balance reaches `0`, the keeper stops refreshing its rate automatically.
 
 ---
 
