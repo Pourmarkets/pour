@@ -46,7 +46,6 @@ export interface DividendLoopGateway {
     readonly clipAmount: bigint;
     readonly minRewardOut: bigint;
     readonly deadline: bigint;
-    readonly useFiller: boolean;
   }): Promise<Hex>;
   sendEmergencyConvertWithTwap(token: Address): Promise<Hex>;
 }
@@ -77,7 +76,6 @@ export interface DividendActionReport {
     | 'failed';
   readonly clipAmount?: bigint;
   readonly minRewardOut?: bigint;
-  readonly useFiller?: boolean;
   readonly txHash?: Hex;
   readonly error?: string;
 }
@@ -172,13 +170,11 @@ export async function runDividendLoop(options: DividendLoopOptions): Promise<rea
         state.pendingQuote > quoteCfg.maxClipQuote ? quoteCfg.maxClipQuote : state.pendingQuote;
       const deadline = BigInt(nowSeconds + options.txDeadlineSeconds);
 
-      let useFiller = false;
       let minRewardOut = 0n;
 
       if (getAddress(state.quoteAsset) === getAddress(state.rewardAsset)) {
         // Direct pass-through: quote asset IS the dividend reward asset (no swap needed)
         minRewardOut = clipAmount;
-        useFiller = false;
       } else {
         const [dexOut, fillerState] = await Promise.all([
           options.gateway
@@ -197,12 +193,10 @@ export async function runDividendLoop(options: DividendLoopOptions): Promise<rea
         const dexMinOut = applySlippageBps(dexOut, options.slippageBps);
         const fillerMinOut = applySlippageBps(fillerOut, options.slippageBps);
 
-        if (fillerMinOut > dexMinOut && fillerMinOut > 0n) {
-          useFiller = true;
-          minRewardOut = fillerMinOut;
-        } else if (dexMinOut > 0n) {
-          useFiller = false;
+        if (dexMinOut > 0n) {
           minRewardOut = dexMinOut;
+        } else if (fillerMinOut > 0n) {
+          minRewardOut = fillerMinOut;
         }
       }
 
@@ -232,7 +226,6 @@ export async function runDividendLoop(options: DividendLoopOptions): Promise<rea
           action: 'dry_run_convert',
           clipAmount,
           minRewardOut,
-          useFiller,
         });
         continue;
       }
@@ -242,7 +235,6 @@ export async function runDividendLoop(options: DividendLoopOptions): Promise<rea
         clipAmount,
         minRewardOut,
         deadline,
-        useFiller,
       });
 
       reports.push({
@@ -250,7 +242,6 @@ export async function runDividendLoop(options: DividendLoopOptions): Promise<rea
         action: 'converted',
         clipAmount,
         minRewardOut,
-        useFiller,
         txHash,
       });
     } catch (error: unknown) {

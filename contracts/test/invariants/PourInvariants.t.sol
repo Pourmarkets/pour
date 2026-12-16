@@ -294,7 +294,7 @@ contract PourHandler is Test {
 
         uint256 clip = pendingQuote > quoteCfg.maxClipQuote ? quoteCfg.maxClipQuote : pendingQuote;
         vm.prank(keeper);
-        dividendVault.convertAndDistribute(memeToken, clip, 1, block.timestamp + 60, true);
+        dividendVault.convertAndDistribute(memeToken, clip, 1, block.timestamp + 60);
 
         unchecked {
             ++ghostConversions;
@@ -510,7 +510,13 @@ contract PourInvariantsTest is StdInvariant, Test {
         socialFeeVault = new SocialFeeVault(governance, oauthAttestor);
         filler = new HardAssetFiller(governance, treasury, keeper);
         dividendVault = new HardAssetDividendVault(
-            governance, keeper, address(registry), address(v3Router), address(whype), address(filler)
+            governance,
+            keeper,
+            address(registry),
+            address(poolManager),
+            address(v3Router),
+            address(whype),
+            address(filler)
         );
         dailyArena = new DailyArena();
         pourBuybackVault = new PourBuybackVault(
@@ -597,7 +603,7 @@ contract PourInvariantsTest is StdInvariant, Test {
                 minConvertAmount: 1e6,
                 maxClipQuote: 10_000e6,
                 twapPool: address(0),
-                v3FeeTier: 3000
+                v3FeeTier: 0
             })
         );
         filler.setRateBounds(address(0), address(rewardToken), 1e4, 1e10);

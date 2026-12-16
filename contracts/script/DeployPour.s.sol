@@ -285,7 +285,7 @@ contract DeployPour is Script {
         SocialFeeVault socialFeeVault = new SocialFeeVault(cfg.governance, cfg.oauthAttestor);
         HardAssetFiller filler = new HardAssetFiller(cfg.governance, cfg.treasury, cfg.keeper);
         HardAssetDividendVault dividendVault = new HardAssetDividendVault(
-            cfg.governance, cfg.keeper, address(registry), cfg.swapRouter02, cfg.whype, address(filler)
+            cfg.governance, cfg.keeper, address(registry), cfg.poolManager, cfg.swapRouter02, cfg.whype, address(filler)
         );
         DailyArena dailyArena = new DailyArena();
         PourBuybackVault pourBuybackVault = new PourBuybackVault(

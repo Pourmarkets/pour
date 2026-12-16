@@ -188,6 +188,12 @@ interface ISocialFeeVault {
 /// @title IHardAssetFiller
 /// @notice Slippage-bounded swap adapter converting accrued quote fees into hard-asset rewards.
 interface IHardAssetFiller {
+    /// @notice Returns the stored reference exchange rate, freshness window, and spread for a pair.
+    function rates(address quoteAsset, address rewardAsset)
+        external
+        view
+        returns (uint256 rewardPerQuoteE18, uint40 updatedAt, uint32 maxAge, uint16 spreadBps);
+
     /// @notice Swaps `quoteIn` of `quoteAsset` into at least `minRewardOut` of `rewardAsset`.
     function fillQuoteToAsset(address quoteAsset, address rewardAsset, uint256 quoteIn, uint256 minRewardOut)
         external

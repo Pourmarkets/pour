@@ -5,8 +5,14 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {IUnlockCallback} from "@uniswap/v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
+import {SafeCast} from "@uniswap/v4-core/src/libraries/SafeCast.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
+import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
+import {Currency, CurrencyLibrary} from "@uniswap/v4-core/src/types/Currency.sol";
+import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {
     AssetConfig,
     IAssetRegistry,
@@ -33,8 +39,9 @@ interface IUniswapV3PoolMinimal {
 /// @title HardAssetDividendVault
 /// @notice Non-custodial `O(1)` pull-claim dividend vault distributing hard-asset rewards to eligible token holders.
 /// @dev Strictly omits any administrative withdraw or sweep function over user dividend balances.
-contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, ReentrancyGuard {
+contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlockCallback, ReentrancyGuard {
     using SafeERC20 for IERC20;
+    using CurrencyLibrary for Currency;
 
     /// @notice Fixed-point scaling factor for cumulative rewards per eligible token share (`1e36`).
     uint256 public constant ACC_PRECISION = 1e36;
@@ -99,8 +106,11 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, Reent
     /// @notice Immutable deployer authorized to bind `launchFactory` and `launchHook` exactly once.
     address public immutable deployer;
 
-    /// @notice Canonical asset registry defining clip bounds, cooldowns, and TWAP pool configuration.
+    /// @notice Canonical asset registry defining clip bounds, cooldowns, and pair swap routes.
     IAssetRegistry public immutable assetRegistry;
+
+    /// @notice Canonical Uniswap V4 `PoolManager` used for hookless single- and two-hop conversions.
+    IPoolManager public immutable poolManager;
 
     /// @notice Uniswap V3 `SwapRouter02` used for bounded quote-to-reward conversions.
     ISwapRouter02 public immutable swapRouter;
@@ -108,8 +118,11 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, Reent
     /// @notice Wrapped native `HYPE` contract used when wrapping/unwrapping around V3 router swaps.
     IWHYPE public immutable whype;
 
-    /// @notice Treasury-funded inventory filler for thin Tier-3 hard assets (Gold, Silver).
+    /// @notice Treasury-funded inventory filler for thin Tier-3 hard assets and V4 emergency fallback.
     IHardAssetFiller public immutable filler;
+
+    /// @dev Transient guard authenticating `unlockCallback` strictly during an in-flight `poolManager.unlock`.
+    bool private transient _unlockInFlight;
 
     /// @notice Active governance address authorized to rotate `keeper` and transfer governance.
     address public governance;
@@ -185,6 +198,7 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, Reent
     /// @param governance_ Non-zero address granted governance authority over keeper rotation.
     /// @param keeper_ Non-zero keeper address authorized to execute bounded conversions.
     /// @param assetRegistry_ Non-zero `AssetRegistry` address.
+    /// @param poolManager_ Non-zero Uniswap V4 `PoolManager` address.
     /// @param swapRouter_ Non-zero Uniswap V3 `SwapRouter02` address.
     /// @param whype_ Non-zero `WHYPE` contract address.
     /// @param filler_ Non-zero `HardAssetFiller` address.
@@ -192,13 +206,15 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, Reent
         address governance_,
         address keeper_,
         address assetRegistry_,
+        address poolManager_,
         address swapRouter_,
         address whype_,
         address filler_
     ) {
         if (
             governance_ == address(0) || keeper_ == address(0) || assetRegistry_ == address(0)
-                || swapRouter_ == address(0) || whype_ == address(0) || filler_ == address(0)
+                || poolManager_ == address(0) || swapRouter_ == address(0) || whype_ == address(0)
+                || filler_ == address(0)
         ) {
             revert PourErrors.ZeroAddress();
         }
@@ -207,6 +223,7 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, Reent
         governance = governance_;
         keeper = keeper_;
         assetRegistry = IAssetRegistry(assetRegistry_);
+        poolManager = IPoolManager(poolManager_);
         swapRouter = ISwapRouter02(swapRouter_);
         whype = IWHYPE(whype_);
         filler = IHardAssetFiller(filler_);
@@ -215,9 +232,11 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, Reent
         emit KeeperUpdated(address(0), keeper_);
     }
 
-    /// @notice Accepts native `HYPE` strictly from `whype` during `WHYPE.withdraw()` unwraps.
+    /// @notice Accepts native `HYPE` strictly from `whype` unwraps or `poolManager` V4 swap settlements.
     receive() external payable {
-        if (msg.sender != address(whype)) revert PourErrors.Unauthorized();
+        if (msg.sender != address(whype) && msg.sender != address(poolManager)) {
+            revert PourErrors.Unauthorized();
+        }
     }
 
     /// @notice Starts a two-step governance transfer to `newGovernance`.
@@ -364,18 +383,15 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, Reent
     }
 
     /// @notice Converts a keeper-bounded clip of accrued quote fees into `rewardAsset` and distributes to eligible holders.
+    /// @dev Execution venue is selected strictly from `AssetRegistry.getPairRoute` (`V4` -> `V3` -> `HardAssetFiller`).
     /// @param token Registered `MemeToken` address whose pending quote fees are being converted.
     /// @param clipAmount Quote amount to convert (`minConvertAmount <= clipAmount <= maxClipQuote`).
     /// @param minRewardOut Non-zero minimum reward tokens required from conversion.
     /// @param deadline Unix timestamp after which this keeper execution expires.
-    /// @param useFiller Routes conversion through `HardAssetFiller` when true, or `swapRouter` when false.
-    function convertAndDistribute(
-        address token,
-        uint256 clipAmount,
-        uint256 minRewardOut,
-        uint256 deadline,
-        bool useFiller
-    ) external nonReentrant {
+    function convertAndDistribute(address token, uint256 clipAmount, uint256 minRewardOut, uint256 deadline)
+        external
+        nonReentrant
+    {
         if (msg.sender != keeper) revert PourErrors.Unauthorized();
         if (block.timestamp > deadline) revert PourErrors.SignatureExpired();
 
@@ -403,20 +419,23 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, Reent
         if (quoteAsset == rewardAsset) {
             if (clipAmount < minRewardOut) revert PourErrors.SlippageExceeded();
             received = clipAmount;
-        } else if (useFiller) {
-            received = _fillViaFiller(quoteAsset, rewardAsset, clipAmount, minRewardOut);
         } else {
             PairRoute memory route = assetRegistry.getPairRoute(quoteAsset, rewardAsset);
-            uint24 v3FeeTier = route.venue == RouteVenue.V3 ? route.v3FeeTier : 0;
-            received = _swapViaRouter(quoteAsset, rewardAsset, v3FeeTier, clipAmount, minRewardOut);
+            if (route.venue == RouteVenue.V4) {
+                received = _swapViaV4(quoteAsset, rewardAsset, route, clipAmount, minRewardOut);
+            } else if (route.venue == RouteVenue.V3) {
+                received = _swapViaRouter(quoteAsset, rewardAsset, route.v3FeeTier, clipAmount, minRewardOut);
+            } else {
+                received = _fillViaFiller(quoteAsset, rewardAsset, clipAmount, minRewardOut);
+            }
         }
 
         _distribute(token, state, clipAmount, received, false);
     }
 
-    /// @notice Permissionless fallback conversion using a 30-minute Uniswap V3 TWAP bound after a 24-hour keeper stall.
-    /// @dev Always converts the full `min(pendingQuote, maxClipQuote)` clip and enforces `cooldownSeconds` without
-    ///      resetting `firstPendingSince` until remaining pending quote drops below `minConvertAmount`.
+    /// @notice Permissionless fallback conversion after a 24-hour keeper stall.
+    /// @dev Uses a 30-minute Uniswap V3 TWAP bound for `V3` routes; `V4` routes (hookless pools without TWAP history)
+    ///      convert via `HardAssetFiller` when stocked with a fresh rate and revert `EmergencyFallbackUnavailable` otherwise.
     /// @param token Registered `MemeToken` address with stalled pending quote fees.
     function emergencyConvertWithTwap(address token) external nonReentrant {
         TokenDividendState storage state = tokenStates[token];
@@ -453,19 +472,51 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, Reent
             received = clipAmount;
         } else {
             PairRoute memory route = assetRegistry.getPairRoute(quoteAsset, rewardAsset);
-            address twapPool = route.venue == RouteVenue.V3 ? route.twapPool : address(0);
-            uint24 v3FeeTier = route.venue == RouteVenue.V3 ? route.v3FeeTier : 0;
-            if (twapPool == address(0)) revert PourErrors.InsufficientLiquidity();
-            if (rewardCfg.maxImpactBps == 0 || rewardCfg.maxImpactBps > MAX_IMPACT_BPS) {
-                revert PourErrors.InvalidImpactCap();
-            }
+            if (route.venue == RouteVenue.V4) {
+                received = _emergencyFillViaFiller(quoteAsset, rewardAsset, clipAmount);
+            } else if (route.venue == RouteVenue.V3) {
+                if (route.twapPool == address(0)) revert PourErrors.InsufficientLiquidity();
+                if (rewardCfg.maxImpactBps == 0 || rewardCfg.maxImpactBps > MAX_IMPACT_BPS) {
+                    revert PourErrors.InvalidImpactCap();
+                }
 
-            uint256 minRewardOut =
-                _quoteTwapMinOut(twapPool, quoteAsset, rewardAsset, clipAmount, rewardCfg.maxImpactBps);
-            received = _swapViaRouter(quoteAsset, rewardAsset, v3FeeTier, clipAmount, minRewardOut);
+                uint256 minRewardOut =
+                    _quoteTwapMinOut(route.twapPool, quoteAsset, rewardAsset, clipAmount, rewardCfg.maxImpactBps);
+                received = _swapViaRouter(quoteAsset, rewardAsset, route.v3FeeTier, clipAmount, minRewardOut);
+            } else {
+                revert PourErrors.InsufficientLiquidity();
+            }
         }
 
         _distribute(token, state, clipAmount, received, true);
+    }
+
+    /// @inheritdoc IUnlockCallback
+    function unlockCallback(bytes calldata data) external override returns (bytes memory) {
+        if (msg.sender != address(poolManager) || !_unlockInFlight) revert PourErrors.Unauthorized();
+        _unlockInFlight = false;
+
+        (address quoteAsset, address rewardAsset, PairRoute memory route, uint256 amountIn) =
+            abi.decode(data, (address, address, PairRoute, uint256));
+
+        (address outAsset, uint256 amountOut) = _swapSingleV4Hop(route.hop1, quoteAsset, amountIn);
+        if (route.hasHop2) {
+            (outAsset, amountOut) = _swapSingleV4Hop(route.hop2, outAsset, amountOut);
+        }
+        if (outAsset != rewardAsset) revert PourErrors.InvalidRoute();
+
+        if (quoteAsset == address(0)) {
+            poolManager.sync(CurrencyLibrary.ADDRESS_ZERO);
+            poolManager.settle{value: amountIn}();
+        } else {
+            Currency inCurrency = Currency.wrap(quoteAsset);
+            poolManager.sync(inCurrency);
+            IERC20(quoteAsset).safeTransfer(address(poolManager), amountIn);
+            if (poolManager.settle() != amountIn) revert PourErrors.InsufficientLiquidity();
+        }
+
+        poolManager.take(Currency.wrap(rewardAsset), address(this), amountOut);
+        return abi.encode(amountOut);
     }
 
     /// @notice Returns the total unclaimed hard-asset dividend owed to `account` for `token`.
@@ -591,6 +642,84 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, Reent
 
         received = IERC20(rewardAsset).balanceOf(address(this)) - balanceBefore;
         if (received < minRewardOut) revert PourErrors.SlippageExceeded();
+    }
+
+    /// @dev Executes an emergency fallback fill for a V4-routed asset when `filler` holds stock and a fresh rate.
+    function _emergencyFillViaFiller(address quoteAsset, address rewardAsset, uint256 clipAmount)
+        internal
+        returns (uint256 received)
+    {
+        if (rewardAsset == address(0)) revert PourErrors.EmergencyFallbackUnavailable();
+        (uint256 rateE18, uint40 updatedAt, uint32 maxAge, uint16 spreadBps) = filler.rates(quoteAsset, rewardAsset);
+        if (rateE18 == 0 || block.timestamp > uint256(updatedAt) + uint256(maxAge) || spreadBps >= BPS_DENOMINATOR) {
+            revert PourErrors.EmergencyFallbackUnavailable();
+        }
+        uint256 netFactor = BPS_DENOMINATOR - uint256(spreadBps);
+        uint256 expectedOut = rateE18 <= type(uint256).max / BPS_DENOMINATOR
+            ? FullMath.mulDiv(clipAmount, rateE18 * netFactor, RATE_PRECISION * BPS_DENOMINATOR)
+            : FullMath.mulDiv(FullMath.mulDiv(clipAmount, rateE18, RATE_PRECISION), netFactor, BPS_DENOMINATOR);
+        if (expectedOut == 0 || IERC20(rewardAsset).balanceOf(address(filler)) < expectedOut) {
+            revert PourErrors.EmergencyFallbackUnavailable();
+        }
+        received = _fillViaFiller(quoteAsset, rewardAsset, clipAmount, expectedOut);
+    }
+
+    /// @dev Converts `clipAmount` through one or two hookless Uniswap V4 pools via `poolManager.unlock`.
+    function _swapViaV4(
+        address quoteAsset,
+        address rewardAsset,
+        PairRoute memory route,
+        uint256 clipAmount,
+        uint256 minRewardOut
+    ) internal returns (uint256 received) {
+        uint256 outBefore = rewardAsset == address(0)
+            ? address(this).balance
+            : IERC20(rewardAsset).balanceOf(address(this));
+
+        _unlockInFlight = true;
+        bytes memory res = poolManager.unlock(abi.encode(quoteAsset, rewardAsset, route, clipAmount));
+        _unlockInFlight = false;
+
+        uint256 swapOut = abi.decode(res, (uint256));
+        uint256 outAfter =
+            rewardAsset == address(0) ? address(this).balance : IERC20(rewardAsset).balanceOf(address(this));
+        received = outAfter - outBefore;
+        if (received < minRewardOut || swapOut < minRewardOut) revert PourErrors.SlippageExceeded();
+    }
+
+    /// @dev Executes a single exact-input hop inside `unlockCallback` and verifies full input consumption.
+    function _swapSingleV4Hop(PoolKey memory key, address tokenIn, uint256 amountIn)
+        internal
+        returns (address tokenOut, uint256 amountOut)
+    {
+        address c0 = Currency.unwrap(key.currency0);
+        address c1 = Currency.unwrap(key.currency1);
+        bool zeroForOne;
+        if (tokenIn == c0) {
+            zeroForOne = true;
+            tokenOut = c1;
+        } else if (tokenIn == c1) {
+            zeroForOne = false;
+            tokenOut = c0;
+        } else {
+            revert PourErrors.InvalidRoute();
+        }
+
+        BalanceDelta delta = poolManager.swap(
+            key,
+            IPoolManager.SwapParams({
+                zeroForOne: zeroForOne,
+                amountSpecified: -SafeCast.toInt256(amountIn),
+                sqrtPriceLimitX96: zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
+            }),
+            ""
+        );
+
+        int128 inputDelta = zeroForOne ? delta.amount0() : delta.amount1();
+        int128 outputDelta = zeroForOne ? delta.amount1() : delta.amount0();
+        if (inputDelta >= 0 || outputDelta <= 0) revert PourErrors.InsufficientLiquidity();
+        if (uint256(-int256(inputDelta)) != amountIn) revert PourErrors.InsufficientLiquidity();
+        amountOut = uint256(int256(outputDelta));
     }
 
     /// @dev Converts `clipAmount` via Uniswap V3 `SwapRouter02`, wrapping/unwrapping `WHYPE` for native `HYPE`.

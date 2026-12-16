@@ -952,8 +952,8 @@ export function DocsView() {
             <li>Trading, claiming and launching still work directly on-chain.</li>
             <li>Arena settlement is open to anyone.</li>
             <li>
-              Dividend conversions wait. After 24 hours the public backup works for assets with a V3
-              price pool.
+              Dividend conversions wait. After 24 hours the public backup uses a 30-minute TWAP on
+              V3 routes, or the stocked filler on V4 routes when a fresh rate is available.
             </li>
             <li>First-time X claims wait for the login service. Linked accounts aren&apos;t affected.</li>
           </ul>
@@ -970,6 +970,12 @@ export function DocsView() {
               pairs and gold dividends stay hidden until live supply and pricing exist.
             </li>
             <DocsFillerLimitsItem />
+            <li>
+              Hookless Uniswap V4 pools have no on-chain TWAP price history, so the 24-hour
+              emergency fallback does not trust V4 spot prices. For V4-routed dividend assets, the
+              emergency fallback converts through HardAssetFiller only when the filler holds stock
+              and a fresh rate, and reverts otherwise.
+            </li>
             <li>
               Normal conversions take their minimum price from the keeper, inside batch size and
               cooldown limits.

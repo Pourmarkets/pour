@@ -613,7 +613,21 @@ contract PourLens {
             bool routeValid = true;
             if (quoteAsset != rewardAsset) {
                 PairRoute memory route = assetRegistry.getPairRoute(quoteAsset, rewardAsset);
-                routeValid = route.venue == RouteVenue.V3 && route.twapPool != address(0) && route.v3FeeTier != 0;
+                if (route.venue == RouteVenue.V3) {
+                    routeValid = route.twapPool != address(0) && route.v3FeeTier != 0;
+                } else if (route.venue == RouteVenue.V4) {
+                    address fillerAddr = address(dividendVault.filler());
+                    if (rewardAsset == address(0) || fillerAddr == address(0)) {
+                        routeValid = false;
+                    } else {
+                        (uint256 rateE18, uint40 updatedAt, uint32 maxAge,) =
+                            dividendVault.filler().rates(quoteAsset, rewardAsset);
+                        routeValid = rateE18 > 0 && block.timestamp <= uint256(updatedAt) + uint256(maxAge)
+                            && _safeBalanceOf(rewardAsset, fillerAddr) > 0;
+                    }
+                } else {
+                    routeValid = false;
+                }
             }
             emergencyReady = clipValid && cooldownElapsed && routeValid;
         }

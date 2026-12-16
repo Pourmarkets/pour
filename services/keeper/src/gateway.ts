@@ -255,7 +255,6 @@ export function createViemKeeperGateway(
             params.clipAmount,
             params.minRewardOut,
             params.deadline,
-            params.useFiller,
           ],
         });
         return client.writeContract(request);

@@ -155,6 +155,9 @@ library PourErrors {
     /// @notice Thrown when an emergency TWAP fallback is invoked before the 24-hour threshold.
     error EmergencyNotReady();
 
+    /// @notice Thrown when a V4-routed dividend asset lacks stocked, fresh filler liquidity for emergency conversion.
+    error EmergencyFallbackUnavailable();
+
     /// @notice Thrown when pool or swap liquidity is insufficient to satisfy the operation.
     error InsufficientLiquidity();
 

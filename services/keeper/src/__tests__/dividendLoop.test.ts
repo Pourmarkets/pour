@@ -69,10 +69,10 @@ describe('runDividendLoop', () => {
     expect(gw.sendConvertAndDistribute).not.toHaveBeenCalled();
   });
 
-  it('picks best execution between DEX and fresh bounded HardAssetFiller with non-zero slippage floor', async () => {
+  it('uses fresh bounded HardAssetFiller when no DEX route quote exists, with non-zero slippage floor', async () => {
     const now = 1_700_000_500;
     const fillerState = {
-      rewardPerQuoteE18: parseEther('6'), // 10 HYPE * 6 * (1 - 0.5%) = 59.7 reward (> 50 DEX)
+      rewardPerQuoteE18: parseEther('6'), // 10 HYPE * 6 * (1 - 0.5%) = 59.7 reward
       updatedAt: now - 30,
       maxAge: 300,
       spreadBps: 50,
@@ -86,7 +86,7 @@ describe('runDividendLoop', () => {
       { [TOK_A]: baseState({ pendingQuote: parseEther('25') }) },
       {
         getFillerQuoteState: vi.fn(async () => fillerState),
-        quoteDexSwap: vi.fn(async () => parseEther('50')),
+        quoteDexSwap: vi.fn(async () => 0n),
       },
     );
 
@@ -100,14 +100,12 @@ describe('runDividendLoop', () => {
     });
 
     expect(reports[0]?.action).toBe('converted');
-    expect(reports[0]?.useFiller).toBe(true);
     expect(reports[0]?.clipAmount).toBe(parseEther('10')); // clipped to maxClipQuote
     expect(gw.sendConvertAndDistribute).toHaveBeenCalledWith({
       token: TOK_A,
       clipAmount: parseEther('10'),
       minRewardOut: (parseEther('59.7') * 9900n) / 10000n,
       deadline: BigInt(now + 120),
-      useFiller: true,
     });
   });
 
@@ -168,7 +166,6 @@ describe('runDividendLoop', () => {
       action: 'dry_run_convert',
       clipAmount: parseEther('5'),
       minRewardOut: parseEther('5'),
-      useFiller: false,
     });
     expect(gw.sendConvertAndDistribute).not.toHaveBeenCalled();
   });
