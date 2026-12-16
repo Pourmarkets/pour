@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { ELYSIUM_MAINNET, ELYSIUM_TESTNET, sanitizeErrorMessage } from '@pour/shared';
+import { ELYSIUM_MAINNET, ELYSIUM_TESTNET, assertRpcChainId, sanitizeErrorMessage } from '@pour/shared';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { type PublicClient, createPublicClient, http, zeroAddress } from 'viem';
 import { buildApiApp } from './app.js';
@@ -67,6 +67,7 @@ export function createApiLoggerOptions() {
 export interface StartApiServiceOptions {
   readonly dbHandle?: ApiDbHandle;
   readonly publicClient?: PublicClient;
+  readonly skipChainIdCheck?: boolean;
 }
 
 /** Boots the Fastify 5 POUR API server with Postgres repository, OAuth client, and graceful shutdown. */
@@ -84,6 +85,16 @@ export async function startApiService(
       chain,
       transport: http(config.rpcUrl, { timeout: 10_000 }),
     });
+  if (!options.skipChainIdCheck) {
+    try {
+      await assertRpcChainId(publicClient, config.chainId, 'api');
+    } catch (error) {
+      if (ownsDb) {
+        await dbHandle.close();
+      }
+      throw error;
+    }
+  }
   const repo = new PostgresApiRepository(dbHandle.db, {
     hypeUsdPrice: config.hypeUsdPrice,
     quoteUsdPrices: config.quoteUsdPrices,

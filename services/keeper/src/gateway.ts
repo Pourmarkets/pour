@@ -125,6 +125,9 @@ export function createViemKeeperGateway(
       assetRegistry: config.contracts.assetRegistry,
       launchHook: config.contracts.launchHook,
       poolManager: ELYSIUM_ADDRESSES.PoolManager,
+      swapRouter: ELYSIUM_ADDRESSES.SwapRouter02,
+      zapRouter: config.contracts.zapRouter,
+      pourBuybackVault: config.contracts.pourBuybackVault,
       whype: ELYSIUM_ADDRESSES.WHYPE,
     });
 

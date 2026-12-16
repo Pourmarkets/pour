@@ -15,7 +15,6 @@ import { TokenAvatar } from '@/components/ui/TokenAvatar';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { fetchStats, fetchTokens } from '@/lib/api';
 import { formatBps, formatCompactUsd, formatUsd } from '@/lib/format';
-import { getPreviewStats, listPreviewTokens } from '@/lib/previewData';
 import type { TokenFilter, TokenSort, TokenSummary } from '@/lib/schemas';
 
 const PAGE_LIMIT = 12;
@@ -107,16 +106,13 @@ export function TokenDirectory({ className = '' }: TokenDirectoryProps) {
   const { data: statsResult } = useQuery({
     queryKey: pourQueryKeys.stats(),
     queryFn: fetchStats,
-    placeholderData: () => ({ data: getPreviewStats(), isPreview: true }),
+    retry: false,
   });
 
   const { data: trendingResult } = useQuery({
     queryKey: pourQueryKeys.tokens({ filter: 'all', sort: 'trending', limit: 5 }),
     queryFn: () => fetchTokens({ filter: 'all', sort: 'trending', limit: 5 }),
-    placeholderData: () => ({
-      data: listPreviewTokens({ filter: 'all', sort: 'trending', limit: 5 }),
-      isPreview: true,
-    }),
+    retry: false,
   });
 
   const activeQuery = {
@@ -388,8 +384,8 @@ export function TokenDirectory({ className = '' }: TokenDirectoryProps) {
             ))}
           </div>
         ) : isError ? (
-          <div className="card-porcelain rounded-2xl p-8 text-center">
-            <p className="text-sm font-semibold text-ink">Unable to load markets</p>
+          <div role="alert" className="card-porcelain rounded-2xl p-8 text-center">
+            <p className="text-sm font-semibold text-ink">Live data is unavailable right now.</p>
             <p className="mt-1 text-xs text-ink-secondary">
               {error instanceof Error ? error.message : 'Check your connection and retry.'}
             </p>
@@ -407,7 +403,7 @@ export function TokenDirectory({ className = '' }: TokenDirectoryProps) {
           <div className="card-porcelain flex flex-col items-center rounded-2xl px-6 py-12 text-center">
             <PourMark size={56} title="No matching launches" />
             <h3 className="mt-4 font-display text-2xl text-ink">
-              No markets match your filter
+              {isFiltered ? 'No markets match your filter' : 'No tokens have launched yet.'}
             </h3>
             <p className="mt-1 max-w-sm text-xs text-ink-secondary">
               Clear your search or switch back to all Elysium markets.

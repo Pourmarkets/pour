@@ -3,7 +3,7 @@ import { ELYSIUM_ADDRESSES } from '@pour/shared';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
 import { renderToString } from 'react-dom/server';
-import { type Address, getAddress, parseEther, zeroAddress } from 'viem';
+import { type Address, encodeAbiParameters, getAddress, parseEther, zeroAddress } from 'viem';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Providers } from '@/components/Providers';
 import CtoPage from '@/app/cto/page';
@@ -22,11 +22,12 @@ import { TradeAndDividendFeed } from '@/components/token/TradeAndDividendFeed';
 import { XBeneficiaryCard } from '@/components/token/XBeneficiaryCard';
 import { ZapTradePanel } from '@/components/token/ZapTradePanel';
 import type { TeamSplitRowInput, VaultModeId } from '@/lib/launch';
+import { installFixtureApiMock } from './fixtures/mockApi';
 import {
   getPreviewTokenCandles,
   getPreviewTokenDetail,
   PREVIEW_TOKENS,
-} from '@/lib/previewData';
+} from './fixtures/previewData';
 
 const navigationMock = vi.hoisted(() => ({
   pathname: '/launch',
@@ -51,6 +52,7 @@ const wagmiMock = vi.hoisted(() => ({
   txSuccess: false,
   isWritePending: false,
   isConfirming: false,
+  publicClientCall: vi.fn(),
 }));
 
 vi.mock('wagmi', async (importOriginal) => {
@@ -63,6 +65,7 @@ vi.mock('wagmi', async (importOriginal) => {
       chainId: wagmiMock.chainId,
     }),
     useChainId: () => wagmiMock.chainId,
+    usePublicClient: () => ({ call: wagmiMock.publicClientCall }),
     useReadContract: (params?: { functionName?: string }) => ({
       data:
         params?.functionName && params.functionName in wagmiMock.readContractByFn
@@ -131,6 +134,9 @@ beforeEach(() => {
   wagmiMock.txSuccess = false;
   wagmiMock.isWritePending = false;
   wagmiMock.isConfirming = false;
+  wagmiMock.publicClientCall.mockReset().mockResolvedValue({
+    data: encodeAbiParameters([{ type: 'uint256' }], [parseEther('1000')]),
+  });
 });
 
 afterEach(() => {
@@ -288,40 +294,62 @@ describe('LaunchForm (/launch single-page redesign)', () => {
 });
 
 describe('Verified Montra CTO page (/cto)', () => {
-  it('rejects invalid EVM addresses, resolves preview eligibility states, and links to /launch?cto=...', () => {
-    renderWithProviders(<CtoPage />);
+  it('rejects invalid EVM addresses, resolves live registry eligibility states, and links to /launch?cto=...', async () => {
+    const { unmount } = renderWithProviders(<CtoPage />);
 
     expect(
       screen.getByRole('heading', { name: /Migrate a Token from Montra/i }),
     ).toBeInTheDocument();
 
-    const input = screen.getByLabelText(/Montra Origin Token Address/i);
+    const unconfiguredInput = screen.getByLabelText(/Montra Origin Token Address/i);
 
     // Invalid EVM address rejection
-    fireEvent.change(input, { target: { value: 'not-an-address' } });
+    fireEvent.change(unconfiguredInput, { target: { value: 'not-an-address' } });
     expect(screen.getByRole('alert')).toHaveTextContent(/valid token address/i);
 
-    // Already Migrated preview CTO origin from PREVIEW_TOKENS
+    // Unconfigured contracts surface unavailable instead of fabricated status
     const migratedOrigin = getAddress('0x7777000000000000000000000000000000000001');
-    fireEvent.change(input, { target: { value: migratedOrigin } });
-    expect(screen.getByText('Already Migrated')).toBeInTheDocument();
+    fireEvent.change(unconfiguredInput, { target: { value: migratedOrigin } });
+    expect(screen.getByText('Registry Check Unavailable')).toBeInTheDocument();
+    unmount();
 
-    // Unregistered preview address
-    fireEvent.change(input, {
-      target: { value: '0x000000000000000000000000000000000000dEaD' },
+    await withConfiguredContracts(() => {
+      // Already Migrated (ctoUsed == true)
+      wagmiMock.readContractByFn = { ctoUsed: true, isRegistered: true };
+      const { rerender } = renderWithProviders(<CtoPage />);
+      const input = screen.getByLabelText(/Montra Origin Token Address/i);
+      fireEvent.change(input, { target: { value: migratedOrigin } });
+      expect(screen.getByText('Already Migrated')).toBeInTheDocument();
+
+      // Unregistered address (ctoUsed == false, isRegistered == false)
+      wagmiMock.readContractByFn = { ctoUsed: false, isRegistered: false };
+      rerender(
+        <Providers>
+          <CtoPage />
+        </Providers>,
+      );
+      fireEvent.change(input, {
+        target: { value: '0x000000000000000000000000000000000000dEaD' },
+      });
+      expect(screen.getByText('Not Registered on Montra')).toBeInTheDocument();
+
+      // Eligible Montra origin (ctoUsed == false, isRegistered == true)
+      wagmiMock.readContractByFn = { ctoUsed: false, isRegistered: true };
+      rerender(
+        <Providers>
+          <CtoPage />
+        </Providers>,
+      );
+      const eligibleOrigin = getAddress('0x7777000000000000000000000000000000000099');
+      fireEvent.change(input, { target: { value: eligibleOrigin } });
+      expect(
+        screen.getByText(/Eligible for Verified Montra CTO · 1\.2x Day-1 Arena Ranking Boost/i),
+      ).toBeInTheDocument();
+      expect(screen.getByText(/50% anti-wash cap unchanged/i)).toBeInTheDocument();
+
+      const ctaLink = screen.getByRole('link', { name: /Launch Verified CTO/i });
+      expect(ctaLink).toHaveAttribute('href', `/launch?cto=${eligibleOrigin}`);
     });
-    expect(screen.getByText('Not Registered on Montra')).toBeInTheDocument();
-
-    // Eligible Montra origin -> shows 1.2x Day-1 Boost and /launch?cto= link
-    const eligibleOrigin = getAddress('0x7777000000000000000000000000000000000099');
-    fireEvent.change(input, { target: { value: eligibleOrigin } });
-    expect(
-      screen.getByText(/Eligible for Verified Montra CTO · 1\.2x Day-1 Arena Ranking Boost/i),
-    ).toBeInTheDocument();
-    expect(screen.getByText(/50% anti-wash cap unchanged/i)).toBeInTheDocument();
-
-    const ctaLink = screen.getByRole('link', { name: /Launch Verified CTO/i });
-    expect(ctaLink).toHaveAttribute('href', `/launch?cto=${eligibleOrigin}`);
   });
 });
 
@@ -497,46 +525,56 @@ describe('TradeAndDividendFeed', () => {
 
 describe('Token Detail Trading Terminal (/token/[address])', () => {
   it('renders invalid-address and not-found fallbacks cleanly with back-to-explore links', async () => {
-    const invalidUi = await TokenDetailPage({
-      params: Promise.resolve({ address: 'invalid-token-address' }),
-    });
-    const { rerender } = renderWithProviders(invalidUi);
-    expect(screen.getByText(/Invalid Token Address/i)).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /All markets/i })).toHaveAttribute('href', '/markets');
+    const restoreApi = installFixtureApiMock();
+    try {
+      const invalidUi = await TokenDetailPage({
+        params: Promise.resolve({ address: 'invalid-token-address' }),
+      });
+      const { rerender } = renderWithProviders(invalidUi);
+      expect(screen.getByText(/Invalid Token Address/i)).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: /All markets/i })).toHaveAttribute('href', '/markets');
 
-    const unknownUi = await TokenDetailPage({
-      params: Promise.resolve({ address: '0x9999000000000000000000000000000000009999' }),
-    });
-    rerender(<Providers>{unknownUi}</Providers>);
-    await waitFor(() => {
-      expect(screen.getByText(/Token Not Found/i)).toBeInTheDocument();
-    });
-    expect(screen.getByRole('link', { name: /All markets/i })).toHaveAttribute('href', '/markets');
+      const unknownUi = await TokenDetailPage({
+        params: Promise.resolve({ address: '0x9999000000000000000000000000000000009999' }),
+      });
+      rerender(<Providers>{unknownUi}</Providers>);
+      await waitFor(() => {
+        expect(screen.getByText(/Token Not Found/i)).toBeInTheDocument();
+      });
+      expect(screen.getByRole('link', { name: /All markets/i })).toHaveAttribute('href', '/markets');
+    } finally {
+      restoreApi();
+    }
   });
 
   it('composes full trading terminal with header, OHLCV chart, Zap panel, dividends, X card, referral box, and feed', async () => {
-    // PREVIEW_TOKENS[2] = Jensen Compute (vaultMode: 2 Combo 50/50, isCto: true, xHandle: 'kinetiq_ai')
-    const comboCtoToken = PREVIEW_TOKENS[2]!;
-    const pageUi = await TokenDetailPage({
-      params: Promise.resolve({ address: comboCtoToken.address }),
-    });
+    const restoreApi = installFixtureApiMock();
+    try {
+      // PREVIEW_TOKENS[2] = Jensen Compute (vaultMode: 2 Combo 50/50, isCto: true, xHandle: 'kinetiq_ai')
+      const comboCtoToken = PREVIEW_TOKENS[2]!;
+      const pageUi = await TokenDetailPage({
+        params: Promise.resolve({ address: comboCtoToken.address }),
+      });
 
-    const { container } = renderWithProviders(pageUi);
+      const { container } = renderWithProviders(pageUi);
 
-    await waitFor(() => {
-      expect(screen.getByRole('heading', { name: /Jensen Compute/i })).toBeInTheDocument();
-    });
+      await waitFor(() => {
+        expect(screen.getByRole('heading', { name: /Jensen Compute/i })).toBeInTheDocument();
+      });
 
-    expect(screen.getAllByText(/\$JENSN/i).length).toBeGreaterThan(0);
-    expect(screen.getByText('Montra CTO')).toBeInTheDocument();
-    expect(screen.getByText('@kinetiq_ai')).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: /What's inside/i })).toBeInTheDocument();
-    expect(
-      screen.getByRole('button', { name: /Copy Referral Link · Earn 25% Instant HYPE/i }),
-    ).toBeInTheDocument();
-    expect(screen.getAllByTestId('ohlcv-candle').length).toBeGreaterThan(0);
-    expect(screen.getByRole('tab', { name: /Recent Swaps/i })).toBeInTheDocument();
-    expect(container.innerHTML).not.toContain('data:');
+      expect(screen.getAllByText(/\$JENSN/i).length).toBeGreaterThan(0);
+      expect(screen.getByText('Montra CTO')).toBeInTheDocument();
+      expect(screen.getByText('@kinetiq_ai')).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: /What's inside/i })).toBeInTheDocument();
+      expect(
+        screen.getByRole('button', { name: /Copy Referral Link · Earn 25% Instant HYPE/i }),
+      ).toBeInTheDocument();
+      expect(screen.getAllByTestId('ohlcv-candle').length).toBeGreaterThan(0);
+      expect(screen.getByRole('tab', { name: /Recent Swaps/i })).toBeInTheDocument();
+      expect(container.innerHTML).not.toContain('data:');
+    } finally {
+      restoreApi();
+    }
   });
 });
 
@@ -637,6 +675,9 @@ describe('On-chain writeContract parity & SSR safety', () => {
       renderWithProviders(<ZapTradePanel token={usdcToken} />);
 
       fireEvent.click(screen.getByRole('button', { name: '1 HYPE' }));
+      await waitFor(() => {
+        expect(screen.getByTestId('zap-estimated-out')).toHaveTextContent(/1,000/);
+      });
       fireEvent.click(screen.getByRole('button', { name: /^Buy \$SLVRX$/i }));
 
       await waitFor(() => {
@@ -650,15 +691,21 @@ describe('On-chain writeContract parity & SSR safety', () => {
       };
       expect(buyCall.functionName).toBe('buyExactHype');
       expect(buyCall.value).toBe(parseEther('1'));
-      expect(buyCall.args[1]).toBeGreaterThan(0n);
+      expect(buyCall.args[1]).toBe(parseEther('990')); // 1% slippage on 1000 simulated tokens
       expect(buyCall.args[2]).toBe(refAddr);
       expect(buyCall.args[3]).toBe(500); // USDC canonical V3 tier
 
       // Switch to Sell with keepQuote enabled
+      wagmiMock.publicClientCall.mockResolvedValue({
+        data: encodeAbiParameters([{ type: 'uint256' }], [25_000_000n]), // 25 USDC
+      });
       fireEvent.click(screen.getByRole('tab', { name: /Sell/i }));
       fireEvent.click(screen.getByRole('switch', { name: /Keep Quote Asset/i }));
       fireEvent.change(screen.getByLabelText(/You sell \(\$SLVRX\)/i), {
         target: { value: '1000' },
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('zap-estimated-out')).toHaveTextContent(/25 USDC/i);
       });
       fireEvent.click(screen.getByRole('button', { name: /^Sell \$SLVRX$/i }));
 
@@ -672,7 +719,7 @@ describe('On-chain writeContract parity & SSR safety', () => {
       };
       expect(sellCall.functionName).toBe('sellExactMeme');
       expect(sellCall.args[1]).toBe(parseEther('1000'));
-      expect(sellCall.args[2]).toBeGreaterThan(0n);
+      expect(sellCall.args[2]).toBe(24_750_000n); // 1% slippage on 25 USDC simulated proceeds
       expect(sellCall.args[3]).toBe(refAddr);
       expect(sellCall.args[4]).toBe(true);
       expect(sellCall.args[5]).toBe(500);
@@ -721,33 +768,35 @@ describe('On-chain writeContract parity & SSR safety', () => {
     });
   });
 
-  it('quotes and submits buy/sell on a freshly launched XAUt0 pool when priceUsd is 0 via liveSqrtPriceX96 fallback', async () => {
+  it('quotes and submits buy/sell on a freshly launched pool when priceUsd is 0 via eth_call ZapRouter simulation', async () => {
     await withConfiguredContracts(async () => {
-      const freshGoldToken = {
+      const freshToken = {
         ...PREVIEW_TOKENS[0]!,
         address: getAddress('0xcE40a8a0e9b85939F6446C303E572F9C14bc901D'),
         name: 'Bar Cat',
         symbol: 'BCAT',
-        quoteAsset: getAddress(ELYSIUM_ADDRESSES.XAUT0),
-        rewardAsset: getAddress(ELYSIUM_ADDRESSES.XAUT0),
+        quoteAsset: zeroAddress,
+        rewardAsset: zeroAddress,
         priceUsd: '0',
       };
-
-      // Encodes sqrtPriceX96 = 2^96 * 10^10 inside slot0 low 160 bits (typical 6-dec quote vs 18-dec meme initial tick)
-      const sqrtPriceX96Hex = `0x${(1n << 96n).toString(16).padStart(64, '0')}`;
 
       wagmiMock.isConnected = true;
       wagmiMock.address = getAddress('0x8888000000000000000000000000000000000001');
       wagmiMock.readContractData = 10n ** 26n;
       wagmiMock.readContractByFn = {
-        extsload: sqrtPriceX96Hex,
         poolKeys: undefined,
       };
+      wagmiMock.publicClientCall.mockResolvedValue({
+        data: encodeAbiParameters([{ type: 'uint256' }], [parseEther('25000000')]),
+      });
       wagmiMock.writeContractAsync.mockResolvedValue(`0x${'ef'.repeat(32)}`);
 
-      renderWithProviders(<ZapTradePanel token={freshGoldToken} />);
+      renderWithProviders(<ZapTradePanel token={freshToken} />);
 
       fireEvent.click(screen.getByRole('button', { name: '1 HYPE' }));
+      await waitFor(() => {
+        expect(screen.getByTestId('zap-estimated-out')).toHaveTextContent(/25,000,000/);
+      });
       fireEvent.click(screen.getByRole('button', { name: /^Buy \$BCAT$/i }));
 
       await waitFor(() => {
@@ -761,11 +810,17 @@ describe('On-chain writeContract parity & SSR safety', () => {
       };
       expect(buyCall.functionName).toBe('buyExactHype');
       expect(buyCall.value).toBe(parseEther('1'));
-      expect(buyCall.args[1]).toBeGreaterThan(0n);
+      expect(buyCall.args[1]).toBe(parseEther('24750000'));
 
+      wagmiMock.publicClientCall.mockResolvedValue({
+        data: encodeAbiParameters([{ type: 'uint256' }], [parseEther('0.95')]),
+      });
       fireEvent.click(screen.getByRole('tab', { name: /Sell/i }));
       fireEvent.change(screen.getByLabelText(/You sell \(\$BCAT\)/i), {
         target: { value: '1000000' },
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('zap-estimated-out')).toHaveTextContent(/0\.95 HYPE/);
       });
       fireEvent.click(screen.getByRole('button', { name: /^Sell \$BCAT$/i }));
 
@@ -778,7 +833,7 @@ describe('On-chain writeContract parity & SSR safety', () => {
         args: [unknown, bigint, bigint, Address, boolean, number, bigint];
       };
       expect(sellCall.functionName).toBe('sellExactMeme');
-      expect(sellCall.args[2]).toBeGreaterThan(0n);
+      expect(sellCall.args[2]).toBe(parseEther('0.9405'));
     });
   });
 

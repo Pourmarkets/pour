@@ -40,7 +40,6 @@ import { fetchTokens } from '@/lib/api';
 import { getWebConfig } from '@/lib/config';
 import { formatCompactUsd, formatHypeFromWei, formatTokenAmount, formatUsd } from '@/lib/format';
 import { DIRECT_QUOTE_OPTIONS, EXPLORER_BASE } from '@/lib/launch';
-import { listPreviewTokens } from '@/lib/previewData';
 import { buildReferralUrl } from '@/lib/referral';
 import { formatWalletError } from '@/lib/walletError';
 
@@ -147,14 +146,12 @@ export function PortfolioView() {
     },
   });
 
-  const { data: tokensResult } = useQuery({
+  const tokensQuery = useQuery({
     queryKey: pourQueryKeys.tokens({ filter: 'all', sort: 'trending', limit: 24 }),
     queryFn: () => fetchTokens({ filter: 'all', sort: 'trending', limit: 24 }),
-    placeholderData: () => ({
-      data: listPreviewTokens({ filter: 'all', sort: 'trending', limit: 24 }),
-      isPreview: true,
-    }),
+    retry: false,
   });
+  const tokensResult = tokensQuery.data;
 
   const { writeContractAsync, data: claimTxHash, isPending: isClaimWriting } = useWriteContract();
   const { isLoading: isClaimConfirming, isSuccess: isClaimConfirmed } =
@@ -563,68 +560,98 @@ export function PortfolioView() {
                 </Link>
               </div>
 
-              <div className="pour-dtable">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Token</th>
-                      <th>Reward</th>
-                      <th>Market cap</th>
-                      <th>Paid to holders</th>
-                      <th className="text-right">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {activeMarkets.map((token) => (
-                      <tr key={token.address}>
-                        <td>
-                          <Link
-                            href={`/token/${token.address}`}
-                            className="flex min-w-0 items-center gap-3"
-                          >
-                            <TokenAvatar
-                              symbol={token.symbol}
-                              name={token.name}
-                              imageUrl={token.imageUrl}
-                              size={34}
-                            />
-                            <div className="min-w-0">
-                              <p className="truncate text-sm font-semibold text-[var(--ink)]">
-                                {token.name}
-                              </p>
-                              <p className="font-mono text-[11px] text-[var(--ink2)]">
-                                ${token.symbol}
-                              </p>
-                            </div>
-                          </Link>
-                        </td>
-                        <td>
-                          {token.dividendRewardAsset.toLowerCase() !== zeroAddress ? (
-                            <AssetBadge address={token.dividendRewardAsset} size="sm" />
-                          ) : (
-                            <span className="font-mono text-xs text-[var(--ink2)]">HYPE</span>
-                          )}
-                        </td>
-                        <td className="font-mono text-xs font-semibold tabular-nums">
-                          {formatCompactUsd(token.marketCapUsd)} MC
-                        </td>
-                        <td className="font-mono text-xs tabular-nums text-[var(--up)]">
-                          {formatUsd(token.totalDividendsUsd)} paid
-                        </td>
-                        <td className="text-right">
-                          <Link
-                            href={`/token/${token.address}`}
-                            className="pour-btn pour-btn-sm inline-flex items-center gap-1 text-xs"
-                          >
-                            <span>Manage</span>
-                            <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
-                          </Link>
-                        </td>
+              {tokensQuery.isPending ? (
+                <div
+                  data-testid="portfolio-markets-loading"
+                  aria-label="Loading active dividend pools"
+                  className="pour-card space-y-3 p-5"
+                >
+                  {Array.from({ length: 3 }, (_, idx) => (
+                    <div
+                      key={idx}
+                      className="h-10 animate-pulse rounded-lg bg-[var(--pour-surface-secondary)]"
+                    />
+                  ))}
+                </div>
+              ) : tokensQuery.isError ? (
+                <div
+                  role="alert"
+                  data-testid="portfolio-markets-error"
+                  className="pour-card p-6 text-center text-sm text-[var(--ink2)]"
+                >
+                  Live data is unavailable right now.
+                </div>
+              ) : activeMarkets.length === 0 ? (
+                <div
+                  data-testid="portfolio-markets-empty"
+                  className="pour-card p-6 text-center text-sm text-[var(--ink2)]"
+                >
+                  No tokens have launched yet.
+                </div>
+              ) : (
+                <div className="pour-dtable">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Token</th>
+                        <th>Reward</th>
+                        <th>Market cap</th>
+                        <th>Paid to holders</th>
+                        <th className="text-right">Action</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody>
+                      {activeMarkets.map((token) => (
+                        <tr key={token.address}>
+                          <td>
+                            <Link
+                              href={`/token/${token.address}`}
+                              className="flex min-w-0 items-center gap-3"
+                            >
+                              <TokenAvatar
+                                symbol={token.symbol}
+                                name={token.name}
+                                imageUrl={token.imageUrl}
+                                size={34}
+                              />
+                              <div className="min-w-0">
+                                <p className="truncate text-sm font-semibold text-[var(--ink)]">
+                                  {token.name}
+                                </p>
+                                <p className="font-mono text-[11px] text-[var(--ink2)]">
+                                  ${token.symbol}
+                                </p>
+                              </div>
+                            </Link>
+                          </td>
+                          <td>
+                            {token.dividendRewardAsset.toLowerCase() !== zeroAddress ? (
+                              <AssetBadge address={token.dividendRewardAsset} size="sm" />
+                            ) : (
+                              <span className="font-mono text-xs text-[var(--ink2)]">HYPE</span>
+                            )}
+                          </td>
+                          <td className="font-mono text-xs font-semibold tabular-nums">
+                            {formatCompactUsd(token.marketCapUsd)} MC
+                          </td>
+                          <td className="font-mono text-xs tabular-nums text-[var(--up)]">
+                            {formatUsd(token.totalDividendsUsd)} paid
+                          </td>
+                          <td className="text-right">
+                            <Link
+                              href={`/token/${token.address}`}
+                              className="pour-btn pour-btn-sm inline-flex items-center gap-1 text-xs"
+                            >
+                              <span>Manage</span>
+                              <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                            </Link>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </section>
           </div>
         )}

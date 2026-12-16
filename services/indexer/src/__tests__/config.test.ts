@@ -43,8 +43,6 @@ describe('loadIndexerConfig', () => {
       'https://rpc.elysium.kinetiq.xyz/rpc',
       'https://RPC.ELYSIUM.KINETIQ.XYZ/v1',
       'https://testnet-rpc.elysium.kinetiq.xyz/rpc',
-      'https://rpc.elysium.network:8443/rpc',
-      'http://testnet-rpc.elysium.network',
     ];
 
     for (const url of publicVariants) {

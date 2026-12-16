@@ -23,12 +23,11 @@ import {
   formatUsd,
   shortenAddress,
 } from '@/lib/format';
+import { EXPLORER_BASE } from '@/lib/launch';
 import { getAssetDecimals } from '@/lib/pool';
-import { PREVIEW_NOW_SECONDS } from '@/lib/previewData';
 import { formatWalletError } from '@/lib/walletError';
 
 const ESCROW_WINDOW_SECONDS = 60 * 86_400;
-const EXPLORER_BASE = 'https://explorer.elysium.kinetiq.xyz';
 
 export function resolveVaultQuoteDecimals(quoteAsset: string): number {
   return getAssetDecimals(quoteAsset);
@@ -48,7 +47,7 @@ export function computeVaultExpiryState(
   options: {
     readonly mounted: boolean;
     readonly nowSeconds: number | null;
-    readonly isPreview: boolean;
+    readonly isPreview?: boolean;
   },
 ): VaultExpiryState {
   if (!options.mounted) {
@@ -61,9 +60,7 @@ export function computeVaultExpiryState(
     };
   }
 
-  const clock = options.isPreview
-    ? PREVIEW_NOW_SECONDS
-    : (options.nowSeconds ?? PREVIEW_NOW_SECONDS);
+  const clock = options.nowSeconds ?? Math.floor(Date.now() / 1000);
   const secondsRemaining = Math.max(0, vault.expiresAt - clock);
   const expired = vault.expired || secondsRemaining === 0;
   const progressPercent = expired
@@ -81,7 +78,6 @@ export function computeVaultExpiryState(
 
 export interface UnclaimedVaultCardProps {
   readonly vault: UnclaimedXVault;
-  readonly isPreview?: boolean;
   readonly onOpenClaimModal: (vault: UnclaimedXVault) => void;
   readonly className?: string;
 }
@@ -89,7 +85,6 @@ export interface UnclaimedVaultCardProps {
 /** Elevated porcelain card for an X-handle fee escrow vault with 60-day expiry tracker and claim action. */
 export function UnclaimedVaultCard({
   vault,
-  isPreview = false,
   onOpenClaimModal,
   className = '',
 }: UnclaimedVaultCardProps) {
@@ -122,7 +117,6 @@ export function UnclaimedVaultCard({
   const expiry = computeVaultExpiryState(vault, {
     mounted,
     nowSeconds,
-    isPreview,
   });
 
   const quoteMeta = resolveAssetMeta(vault.quoteAsset);

@@ -5,6 +5,7 @@ import {
   DEFAULT_VANITY_MASK,
   DEFAULT_VANITY_SUFFIX,
   ELYSIUM_ADDRESSES,
+  ELYSIUM_MAINNET,
   HARD_ASSET_CATALOG,
   POUR_SPLIT_BURN_BPS,
   POUR_SPLIT_DIVIDEND_BPS,
@@ -24,7 +25,7 @@ import {
   zeroHash,
 } from 'viem';
 
-export const EXPLORER_BASE = 'https://explorer.elysium.kinetiq.xyz';
+export const EXPLORER_BASE = ELYSIUM_MAINNET.blockExplorers?.default.url ?? 'https://elysium.kinetiq.xyz';
 export const MAX_TOKEN_IMAGE_BYTES = 2 * 1024 * 1024;
 export const MAX_TEAM_SPLITS = 5;
 
@@ -136,10 +137,10 @@ export const HARD_ASSET_LAUNCH_OPTIONS: readonly HardAssetOption[] = HARD_ASSET_
   accentColor: asset.accentColor,
 }));
 
+export const PAIR_UNAVAILABLE_REASON = 'No Elysium market yet';
+
 export const LAUNCH_PAIR_GROUPS = [
-  { label: 'Crypto', symbols: ['HYPE', 'kHYPE', 'KNTQ', 'USDC', 'UBTC', 'UETH'] },
-  { label: 'Gold', symbols: ['XAUt0'] },
-  { label: 'Stocks', symbols: ['wNVDAx', 'EQSPCX', 'wSPYx', 'EQTSLA', 'wQQQx'] },
+  { label: 'Crypto', symbols: ['HYPE', 'USDC'] },
 ] as const;
 
 export const LAUNCH_PAIR_DISPLAY: Readonly<

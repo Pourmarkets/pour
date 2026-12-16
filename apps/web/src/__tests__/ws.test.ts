@@ -1,6 +1,6 @@
 import { getAddress } from 'viem';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getPreviewStats, PREVIEW_TOKENS } from '@/lib/previewData';
+import { getPreviewStats, PREVIEW_TOKENS } from './fixtures/previewData';
 import { PourWsClient, type WsLike, type WsServerMessage, normalizeWsChannel } from '@/lib/ws';
 
 class MockBrowserSocket implements WsLike {

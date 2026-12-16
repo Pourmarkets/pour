@@ -98,31 +98,6 @@ function resolveInsideBadge(token: TokenSummary): { readonly label: string; read
   };
 }
 
-function buildDeterministicSeries(token: TokenSummary): {
-  readonly changePct: number;
-  readonly points: readonly number[];
-} {
-  let seed = hashSeed(token.address.toLowerCase()) || 7;
-  const nextRand = (): number => {
-    seed = (seed * 16807) % 2147483647;
-    return (seed - 1) / 2147483646;
-  };
-  const vol = Number.parseFloat(token.volume24hUsd);
-  const mc = Number.parseFloat(token.marketCapUsd);
-  const ratio = Number.isFinite(vol) && Number.isFinite(mc) && mc > 0 ? vol / mc : 0.08;
-  const baseChange = (ratio * 100 * 0.9 + (nextRand() - 0.35) * 18);
-  const clampedChange = Math.max(-45, Math.min(95, baseChange));
-
-  const points: number[] = [];
-  let level = clampedChange >= 0 ? 0.32 : 0.68;
-  const drift = clampedChange >= 0 ? 0.018 : -0.018;
-  for (let i = 0; i < 24; i++) {
-    level = Math.max(0.08, Math.min(0.92, level + drift + (nextRand() - 0.5) * 0.16));
-    points.push(level);
-  }
-  return { changePct: clampedChange, points };
-}
-
 function buildSparklinePoints(values: readonly number[]): string {
   const count = Math.max(values.length - 1, 1);
   return values
@@ -168,16 +143,15 @@ export const MarketTokenRow = memo(function MarketTokenRow({
   const rewardBadge = resolveInsideBadge(token);
   const age = formatAge(token.launchedAt, nowSeconds);
 
-  const derived = useMemo(() => buildDeterministicSeries(token), [token]);
-  const change = change24hPct ?? livePatch.change24hPct ?? derived.changePct;
+  const change = change24hPct ?? livePatch.change24hPct ?? null;
   const points =
     sparkline && sparkline.length >= 2
       ? sparkline
       : livePatch.sparkline && livePatch.sparkline.length >= 2
         ? livePatch.sparkline
-        : derived.points;
-  const isUp = change >= 0;
-  const polyPoints = useMemo(() => buildSparklinePoints(points), [points]);
+        : null;
+  const isUp = change !== null && change >= 0;
+  const polyPoints = useMemo(() => (points ? buildSparklinePoints(points) : null), [points]);
 
   const activeFlash = flash ?? livePatch.flash;
   const flashClass =
@@ -226,19 +200,25 @@ export const MarketTokenRow = memo(function MarketTokenRow({
       <span className="pour-age pour-hide">{age.text}</span>
 
       <span>
-        <span className={`pour-chg pour-num ${isUp ? 'up' : 'down'}`}>
-          {isUp ? '+' : ''}
-          {change.toFixed(1)}%
-        </span>
-        <svg viewBox="0 0 100 34" preserveAspectRatio="none" aria-hidden="true">
-          <polyline
-            points={polyPoints}
-            fill="none"
-            stroke={isUp ? 'var(--up)' : 'var(--down)'}
-            strokeWidth="2"
-            vectorEffect="non-scaling-stroke"
-          />
-        </svg>
+        {change !== null ? (
+          <span className={`pour-chg pour-num ${isUp ? 'up' : 'down'}`}>
+            {isUp ? '+' : ''}
+            {change.toFixed(1)}%
+          </span>
+        ) : (
+          <span className="pour-chg pour-num text-[var(--muted)]">—</span>
+        )}
+        {polyPoints && (
+          <svg viewBox="0 0 100 34" preserveAspectRatio="none" aria-hidden="true">
+            <polyline
+              points={polyPoints}
+              fill="none"
+              stroke={isUp ? 'var(--up)' : 'var(--down)'}
+              strokeWidth="2"
+              vectorEffect="non-scaling-stroke"
+            />
+          </svg>
+        )}
       </span>
     </Link>
   );

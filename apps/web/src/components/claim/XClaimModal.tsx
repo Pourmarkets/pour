@@ -31,7 +31,7 @@ import type { ClaimAttestationResponse } from '@/lib/schemas';
 import { formatWalletError } from '@/lib/walletError';
 
 export const PENDING_X_CLAIM_STORAGE_KEY = 'pour:x-claim-pending';
-const EXPLORER_BASE = 'https://explorer.elysium.kinetiq.xyz';
+import { EXPLORER_BASE } from '@/lib/launch';
 
 export interface OAuthCallbackParams {
   readonly code: string;
@@ -156,8 +156,8 @@ export function XClaimModal({
       })
       .catch((error: unknown) => {
         if (!isMountedRef.current || activeRequestKeyRef.current !== requestKey) return;
-        if (error instanceof ApiClientError && error.code === 'PREVIEW_MODE_READONLY') {
-          setFeedback('Preview mode — X verification requires the live POUR server.');
+        if (error instanceof ApiClientError && error.code === 'API_UNAVAILABLE') {
+          setFeedback('Live data is unavailable right now. X verification requires the POUR API.');
         } else {
           setFeedback(
             error instanceof Error ? error.message : 'Unable to verify your X sign-in. Please try again.',
@@ -201,7 +201,7 @@ export function XClaimModal({
     }
 
     if (!webConfig.apiUrl) {
-      setFeedback('Preview mode — X verification opens once the live POUR server is active.');
+      setFeedback('X verification requires a live POUR API connection.');
       return;
     }
 
@@ -224,8 +224,8 @@ export function XClaimModal({
         window.location.assign(response.authorizeUrl);
       }
     } catch (error) {
-      if (error instanceof ApiClientError && error.code === 'PREVIEW_MODE_READONLY') {
-        setFeedback('Preview mode — X verification opens once the live POUR server is active.');
+      if (error instanceof ApiClientError && error.code === 'API_UNAVAILABLE') {
+        setFeedback('X verification requires a live POUR API connection.');
       } else {
         setFeedback(
           error instanceof Error ? error.message : 'Unable to start X verification.',

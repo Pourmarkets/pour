@@ -101,15 +101,6 @@ function prefersReducedMotion(): boolean {
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
-const DEFAULT_TOASTS = [
-  '+0.0004 UBTC to holders',
-  'Buy 12.0 HYPE',
-  '+1 holder',
-  'Bitcoin landed',
-  'Buy 3.2 HYPE',
-  '+0.0011 UBTC to holders',
-] as const;
-
 export interface HeroVesselProps {
   readonly heroRef: RefObject<HTMLElement | null>;
   readonly h1Ref: RefObject<HTMLHeadingElement | null>;
@@ -125,12 +116,12 @@ export function HeroVessel({ heroRef, h1Ref, toastItems }: HeroVesselProps) {
   const zzRef = useRef<SVGGElement | null>(null);
   const capRefs = useRef<Array<HTMLSpanElement | null>>([null, null, null]);
   const toastsRef = useRef<HTMLDivElement | null>(null);
-  const toastPoolRef = useRef<readonly string[]>(DEFAULT_TOASTS);
+  const toastPoolRef = useRef<readonly string[]>([]);
 
   const [webglUnavailable, setWebglUnavailable] = useState(false);
 
   useEffect(() => {
-    toastPoolRef.current = toastItems && toastItems.length > 0 ? toastItems : DEFAULT_TOASTS;
+    toastPoolRef.current = toastItems && toastItems.length > 0 ? toastItems : [];
   }, [toastItems]);
 
   useEffect(() => {
@@ -365,7 +356,8 @@ export function HeroVessel({ heroRef, h1Ref, toastItems }: HeroVesselProps) {
       if (box.childElementCount >= 3) return;
 
       const pool = toastPoolRef.current;
-      const label = pool[toastIndex++ % pool.length] ?? DEFAULT_TOASTS[0];
+      if (pool.length === 0) return;
+      const label = pool[toastIndex++ % pool.length]!;
       const chip = document.createElement('span');
       chip.className = 'pour-toast';
       chip.textContent = label;

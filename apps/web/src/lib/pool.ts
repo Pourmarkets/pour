@@ -1,20 +1,81 @@
-import { type CanonicalStats, ELYSIUM_ADDRESSES, HARD_ASSET_CATALOG } from '@pour/shared';
+import {
+  type CanonicalStats,
+  DEAD_ADDRESS,
+  ELYSIUM_ADDRESSES,
+  HARD_ASSET_CATALOG,
+  POOL_MANAGER_ABI,
+  ZAP_ROUTER_ABI,
+} from '@pour/shared';
 import {
   type Address,
   type Hex,
+  type PublicClient,
+  type StateOverride,
+  decodeFunctionResult,
   encodeAbiParameters,
+  encodeFunctionData,
+  encodePacked,
   formatUnits,
   getAddress,
   keccak256,
+  toHex,
   zeroAddress,
 } from 'viem';
 
 export const POOL_TICK_SPACING = 200;
 export const POOL_SWAP_FEE = 0;
 
-const Q192 = 1n << 192n;
 const POOLS_MAPPING_SLOT = 6n;
 const MASK_160 = (1n << 160n) - 1n;
+const MASK_128 = (1n << 128n) - 1n;
+
+export const UNISWAP_V3_POOL_INIT_CODE_HASH =
+  '0xe34f199b19b2b4f47f68442619d555527d244f78a3297ea89325f843f87b8b54' as const;
+
+export const UNISWAP_V3_POOL_ROUTE_ABI = [
+  {
+    type: 'function',
+    name: 'slot0',
+    inputs: [],
+    outputs: [
+      { name: 'sqrtPriceX96', type: 'uint160' },
+      { name: 'tick', type: 'int24' },
+      { name: 'observationIndex', type: 'uint16' },
+      { name: 'observationCardinality', type: 'uint16' },
+      { name: 'observationCardinalityNext', type: 'uint16' },
+      { name: 'feeProtocol', type: 'uint8' },
+      { name: 'unlocked', type: 'bool' },
+    ],
+    stateMutability: 'view',
+  },
+  {
+    type: 'function',
+    name: 'liquidity',
+    inputs: [],
+    outputs: [{ name: '', type: 'uint128' }],
+    stateMutability: 'view',
+  },
+] as const;
+
+export const PAIR_ROUTE_CALLS_PER_ASSET = 4;
+
+// OpenZeppelin v5 ERC20 storage layout verified via `forge inspect MemeToken storageLayout`.
+const MEME_TOKEN_BALANCES_SLOT = 0n;
+const MEME_TOKEN_ALLOWANCES_SLOT = 1n;
+
+/** Dedicated EOA address used as `from` during `buyExactHype` `eth_call` simulations when disconnected. */
+export const SIMULATION_BUYER: Address = getAddress('0x000000000000000000000000000000000000cAfE');
+
+/**
+ * Guaranteed-excluded EOA (`DEAD_ADDRESS`) used as `from` during `sellExactMeme` `eth_call` simulations.
+ * `HardAssetDividendVault` permanently excludes `DEAD_ADDRESS` for every registered `MemeToken`, so
+ * overriding `_balances` and `_allowances` never underflows `holderBalance` during `onTokenTransfer`.
+ */
+export const SIMULATION_SELLER: Address = getAddress(DEAD_ADDRESS);
+
+const SIMULATION_DEADLINE = (1n << 64n) - 1n;
+const SIMULATION_GAS_BUFFER_WEI = 10n * 10n ** 18n;
+const MIN_BUY_REF_HYPE_WEI = 10n ** 15n; // 0.001 HYPE
 
 export const MONTRA_REGISTRY_ABI = [
   {
@@ -39,6 +100,13 @@ export interface DerivedPoolInfo {
   readonly poolId: Hex;
   readonly tokenIsCurrency0: boolean;
 }
+
+export interface ZapQuoteResult {
+  readonly amountOut: bigint;
+  readonly priceImpactPct: number | null;
+}
+
+export type EthCallClient = Pick<PublicClient, 'call'>;
 
 const V3_FEE_TIER_BY_ASSET = new Map<string, number>([
   [ELYSIUM_ADDRESSES.HYPE.toLowerCase(), 0],
@@ -153,6 +221,176 @@ export function resolveV3FeeTier(quoteAsset: Address | string): number {
   return V3_FEE_TIER_BY_ASSET.get(normalized) ?? 3_000;
 }
 
+/** Maps standard Uniswap V4 fee tiers to canonical hookless tick spacing (matches `ZapRouter._v4TickSpacing`). */
+export function resolveHooklessV4TickSpacing(fee: number): number {
+  if (fee === 100) return 1;
+  if (fee === 500) return 10;
+  if (fee === 3_000) return 60;
+  if (fee === 10_000) return 200;
+  return 0;
+}
+
+/** Computes the deterministic Uniswap V3 `CREATE2` pool address for `(tokenA, tokenB, fee)`. */
+export function computeUniswapV3PoolAddress(
+  tokenA: Address,
+  tokenB: Address,
+  fee: number,
+  factory: Address = ELYSIUM_ADDRESSES.UniswapV3Factory,
+): Address {
+  const a = getAddress(tokenA);
+  const b = getAddress(tokenB);
+  const [token0, token1] = BigInt(a) < BigInt(b) ? [a, b] : [b, a];
+  const salt = keccak256(
+    encodeAbiParameters(
+      [{ type: 'address' }, { type: 'address' }, { type: 'uint24' }],
+      [token0, token1, fee],
+    ),
+  );
+  const hash = keccak256(
+    encodePacked(
+      ['bytes1', 'address', 'bytes32', 'bytes32'],
+      ['0xff', getAddress(factory), salt, UNISWAP_V3_POOL_INIT_CODE_HASH],
+    ),
+  );
+  return getAddress(`0x${hash.slice(-40)}`);
+}
+
+/** Computes `PoolManager` state (`slot0`) and `liquidity` slots for a hookless native `HYPE / quoteAsset` V4 pool. */
+export function computeHooklessV4HypePoolSlots(
+  quoteAsset: Address,
+  fee: number,
+): { readonly stateSlot: Hex; readonly liquiditySlot: Hex } | null {
+  const tickSpacing = resolveHooklessV4TickSpacing(fee);
+  const normalized = getAddress(quoteAsset);
+  if (
+    tickSpacing === 0 ||
+    normalized === zeroAddress ||
+    normalized === getAddress(ELYSIUM_ADDRESSES.WHYPE)
+  ) {
+    return null;
+  }
+  const poolId = computePoolId({
+    currency0: zeroAddress,
+    currency1: normalized,
+    fee,
+    tickSpacing,
+    hooks: zeroAddress,
+  });
+  const stateSlot = computeV4PoolStateSlot(poolId);
+  const liquiditySlot = toHex(BigInt(stateSlot) + 3n, { size: 32 });
+  return { stateSlot, liquiditySlot };
+}
+
+export interface PairRouteMulticallContract {
+  readonly address: Address;
+  readonly abi: typeof POOL_MANAGER_ABI | typeof UNISWAP_V3_POOL_ROUTE_ABI;
+  readonly functionName: 'extsload' | 'slot0' | 'liquidity';
+  readonly args: readonly Hex[] | readonly [];
+  readonly chainId: number;
+}
+
+/**
+ * Builds the 4 static multicall reads verifying whether a non-HYPE pair asset has an active Elysium route:
+ * 1-2) hookless V4 native `HYPE / quoteAsset` pool `slot0` + `liquidity` via `PoolManager.extsload`,
+ * 3-4) Uniswap V3 `WHYPE / quoteAsset` pool `slot0` + `liquidity` at its deterministic CREATE2 pool address.
+ */
+export function buildPairRouteMulticallContracts(
+  quoteAsset: Address,
+  chainId: number,
+): readonly PairRouteMulticallContract[] {
+  const normalized = getAddress(quoteAsset);
+  if (normalized === zeroAddress || normalized === getAddress(ELYSIUM_ADDRESSES.WHYPE)) {
+    return [];
+  }
+  const feeTier = resolveV3FeeTier(normalized);
+  const v4Slots = computeHooklessV4HypePoolSlots(normalized, feeTier);
+  if (feeTier === 0 || !v4Slots) {
+    return [];
+  }
+  const v3Pool = computeUniswapV3PoolAddress(ELYSIUM_ADDRESSES.WHYPE, normalized, feeTier);
+  return [
+    {
+      address: ELYSIUM_ADDRESSES.PoolManager,
+      abi: POOL_MANAGER_ABI,
+      functionName: 'extsload',
+      args: [v4Slots.stateSlot],
+      chainId,
+    },
+    {
+      address: ELYSIUM_ADDRESSES.PoolManager,
+      abi: POOL_MANAGER_ABI,
+      functionName: 'extsload',
+      args: [v4Slots.liquiditySlot],
+      chainId,
+    },
+    {
+      address: v3Pool,
+      abi: UNISWAP_V3_POOL_ROUTE_ABI,
+      functionName: 'slot0',
+      args: [],
+      chainId,
+    },
+    {
+      address: v3Pool,
+      abi: UNISWAP_V3_POOL_ROUTE_ABI,
+      functionName: 'liquidity',
+      args: [],
+      chainId,
+    },
+  ];
+}
+
+export interface MulticallEntryResult {
+  readonly status?: string;
+  readonly result?: unknown;
+}
+
+/** Evaluates the 4 multicall results from `buildPairRouteMulticallContracts` to check if a live trade route exists. */
+export function evaluatePairRouteMulticallResults(
+  quoteAsset: Address,
+  results: readonly (MulticallEntryResult | undefined)[],
+): boolean {
+  const normalized = getAddress(quoteAsset);
+  if (normalized === zeroAddress || normalized === getAddress(ELYSIUM_ADDRESSES.WHYPE)) {
+    return true;
+  }
+  if (results.length < PAIR_ROUTE_CALLS_PER_ASSET) {
+    return false;
+  }
+  const [v4Slot0Res, v4LiqRes, v3Slot0Res, v3LiqRes] = results;
+
+  // Check initialized hookless V4 HYPE pool with active liquidity
+  if (
+    v4Slot0Res?.status === 'success' &&
+    typeof v4Slot0Res.result === 'string' &&
+    v4Slot0Res.result.startsWith('0x') &&
+    v4LiqRes?.status === 'success' &&
+    typeof v4LiqRes.result === 'string' &&
+    v4LiqRes.result.startsWith('0x')
+  ) {
+    const v4SqrtPrice = decodeV4SqrtPriceX96(v4Slot0Res.result as Hex);
+    const v4Liq = BigInt(v4LiqRes.result) & MASK_128;
+    if (v4SqrtPrice > 0n && v4Liq > 0n) {
+      return true;
+    }
+  }
+
+  // Check initialized Uniswap V3 WHYPE / quoteAsset pool with active in-range liquidity (quotes non-zero)
+  if (
+    v3Slot0Res?.status === 'success' &&
+    Array.isArray(v3Slot0Res.result) &&
+    typeof v3Slot0Res.result[0] === 'bigint' &&
+    v3Slot0Res.result[0] > 0n &&
+    v3LiqRes?.status === 'success' &&
+    typeof v3LiqRes.result === 'bigint' &&
+    v3LiqRes.result > 0n
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 /** Computes the Uniswap V4 `PoolManager._pools[poolId].slot0` storage slot for `extsload`. */
 export function computeV4PoolStateSlot(poolId: Hex): Hex {
   return keccak256(
@@ -163,98 +401,252 @@ export function computeV4PoolStateSlot(poolId: Hex): Hex {
   );
 }
 
-/** Extracts `sqrtPriceX96` (lower 160 bits) from a packed Uniswap V4 `slot0` word. */
+/** Extracts `sqrtPriceX96` (lower 160 bits) from a packed Uniswap V4 `slot0` storage word. */
 export function decodeV4SqrtPriceX96(slot0Word: Hex): bigint {
   return BigInt(slot0Word) & MASK_160;
 }
 
-/** Quotes exact output from Uniswap V4 `sqrtPriceX96` after POUR swap fee deduction. */
-export function quoteFromSqrtPriceX96(params: {
+/** Builds a `MemeToken` storage override granting `seller` both balance and `ZapRouter` allowance for sell simulation. */
+export function buildMemeTokenSellStateOverride(params: {
+  readonly tokenAddress: Address;
+  readonly seller: Address;
+  readonly zapRouter: Address;
+  readonly amountWei: bigint;
+}): StateOverride {
+  const token = getAddress(params.tokenAddress);
+  const seller = getAddress(params.seller);
+  const router = getAddress(params.zapRouter);
+
+  const balanceSlot = keccak256(
+    encodeAbiParameters(
+      [{ type: 'address' }, { type: 'uint256' }],
+      [seller, MEME_TOKEN_BALANCES_SLOT],
+    ),
+  );
+  const allowanceInner = keccak256(
+    encodeAbiParameters(
+      [{ type: 'address' }, { type: 'uint256' }],
+      [seller, MEME_TOKEN_ALLOWANCES_SLOT],
+    ),
+  );
+  const allowanceSlot = keccak256(
+    encodeAbiParameters(
+      [{ type: 'address' }, { type: 'bytes32' }],
+      [router, allowanceInner],
+    ),
+  );
+  const encodedAmount = toHex(params.amountWei, { size: 32 });
+
+  return [
+    {
+      address: token,
+      stateDiff: [
+        { slot: balanceSlot, value: encodedAmount },
+        { slot: allowanceSlot, value: encodedAmount },
+      ],
+    },
+  ];
+}
+
+/**
+ * Computes percentage price impact (`0..100`) by comparing a simulated trade's execution rate
+ * against a small reference trade on the same router path (fee percentage cancels out).
+ */
+export function computePriceImpactPct(params: {
   readonly amountIn: bigint;
-  readonly sqrtPriceX96: bigint;
-  readonly zeroForOne: boolean;
-  readonly feeBps: bigint;
-}): bigint {
-  if (params.amountIn <= 0n || params.sqrtPriceX96 <= 0n) return 0n;
-  if (params.feeBps < 0n || params.feeBps >= 10_000n) return 0n;
-
-  const netIn = (params.amountIn * (10_000n - params.feeBps)) / 10_000n;
-  if (netIn <= 0n) return 0n;
-
-  const priceX192 = params.sqrtPriceX96 * params.sqrtPriceX96;
-  if (priceX192 === 0n) return 0n;
-
-  if (params.zeroForOne) {
-    return (netIn * priceX192) / Q192;
+  readonly actualOut: bigint;
+  readonly refAmountIn: bigint;
+  readonly refOut: bigint;
+}): number | null {
+  if (
+    params.amountIn <= 0n ||
+    params.actualOut <= 0n ||
+    params.refAmountIn <= 0n ||
+    params.refOut <= 0n ||
+    params.amountIn <= params.refAmountIn
+  ) {
+    return null;
   }
-  return (netIn * Q192) / priceX192;
+  const expectedAtSpot = (params.refOut * params.amountIn) / params.refAmountIn;
+  if (expectedAtSpot <= 0n) {
+    return null;
+  }
+  if (params.actualOut >= expectedAtSpot) {
+    return 0;
+  }
+  const impactBps = ((expectedAtSpot - params.actualOut) * 10_000n) / expectedAtSpot;
+  return Math.min(100, Number(impactBps) / 100);
 }
 
-const DECIMAL_SCALE_18 = 10n ** 18n;
-
-/** Parses a non-negative decimal string or number into 18-decimal fixed-point BigInt without float overflow. */
-function parseDecimalTo18(raw: string | number): bigint {
-  const str = typeof raw === 'number' ? (Number.isFinite(raw) ? raw.toFixed(18) : '') : raw.trim();
-  if (!str || str.startsWith('-')) return 0n;
-  const normalized = /^[+-]?\d+(\.\d+)?[eE][+-]?\d+$/.test(str)
-    ? (() => {
-        const n = Number(str);
-        return Number.isFinite(n) && n > 0 ? n.toFixed(18) : '';
-      })()
-    : str;
-  if (!/^\d+(\.\d+)?$/.test(normalized)) return 0n;
-  const [intPart = '0', fracRaw = ''] = normalized.split('.');
-  const fracPadded = fracRaw.slice(0, 18).padEnd(18, '0');
-  try {
-    return BigInt(intPart) * DECIMAL_SCALE_18 + BigInt(fracPadded);
-  } catch {
-    return 0n;
+/** Formats a price impact percentage (`"0.42%"`, `"<0.01%"`, or `"—"` when unavailable). */
+export function formatPriceImpact(priceImpactPct: number | null): string {
+  if (priceImpactPct === null || !Number.isFinite(priceImpactPct)) {
+    return '—';
   }
+  if (priceImpactPct < 0.01) {
+    return '<0.01%';
+  }
+  return `${priceImpactPct.toFixed(2)}%`;
 }
 
-/** Estimates token output from native HYPE input using exact 18-decimal fixed-point pricing (18-dec meme output). */
-export function estimateBuyMemeOut(params: {
+/** Simulates `ZapRouter.buyExactHype` via `eth_call` with a native balance override, returning exact output and price impact. */
+export async function simulateZapBuy(params: {
+  readonly publicClient: EthCallClient;
+  readonly zapRouter: Address;
+  readonly poolKey: V4PoolKey;
   readonly hypeInWei: bigint;
-  readonly priceUsd: string;
-  readonly hypeUsd: number;
-  readonly feeBps: number;
-}): bigint {
-  if (params.hypeInWei <= 0n || !Number.isFinite(params.hypeUsd) || params.hypeUsd <= 0) return 0n;
-  const priceUsd18 = parseDecimalTo18(params.priceUsd);
-  const hypeUsd18 = parseDecimalTo18(params.hypeUsd);
-  if (priceUsd18 <= 0n || hypeUsd18 <= 0n) return 0n;
+  readonly referrer: Address;
+  readonly v3FeeTier: number;
+  readonly account?: Address;
+}): Promise<ZapQuoteResult> {
+  if (params.hypeInWei <= 0n || params.zapRouter === zeroAddress) {
+    return { amountOut: 0n, priceImpactPct: null };
+  }
 
-  const netBps = BigInt(Math.max(0, 10_000 - params.feeBps));
-  const netHypeWei = (params.hypeInWei * netBps) / 10_000n;
-  if (netHypeWei <= 0n) return 0n;
-  return (netHypeWei * hypeUsd18) / priceUsd18;
+  const zapRouter = getAddress(params.zapRouter);
+  const buyer =
+    params.account && params.account !== zeroAddress ? getAddress(params.account) : SIMULATION_BUYER;
+  const referrer =
+    params.referrer.toLowerCase() === buyer.toLowerCase() ? zeroAddress : getAddress(params.referrer);
+
+  const runBuyCall = async (amountInWei: bigint): Promise<bigint> => {
+    const data = encodeFunctionData({
+      abi: ZAP_ROUTER_ABI,
+      functionName: 'buyExactHype',
+      args: [params.poolKey, 1n, referrer, params.v3FeeTier, SIMULATION_DEADLINE],
+    });
+    const res = await params.publicClient.call({
+      account: buyer,
+      to: zapRouter,
+      data,
+      value: amountInWei,
+      stateOverride: [
+        {
+          address: buyer,
+          balance: amountInWei + SIMULATION_GAS_BUFFER_WEI,
+        },
+      ],
+    });
+    if (!res.data || res.data === '0x') {
+      return 0n;
+    }
+    return decodeFunctionResult({
+      abi: ZAP_ROUTER_ABI,
+      functionName: 'buyExactHype',
+      data: res.data,
+    });
+  };
+
+  const scaledRef = params.hypeInWei / 1_000n;
+  const refIn =
+    params.hypeInWei > MIN_BUY_REF_HYPE_WEI
+      ? scaledRef > MIN_BUY_REF_HYPE_WEI
+        ? scaledRef
+        : MIN_BUY_REF_HYPE_WEI
+      : 0n;
+
+  const [amountOut, refOut] = await Promise.all([
+    runBuyCall(params.hypeInWei),
+    refIn > 0n && refIn < params.hypeInWei ? runBuyCall(refIn).catch(() => 0n) : Promise.resolve(0n),
+  ]);
+
+  if (amountOut <= 0n) {
+    return { amountOut: 0n, priceImpactPct: null };
+  }
+
+  const priceImpactPct =
+    refIn > 0n && refOut > 0n
+      ? computePriceImpactPct({
+          amountIn: params.hypeInWei,
+          actualOut: amountOut,
+          refAmountIn: refIn,
+          refOut,
+        })
+      : 0;
+
+  return { amountOut, priceImpactPct };
 }
 
-/** Estimates quote/HYPE output from meme token input using exact 18-decimal fixed-point pricing. */
-export function estimateSellQuoteOut(params: {
+/** Simulates `ZapRouter.sellExactMeme` via `eth_call` using a `MemeToken` balance/allowance state override, returning exact proceeds and price impact. */
+export async function simulateZapSell(params: {
+  readonly publicClient: EthCallClient;
+  readonly zapRouter: Address;
+  readonly tokenAddress: Address;
+  readonly poolKey: V4PoolKey;
   readonly memeInWei: bigint;
-  readonly priceUsd: string;
-  readonly quoteUsd: number;
-  readonly quoteDecimals: number;
-  readonly feeBps: number;
-}): bigint {
-  if (params.memeInWei <= 0n || !Number.isFinite(params.quoteUsd) || params.quoteUsd <= 0) return 0n;
-  const priceUsd18 = parseDecimalTo18(params.priceUsd);
-  const quoteUsd18 = parseDecimalTo18(params.quoteUsd);
-  if (priceUsd18 <= 0n || quoteUsd18 <= 0n) return 0n;
-
-  const netBps = BigInt(Math.max(0, 10_000 - params.feeBps));
-  const netMemeWei = (params.memeInWei * netBps) / 10_000n;
-  if (netMemeWei <= 0n) return 0n;
-  const out18 = (netMemeWei * priceUsd18) / quoteUsd18;
-
-  if (params.quoteDecimals === 18) {
-    return out18;
+  readonly referrer: Address;
+  readonly keepQuote: boolean;
+  readonly v3FeeTier: number;
+}): Promise<ZapQuoteResult> {
+  if (params.memeInWei <= 0n || params.zapRouter === zeroAddress) {
+    return { amountOut: 0n, priceImpactPct: null };
   }
-  if (params.quoteDecimals < 18) {
-    return out18 / 10n ** BigInt(18 - params.quoteDecimals);
+
+  const zapRouter = getAddress(params.zapRouter);
+  const tokenAddress = getAddress(params.tokenAddress);
+  const seller = SIMULATION_SELLER;
+  const referrer =
+    params.referrer.toLowerCase() === seller.toLowerCase()
+      ? zeroAddress
+      : getAddress(params.referrer);
+
+  const runSellCall = async (amountInWei: bigint): Promise<bigint> => {
+    const data = encodeFunctionData({
+      abi: ZAP_ROUTER_ABI,
+      functionName: 'sellExactMeme',
+      args: [
+        params.poolKey,
+        amountInWei,
+        1n,
+        referrer,
+        params.keepQuote,
+        params.v3FeeTier,
+        SIMULATION_DEADLINE,
+      ],
+    });
+    const res = await params.publicClient.call({
+      account: seller,
+      to: zapRouter,
+      data,
+      stateOverride: buildMemeTokenSellStateOverride({
+        tokenAddress,
+        seller,
+        zapRouter,
+        amountWei: amountInWei,
+      }),
+    });
+    if (!res.data || res.data === '0x') {
+      return 0n;
+    }
+    return decodeFunctionResult({
+      abi: ZAP_ROUTER_ABI,
+      functionName: 'sellExactMeme',
+      data: res.data,
+    });
+  };
+
+  const refIn = params.memeInWei >= 200n ? params.memeInWei / 200n : 0n;
+
+  const [amountOut, refOut] = await Promise.all([
+    runSellCall(params.memeInWei),
+    refIn > 0n && refIn < params.memeInWei ? runSellCall(refIn).catch(() => 0n) : Promise.resolve(0n),
+  ]);
+
+  if (amountOut <= 0n) {
+    return { amountOut: 0n, priceImpactPct: null };
   }
-  return out18 * 10n ** BigInt(params.quoteDecimals - 18);
+
+  const priceImpactPct =
+    refIn > 0n && refOut > 0n
+      ? computePriceImpactPct({
+          amountIn: params.memeInWei,
+          actualOut: amountOut,
+          refAmountIn: refIn,
+          refOut,
+        })
+      : null;
+
+  return { amountOut, priceImpactPct };
 }
 
 /** Applies slippage tolerance to a positive estimate; returns `0n` for unquoted (`<= 0n`) trades so callers block execution. */

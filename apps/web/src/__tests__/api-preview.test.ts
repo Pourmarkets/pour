@@ -19,7 +19,7 @@ import {
   getPreviewTokenDetail,
   listPreviewTokens,
   listPreviewUnclaimedXVaults,
-} from '@/lib/previewData';
+} from './fixtures/previewData';
 
 const VALID_CREATOR = getAddress('0x8888888888888888888888888888888888888888');
 const VALID_RECIPIENT = getAddress('0x6666666666666666666666666666666666666666');
@@ -129,49 +129,40 @@ describe('Zod-validated previewData fixtures and query parity', () => {
   });
 });
 
-describe('createApiClient REST & offline preview fallback', () => {
-  it('returns preview fixtures (isPreview: true) for read endpoints when apiUrl is unset', async () => {
+describe('createApiClient REST error handling (zero fixture fallback)', () => {
+  it('throws ApiClientError(503, API_UNAVAILABLE) for read endpoints when apiUrl is unset', async () => {
     const fetchMock = vi.fn();
     const api = createApiClient({ apiUrl: null, fetchImpl: fetchMock as unknown as typeof fetch });
 
-    const stats = await api.fetchStats();
-    expect(stats.isPreview).toBe(true);
-    expect(CanonicalStatsSchema.parse(stats.data)).toEqual(stats.data);
+    const expected = {
+      status: 503,
+      code: 'API_UNAVAILABLE',
+      message: 'Live data is unavailable right now.',
+    };
+    const firstAddr = PREVIEW_TOKENS[0]!.address as `0x${string}`;
 
-    const tokens = await api.fetchTokens({ filter: 'gold', sort: 'marketCap', limit: 10 });
-    expect(tokens.isPreview).toBe(true);
-    expect(tokens.data.items.length).toBeGreaterThan(0);
-
-    const firstAddr = tokens.data.items[0]!.address as `0x${string}`;
-    const detail = await api.fetchTokenDetail(firstAddr);
-    expect(detail.isPreview).toBe(true);
-    expect(detail.data?.token.address).toBe(firstAddr);
-
-    const candles = await api.fetchTokenCandles(firstAddr, { limit: 20 });
-    expect(candles.isPreview).toBe(true);
-    expect(candles.data?.candles.length).toBeGreaterThan(0);
-
-    const arena = await api.fetchArenaLeaderboard();
-    expect(arena.isPreview).toBe(true);
-
-    const xVaults = await api.fetchUnclaimedXVaults({ limit: 10 });
-    expect(xVaults.isPreview).toBe(true);
-
-    const saltStats = await api.fetchSaltStats();
-    expect(saltStats.isPreview).toBe(true);
+    await expect(api.fetchStats()).rejects.toMatchObject(expected);
+    await expect(api.fetchTokens({ filter: 'gold', sort: 'marketCap', limit: 10 })).rejects.toMatchObject(
+      expected,
+    );
+    await expect(api.fetchTokenDetail(firstAddr)).rejects.toMatchObject(expected);
+    await expect(api.fetchTokenCandles(firstAddr, { limit: 20 })).rejects.toMatchObject(expected);
+    await expect(api.fetchArenaLeaderboard()).rejects.toMatchObject(expected);
+    await expect(api.fetchUnclaimedXVaults({ limit: 10 })).rejects.toMatchObject(expected);
+    await expect(api.fetchSaltStats()).rejects.toMatchObject(expected);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('rejects live-only mutations explicitly in preview mode', async () => {
+  it('rejects live-only mutations explicitly when apiUrl is unset', async () => {
     const api = createApiClient({ apiUrl: null });
 
     await expect(api.startSocialOAuth(VALID_RECIPIENT)).rejects.toBeInstanceOf(ApiClientError);
     await expect(
       api.requestClaimAttestation({ state: 'a'.repeat(32), code: 'oauth-code', recipient: VALID_RECIPIENT }),
-    ).rejects.toMatchObject({ status: 503, code: 'PREVIEW_MODE_READONLY' });
+    ).rejects.toMatchObject({ status: 503, code: 'API_UNAVAILABLE' });
     await expect(api.reserveVanitySalt(VALID_CREATOR)).rejects.toMatchObject({
       status: 503,
-      code: 'PREVIEW_MODE_READONLY',
+      code: 'API_UNAVAILABLE',
     });
     await expect(
       api.uploadTokenImage({
@@ -180,10 +171,10 @@ describe('createApiClient REST & offline preview fallback', () => {
         signature: `0x${'11'.repeat(65)}`,
         timestamp: 1_765_382_400,
       }),
-    ).rejects.toMatchObject({ status: 503, code: 'PREVIEW_MODE_READONLY' });
+    ).rejects.toMatchObject({ status: 503, code: 'API_UNAVAILABLE' });
   });
 
-  it('validates live responses, falls back on network failure, returns null on 404 detail, and throws ApiClientError on HTTP errors', async () => {
+  it('validates live responses, throws ApiClientError on network failure, returns null on 404 detail, and maps HTTP errors', async () => {
     const liveStats = getPreviewStats();
     const tokenAddr = PREVIEW_TOKENS[0]!.address as `0x${string}`;
 
@@ -238,10 +229,12 @@ describe('createApiClient REST & offline preview fallback', () => {
     const missingDetail = await api.fetchTokenDetail(tokenAddr);
     expect(missingDetail).toEqual({ data: null, isPreview: false });
 
-    // Network failure on read falls back cleanly to preview
-    const fallbackTokens = await api.fetchTokens({ filter: 'spacex' });
-    expect(fallbackTokens.isPreview).toBe(true);
-    expect(fallbackTokens.data.items.length).toBeGreaterThan(0);
+    // Network failure throws ApiClientError instead of silently returning fixtures
+    await expect(api.fetchTokens({ filter: 'spacex' })).rejects.toMatchObject({
+      status: 503,
+      code: 'NETWORK_ERROR',
+      message: 'Live data is unavailable right now.',
+    });
 
     // API error JSON maps to ApiClientError
     await expect(api.reserveVanitySalt(VALID_CREATOR)).rejects.toMatchObject({

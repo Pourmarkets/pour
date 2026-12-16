@@ -12,7 +12,7 @@ import {
   type StartKeeperServiceOptions,
   startKeeperService,
 } from '@pour/keeper';
-import { ELYSIUM_MAINNET, ELYSIUM_TESTNET, sanitizeErrorMessage } from '@pour/shared';
+import { ELYSIUM_MAINNET, ELYSIUM_TESTNET, assertRpcChainId, sanitizeErrorMessage } from '@pour/shared';
 import { type PublicClient, createPublicClient, http } from 'viem';
 
 export interface BackendToggles {
@@ -177,22 +177,26 @@ export async function startBackendService(
   };
 
   try {
+    await assertRpcChainId(sharedPublicClient, chainId, 'backend');
     if (toggles.runApi) {
       api = await apiStarter(env, {
         dbHandle: dbHandle ?? undefined,
         publicClient: sharedPublicClient,
+        skipChainIdCheck: true,
       });
     }
     if (toggles.runIndexer) {
       indexer = await indexerStarter(env, {
         dbHandle: dbHandle ?? undefined,
         publicClient: sharedPublicClient,
+        skipChainIdCheck: true,
       });
     }
     if (toggles.runKeeper) {
       keeper = await keeperStarter(env, {
         dbHandle: dbHandle ?? undefined,
         publicClient: sharedPublicClient,
+        skipChainIdCheck: true,
       });
     }
   } catch (error) {

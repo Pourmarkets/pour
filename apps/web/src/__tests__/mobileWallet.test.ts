@@ -91,15 +91,26 @@ describe('mobileWallet helpers', () => {
       chainId: '0x1863d',
       chainName: ELYSIUM_MAINNET.name,
       nativeCurrency: { name: 'HYPE', symbol: 'HYPE', decimals: 18 },
-      rpcUrls: [ELYSIUM_MAINNET.rpcUrls.default.http[0]],
+      rpcUrls: ['https://rpc.elysium.kinetiq.xyz'],
+      blockExplorerUrls: ['https://elysium.kinetiq.xyz'],
     });
 
-    const testnet = buildAddElysiumChainParams(99801, 'https://custom-testnet.elysium.network');
-    expect(testnet).toEqual({
+    const testnetDefault = buildAddElysiumChainParams(99801);
+    expect(testnetDefault).toEqual({
       chainId: '0x185d9',
       chainName: ELYSIUM_TESTNET.name,
       nativeCurrency: { name: 'HYPE', symbol: 'HYPE', decimals: 18 },
-      rpcUrls: ['https://custom-testnet.elysium.network'],
+      rpcUrls: ['https://testnet-rpc.elysium.kinetiq.xyz'],
+      blockExplorerUrls: ['https://testnet.elysium.kinetiq.xyz'],
+    });
+
+    const testnetOverride = buildAddElysiumChainParams(99801, 'https://custom-testnet-rpc.kinetiq.xyz');
+    expect(testnetOverride).toEqual({
+      chainId: '0x185d9',
+      chainName: ELYSIUM_TESTNET.name,
+      nativeCurrency: { name: 'HYPE', symbol: 'HYPE', decimals: 18 },
+      rpcUrls: ['https://custom-testnet-rpc.kinetiq.xyz'],
+      blockExplorerUrls: ['https://testnet.elysium.kinetiq.xyz'],
     });
   });
 });

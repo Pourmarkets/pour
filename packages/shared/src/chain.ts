@@ -46,7 +46,13 @@ export const ELYSIUM_MAINNET: Chain = defineChain({
   },
   rpcUrls: {
     default: {
-      http: ['https://rpc.elysium.network'],
+      http: ['https://rpc.elysium.kinetiq.xyz'],
+    },
+  },
+  blockExplorers: {
+    default: {
+      name: 'Elysium Explorer',
+      url: 'https://elysium.kinetiq.xyz',
     },
   },
   contracts: {
@@ -66,11 +72,40 @@ export const ELYSIUM_TESTNET: Chain = defineChain({
   },
   rpcUrls: {
     default: {
-      http: ['https://testnet-rpc.elysium.network'],
+      http: ['https://testnet-rpc.elysium.kinetiq.xyz'],
+    },
+  },
+  blockExplorers: {
+    default: {
+      name: 'Elysium Testnet Explorer',
+      url: 'https://testnet.elysium.kinetiq.xyz',
     },
   },
   testnet: true,
 });
+
+/** Verifies at service startup that the configured RPC answers `eth_chainId` with `expectedChainId`. */
+export async function assertRpcChainId(
+  client: { getChainId(): Promise<number> },
+  expectedChainId: number,
+  serviceName: string,
+): Promise<number> {
+  let actualChainId: number;
+  try {
+    actualChainId = await client.getChainId();
+  } catch (error: unknown) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `[${serviceName}] RPC eth_chainId check failed (expected chain ${expectedChainId}): ${detail}`,
+    );
+  }
+  if (actualChainId !== expectedChainId) {
+    throw new Error(
+      `[${serviceName}] RPC chainId mismatch: expected ${expectedChainId}, received ${actualChainId}`,
+    );
+  }
+  return actualChainId;
+}
 
 export type HardAssetCategory = 'native' | 'crypto' | 'metal' | 'preipo' | 'equity';
 export type HardAssetTier = 1 | 2 | 3;
@@ -106,7 +141,7 @@ export const HARD_ASSET_CATALOG: readonly HardAssetMetadata[] = [
     decimals: 18,
     category: 'crypto',
     tier: 1,
-    directQuoteDefault: true,
+    directQuoteDefault: false,
     dividendDefault: true,
     accentColor: '#7C3AED',
   },
@@ -128,7 +163,7 @@ export const HARD_ASSET_CATALOG: readonly HardAssetMetadata[] = [
     decimals: 18,
     category: 'crypto',
     tier: 1,
-    directQuoteDefault: true,
+    directQuoteDefault: false,
     dividendDefault: true,
     accentColor: '#059669',
   },
@@ -139,7 +174,7 @@ export const HARD_ASSET_CATALOG: readonly HardAssetMetadata[] = [
     decimals: 8,
     category: 'crypto',
     tier: 1,
-    directQuoteDefault: true,
+    directQuoteDefault: false,
     dividendDefault: true,
     accentColor: '#D97706',
   },
@@ -150,7 +185,7 @@ export const HARD_ASSET_CATALOG: readonly HardAssetMetadata[] = [
     decimals: 18,
     category: 'equity',
     tier: 2,
-    directQuoteDefault: true,
+    directQuoteDefault: false,
     dividendDefault: true,
     accentColor: '#16A34A',
   },
@@ -161,7 +196,7 @@ export const HARD_ASSET_CATALOG: readonly HardAssetMetadata[] = [
     decimals: 8,
     category: 'preipo',
     tier: 2,
-    directQuoteDefault: true,
+    directQuoteDefault: false,
     dividendDefault: true,
     accentColor: '#2563EB',
   },
@@ -172,7 +207,7 @@ export const HARD_ASSET_CATALOG: readonly HardAssetMetadata[] = [
     decimals: 18,
     category: 'equity',
     tier: 2,
-    directQuoteDefault: true,
+    directQuoteDefault: false,
     dividendDefault: true,
     accentColor: '#0EA5E9',
   },
@@ -183,7 +218,7 @@ export const HARD_ASSET_CATALOG: readonly HardAssetMetadata[] = [
     decimals: 8,
     category: 'equity',
     tier: 2,
-    directQuoteDefault: true,
+    directQuoteDefault: false,
     dividendDefault: true,
     accentColor: '#DC2626',
   },
@@ -194,7 +229,7 @@ export const HARD_ASSET_CATALOG: readonly HardAssetMetadata[] = [
     decimals: 18,
     category: 'equity',
     tier: 2,
-    directQuoteDefault: true,
+    directQuoteDefault: false,
     dividendDefault: true,
     accentColor: '#7C3AED',
   },

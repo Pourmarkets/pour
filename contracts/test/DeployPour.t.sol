@@ -101,7 +101,25 @@ contract DeployPourTest is Test {
         DeployPour.DeployedAddresses memory d = script.run();
 
         assertEq(AssetRegistry(d.assetRegistry).governance(), deployer);
-        assertEq(AssetRegistry(d.assetRegistry).configuredAssets().length, 22);
+        address[] memory configured = AssetRegistry(d.assetRegistry).configuredAssets();
+        assertEq(configured.length, 22);
+        uint256 directQuoteEnabledCount;
+        for (uint256 i; i < configured.length; ++i) {
+            bool expectedDirectQuote = configured[i] == address(0) || configured[i] == script.ELYSIUM_USDC();
+            assertEq(
+                AssetRegistry(d.assetRegistry).isDirectQuoteEnabled(configured[i]),
+                expectedDirectQuote,
+                "directQuoteEnabled mismatch"
+            );
+            assertTrue(
+                AssetRegistry(d.assetRegistry).isDividendRewardEnabled(configured[i]),
+                "dividendRewardEnabled must remain true"
+            );
+            if (expectedDirectQuote) {
+                ++directQuoteEnabledCount;
+            }
+        }
+        assertEq(directQuoteEnabledCount, 2, "only HYPE and USDC should be directQuoteEnabled");
         assertEq(SocialFeeVault(d.socialFeeVault).governance(), deployer);
         assertEq(SocialFeeVault(d.socialFeeVault).oauthAttestor(), keeper);
         assertEq(HardAssetFiller(d.hardAssetFiller).governance(), deployer);

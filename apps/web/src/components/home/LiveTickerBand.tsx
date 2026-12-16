@@ -1,7 +1,6 @@
 'use client';
 
 import { useMemo } from 'react';
-import { resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { formatHypeFromWei } from '@/lib/format';
 import { type LiveEventItem, useLiveEvents } from '@/lib/liveFeed';
 import type { CanonicalStats, TokenSummary } from '@/lib/schemas';
@@ -12,51 +11,43 @@ export interface LiveTickerBandProps {
   readonly liveEvents?: readonly LiveEventItem[];
 }
 
-/** Builds human-readable activity items from live WebSocket events plus current launches and stats data. */
+/** Builds factual activity items strictly from real WebSocket events, launched tokens, and non-zero Arena pot. */
 export function buildTickerEvents(
   tokens: readonly TokenSummary[],
-  stats: CanonicalStats,
+  stats: CanonicalStats | null,
   liveEvents: readonly LiveEventItem[] = [],
 ): readonly string[] {
   const events: string[] = [];
-  for (const ev of liveEvents.slice(0, 5)) {
-    if (!events.includes(ev.text)) {
-      events.push(ev.text);
+  const pushUnique = (text: string): void => {
+    if (!events.includes(text)) {
+      events.push(text);
+    }
+  };
+
+  for (const ev of liveEvents.slice(0, 6)) {
+    pushUnique(ev.text);
+  }
+
+  for (const token of tokens.slice(0, 5)) {
+    pushUnique(`New pour: $${token.symbol} is live`);
+  }
+
+  let potWei = 0n;
+  if (stats) {
+    try {
+      potWei = BigInt(stats.dailyPotHype);
+    } catch {
+      potWei = 0n;
     }
   }
-  const potHype = formatHypeFromWei(stats.dailyPotHype, 1);
-
-  if (tokens.length > 0) {
-    const first = tokens[0]!;
-    events.push(`New pour: $${first.symbol} is live`);
+  if (stats && potWei > 0n) {
+    pushUnique(`Arena pot is ${formatHypeFromWei(stats.dailyPotHype, 1)} HYPE`);
   }
 
-  for (let i = 0; i < Math.min(tokens.length, 4); i++) {
-    const token = tokens[i]!;
-    const volUsd = Number.parseFloat(token.volume24hUsd);
-    const estHype =
-      Number.isFinite(volUsd) && volUsd > 0 ? Math.max(0.5, (volUsd / 25_000) % 24 + 1.2) : 4.5;
-
-    if (token.vaultMode === 3) {
-      events.push(`$${token.symbol} burned 1.2M tokens`);
-    } else if (token.vaultMode === 0 || token.vaultMode === 2) {
-      const reward = resolveAssetMeta(token.dividendRewardAsset);
-      events.push(`${reward.label} landed in the $${token.symbol} vault`);
-    }
-
-    events.push(`Buy ${estHype.toFixed(1)} HYPE of $${token.symbol}`);
-    if (i === 0) {
-      events.push(`Arena pot is ${potHype} HYPE`);
-    }
-  }
-
-  if (tokens.length === 0) {
-    events.push(`Arena pot is ${potHype} HYPE`);
-  }
   return events.slice(0, 9);
 }
 
-/** Marquee strip of recent launches, buys, vault drips, burns, and the Arena pot (pauses on hover, static under reduced motion). */
+/** Marquee strip of real launches, WebSocket trades, and live Arena pot (hidden when no live events exist). */
 export function LiveTickerBand({ tokens, stats, liveEvents: propEvents }: LiveTickerBandProps) {
   const subscribedEvents = useLiveEvents();
   const activeEvents = propEvents ?? subscribedEvents;
@@ -64,6 +55,10 @@ export function LiveTickerBand({ tokens, stats, liveEvents: propEvents }: LiveTi
     () => buildTickerEvents(tokens, stats, activeEvents),
     [activeEvents, stats, tokens],
   );
+
+  if (events.length === 0) {
+    return null;
+  }
 
   return (
     <div className="pour-ticker" aria-label="Latest activity">

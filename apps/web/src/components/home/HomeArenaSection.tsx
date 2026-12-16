@@ -9,7 +9,7 @@ import { WordReveal } from '@/components/motion/MotionPrimitives';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useUtcCountdown } from '@/hooks/useUtcCountdown';
 import { fetchArenaLeaderboard, fetchStats } from '@/lib/api';
-import { getPreviewArenaLeaderboard, getPreviewStats } from '@/lib/previewData';
+import { getWebConfig } from '@/lib/config';
 
 const CAT_BODY_PATH =
   'M50 90 C29 90 14 78 14 59 C14 51 16 45 19 40 L22 9 L45 27 C47 26.6 48.5 26.5 50 26.5 C51.5 26.5 53 26.6 55 27 L78 9 L81 40 C84 45 86 51 86 59 C86 78 71 90 50 90 Z';
@@ -31,34 +31,44 @@ function prefersReducedMotion(): boolean {
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
-/** Gold Daily Arena spotlight with odometer pot roll, live UTC midnight countdown, bobbing winner cat, and /arena CTA. */
+/** Gold Daily Arena spotlight with live pot, UTC midnight countdown, bobbing winner cat, and /arena CTA. */
 export function HomeArenaSection() {
+  const { appLive } = getWebConfig();
   const potRef = useRef<HTMLParagraphElement | null>(null);
   const rolledRef = useRef(false);
 
-  const { data: arenaResult } = useQuery({
+  const arenaQuery = useQuery({
     queryKey: pourQueryKeys.arena(),
     queryFn: () => fetchArenaLeaderboard(),
-    placeholderData: () => ({ data: getPreviewArenaLeaderboard(), isPreview: true }),
+    enabled: appLive,
+    retry: false,
   });
 
-  const { data: statsResult } = useQuery({
+  const statsQuery = useQuery({
     queryKey: pourQueryKeys.stats(),
     queryFn: fetchStats,
-    placeholderData: () => ({ data: getPreviewStats(), isPreview: true }),
+    enabled: appLive,
+    retry: false,
   });
 
+  const isLoading = arenaQuery.isPending && statsQuery.isPending;
+  const hasData = Boolean(arenaQuery.data?.data || statsQuery.data?.data);
+  const isError = !isLoading && !hasData && (arenaQuery.isError || statsQuery.isError);
+
   const targetPot = useMemo(() => {
-    const fromArena = parseHypePot(arenaResult?.data.potHype);
+    const fromArena = parseHypePot(arenaQuery.data?.data.potHype);
     if (fromArena > 0) return fromArena;
-    return parseHypePot(statsResult?.data.dailyPotHype);
-  }, [arenaResult, statsResult]);
+    return parseHypePot(statsQuery.data?.data.dailyPotHype);
+  }, [arenaQuery.data, statsQuery.data]);
+
+  const isEmpty = hasData && targetPot === 0 && (arenaQuery.data?.data.tokens.length ?? 0) === 0;
 
   const [displayPot, setDisplayPot] = useState<string>(() => targetPot.toFixed(1));
   const countdown = useUtcCountdown();
   const [hours, minutes, seconds] = countdown.formatted.split(':') as [string, string, string];
 
   useEffect(() => {
+    if (!hasData || isEmpty) return;
     if (rolledRef.current) {
       setDisplayPot(targetPot.toFixed(1));
       return;
@@ -104,7 +114,11 @@ export function HomeArenaSection() {
         window.cancelAnimationFrame(rafId);
       }
     };
-  }, [targetPot]);
+  }, [hasData, isEmpty, targetPot]);
+
+  if (!appLive) {
+    return null;
+  }
 
   return (
     <section id="arena" data-tone="gold" className="pour-gold pour-arena">
@@ -118,25 +132,47 @@ export function HomeArenaSection() {
             the square root of real buyers, so wash trading can&apos;t win back what it pays.
           </p>
 
-          <p ref={potRef} className="pour-pot" data-testid="home-arena-pot">
-            {displayPot}
-            <small> HYPE</small>
-          </p>
+          {isLoading ? (
+            <div
+              data-testid="home-arena-loading"
+              aria-label="Loading Arena pot"
+              className="mt-6 h-16 w-48 animate-pulse rounded-xl bg-black/10"
+            />
+          ) : isError ? (
+            <p
+              role="alert"
+              data-testid="home-arena-error"
+              className="mt-6 font-medium text-[var(--ink)]"
+            >
+              Live data is unavailable right now.
+            </p>
+          ) : isEmpty ? (
+            <p data-testid="home-arena-empty" className="mt-6 font-medium text-[var(--ink)]">
+              No Arena pot has accrued yet today.
+            </p>
+          ) : (
+            <>
+              <p ref={potRef} className="pour-pot" data-testid="home-arena-pot">
+                {displayPot}
+                <small> HYPE</small>
+              </p>
 
-          <div className="pour-clock" aria-label="Time until the pot settles">
-            <div>
-              <b>{hours}</b>
-              <span>hours</span>
-            </div>
-            <div>
-              <b>{minutes}</b>
-              <span>minutes</span>
-            </div>
-            <div>
-              <b>{seconds}</b>
-              <span>seconds</span>
-            </div>
-          </div>
+              <div className="pour-clock" aria-label="Time until the pot settles">
+                <div>
+                  <b>{hours}</b>
+                  <span>hours</span>
+                </div>
+                <div>
+                  <b>{minutes}</b>
+                  <span>minutes</span>
+                </div>
+                <div>
+                  <b>{seconds}</b>
+                  <span>seconds</span>
+                </div>
+              </div>
+            </>
+          )}
 
           <div className="mt-7">
             <Link href="/arena" className="pour-btn pour-btn-solid">

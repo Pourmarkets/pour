@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { QueryClient } from '@tanstack/react-query';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Providers } from '@/components/Providers';
@@ -13,7 +14,8 @@ import { HomeArenaSection } from '@/components/home/HomeArenaSection';
 import { buildTickerEvents } from '@/components/home/LiveTickerBand';
 import { PickWhatsInsideSection, REWARD_TABS } from '@/components/home/PickWhatsInsideSection';
 import { StepsSection } from '@/components/home/StepsSection';
-import { PREVIEW_TOKENS, getPreviewStats } from '@/lib/previewData';
+import { pourQueryKeys } from '@/hooks/useLiveStream';
+import { PREVIEW_TOKENS, getPreviewArenaLeaderboard, getPreviewStats } from './fixtures/previewData';
 
 function mockMatchMedia(reducedMotion: boolean): void {
   window.matchMedia = vi.fn().mockImplementation((query: string) => ({
@@ -108,12 +110,15 @@ describe('HeroVessel shader curve and fallback behavior', () => {
 });
 
 describe('LiveTickerBand event builder', () => {
-  it('builds launch, vault drip, buy, and Arena pot activity items from live data', () => {
-    const events = buildTickerEvents(PREVIEW_TOKENS, getPreviewStats());
-    expect(events[0]).toBe(`New pour: $${PREVIEW_TOKENS[0]!.symbol} is live`);
-    expect(events.some((line) => /landed in the \$AURE vault/i.test(line))).toBe(true);
-    expect(events.some((line) => /^Buy \d+\.\d HYPE of \$/.test(line))).toBe(true);
+  it('builds activity items strictly from real launches, live stream events, and non-zero Arena pot', () => {
+    const events = buildTickerEvents(PREVIEW_TOKENS, getPreviewStats(), [
+      { id: 'ev-1', kind: 'trade', text: 'Buy 4.2 HYPE of $AURE', timestampMs: 1_765_400_000_000 },
+    ]);
+    expect(events[0]).toBe('Buy 4.2 HYPE of $AURE');
+    expect(events).toContain(`New pour: $${PREVIEW_TOKENS[0]!.symbol} is live`);
     expect(events.some((line) => /^Arena pot is 185 HYPE$/i.test(line))).toBe(true);
+    // Returns empty when there is no real activity or pot
+    expect(buildTickerEvents([], null, [])).toEqual([]);
   });
 });
 
@@ -183,13 +188,23 @@ describe('StepsSection, FeesSection, and HomeArenaSection', () => {
     expect(screen.getByText('Daily Arena pot')).toBeInTheDocument();
   });
 
-  it('shows Arena pot and live UTC midnight countdown boxes', () => {
+  it('shows Arena pot and live UTC midnight countdown boxes when live data is present, and an error state when unavailable', async () => {
     mockMatchMedia(true);
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-16T22:15:30Z'));
 
-    render(
-      <Providers>
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.setQueryData(pourQueryKeys.arena(), {
+      data: getPreviewArenaLeaderboard(),
+      isPreview: false,
+    });
+    qc.setQueryData(pourQueryKeys.stats(), {
+      data: getPreviewStats(),
+      isPreview: false,
+    });
+
+    const { unmount } = render(
+      <Providers queryClient={qc}>
         <HomeArenaSection />
       </Providers>,
     );
@@ -201,5 +216,20 @@ describe('StepsSection, FeesSection, and HomeArenaSection', () => {
       'href',
       '/arena',
     );
+    unmount();
+
+    vi.useRealTimers();
+    const emptyQc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <Providers queryClient={emptyQc}>
+        <HomeArenaSection />
+      </Providers>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('home-arena-error')).toHaveTextContent(
+        'Live data is unavailable right now.',
+      );
+    });
+    expect(screen.queryByTestId('home-arena-pot')).not.toBeInTheDocument();
   });
 });

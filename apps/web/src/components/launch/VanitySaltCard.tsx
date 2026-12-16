@@ -144,7 +144,7 @@ export function VanitySaltCard({
     } catch (error) {
       const localSalt = runLocalMine(nextStartNonce());
       onChange(localSalt);
-      if (error instanceof ApiClientError && error.code === 'PREVIEW_MODE_READONLY') {
+      if (error instanceof ApiClientError && error.code === 'API_UNAVAILABLE') {
         setFeedback('Generated a fresh local 0x...901d address.');
       } else {
         setFeedback(

@@ -19,7 +19,6 @@ import { getWebConfig } from '@/lib/config';
 import { formatTokenAmount, formatUsd } from '@/lib/format';
 import { EXPLORER_BASE } from '@/lib/launch';
 import { getAssetDecimals } from '@/lib/pool';
-import { PREVIEW_NOW_SECONDS } from '@/lib/previewData';
 import type { TokenDividendItem, TokenSummary } from '@/lib/schemas';
 import { formatWalletError } from '@/lib/walletError';
 
@@ -44,10 +43,15 @@ const REWARD_FILL_COLORS: Record<string, string> = {
 
 function computeStreamRemaining(
   latestConversionTs: number | undefined,
-  nowSeconds: number,
+  nowSeconds: number | null,
 ): { readonly label: string; readonly fillPercent: number } {
-  const anchor = latestConversionTs ?? nowSeconds - 10_080;
-  const elapsed = Math.max(0, (nowSeconds - anchor) % STREAM_DURATION_SECONDS);
+  if (nowSeconds === null || latestConversionTs === undefined) {
+    return {
+      label: '—',
+      fillPercent: 25,
+    };
+  }
+  const elapsed = Math.max(0, (nowSeconds - latestConversionTs) % STREAM_DURATION_SECONDS);
   const remaining = Math.max(60, STREAM_DURATION_SECONDS - elapsed);
   const hours = Math.floor(remaining / 3600);
   const minutes = Math.floor((remaining % 3600) / 60);
@@ -104,7 +108,7 @@ export function ClaimableDividendBox({
   });
 
   const [claimError, setClaimError] = useState<string | null>(null);
-  const [nowSeconds, setNowSeconds] = useState<number>(PREVIEW_NOW_SECONDS);
+  const [nowSeconds, setNowSeconds] = useState<number | null>(null);
 
   useEffect(() => {
     if (!mounted) return;

@@ -2,18 +2,6 @@ import { type Address, getAddress, isAddress, zeroAddress } from 'viem';
 import type { z } from 'zod';
 import { getWebConfig } from './config';
 import {
-  type PreviewCandlesQuery,
-  type PreviewTokensQuery,
-  type PreviewUnclaimedQuery,
-  getPreviewArenaLeaderboard,
-  getPreviewSaltStats,
-  getPreviewStats,
-  getPreviewTokenCandles,
-  getPreviewTokenDetail,
-  listPreviewTokens,
-  listPreviewUnclaimedXVaults,
-} from './previewData';
-import {
   ApiErrorPayloadSchema,
   type ArenaLeaderboard,
   ArenaLeaderboardSchema,
@@ -31,13 +19,37 @@ import {
   TokenCandlesSchema,
   type TokenDetail,
   TokenDetailSchema,
+  type TokenFilter,
   type TokenPage,
   TokenPageSchema,
+  type TokenSort,
   type UnclaimedXVaultPage,
   UnclaimedXVaultPageSchema,
   type UploadTokenImageResponse,
   UploadTokenImageResponseSchema,
 } from './schemas';
+
+export interface TokensQuery {
+  readonly cursor?: string;
+  readonly limit?: number;
+  readonly filter?: TokenFilter;
+  readonly sort?: TokenSort;
+  readonly q?: string;
+}
+
+export interface CandlesQuery {
+  readonly from?: number;
+  readonly to?: number;
+  readonly limit?: number;
+}
+
+export interface UnclaimedXVaultsQuery {
+  readonly cursor?: string;
+  readonly limit?: number;
+  readonly q?: string;
+  readonly includeExpired?: boolean;
+  readonly sort?: 'amount' | 'expiring';
+}
 
 const READ_TIMEOUT_MS = 8_000;
 const WRITE_TIMEOUT_MS = 20_000;
@@ -135,7 +147,7 @@ function createBodyPayload(file: Blob | Uint8Array): BodyInit {
   return file;
 }
 
-/** Creates a Zod-validated POUR REST API client with automatic read fallback to preview fixtures. */
+/** Creates a Zod-validated POUR REST API client that surfaces errors explicitly without fabricated fallbacks. */
 export function createApiClient(options: ApiClientOptions = {}) {
   const resolveBaseUrl = (): string | null => {
     if (options.apiUrl === undefined) {
@@ -147,17 +159,16 @@ export function createApiClient(options: ApiClientOptions = {}) {
   };
   const fetchFn: typeof fetch = (input, init) => (options.fetchImpl ?? fetch)(input, init);
 
-  async function readJsonWithFallback<T>(params: {
+  async function readJson<T>(params: {
     readonly path: string;
     readonly search?: URLSearchParams;
     readonly schema: z.ZodType<T>;
     readonly context: string;
     readonly allowNotFound?: boolean;
-    readonly fallback: () => T;
   }): Promise<ApiReadResult<T | null>> {
     const baseUrl = resolveBaseUrl();
     if (!baseUrl) {
-      return { data: params.fallback(), isPreview: true };
+      throw new ApiClientError(503, 'API_UNAVAILABLE', 'Live data is unavailable right now.');
     }
 
     let res: Response;
@@ -167,7 +178,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
         signal: AbortSignal.timeout(READ_TIMEOUT_MS),
       });
     } catch {
-      return { data: params.fallback(), isPreview: true };
+      throw new ApiClientError(503, 'NETWORK_ERROR', 'Live data is unavailable right now.');
     }
 
     if (params.allowNotFound && res.status === 404) {
@@ -189,7 +200,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
     if (!baseUrl) {
       throw new ApiClientError(
         503,
-        'PREVIEW_MODE_READONLY',
+        'API_UNAVAILABLE',
         'This action requires a live POUR API connection',
       );
     }
@@ -198,16 +209,15 @@ export function createApiClient(options: ApiClientOptions = {}) {
 
   return {
     async fetchStats(): Promise<ApiReadResult<CanonicalStats>> {
-      const result = await readJsonWithFallback({
+      const result = await readJson({
         path: '/v1/stats',
         schema: CanonicalStatsSchema,
         context: 'canonical stats',
-        fallback: () => getPreviewStats(),
       });
-      return { data: result.data!, isPreview: result.isPreview };
+      return { data: result.data!, isPreview: false };
     },
 
-    async fetchTokens(query: PreviewTokensQuery = {}): Promise<ApiReadResult<TokenPage>> {
+    async fetchTokens(query: TokensQuery = {}): Promise<ApiReadResult<TokenPage>> {
       const search = new URLSearchParams();
       if (query.cursor) search.set('cursor', query.cursor);
       if (query.limit !== undefined) search.set('limit', String(query.limit));
@@ -215,30 +225,28 @@ export function createApiClient(options: ApiClientOptions = {}) {
       if (query.sort) search.set('sort', query.sort);
       if (query.q && query.q.trim().length > 0) search.set('q', query.q.trim());
 
-      const result = await readJsonWithFallback({
+      const result = await readJson({
         path: '/v1/tokens',
         search,
         schema: TokenPageSchema,
         context: 'token page',
-        fallback: () => listPreviewTokens(query),
       });
-      return { data: result.data!, isPreview: result.isPreview };
+      return { data: result.data!, isPreview: false };
     },
 
     async fetchTokenDetail(address: Address | string): Promise<ApiReadResult<TokenDetail | null>> {
       const normalized = normalizeNonZeroAddress(address, 'token');
-      return readJsonWithFallback({
+      return readJson({
         path: `/v1/tokens/${normalized}`,
         schema: TokenDetailSchema,
         context: 'token detail',
         allowNotFound: true,
-        fallback: () => getPreviewTokenDetail(normalized),
       });
     },
 
     async fetchTokenCandles(
       address: Address | string,
-      query: PreviewCandlesQuery = {},
+      query: CandlesQuery = {},
     ): Promise<ApiReadResult<TokenCandles | null>> {
       const normalized = normalizeNonZeroAddress(address, 'token');
       const search = new URLSearchParams();
@@ -246,29 +254,27 @@ export function createApiClient(options: ApiClientOptions = {}) {
       if (query.to !== undefined) search.set('to', String(query.to));
       if (query.limit !== undefined) search.set('limit', String(query.limit));
 
-      return readJsonWithFallback({
+      return readJson({
         path: `/v1/tokens/${normalized}/candles`,
         search,
         schema: TokenCandlesSchema,
         context: 'token candles',
         allowNotFound: true,
-        fallback: () => getPreviewTokenCandles(normalized, query),
       });
     },
 
     async fetchArenaLeaderboard(epoch?: number): Promise<ApiReadResult<ArenaLeaderboard>> {
       const path = epoch !== undefined ? `/v1/arena/${epoch}` : '/v1/arena/current';
-      const result = await readJsonWithFallback({
+      const result = await readJson({
         path,
         schema: ArenaLeaderboardSchema,
         context: 'arena leaderboard',
-        fallback: () => getPreviewArenaLeaderboard(epoch),
       });
-      return { data: result.data!, isPreview: result.isPreview };
+      return { data: result.data!, isPreview: false };
     },
 
     async fetchUnclaimedXVaults(
-      query: PreviewUnclaimedQuery = {},
+      query: UnclaimedXVaultsQuery = {},
     ): Promise<ApiReadResult<UnclaimedXVaultPage>> {
       const search = new URLSearchParams();
       if (query.cursor) search.set('cursor', query.cursor);
@@ -279,24 +285,22 @@ export function createApiClient(options: ApiClientOptions = {}) {
       }
       if (query.sort) search.set('sort', query.sort);
 
-      const result = await readJsonWithFallback({
+      const result = await readJson({
         path: '/v1/social/unclaimed',
         search,
         schema: UnclaimedXVaultPageSchema,
         context: 'unclaimed X vaults',
-        fallback: () => listPreviewUnclaimedXVaults(query),
       });
-      return { data: result.data!, isPreview: result.isPreview };
+      return { data: result.data!, isPreview: false };
     },
 
     async fetchSaltStats(): Promise<ApiReadResult<SaltPoolStats>> {
-      const result = await readJsonWithFallback({
+      const result = await readJson({
         path: '/v1/salts/stats',
         schema: SaltPoolStatsSchema,
         context: 'salt pool stats',
-        fallback: () => getPreviewSaltStats(),
       });
-      return { data: result.data!, isPreview: result.isPreview };
+      return { data: result.data!, isPreview: false };
     },
 
     async startSocialOAuth(recipient: Address | string): Promise<OAuthStartResponse> {
@@ -384,12 +388,12 @@ export function createApiClient(options: ApiClientOptions = {}) {
 const defaultApiClient = createApiClient();
 
 export const fetchStats = () => defaultApiClient.fetchStats();
-export const fetchTokens = (query?: PreviewTokensQuery) => defaultApiClient.fetchTokens(query);
+export const fetchTokens = (query?: TokensQuery) => defaultApiClient.fetchTokens(query);
 export const fetchTokenDetail = (address: Address | string) => defaultApiClient.fetchTokenDetail(address);
-export const fetchTokenCandles = (address: Address | string, query?: PreviewCandlesQuery) =>
+export const fetchTokenCandles = (address: Address | string, query?: CandlesQuery) =>
   defaultApiClient.fetchTokenCandles(address, query);
 export const fetchArenaLeaderboard = (epoch?: number) => defaultApiClient.fetchArenaLeaderboard(epoch);
-export const fetchUnclaimedXVaults = (query?: PreviewUnclaimedQuery) =>
+export const fetchUnclaimedXVaults = (query?: UnclaimedXVaultsQuery) =>
   defaultApiClient.fetchUnclaimedXVaults(query);
 export const fetchSaltStats = () => defaultApiClient.fetchSaltStats();
 export const startSocialOAuth = (recipient: Address | string) => defaultApiClient.startSocialOAuth(recipient);

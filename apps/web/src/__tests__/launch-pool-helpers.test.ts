@@ -8,7 +8,7 @@ import {
   hashXHandle,
 } from '@pour/shared';
 import { getAddress, keccak256, parseEther, encodeAbiParameters, zeroAddress, zeroHash } from 'viem';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { aggregateCandles } from '@/lib/candles';
 import {
   DIRECT_QUOTE_OPTIONS,
@@ -20,17 +20,21 @@ import {
   validateTeamSplits,
   validateTokenImageBuffer,
 } from '@/lib/launch';
+import * as poolModule from '@/lib/pool';
 import {
   POOL_TICK_SPACING,
+  SIMULATION_SELLER,
   applySlippageMinOut,
+  buildMemeTokenSellStateOverride,
   computePoolId,
+  computePriceImpactPct,
   computeV4PoolStateSlot,
   decodeV4SqrtPriceX96,
   derivePoolKey,
-  estimateBuyMemeOut,
-  estimateSellQuoteOut,
-  quoteFromSqrtPriceX96,
+  formatPriceImpact,
   resolveV3FeeTier,
+  simulateZapBuy,
+  simulateZapSell,
 } from '@/lib/pool';
 
 describe('Solidity-parity PoolKey & quoting helpers', () => {
@@ -91,7 +95,7 @@ describe('Solidity-parity PoolKey & quoting helpers', () => {
     expect(highDerived.poolKey.currency1).toBe(highToken);
   });
 
-  it('resolves exact V3 fee tiers from DeployPour.s.sol canonical Elysium config', () => {
+  it('resolves exact V3 fee tiers from DeployPour.s.sol canonical Elysium config and restricts DIRECT_QUOTE_OPTIONS to HYPE and USDC', () => {
     expect(resolveV3FeeTier(zeroAddress)).toBe(0);
     expect(resolveV3FeeTier(ELYSIUM_ADDRESSES.WHYPE)).toBe(0);
     expect(resolveV3FeeTier(ELYSIUM_ADDRESSES.USDC)).toBe(500);
@@ -99,10 +103,12 @@ describe('Solidity-parity PoolKey & quoting helpers', () => {
     expect(resolveV3FeeTier(ELYSIUM_ADDRESSES.KNTQ)).toBe(3000);
     expect(resolveV3FeeTier(ELYSIUM_ADDRESSES.UBTC)).toBe(3000);
     expect(resolveV3FeeTier(ELYSIUM_ADDRESSES.EQSPCX)).toBe(3000);
-    expect(DIRECT_QUOTE_OPTIONS.some((q) => q.symbol === 'KNTQ' && q.address === ELYSIUM_ADDRESSES.KNTQ)).toBe(true);
+    expect(DIRECT_QUOTE_OPTIONS.map((q) => q.symbol)).toEqual(['HYPE', 'USDC']);
   });
 
-  it('computes V4 slot0 storage key, decodes sqrtPriceX96, and applies >= 1n slippage floor', () => {
+  it('deletes quoteFromSqrtPriceX96, computes price impact from simulated router calls, and enforces >= 1n slippage floor', async () => {
+    expect('quoteFromSqrtPriceX96' in poolModule).toBe(false);
+
     const poolId = `0x${'11'.repeat(32)}` as const;
     const slot = computeV4PoolStateSlot(poolId);
     expect(slot).toMatch(/^0x[0-9a-f]{64}$/);
@@ -111,36 +117,69 @@ describe('Solidity-parity PoolKey & quoting helpers', () => {
     const packed = `0x${'ff'.repeat(24)}${sqrtPriceX96.toString(16).padStart(40, '0')}` as const;
     expect(decodeV4SqrtPriceX96(packed)).toBe(sqrtPriceX96);
 
-    const out = quoteFromSqrtPriceX96({
-      amountIn: parseEther('1'),
-      sqrtPriceX96,
-      zeroForOne: true,
-      feeBps: 200n,
-    });
-    expect(out).toBe(parseEther('0.98'));
-
     expect(applySlippageMinOut(1_000n, 100)).toBe(990n);
     expect(applySlippageMinOut(1n, 500)).toBe(1n);
     expect(applySlippageMinOut(0n, 100)).toBe(0n);
 
-    expect(
-      estimateBuyMemeOut({
-        hypeInWei: parseEther('1'),
-        priceUsd: '0.005',
-        hypeUsd: 25,
-        feeBps: 200,
-      }),
-    ).toBe(parseEther('4900'));
+    // Price impact math: 10 HYPE buy delivering 191.22M vs 231.83M spot => 17.52%
+    const impact = computePriceImpactPct({
+      amountIn: parseEther('10'),
+      actualOut: 191_216_581n * 10n ** 18n,
+      refAmountIn: parseEther('0.01'),
+      refOut: 231_834n * 10n ** 18n,
+    });
+    expect(impact).toBeCloseTo(17.52, 1);
+    expect(formatPriceImpact(impact)).toBe('17.52%');
+    expect(formatPriceImpact(0.004)).toBe('<0.01%');
+    expect(formatPriceImpact(null)).toBe('—');
 
-    expect(
-      estimateSellQuoteOut({
-        memeInWei: parseEther('5000'),
-        priceUsd: '0.005',
-        quoteUsd: 25,
-        quoteDecimals: 18,
-        feeBps: 200,
+    const zapRouter = getAddress('0x1111000000000000000000000000000000000003');
+    const derived = derivePoolKey({ tokenAddress: lowToken, quoteAsset: zeroAddress, launchHook });
+
+    const mockBuyClient = {
+      call: vi.fn(async (req: { value?: bigint }) => {
+        const out =
+          req.value === parseEther('10')
+            ? 191_216_581n * 10n ** 18n
+            : 231_834n * 10n ** 18n;
+        return { data: encodeAbiParameters([{ type: 'uint256' }], [out]) };
       }),
-    ).toBe(parseEther('0.98'));
+    };
+    const buyQuote = await simulateZapBuy({
+      publicClient: mockBuyClient,
+      zapRouter,
+      poolKey: derived.poolKey,
+      hypeInWei: parseEther('10'),
+      referrer: zeroAddress,
+      v3FeeTier: 0,
+    });
+    expect(buyQuote.amountOut).toBe(191_216_581n * 10n ** 18n);
+    expect(buyQuote.priceImpactPct).toBeCloseTo(17.52, 1);
+
+    const sellOverride = buildMemeTokenSellStateOverride({
+      tokenAddress: lowToken,
+      seller: SIMULATION_SELLER,
+      zapRouter,
+      amountWei: parseEther('1000'),
+    });
+    expect(sellOverride[0]?.stateDiff).toHaveLength(2);
+
+    const mockSellClient = {
+      call: vi.fn(async () => ({
+        data: encodeAbiParameters([{ type: 'uint256' }], [parseEther('0.45')]),
+      })),
+    };
+    const sellQuote = await simulateZapSell({
+      publicClient: mockSellClient,
+      zapRouter,
+      tokenAddress: lowToken,
+      poolKey: derived.poolKey,
+      memeInWei: parseEther('1000'),
+      referrer: zeroAddress,
+      keepQuote: false,
+      v3FeeTier: 0,
+    });
+    expect(sellQuote.amountOut).toBe(parseEther('0.45'));
   });
 });
 

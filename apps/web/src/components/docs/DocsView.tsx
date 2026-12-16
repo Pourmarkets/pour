@@ -873,8 +873,8 @@ export function DocsView() {
             </p>
           </details>
           <details>
-            <summary>Can I trade with HYPE if the token is paired with a stock?</summary>
-            <p>Yes. Pour swaps HYPE into the pair asset for you in the same transaction.</p>
+            <summary>Can I trade with HYPE if the token is paired with USDC?</summary>
+            <p>Yes. Pour swaps HYPE into USDC for you in the same transaction.</p>
           </details>
           <details>
             <summary>What wallets work?</summary>

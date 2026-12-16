@@ -3,7 +3,7 @@ import { QueryClient } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { type ReactElement, StrictMode, useCallback, useState } from 'react';
 import { renderToString } from 'react-dom/server';
-import { type Address, getAddress, parseEther, parseUnits, zeroAddress } from 'viem';
+import { type Address, encodeAbiParameters, getAddress, parseEther, parseUnits, zeroAddress } from 'viem';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import NotFound from '@/app/not-found';
 import { Providers } from '@/components/Providers';
@@ -25,9 +25,8 @@ import { deriveHypeUsdPrice, getAssetDecimals } from '@/lib/pool';
 import {
   PREVIEW_TOKENS,
   getPreviewArenaLeaderboard,
-  getPreviewStats,
   listPreviewUnclaimedXVaults,
-} from '@/lib/previewData';
+} from './fixtures/previewData';
 import { OAuthStartResponseSchema } from '@/lib/schemas';
 import { formatWalletError } from '@/lib/walletError';
 
@@ -57,6 +56,7 @@ const wagmiMock = vi.hoisted(() => ({
   readContractLoading: false,
   readContractError: false,
   readContractRefetch: vi.fn().mockResolvedValue({ data: undefined }),
+  readContractsData: undefined as unknown,
   writeContractAsync: vi.fn(),
   signMessageAsync: vi.fn(),
   receiptByHash: new Map<
@@ -65,6 +65,7 @@ const wagmiMock = vi.hoisted(() => ({
   >(),
   defaultReceipt: undefined as unknown,
   defaultTxSuccess: false,
+  publicClientCall: vi.fn(),
 }));
 
 vi.mock('wagmi', async (importOriginal) => {
@@ -77,6 +78,7 @@ vi.mock('wagmi', async (importOriginal) => {
       chainId: wagmiMock.chainId,
     }),
     useChainId: () => wagmiMock.chainId,
+    usePublicClient: () => ({ call: wagmiMock.publicClientCall }),
     useReadContract: (config: {
       functionName?: string;
       args?: readonly unknown[];
@@ -107,6 +109,12 @@ vi.mock('wagmi', async (importOriginal) => {
         refetch: wagmiMock.readContractRefetch,
       };
     },
+    useReadContracts: () => ({
+      data: wagmiMock.readContractsData,
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
+    }),
     useWriteContract: function useMockWriteContract() {
       const [data, setData] = useState<`0x${string}` | undefined>(undefined);
       const [isPending, setIsPending] = useState(false);
@@ -241,11 +249,13 @@ beforeEach(() => {
   wagmiMock.readContractLoading = false;
   wagmiMock.readContractError = false;
   wagmiMock.readContractRefetch = vi.fn().mockResolvedValue({ data: undefined });
+  wagmiMock.readContractsData = undefined;
   wagmiMock.writeContractAsync.mockReset();
   wagmiMock.signMessageAsync.mockReset();
   wagmiMock.receiptByHash.clear();
   wagmiMock.defaultReceipt = undefined;
   wagmiMock.defaultTxSuccess = false;
+  wagmiMock.publicClientCall.mockReset().mockResolvedValue({ data: '0x' });
 });
 
 afterEach(() => {
@@ -408,14 +418,14 @@ describe('Whole-branch audit regressions', () => {
           ),
         ).toBeNull();
 
-        // Selecting Bitcoin (UBTC) pair defaults Pay holders in to UBTC with zero Preview badge
-        const ubtcPair = document.querySelector<HTMLInputElement>(
-          'input[name="pair"][value="UBTC"]',
+        // Selecting USDC pair defaults Pay holders in to USDC with zero Preview badge
+        const usdcPair = document.querySelector<HTMLInputElement>(
+          'input[name="pair"][value="USDC"]',
         )!;
-        fireEvent.click(ubtcPair);
+        fireEvent.click(usdcPair);
         expect(
           document.querySelector<HTMLInputElement>(
-            `input[name="asset"][value="${getAddress(ELYSIUM_ADDRESSES.UBTC)}"]`,
+            `input[name="asset"][value="${getAddress(ELYSIUM_ADDRESSES.USDC)}"]`,
           )?.checked,
         ).toBe(true);
         expect(screen.queryByText('Preview')).not.toBeInTheDocument();
@@ -624,8 +634,8 @@ describe('Whole-branch audit regressions', () => {
     });
   });
 
-  describe('[C2] ZapTradePanel active 15-minute Anti-Sniper decay quoting', () => {
-    it('shows amber Anti-Sniper badge after mount, quotes with decayed fee bps, updates minOut on submit, and hides badge once decayed', async () => {
+  describe('[C2] ZapTradePanel active 15-minute Anti-Sniper decay & eth_call simulation quoting', () => {
+    it('shows amber Anti-Sniper badge after mount, debounces eth_call quotes by 250ms, submits simulated minOut, and hides badge once decayed', async () => {
       vi.useFakeTimers();
       const baseNowMs = 1_765_400_000_000;
       vi.setSystemTime(baseNowMs);
@@ -635,7 +645,7 @@ describe('Whole-branch audit regressions', () => {
         ...PREVIEW_TOKENS[0]!,
         antiSniperEnabled: true,
         totalFeeBps: 200,
-        launchedAt: nowSec - 450, // halfway through 900s decay -> (9900 - 200) * 450 / 900 + 200 = 5050 bps (50.50%)
+        launchedAt: nowSec - 450, // halfway through 900s decay -> 50.50%
         priceUsd: '0.01',
       };
 
@@ -651,19 +661,40 @@ describe('Whole-branch audit regressions', () => {
         wagmiMock.address = getAddress('0x8888000000000000000000000000000000000001');
         wagmiMock.writeContractAsync.mockResolvedValue(`0x${'ee'.repeat(32)}`);
 
+        let simulatedOut = parseEther('1237.5');
+        wagmiMock.publicClientCall.mockImplementation(async (req: { value?: bigint }) => {
+          const out =
+            req.value === parseEther('1')
+              ? simulatedOut
+              : simulatedOut / 1_000n;
+          return { data: encodeAbiParameters([{ type: 'uint256' }], [out]) };
+        });
+
         renderWithProviders(<ZapTradePanel token={sniperToken} />);
 
         expect(
           screen.getByText(/Sniper Protection Active: 50\.50% buy fee · decays in 07:30/i),
         ).toBeInTheDocument();
 
-        // At 1 HYPE ($25) and $0.01 price: 25 / 0.01 = 2500 raw -> with 50.50% fee => 1237.5 tokens (vs 2450 at 2% fee)
+        // Click 1 HYPE -> debounces for 250ms before running eth_call
+        wagmiMock.publicClientCall.mockClear();
         fireEvent.click(screen.getByRole('button', { name: '1 HYPE' }));
+        expect(wagmiMock.publicClientCall).not.toHaveBeenCalled();
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(260);
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(10);
+        });
+
+        expect(wagmiMock.publicClientCall).toHaveBeenCalled();
         expect(screen.getByTestId('zap-estimated-out')).toHaveTextContent(/~1,237\.5 \$AURE/i);
+        expect(screen.getByTestId('zap-price-impact')).toHaveTextContent(/Price impact/i);
 
         fireEvent.click(screen.getByRole('button', { name: /^Buy \$AURE$/i }));
         await act(async () => {
-          await Promise.resolve();
+          await vi.advanceTimersByTimeAsync(10);
         });
 
         expect(wagmiMock.writeContractAsync).toHaveBeenCalledTimes(1);
@@ -672,12 +703,15 @@ describe('Whole-branch audit regressions', () => {
           args: [unknown, bigint, Address, number, bigint];
         };
         expect(call.functionName).toBe('buyExactHype');
-        // 1% slippage on 1237.5 tokens = 1225.125 tokens (must be strictly <= 1237.5 ether, not ~2425 ether!)
         expect(call.args[1]).toBe(parseEther('1225.125'));
 
-        // Advance past remaining 450s -> decay completes
-        act(() => {
-          vi.advanceTimersByTime(451_000);
+        // Advance past remaining 450s -> decay completes and fresh simulated output renders
+        simulatedOut = parseEther('2450');
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(451_000);
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(10);
         });
         expect(screen.queryByText(/Sniper Protection Active/i)).not.toBeInTheDocument();
         expect(screen.getByTestId('zap-estimated-out')).toHaveTextContent(/~2,450 \$AURE/i);
@@ -685,91 +719,77 @@ describe('Whole-branch audit regressions', () => {
     });
   });
 
-  describe('[C3] ZapTradePanel quoteAsset decimals, symbol, and live HYPE USD rate', () => {
-    it('derives hypeUsdPrice from /v1/stats and formats keepQuote outputs in EQSPCX/UBTC (8 dec) and kHYPE (18 dec) instead of HYPE', async () => {
+  describe('[C3] ZapTradePanel quoteAsset decimals & accurate simulated keepQuote sell proceeds', () => {
+    it('formats simulated keepQuote sell proceeds in USDC (6 dec), UBTC (8 dec), and kHYPE (18 dec) instead of HYPE', async () => {
       const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-      queryClient.setQueryData(pourQueryKeys.stats(), {
-        data: {
-          ...getPreviewStats(),
-          dailyPotUsd: '10000.00',
-          dailyPotHype: (200n * 10n ** 18n).toString(), // 50 USD / HYPE
-        },
-        isPreview: false,
-      });
 
-      const sqrtPriceX96 = 1n << 96n; // 1 raw token = 1 raw quote unit
-      const slot0Hex = `0x${'00'.repeat(24)}${sqrtPriceX96.toString(16).padStart(40, '0')}` as const;
-
-      const spacexQuoteToken = {
+      const usdcQuoteToken = {
         ...PREVIEW_TOKENS[3]!,
         symbol: 'ORBT',
-        quoteAsset: ELYSIUM_ADDRESSES.EQSPCX,
+        quoteAsset: ELYSIUM_ADDRESSES.USDC,
         antiSniperEnabled: false,
         totalFeeBps: 200,
         priceUsd: '0.01',
       };
-
-      const { rerender } = render(
-        <Providers queryClient={queryClient}>
-          <ZapTradePanel token={spacexQuoteToken} />
-        </Providers>,
-      );
-
-      // Buy 1 HYPE at derived $50 HYPE/USD and $0.01 token price, 2% fee -> 4,900 tokens (vs 2,450 at hardcoded $25)
-      fireEvent.click(screen.getByRole('button', { name: '1 HYPE' }));
-      expect(screen.getByTestId('zap-estimated-out')).toHaveTextContent(/~4,900 \$ORBT/i);
-
-      // Now verify Sell keepQuote with on-chain slot0 sqrtPriceX96 = 2^96 for 8-decimal EQSPCX
-      wagmiMock.readContractHandler = ({ functionName }) =>
-        functionName === 'extsload' ? { data: slot0Hex } : { data: undefined };
-
-      // Amount 10^-10 * 10^18 = 10^8 raw tokens -> 1:1 net 0.98 * 10^8 = 98_000_000 (0.98 EQSPCX in 8 decimals!)
       const ubtcQuoteToken = {
-        ...spacexQuoteToken,
+        ...usdcQuoteToken,
         quoteAsset: ELYSIUM_ADDRESSES.UBTC,
       };
       const khypeQuoteToken = {
-        ...spacexQuoteToken,
+        ...usdcQuoteToken,
         quoteAsset: ELYSIUM_ADDRESSES.KHYPE,
       };
 
-      await withConfiguredEnv(() => {
-        rerender(
+      await withConfiguredEnv(async () => {
+        wagmiMock.publicClientCall.mockResolvedValue({
+          data: encodeAbiParameters([{ type: 'uint256' }], [98_000_000n]),
+        });
+
+        const { rerender } = render(
           <Providers queryClient={queryClient}>
-            <ZapTradePanel token={spacexQuoteToken} />
+            <ZapTradePanel token={usdcQuoteToken} />
           </Providers>,
         );
 
         fireEvent.click(screen.getByRole('tab', { name: /Sell/i }));
         fireEvent.click(screen.getByRole('switch', { name: /Keep Quote Asset/i }));
         fireEvent.change(screen.getByLabelText(/You sell \(\$ORBT\)/i), {
-          target: { value: '0.0000000001' }, // 10^8 wei -> 98_000_000 raw EQSPCX -> 0.98 EQSPCX
+          target: { value: '1000' },
         });
 
-        expect(screen.getByTestId('zap-estimated-out')).toHaveTextContent('~0.98 EQSPCX');
-        expect(screen.getByTestId('zap-min-out')).toHaveTextContent('0.9702 EQSPCX');
+        await waitFor(() => {
+          expect(screen.getByTestId('zap-estimated-out')).toHaveTextContent('~98 USDC');
+          expect(screen.getByTestId('zap-min-out')).toHaveTextContent('97.02 USDC');
+        });
         expect(screen.getByTestId('zap-estimated-out').textContent).not.toContain('HYPE');
 
-        // UBTC (8 decimals)
+        // UBTC (8 decimals): 98_000_000 raw = 0.98 UBTC
         rerender(
           <Providers queryClient={queryClient}>
             <ZapTradePanel token={ubtcQuoteToken} />
           </Providers>,
         );
-        expect(screen.getByTestId('zap-estimated-out')).toHaveTextContent('~0.98 UBTC');
-        expect(screen.getByTestId('zap-min-out')).toHaveTextContent('0.9702 UBTC');
+        await waitFor(() => {
+          expect(screen.getByTestId('zap-estimated-out')).toHaveTextContent('~0.98 UBTC');
+          expect(screen.getByTestId('zap-min-out')).toHaveTextContent('0.9702 UBTC');
+        });
 
         // kHYPE (18 decimals)
+        wagmiMock.publicClientCall.mockResolvedValue({
+          data: encodeAbiParameters([{ type: 'uint256' }], [parseEther('0.98')]),
+        });
         rerender(
           <Providers queryClient={queryClient}>
             <ZapTradePanel token={khypeQuoteToken} />
           </Providers>,
         );
         fireEvent.change(screen.getByLabelText(/You sell \(\$ORBT\)/i), {
-          target: { value: '1' },
+          target: { value: '2000' },
         });
-        expect(screen.getByTestId('zap-estimated-out')).toHaveTextContent('~0.98 kHYPE');
-        expect(screen.getByTestId('zap-min-out')).toHaveTextContent('0.9702 kHYPE');
+        await waitFor(() => {
+          expect(screen.getByTestId('zap-estimated-out')).toHaveTextContent('~0.98 kHYPE');
+          expect(screen.getByTestId('zap-min-out')).toHaveTextContent('0.9702 kHYPE');
+        });
       });
     });
   });
@@ -829,17 +849,60 @@ describe('Whole-branch audit regressions', () => {
       });
     });
 
-    it('displays V4 price-impact caution recommending >= 2% slippage on large or low-liquidity orders', () => {
-      const lowLiqToken = {
-        ...PREVIEW_TOKENS[0]!,
-        marketCapUsd: '5000',
-        antiSniperEnabled: false,
-      };
+    it('displays Price impact X% and shows a clear warning strictly above 5%', async () => {
+      await withConfiguredEnv(async () => {
+        const lowLiqToken = {
+          ...PREVIEW_TOKENS[0]!,
+          antiSniperEnabled: false,
+        };
 
-      renderWithProviders(<ZapTradePanel token={lowLiqToken} />);
+        // 5 HYPE delivers 80M vs 100M linear spot => 20.00% impact (> 5% warning triggers)
+        wagmiMock.publicClientCall.mockImplementation(async (req: { value?: bigint }) => {
+          const out =
+            req.value === parseEther('5')
+              ? parseEther('80000000')
+              : req.value === parseEther('0.005')
+                ? parseEther('100000')
+                : parseEther('9900000');
+          return { data: encodeAbiParameters([{ type: 'uint256' }], [out]) };
+        });
 
-      fireEvent.click(screen.getByRole('button', { name: '5 HYPE' }));
-      expect(screen.getByTestId('zap-price-impact-warning')).toHaveTextContent(/2%\+/i);
+        renderWithProviders(<ZapTradePanel token={lowLiqToken} />);
+
+        fireEvent.click(screen.getByRole('button', { name: '5 HYPE' }));
+        await waitFor(() => {
+          expect(screen.getByTestId('zap-price-impact')).toHaveTextContent('Price impact 20.00%');
+          expect(screen.getByTestId('zap-price-impact-warning')).toHaveTextContent(/20\.00%/);
+        });
+      });
+    });
+
+    it('blocks ZapTradePanel with "This pair has no Elysium market" when an existing pool pair asset has no live V4/V3 route', async () => {
+      await withConfiguredEnv(async () => {
+        wagmiMock.isConnected = true;
+        wagmiMock.address = getAddress('0x8888000000000000000000000000000000000001');
+        // All 4 route checks return zero/uninitialized
+        wagmiMock.readContractsData = [
+          { status: 'success', result: `0x${'00'.repeat(32)}` },
+          { status: 'success', result: `0x${'00'.repeat(32)}` },
+          { status: 'failure' },
+          { status: 'failure' },
+        ];
+
+        const unroutedPairToken = {
+          ...PREVIEW_TOKENS[3]!,
+          quoteAsset: getAddress(ELYSIUM_ADDRESSES.UBTC),
+        };
+
+        renderWithProviders(<ZapTradePanel token={unroutedPairToken} />);
+
+        expect(screen.getByTestId('zap-pair-no-market')).toHaveTextContent(
+          'This pair has no Elysium market',
+        );
+        const buyBtn = screen.getByRole('button', { name: /^Buy \$SLVRX$/i });
+        expect(buyBtn).toBeDisabled();
+        expect(wagmiMock.writeContractAsync).not.toHaveBeenCalled();
+      });
     });
   });
 

@@ -3,7 +3,6 @@
 import Link from 'next/link';
 import { useEffect, useRef } from 'react';
 import { WordReveal } from '@/components/motion/MotionPrimitives';
-import { PREVIEW_TOKENS } from '@/lib/previewData';
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
@@ -26,11 +25,7 @@ export function StepsSection({ sampleTokenAddress }: StepsSectionProps) {
   const trackRef = useRef<HTMLDivElement | null>(null);
   const barRef = useRef<HTMLElement | null>(null);
 
-  const tokenHref = sampleTokenAddress
-    ? `/token/${sampleTokenAddress}`
-    : PREVIEW_TOKENS[0]
-      ? `/token/${PREVIEW_TOKENS[0].address}`
-      : '/markets';
+  const tokenHref = sampleTokenAddress ? `/token/${sampleTokenAddress}` : '/markets';
 
   useEffect(() => {
     const sectionEl = sectionRef.current;
@@ -86,7 +81,15 @@ export function StepsSection({ sampleTokenAddress }: StepsSectionProps) {
       <div className="pour-steps-stick">
         <div className="pour-wrap">
           <div className="pour-steps-head">
-            <WordReveal text="Live in one transaction." as="h2" />
+            <div>
+              <span
+                data-testid="steps-example-badge"
+                className="mb-3 inline-flex items-center rounded-full border-[1.5px] border-[var(--line)] bg-[var(--raise)] px-3 py-1 font-mono text-xs font-semibold tracking-wider text-[var(--ink2)] uppercase"
+              >
+                Example
+              </span>
+              <WordReveal text="Live in one transaction." as="h2" />
+            </div>
             <div>
               <p>
                 No bonding curve, no migration, no launch fee. Gas only. All 1,000,000,000 tokens
@@ -123,16 +126,13 @@ export function StepsSection({ sampleTokenAddress }: StepsSectionProps) {
           <article className="pour-step-card">
             <h3>Pair it, then fill it.</h3>
             <p>
-              Pair it with HYPE, USDC, bitcoin or a stock. Pay holders in the pair asset or any
-              active asset Pour can convert the fees into, or send fees to an X account, a burn or
-              your team. Swap fee 1, 2, 3 or 5%.
+              Pair it with HYPE or USDC. Pay holders in the pair asset, bitcoin, or stocks, or send
+              fees to an X account, a burn, or your team. Swap fee 1, 2, 3 or 5%.
             </p>
             <div className="pour-step-ui">
               <div className="pour-step-chips">
                 <span className="pour-step-chip on">HYPE pair</span>
-                <span className="pour-step-chip">Bitcoin</span>
-                <span className="pour-step-chip">NVIDIA</span>
-                <span className="pour-step-chip">USDC</span>
+                <span className="pour-step-chip">USDC pair</span>
               </div>
               <div className="pour-step-chips">
                 <span className="pour-step-chip on">Pay in Bitcoin</span>
@@ -172,11 +172,11 @@ export function StepsSection({ sampleTokenAddress }: StepsSectionProps) {
             </p>
             <div className="pour-step-ui">
               <div className="pour-step-field">
-                <span>Your claim</span>
-                <b>0.0041 UBTC</b>
+                <span>Vault payouts</span>
+                <b>Claimable anytime</b>
               </div>
               <Link href={tokenHref} className="pour-btn pour-btn-solid pour-btn-sm">
-                Open a token page
+                Explore markets
               </Link>
             </div>
           </article>

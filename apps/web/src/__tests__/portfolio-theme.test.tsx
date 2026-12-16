@@ -7,6 +7,7 @@ import DocsPage from '@/app/docs/page';
 import PortfolioPage from '@/app/portfolio/page';
 import { Providers } from '@/components/Providers';
 import { Navbar } from '@/components/layout/Navbar';
+import { installFixtureApiMock } from './fixtures/mockApi';
 
 const navigationMock = vi.hoisted(() => ({
   pathname: '/portfolio',
@@ -217,6 +218,7 @@ describe('Portfolio Page (/portfolio)', () => {
     process.env.NEXT_PUBLIC_DAILY_ARENA_ADDRESS = '0x1111000000000000000000000000000000000007';
     process.env.NEXT_PUBLIC_MONTRA_REGISTRY_ADDRESS = '0x1111000000000000000000000000000000000008';
 
+    const restoreApi = installFixtureApiMock();
     try {
       renderWithProviders(<PortfolioPage />);
 
@@ -244,8 +246,11 @@ describe('Portfolio Page (/portfolio)', () => {
       });
 
       expect(screen.getByText('Active Dividend Pools')).toBeInTheDocument();
-      expect(screen.getByText('Aurelia Bullion')).toBeInTheDocument();
+      await waitFor(() => {
+        expect(screen.getByText('Aurelia Bullion')).toBeInTheDocument();
+      });
     } finally {
+      restoreApi();
       for (const [k, v] of backup.entries()) {
         if (v === undefined) delete process.env[k];
         else process.env[k] = v;

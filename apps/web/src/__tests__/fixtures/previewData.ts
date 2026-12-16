@@ -36,7 +36,7 @@ import {
   type TokenSwapItem,
   type UnclaimedXVaultPage,
   UnclaimedXVaultPageSchema,
-} from './schemas';
+} from '@/lib/schemas';
 
 export const PREVIEW_NOW_SECONDS = 1_765_382_400;
 export const PREVIEW_EPOCH = Math.floor(PREVIEW_NOW_SECONDS / Number(EPOCH_DURATION));

@@ -8,7 +8,6 @@ import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { fetchStats, fetchTokens } from '@/lib/api';
 import { formatHypeFromWei } from '@/lib/format';
-import { PREVIEW_NOW_SECONDS, getPreviewStats, listPreviewTokens } from '@/lib/previewData';
 import type { TokenSummary } from '@/lib/schemas';
 import type { WsConnectionStatus } from '@/lib/ws';
 
@@ -139,12 +138,12 @@ export function MarketsDirectory() {
   const [filter, setFilter] = useState<MarketsFilterId>('all');
   const [sort, setSort] = useState<MarketsSortId>('trend');
   const [searchInput, setSearchInput] = useState('');
-  const [nowSeconds, setNowSeconds] = useState<number>(PREVIEW_NOW_SECONDS);
+  const [nowSeconds, setNowSeconds] = useState<number>(0);
 
   const statsQuery = useQuery({
     queryKey: pourQueryKeys.stats(),
     queryFn: fetchStats,
-    placeholderData: () => ({ data: getPreviewStats(), isPreview: true }),
+    retry: false,
     refetchInterval: connected ? false : 15_000,
   });
 
@@ -171,27 +170,14 @@ export function MarketsDirectory() {
       }),
     getNextPageParam: (lastPage) =>
       lastPage.data.hasMore ? (lastPage.data.nextCursor ?? undefined) : undefined,
-    placeholderData: () => ({
-      pages: [
-        {
-          data: listPreviewTokens({ filter: 'all', sort: apiSort, limit: 24 }),
-          isPreview: true,
-        },
-      ],
-      pageParams: [undefined],
-    }),
+    retry: false,
     refetchInterval: connected ? false : 15_000,
   });
 
-  const stats = statsQuery.data?.data ?? getPreviewStats();
-  const isPreview = tokensQuery.data?.pages[0]?.isPreview ?? true;
+  const stats = statsQuery.data?.data ?? null;
 
   useEffect(() => {
     if (!mounted) return;
-    if (isPreview) {
-      setNowSeconds(PREVIEW_NOW_SECONDS);
-      return;
-    }
     const tick = (): void => {
       setNowSeconds(Math.floor(Date.now() / 1000));
     };
@@ -200,7 +186,7 @@ export function MarketsDirectory() {
     return () => {
       window.clearInterval(timer);
     };
-  }, [isPreview, mounted]);
+  }, [mounted]);
 
   const allTokens = useMemo(() => {
     const pages = tokensQuery.data?.pages ?? [];
@@ -245,19 +231,19 @@ export function MarketsDirectory() {
         <div className="pour-stats" aria-label="Protocol market metrics">
           <div className="pour-stat">
             <span>24h volume</span>
-            <b>{formatStatMoney(stats.totalVolume24hUsd)}</b>
+            <b>{stats ? formatStatMoney(stats.totalVolume24hUsd) : '—'}</b>
           </div>
           <div className="pour-stat">
             <span>Tokens launched</span>
-            <b>{stats.totalLaunches.toLocaleString('en-US')}</b>
+            <b>{stats ? stats.totalLaunches.toLocaleString('en-US') : '—'}</b>
           </div>
           <div className="pour-stat">
             <span>Paid to holders</span>
-            <b>{formatStatMoney(stats.totalDividendsPaidUsd)}</b>
+            <b>{stats ? formatStatMoney(stats.totalDividendsPaidUsd) : '—'}</b>
           </div>
           <div className="pour-stat">
             <span>Arena pot</span>
-            <b>{formatHypeFromWei(stats.dailyPotHype, 1)} HYPE</b>
+            <b>{stats ? `${formatHypeFromWei(stats.dailyPotHype, 1)} HYPE` : '—'}</b>
           </div>
         </div>
 
@@ -305,11 +291,34 @@ export function MarketsDirectory() {
             ))}
           </select>
 
-          <LiveStatusPill status={status} />
+          <LiveStatusPill status={tokensQuery.isError ? 'closed' : status} />
         </div>
 
         <div className="pour-list" data-testid="markets-list">
-          {filteredTokens.length > 0 ? (
+          {tokensQuery.isPending ? (
+            <div data-testid="markets-loading" aria-label="Loading markets" className="space-y-3 py-6">
+              {Array.from({ length: 4 }, (_, idx) => (
+                <div
+                  key={idx}
+                  className="h-14 animate-pulse rounded-xl bg-[var(--pour-surface-secondary)]"
+                />
+              ))}
+            </div>
+          ) : tokensQuery.isError ? (
+            <div role="alert" data-testid="markets-error" className="pour-empty">
+              <p>Live data is unavailable right now.</p>
+              <button
+                type="button"
+                onClick={() => {
+                  void tokensQuery.refetch();
+                  void statsQuery.refetch();
+                }}
+                className="pour-btn pour-btn-sm mt-4"
+              >
+                Retry
+              </button>
+            </div>
+          ) : filteredTokens.length > 0 ? (
             <>
               <MarketListHeader />
               {filteredTokens.map((token) => (
@@ -317,7 +326,7 @@ export function MarketsDirectory() {
               ))}
             </>
           ) : (
-            <div className="pour-empty">
+            <div className="pour-empty" data-testid="markets-empty">
               <svg viewBox="0 0 100 100" role="img" aria-label="Sleeping Pour cat">
                 <path d={CAT_BODY_PATH} fill="var(--sand)" />
                 <g stroke="var(--ink)" strokeWidth="5" strokeLinecap="round">
@@ -326,7 +335,11 @@ export function MarketsDirectory() {
                 </g>
                 <path d="M45.5 66 H54.5 L50 71.5 Z" fill="var(--ink)" />
               </svg>
-              <p>No tokens match that yet.</p>
+              <p>
+                {allTokens.length === 0 && filter === 'all' && searchInput.trim().length === 0
+                  ? 'No tokens have launched yet.'
+                  : 'No tokens match that yet.'}
+              </p>
             </div>
           )}
         </div>

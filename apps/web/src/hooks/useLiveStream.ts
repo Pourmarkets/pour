@@ -11,11 +11,7 @@ import {
   recordTokenLaunchEnter,
   recordTokenTradeUpdate,
 } from '@/lib/liveFeed';
-import type {
-  PreviewCandlesQuery,
-  PreviewTokensQuery,
-  PreviewUnclaimedQuery,
-} from '@/lib/previewData';
+import type { CandlesQuery, TokensQuery, UnclaimedXVaultsQuery } from '@/lib/api';
 import type { TokenSummary } from '@/lib/schemas';
 import {
   PourWsClient,
@@ -40,15 +36,15 @@ interface TokenPageResult {
 export const pourQueryKeys = {
   stats: () => ['pour', 'stats'] as const,
   tokensAll: () => ['pour', 'tokens'] as const,
-  tokens: (query?: PreviewTokensQuery) => ['pour', 'tokens', query ?? {}] as const,
+  tokens: (query?: TokensQuery) => ['pour', 'tokens', query ?? {}] as const,
   tokenDetail: (address: string) => ['pour', 'token', address.toLowerCase()] as const,
   tokenCandlesAll: (address: string) => ['pour', 'candles', address.toLowerCase()] as const,
-  tokenCandles: (address: string, query?: PreviewCandlesQuery) =>
+  tokenCandles: (address: string, query?: CandlesQuery) =>
     ['pour', 'candles', address.toLowerCase(), query ?? {}] as const,
   arenaAll: () => ['pour', 'arena'] as const,
   arena: (epoch?: number) => ['pour', 'arena', epoch ?? 'current'] as const,
   unclaimedXAll: () => ['pour', 'social', 'unclaimed'] as const,
-  unclaimedX: (query?: PreviewUnclaimedQuery) => ['pour', 'social', 'unclaimed', query ?? {}] as const,
+  unclaimedX: (query?: UnclaimedXVaultsQuery) => ['pour', 'social', 'unclaimed', query ?? {}] as const,
   saltStats: () => ['pour', 'salts', 'stats'] as const,
 } as const;
 
@@ -114,7 +110,7 @@ export function prependLaunchedTokenToCache(queryClient: QueryClient, launched: 
 
   for (const [queryKey, existing] of entries) {
     if (!existing) continue;
-    const queryMeta = (queryKey[2] ?? {}) as PreviewTokensQuery;
+    const queryMeta = (queryKey[2] ?? {}) as TokensQuery;
     const filter = queryMeta.filter ?? 'all';
     const hasSearch = Boolean(queryMeta.q && queryMeta.q.trim().length > 0);
     if (hasSearch) continue;
