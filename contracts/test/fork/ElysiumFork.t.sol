@@ -845,6 +845,163 @@ contract ElysiumForkTest is Test {
         console2.log(sym, dec, received, claimable);
     }
 
+    struct ExtendedRouteSpotCheck {
+        address asset;
+        address v4Quote;
+        bytes32 v4PoolId;
+        uint256 hypeMinRateE18;
+        uint256 hypeMaxRateE18;
+        uint256 usdcMinRateE18;
+        uint256 usdcMaxRateE18;
+    }
+
+    function test_ubtcAndExtendedDividendAssetsLiveSpotBoundsAndBitcoinClaimOnFork() public {
+        ForkStack memory s = _deployForkStack();
+        DeployPour deploy = new DeployPour();
+
+        // 1. Verify canonical live V3 WHYPE/USDC (500) pool has code and active liquidity.
+        address v3WhypeUsdc = deploy.ELYSIUM_V3_WHYPE_USDC_500();
+        assertGt(v3WhypeUsdc.code.length, 0, "V3 WHYPE/USDC pool missing bytecode");
+        (bool liqOk, bytes memory liqData) = v3WhypeUsdc.staticcall(abi.encodeWithSignature("liquidity()"));
+        assertTrue(liqOk && liqData.length == 32, "V3 liquidity call failed");
+        assertGt(abi.decode(liqData, (uint128)), 0, "V3 WHYPE/USDC pool liquidity zero");
+
+        // 2. Read live V4 HYPE/USDC spot price and verify all 14 extended filler assets' live V4 spot rates lie inside DeployPour bounds.
+        bytes32 hypeSlot = keccak256(abi.encode(V4_HYPE_USDC_POOL_ID, uint256(6)));
+        uint160 sqrtPriceHypeX96 = uint160(uint256(IPoolManager(POOL_MANAGER).extsload(hypeSlot)));
+        assertGt(sqrtPriceHypeX96, 0, "V4 HYPE/USDC pool uninitialized");
+
+        ExtendedRouteSpotCheck[14] memory checks = [
+            ExtendedRouteSpotCheck(UBTC, USDC, 0xbad870841fd23f46b4bf4dd61104de6421a3361eb917a944b46799814c6eaf6c, deploy.UBTC_HYPE_MIN_RATE_E18(), deploy.UBTC_HYPE_MAX_RATE_E18(), deploy.UBTC_USDC_MIN_RATE_E18(), deploy.UBTC_USDC_MAX_RATE_E18()),
+            ExtendedRouteSpotCheck(KNTQ, USDC, 0xc22f862224bc03d2f8c98ab0521571526b9ea5fc2203641faf2301ba9fadfd59, deploy.KNTQ_HYPE_MIN_RATE_E18(), deploy.KNTQ_HYPE_MAX_RATE_E18(), deploy.KNTQ_USDC_MIN_RATE_E18(), deploy.KNTQ_USDC_MAX_RATE_E18()),
+            ExtendedRouteSpotCheck(KHYPE, WHYPE, 0x890fc38d3b7ce4482eaab02250be48f596aec0b60c10f29fa2d1ccf356c3740c, deploy.KHYPE_HYPE_MIN_RATE_E18(), deploy.KHYPE_HYPE_MAX_RATE_E18(), deploy.KHYPE_USDC_MIN_RATE_E18(), deploy.KHYPE_USDC_MAX_RATE_E18()),
+            ExtendedRouteSpotCheck(WNVDAX, USDC, 0x6547eea17cc285cac8310de7e87f41e0b172b8609c17e38fbfd81cd30c81f7bc, deploy.WNVDAX_HYPE_MIN_RATE_E18(), deploy.WNVDAX_HYPE_MAX_RATE_E18(), deploy.WNVDAX_USDC_MIN_RATE_E18(), deploy.WNVDAX_USDC_MAX_RATE_E18()),
+            ExtendedRouteSpotCheck(EQSPCX, USDC, 0x8933f608cfc472951e481dd4011e00e65506e51c627bfd119de0ac147b795eea, deploy.EQSPCX_HYPE_MIN_RATE_E18(), deploy.EQSPCX_HYPE_MAX_RATE_E18(), deploy.EQSPCX_USDC_MIN_RATE_E18(), deploy.EQSPCX_USDC_MAX_RATE_E18()),
+            ExtendedRouteSpotCheck(WSPYX, USDC, 0x2bd3c32637912a6fa1186cf3e15b205da139dbe3dda0f260a4fc0bfa50cb7d43, deploy.WSPYX_HYPE_MIN_RATE_E18(), deploy.WSPYX_HYPE_MAX_RATE_E18(), deploy.WSPYX_USDC_MIN_RATE_E18(), deploy.WSPYX_USDC_MAX_RATE_E18()),
+            ExtendedRouteSpotCheck(EQTSLA, USDC, 0xef31eb055aa2690e926370e4c924fca526bc6659883f8758fa0a84057d3485cb, deploy.EQTSLA_HYPE_MIN_RATE_E18(), deploy.EQTSLA_HYPE_MAX_RATE_E18(), deploy.EQTSLA_USDC_MIN_RATE_E18(), deploy.EQTSLA_USDC_MAX_RATE_E18()),
+            ExtendedRouteSpotCheck(WQQQX, USDC, 0xa5b516e939c386139a3abca4ad8abf18b063d20d4339062825f0a4ec7fe0880b, deploy.WQQQX_HYPE_MIN_RATE_E18(), deploy.WQQQX_HYPE_MAX_RATE_E18(), deploy.WQQQX_USDC_MIN_RATE_E18(), deploy.WQQQX_USDC_MAX_RATE_E18()),
+            ExtendedRouteSpotCheck(EQAAPL, USDC, 0x4fbad8735628d7cc0017f1bc0c7ab465af51499722bcfa7adddc653f7a088a99, deploy.EQAAPL_HYPE_MIN_RATE_E18(), deploy.EQAAPL_HYPE_MAX_RATE_E18(), deploy.EQAAPL_USDC_MIN_RATE_E18(), deploy.EQAAPL_USDC_MAX_RATE_E18()),
+            ExtendedRouteSpotCheck(EQAMZN, USDC, 0x14b3a25db305ec7ee98f6c490fbd8dd29eedc6b409a9876b18cd583ce3be2b5d, deploy.EQAMZN_HYPE_MIN_RATE_E18(), deploy.EQAMZN_HYPE_MAX_RATE_E18(), deploy.EQAMZN_USDC_MIN_RATE_E18(), deploy.EQAMZN_USDC_MAX_RATE_E18()),
+            ExtendedRouteSpotCheck(EQGOOG, USDC, 0xc006097cf1406da793492ef72792bef23ae9dca18ba780025856d288c4db7d49, deploy.EQGOOG_HYPE_MIN_RATE_E18(), deploy.EQGOOG_HYPE_MAX_RATE_E18(), deploy.EQGOOG_USDC_MIN_RATE_E18(), deploy.EQGOOG_USDC_MAX_RATE_E18()),
+            ExtendedRouteSpotCheck(EQMETA, USDC, 0x2b9e6ba3ea34d047e4ea82c864270b652f81c2ce34d57e11788a3da6d8333f0d, deploy.EQMETA_HYPE_MIN_RATE_E18(), deploy.EQMETA_HYPE_MAX_RATE_E18(), deploy.EQMETA_USDC_MIN_RATE_E18(), deploy.EQMETA_USDC_MAX_RATE_E18()),
+            ExtendedRouteSpotCheck(EQMSFT, USDC, 0x6c518f264432a41de9280b5d6efb4185d1fc00df302f07b8ff5e0def5d3d9938, deploy.EQMSFT_HYPE_MIN_RATE_E18(), deploy.EQMSFT_HYPE_MAX_RATE_E18(), deploy.EQMSFT_USDC_MIN_RATE_E18(), deploy.EQMSFT_USDC_MAX_RATE_E18()),
+            ExtendedRouteSpotCheck(EQMU, USDC, 0xf695bb4c78e9b6bff477e9cb8330abb9de8b82c10fff479c4e80de4c8ad2e9e5, deploy.EQMU_HYPE_MIN_RATE_E18(), deploy.EQMU_HYPE_MAX_RATE_E18(), deploy.EQMU_USDC_MIN_RATE_E18(), deploy.EQMU_USDC_MAX_RATE_E18())
+        ];
+
+        uint256 ubtcHypeSpotRate;
+        for (uint256 i; i < checks.length; ++i) {
+            (uint256 spotHype, uint256 spotUsdc) = _assertLiveV4SpotInsideBounds(checks[i], sqrtPriceHypeX96);
+            if (checks[i].asset == UBTC) {
+                ubtcHypeSpotRate = spotHype;
+            }
+            assertGt(spotUsdc, 0, "spotUsdc zero");
+        }
+
+        // 3. Configure UBTC via HardAssetFiller using DeployPour bounds, launch HYPE/UBTC token, buy, convert, warp 6h, and claim UBTC.
+        vm.startPrank(governance);
+        s.registry.setAssetConfig(
+            UBTC,
+            AssetConfig({
+                directQuoteEnabled: true,
+                dividendRewardEnabled: true,
+                startTick: 460_000,
+                lpRangeTicks: 49_600,
+                maxImpactBps: 300,
+                cooldownSeconds: 300,
+                minConvertAmount: 1e4,
+                maxClipQuote: 0.05e8,
+                twapPool: address(0),
+                v3FeeTier: 3000
+            })
+        );
+        s.filler.setRateBounds(address(0), UBTC, deploy.UBTC_HYPE_MIN_RATE_E18(), deploy.UBTC_HYPE_MAX_RATE_E18());
+        s.filler.setRateBounds(USDC, UBTC, deploy.UBTC_USDC_MIN_RATE_E18(), deploy.UBTC_USDC_MAX_RATE_E18());
+        vm.stopPrank();
+
+        vm.prank(keeper);
+        s.filler.setRate(address(0), UBTC, ubtcHypeSpotRate, 3600, 50);
+        deal(UBTC, address(s.filler), 1e8);
+
+        vm.deal(creator, 10 ether);
+        vm.deal(trader, 20 ether);
+        (bytes32 userSalt,) = _mineClientSalt(address(s.memeImpl), address(s.factory), creator, 777_000);
+        vm.prank(creator);
+        (address token, bytes32 rawPoolId) = s.factory.launch(
+            LaunchParams({
+                name: "Bit Cat",
+                symbol: "BTCAT",
+                quoteAsset: address(0),
+                totalFeeBps: 100,
+                antiSniperEnabled: false,
+                vaultMode: VaultMode.HARD_ASSET_DIVIDEND,
+                dividendRewardAsset: UBTC,
+                xHandleHash: bytes32(0),
+                teamSplits: new SplitRecipient[](0),
+                ctoOriginAddress: address(0),
+                userSalt: userSalt,
+                saltSig: "",
+                saltDeadline: 0,
+                devBuyQuote: 0,
+                minDevTokensOut: 0
+            })
+        );
+
+        PoolId poolId = PoolId.wrap(rawPoolId);
+        (Currency c0, Currency c1, uint24 fee, int24 tickSpacing, IHooks hooks_) = s.hook.poolKeys(poolId);
+        PoolKey memory key = PoolKey({currency0: c0, currency1: c1, fee: fee, tickSpacing: tickSpacing, hooks: hooks_});
+
+        vm.prank(trader, trader);
+        assertGt(s.zapRouter.buyExactHype{value: 10 ether}(key, 1, address(0), 0, block.timestamp + 60), 0);
+        if (s.hook.pendingPoolCreatorFees(poolId) > 0) {
+            s.hook.flushPoolCreatorFees(poolId);
+        }
+        (,,,, uint256 pendingQuote,,,,,) = s.dividendVault.tokenStates(token);
+        assertGt(pendingQuote, 0, "pendingQuote zero");
+
+        vm.prank(keeper);
+        s.dividendVault.convertAndDistribute(token, pendingQuote, 1, block.timestamp + 60, true);
+
+        skip(6 hours + 1);
+        uint256 claimableBtc = s.dividendVault.pendingReward(token, trader);
+        assertGt(claimableBtc, 0, "claimable UBTC zero");
+
+        uint256 beforeBtc = IERC20(UBTC).balanceOf(trader);
+        vm.prank(trader);
+        s.dividendVault.claim(token);
+        assertEq(IERC20(UBTC).balanceOf(trader) - beforeBtc, claimableBtc, "UBTC claim mismatch");
+    }
+
+    function _assertLiveV4SpotInsideBounds(ExtendedRouteSpotCheck memory c, uint160 sqrtPriceHypeX96)
+        internal
+        view
+        returns (uint256 spotHypeRateE18, uint256 spotUsdcRateE18)
+    {
+        bytes32 stateSlot = keccak256(abi.encode(c.v4PoolId, uint256(6)));
+        uint160 sp = uint160(uint256(IPoolManager(POOL_MANAGER).extsload(stateSlot)));
+        uint128 liq = uint128(uint256(IPoolManager(POOL_MANAGER).extsload(bytes32(uint256(stateSlot) + 3))));
+        assertGt(sp, 0, "V4 pool uninitialized");
+        assertGt(liq, 0, "V4 pool liquidity zero");
+
+        uint256 spSq = uint256(sp) * uint256(sp);
+        uint256 hypeSpSq = uint256(sqrtPriceHypeX96) * uint256(sqrtPriceHypeX96);
+        if (c.v4Quote == WHYPE) {
+            // currency0 = asset < WHYPE -> raw_whype / raw_asset = spSq / 2^192 -> raw_asset / raw_whype * 1e18 = 1e18 * 2^192 / spSq
+            spotHypeRateE18 = FullMath.mulDiv(1e18, uint256(1) << 192, spSq);
+            spotUsdcRateE18 = FullMath.mulDiv(spotHypeRateE18, uint256(1) << 192, hypeSpSq);
+        } else if (c.asset < USDC) {
+            spotUsdcRateE18 = FullMath.mulDiv(1e18, uint256(1) << 192, spSq);
+            spotHypeRateE18 = FullMath.mulDiv(spotUsdcRateE18, hypeSpSq, uint256(1) << 192);
+        } else {
+            spotUsdcRateE18 = FullMath.mulDiv(1e18, spSq, uint256(1) << 192);
+            spotHypeRateE18 = FullMath.mulDiv(spotUsdcRateE18, hypeSpSq, uint256(1) << 192);
+        }
+
+        assertGe(spotHypeRateE18, c.hypeMinRateE18, "live HYPE spot below DeployPour min bound");
+        assertLe(spotHypeRateE18, c.hypeMaxRateE18, "live HYPE spot above DeployPour max bound");
+        assertGe(spotUsdcRateE18, c.usdcMinRateE18, "live USDC spot below DeployPour min bound");
+        assertLe(spotUsdcRateE18, c.usdcMaxRateE18, "live USDC spot above DeployPour max bound");
+    }
+
     function _deployForkStack() internal returns (ForkStack memory s) {
         s.registry = new AssetRegistry(governance);
         s.referralVault = new ReferralVault();
