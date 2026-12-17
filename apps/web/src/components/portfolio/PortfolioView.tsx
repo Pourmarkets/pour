@@ -34,6 +34,7 @@ import {
 import { WalletModal } from '@/components/layout/WalletModal';
 import { AssetBadge, resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { CopyAddress } from '@/components/ui/CopyAddress';
+import { FreshnessPill } from '@/components/ui/FreshnessPill';
 import { TokenAvatar } from '@/components/ui/TokenAvatar';
 import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
@@ -252,7 +253,17 @@ export function PortfolioView() {
       <div className="space-y-8">
         <header className="pour-ph">
           <div>
-            <h1>Portfolio</h1>
+            <div className="flex flex-wrap items-center gap-3">
+              <h1>Portfolio</h1>
+              {statsQuery.data?.data ? (
+                <FreshnessPill
+                  state={statsQuery.data.data.freshnessState}
+                  indexedBlock={statsQuery.data.data.indexedBlock}
+                />
+              ) : statsQuery.isError ? (
+                <FreshnessPill state="stale" />
+              ) : null}
+            </div>
             <p className="mt-2">
               Track your Elysium holdings, hard-asset dividends, referral earnings, and Daily Arena
               prizes in one place.

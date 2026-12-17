@@ -1,9 +1,10 @@
 'use client';
 
-import type { ArenaLeaderboard } from '@pour/shared';
+import type { ArenaLeaderboard, FreshnessState } from '@pour/shared';
 import { Award, Clock, Flame, RefreshCw, ShieldCheck, Users } from 'lucide-react';
 import { PourMark } from '@/components/brand/PourMark';
 import { SegmentedPill } from '@/components/motion/MotionPrimitives';
+import { FreshnessPill } from '@/components/ui/FreshnessPill';
 import { useUtcCountdown } from '@/hooks/useUtcCountdown';
 import { formatHypeFromWei, formatUsd } from '@/lib/format';
 import { type LiveHypeUsdStatus, formatPriceAge } from '@/lib/pool';
@@ -98,6 +99,8 @@ export interface ArenaOverviewProps {
   readonly status: ArenaEpochStatus;
   readonly isPreview: boolean;
   readonly livePrice?: LiveHypeUsdStatus;
+  readonly freshnessState?: FreshnessState;
+  readonly indexedBlock?: number | null;
   readonly className?: string;
 }
 
@@ -110,6 +113,8 @@ export function ArenaOverview({
   status,
   isPreview,
   livePrice,
+  freshnessState,
+  indexedBlock,
   className = '',
 }: ArenaOverviewProps) {
   const isCurrentSelection = selectedEpoch === undefined || selectedEpoch === currentEpoch;
@@ -164,6 +169,10 @@ export function ArenaOverview({
             <span className="inline-flex items-center gap-1 rounded-full border-[1.5px] border-[var(--line)] bg-[var(--raise)] px-3 py-1 font-mono text-xs font-semibold tabular-nums text-[var(--ink2)]">
               Epoch #{arena.epoch}
             </span>
+
+            {freshnessState && (
+              <FreshnessPill state={freshnessState} indexedBlock={indexedBlock} />
+            )}
           </div>
           <h1>Daily HYPE Buyback Arena</h1>
         </div>

@@ -4,6 +4,7 @@ import { ELYSIUM_ADDRESSES, HARD_ASSET_CATALOG } from '@pour/shared';
 import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useState } from 'react';
 import { MarketListHeader, MarketTokenRow } from '@/components/markets/MarketTokenRow';
+import { FreshnessPill } from '@/components/ui/FreshnessPill';
 import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { useOnChainHypeUsdSlot0, useProtocolSnapshot } from '@/hooks/usePourLens';
@@ -102,10 +103,11 @@ function sortMarketsTokens(tokens: readonly TokenSummary[], sort: MarketsSortId)
 
 export interface LiveStatusPillProps {
   readonly status: WsConnectionStatus | 'disabled';
+  readonly onRetry?: () => void;
 }
 
-/** Three-state connection badge: Live (pulsing dot), Reconnecting, or Offline · refreshing every 15s. */
-export function LiveStatusPill({ status }: LiveStatusPillProps) {
+/** Three-state connection badge: Live (pulsing dot), Reconnecting, or clear unavailable state with Retry. */
+export function LiveStatusPill({ status, onRetry }: LiveStatusPillProps) {
   if (status === 'connected') {
     return (
       <span className="pour-livepill" data-live-state="live" role="status">
@@ -125,7 +127,16 @@ export function LiveStatusPill({ status }: LiveStatusPillProps) {
   return (
     <span className="pour-livepill pour-livepill-offline" data-live-state="offline" role="status">
       <i aria-hidden="true" />
-      <span>Offline · refreshing every 15s</span>
+      <span>Live feed unavailable</span>
+      {onRetry && (
+        <button
+          type="button"
+          onClick={onRetry}
+          className="ml-1.5 cursor-pointer font-semibold underline hover:text-[var(--ink)]"
+        >
+          Retry
+        </button>
+      )}
     </span>
   );
 }
@@ -311,7 +322,18 @@ export function MarketsDirectory() {
             ))}
           </select>
 
-          <LiveStatusPill status={tokensQuery.isError ? 'closed' : status} />
+          {stats ? (
+            <FreshnessPill state={stats.freshnessState} indexedBlock={stats.indexedBlock} />
+          ) : statsQuery.isError ? (
+            <FreshnessPill state="stale" />
+          ) : null}
+          <LiveStatusPill
+            status={tokensQuery.isError ? 'closed' : status}
+            onRetry={() => {
+              void tokensQuery.refetch();
+              void statsQuery.refetch();
+            }}
+          />
           {(stats || livePrice.isFresh) && (
             <span
               data-testid="live-hype-price"

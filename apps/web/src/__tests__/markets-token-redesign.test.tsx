@@ -190,15 +190,18 @@ describe('MarketsPage (/markets) and LiveStatusPill', () => {
     expect(matchesMarketsFilter({ ...base, vaultMode: 0 }, 'burn')).toBe(false);
   });
 
-  it('renders Live, Reconnecting, and Offline · refreshing every 15s states cleanly', () => {
+  it('renders Live, Reconnecting, and unavailable Retry states cleanly', () => {
     const { rerender } = render(<LiveStatusPill status="connected" />);
     expect(screen.getByRole('status')).toHaveTextContent('Live');
 
     rerender(<LiveStatusPill status="reconnecting" />);
     expect(screen.getByRole('status')).toHaveTextContent('Reconnecting');
 
-    rerender(<LiveStatusPill status="closed" />);
-    expect(screen.getByRole('status')).toHaveTextContent('Offline · refreshing every 15s');
+    const onRetry = vi.fn();
+    rerender(<LiveStatusPill status="closed" onRetry={onRetry} />);
+    expect(screen.getByRole('status')).toHaveTextContent('Live feed unavailable');
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
   });
 });
 
