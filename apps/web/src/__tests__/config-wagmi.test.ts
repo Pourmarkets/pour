@@ -1,6 +1,7 @@
 import { ELYSIUM_MAINNET, ELYSIUM_TESTNET } from '@pour/shared';
+import { connect, disconnect, reconnect } from 'wagmi/actions';
 import { getAddress, zeroAddress } from 'viem';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { deriveWsUrl, getWebConfig, isContractsConfigured } from '@/lib/config';
 import { createWagmiConfig } from '@/lib/wagmi';
 
@@ -110,6 +111,14 @@ describe('getWebConfig and contract helpers', () => {
 });
 
 describe('createWagmiConfig', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  afterEach(() => {
+    delete (window as Window & { ethereum?: unknown }).ethereum;
+  });
+
   it('configures MetaMask + injected connectors with EIP-6963 discovery, Elysium chains, and browser localStorage (no wallet cookies)', () => {
     const config = createWagmiConfig(getWebConfig({}));
 
@@ -117,5 +126,50 @@ describe('createWagmiConfig', () => {
     expect(config.connectors.map((c) => c.id)).toEqual(['metaMask', 'injected']);
     expect(config.storage).not.toBeNull();
     expect(document.cookie).toBe('');
+  });
+
+  it('keeps wallet disconnected across reload after disconnect, and reconnects on reload when still connected (shimDisconnect: true)', async () => {
+    const account = '0x111111111111111111111111111111111111901d';
+    const provider = {
+      isMetaMask: true,
+      request: vi.fn(async ({ method }: { method: string }) => {
+        if (method === 'eth_requestAccounts' || method === 'eth_accounts') return [account];
+        if (method === 'eth_chainId') return '0x1863d'; // 99901
+        return null;
+      }),
+      on: vi.fn(),
+      removeListener: vi.fn(),
+    };
+    (window as Window & { ethereum?: unknown }).ethereum = provider;
+
+    // 1. Connect via MetaMask connector, then simulate reload -> stays connected
+    const cfg1 = createWagmiConfig(getWebConfig({}));
+    const mmConnector1 = cfg1.connectors.find((c) => c.id === 'metaMask')!;
+    await connect(cfg1, { connector: mmConnector1 });
+    expect(cfg1.state.status).toBe('connected');
+
+    const cfgAfterReloadConnected = createWagmiConfig(getWebConfig({}));
+    const reconnected1 = await reconnect(cfgAfterReloadConnected);
+    expect(reconnected1.length).toBe(1);
+    expect(cfgAfterReloadConnected.state.status).toBe('connected');
+
+    // 2. Disconnect, then simulate reload -> must stay disconnected
+    await disconnect(cfgAfterReloadConnected);
+    expect(cfgAfterReloadConnected.state.status).toBe('disconnected');
+
+    const cfgAfterReloadDisconnected = createWagmiConfig(getWebConfig({}));
+    const reconnected2 = await reconnect(cfgAfterReloadDisconnected);
+    expect(reconnected2.length).toBe(0);
+    expect(cfgAfterReloadDisconnected.state.status).toBe('disconnected');
+
+    // 3. Reconnect explicitly, then simulate reload -> stays connected again
+    const mmConnector3 = cfgAfterReloadDisconnected.connectors.find((c) => c.id === 'metaMask')!;
+    await connect(cfgAfterReloadDisconnected, { connector: mmConnector3 });
+    expect(cfgAfterReloadDisconnected.state.status).toBe('connected');
+
+    const cfgFinalReload = createWagmiConfig(getWebConfig({}));
+    const reconnected3 = await reconnect(cfgFinalReload);
+    expect(reconnected3.length).toBe(1);
+    expect(cfgFinalReload.state.status).toBe('connected');
   });
 });

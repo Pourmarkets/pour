@@ -75,7 +75,7 @@ function isMetaMaskConnector(connector: Connector): boolean {
 function walletSortRank(connector: Connector): number {
   const id = connector.id.toLowerCase();
   const name = connector.name.toLowerCase();
-  if (id === 'io.metamask' || name === 'metamask') return 0;
+  if (id === 'io.metamask' || id === 'metamask' || name === 'metamask') return 0;
   if (id.includes('metamask') || name.includes('metamask')) return 1;
   if (id.includes('rabby') || name.includes('rabby')) return 2;
   if (id.includes('okex') || id.includes('okx') || name.includes('okx')) return 3;
@@ -95,11 +95,11 @@ function walletTileColor(connector: Connector): string {
   return '#C98212';
 }
 
-function resolveBrowserConnectors(
+export function resolveBrowserConnectors(
   connectors: readonly Connector[],
   mounted: boolean,
 ): readonly Connector[] {
-  const eip6963: Connector[] = [];
+  const resolved: Connector[] = [];
   const seenKeys = new Set<string>();
 
   for (const connector of connectors) {
@@ -107,19 +107,17 @@ function resolveBrowserConnectors(
     const key = connector.id.toLowerCase();
     if (seenKeys.has(key)) continue;
     seenKeys.add(key);
-    eip6963.push(connector);
+    resolved.push(connector);
   }
 
-  if (eip6963.length > 0) {
-    return [...eip6963].sort((a, b) => walletSortRank(a) - walletSortRank(b));
-  }
-
-  if (mounted && hasMetaMaskEthereum()) {
+  if (!resolved.some(isMetaMaskConnector) && mounted && hasMetaMaskEthereum()) {
     const legacyMetaMask = connectors.find((c) => c.id === 'metaMask');
-    if (legacyMetaMask) return [legacyMetaMask];
+    if (legacyMetaMask) {
+      resolved.push(legacyMetaMask);
+    }
   }
 
-  return [];
+  return resolved.sort((a, b) => walletSortRank(a) - walletSortRank(b));
 }
 
 /** Switches to the configured Elysium chain with automatic `wallet_addEthereumChain` fallback when unrecognized. */
@@ -272,7 +270,9 @@ export function WalletModal({ open, onClose, backdropClassName = 'z-[90]' }: Wal
 
     if (!hasInjectedEthereum() || !genericInjectedConnector) {
       setFeedback(
-        'No browser wallet extension detected. Install or unlock MetaMask, refresh this page, or open pourmarkets.xyz in a mobile wallet app below.',
+        isMobile
+          ? 'No browser wallet extension detected. Open pourmarkets.xyz in a mobile wallet app below.'
+          : 'No browser wallet extension detected. Install or unlock MetaMask and refresh this page.',
       );
       return;
     }
@@ -495,20 +495,22 @@ export function WalletModal({ open, onClose, backdropClassName = 'z-[90]' }: Wal
                   </a>
                 )}
 
-                <div className="grid grid-cols-2 gap-2 pt-1">
-                  {mobileLinks.map((wallet) => (
-                    <a
-                      key={wallet.id}
-                      href={wallet.href}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="flex items-center justify-between gap-2 rounded-[12px] border border-[var(--line)] bg-[var(--paper)] px-3 py-2 text-xs font-semibold text-[var(--ink)] no-underline transition-colors hover:border-[var(--m1)]"
-                    >
-                      <span className="truncate">{wallet.name}</span>
-                      <ExternalLink className="h-3 w-3 shrink-0 text-[var(--ink2)]" aria-hidden="true" />
-                    </a>
-                  ))}
-                </div>
+                {isMobile && (
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    {mobileLinks.map((wallet) => (
+                      <a
+                        key={wallet.id}
+                        href={wallet.href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center justify-between gap-2 rounded-[12px] border border-[var(--line)] bg-[var(--paper)] px-3 py-2 text-xs font-semibold text-[var(--ink)] no-underline transition-colors hover:border-[var(--m1)]"
+                      >
+                        <span className="truncate">{wallet.name}</span>
+                        <ExternalLink className="h-3 w-3 shrink-0 text-[var(--ink2)]" aria-hidden="true" />
+                      </a>
+                    ))}
+                  </div>
+                )}
               </>
             )}
           </div>

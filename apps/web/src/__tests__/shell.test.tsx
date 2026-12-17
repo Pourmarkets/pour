@@ -378,30 +378,98 @@ describe('WalletModal', () => {
     expect(onClose).toHaveBeenCalledTimes(2);
   });
 
-  it('shows clear feedback when no browser extension is installed and renders safe mobile wallet deep-links', () => {
+  it('hides mobile deep-link tiles on desktop and shows them only on mobile when no browser extension is installed', () => {
+    const originalUa = navigator.userAgent;
+    try {
+      Object.defineProperty(navigator, 'userAgent', {
+        value: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36',
+        configurable: true,
+      });
+
+      const { unmount } = render(
+        <Providers>
+          <WalletModal open={true} onClose={() => {}} />
+        </Providers>,
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /connect browser wallet/i }));
+      expect(screen.getByText(/no browser wallet extension detected/i)).toBeInTheDocument();
+      expect(wagmiMock.connectAsync).not.toHaveBeenCalled();
+
+      const installMetaMaskLink = screen.getByRole('link', { name: /install metamask extension/i });
+      expect(installMetaMaskLink).toHaveAttribute('href', 'https://metamask.io/download/');
+      expect(installMetaMaskLink).toHaveAttribute('rel', 'noopener noreferrer');
+      expect(
+        screen.getByText(/On a phone\? Open pourmarkets\.xyz inside your wallet app's browser\./i),
+      ).toBeInTheDocument();
+
+      // Desktop must NOT render mobile deep-link wallet tiles
+      for (const walletName of ['MetaMask', 'Rabby', 'OKX Wallet', 'Coinbase Wallet']) {
+        expect(screen.queryByRole('link', { name: new RegExp(`^${walletName}$`, 'i') })).toBeNull();
+      }
+      unmount();
+
+      // Mobile user-agent renders the 4 mobile deep-link wallet tiles cleanly
+      Object.defineProperty(navigator, 'userAgent', {
+        value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148',
+        configurable: true,
+      });
+
+      render(
+        <Providers>
+          <WalletModal open={true} onClose={() => {}} />
+        </Providers>,
+      );
+
+      for (const walletName of ['MetaMask', 'Rabby', 'OKX Wallet', 'Coinbase Wallet']) {
+        const link = screen.getByRole('link', { name: new RegExp(`^${walletName}$`, 'i') });
+        expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+        expect(link).toHaveAttribute('target', '_blank');
+        expect(link.getAttribute('href')).toMatch(/^https:\/\//);
+      }
+    } finally {
+      Object.defineProperty(navigator, 'userAgent', {
+        value: originalUa,
+        configurable: true,
+      });
+    }
+  });
+
+  it('keeps MetaMask first in the list when another wallet announces via EIP-6963 and window.ethereum is MetaMask', () => {
+    (window as Window & { ethereum?: unknown }).ethereum = {
+      isMetaMask: true,
+      request: vi.fn(),
+    };
+    const rabbyConnector = {
+      id: 'io.rabby',
+      uid: 'uid-rabby',
+      name: 'Rabby Wallet',
+      type: 'injected',
+    };
+    const legacyMetaMask = {
+      id: 'metaMask',
+      uid: 'uid-mm-legacy',
+      name: 'MetaMask',
+      type: 'injected',
+    };
+    wagmiMock.connectors = [
+      legacyMetaMask,
+      { id: 'injected', uid: 'uid-injected', name: 'Injected', type: 'injected' },
+      rabbyConnector,
+    ];
+
     render(
       <Providers>
         <WalletModal open={true} onClose={() => {}} />
       </Providers>,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /connect browser wallet/i }));
-    expect(screen.getByText(/no browser wallet extension detected/i)).toBeInTheDocument();
-    expect(wagmiMock.connectAsync).not.toHaveBeenCalled();
-
-    const installMetaMaskLink = screen.getByRole('link', { name: /install metamask extension/i });
-    expect(installMetaMaskLink).toHaveAttribute('href', 'https://metamask.io/download/');
-    expect(installMetaMaskLink).toHaveAttribute('rel', 'noopener noreferrer');
-    expect(
-      screen.getByText(/On a phone\? Open pourmarkets\.xyz inside your wallet app's browser\./i),
-    ).toBeInTheDocument();
-
-    for (const walletName of ['MetaMask', 'Rabby', 'OKX Wallet', 'Coinbase Wallet']) {
-      const link = screen.getByRole('link', { name: new RegExp(`^${walletName}$`, 'i') });
-      expect(link).toHaveAttribute('rel', 'noopener noreferrer');
-      expect(link).toHaveAttribute('target', '_blank');
-      expect(link.getAttribute('href')).toMatch(/^https:\/\//);
-    }
+    const walletButtons = screen
+      .getAllByRole('button')
+      .filter((btn) => btn.className.includes('pour-wl-row'));
+    expect(walletButtons).toHaveLength(2);
+    expect(walletButtons[0]).toHaveTextContent(/MetaMask/i);
+    expect(walletButtons[1]).toHaveTextContent(/Rabby Wallet/i);
   });
 
   it('connects injected wallet when window.ethereum is present', async () => {
