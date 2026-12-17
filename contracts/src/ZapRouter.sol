@@ -8,6 +8,7 @@ import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {IUnlockCallback} from "@uniswap/v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {SafeCast} from "@uniswap/v4-core/src/libraries/SafeCast.sol";
+import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
 import {Currency, CurrencyLibrary} from "@uniswap/v4-core/src/types/Currency.sol";
@@ -352,13 +353,13 @@ contract ZapRouter is IUnlockCallback, IPourBuybackRouter, ReentrancyGuard {
             hooks: IHooks(address(0))
         });
 
-        bytes32 stateSlot = keccak256(abi.encode(PoolId.unwrap(quoteKey.toId()), uint256(6)));
-        uint160 sqrtPriceX96 = uint160(uint256(poolManager.extsload(stateSlot)));
+        PoolId quoteId = quoteKey.toId();
+        (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(poolManager, quoteId);
         if (sqrtPriceX96 == 0) {
             return (false, quoteKey);
         }
 
-        uint128 liq = uint128(uint256(poolManager.extsload(bytes32(uint256(stateSlot) + 3))));
+        uint128 liq = StateLibrary.getLiquidity(poolManager, quoteId);
         return (liq > 0, quoteKey);
     }
 

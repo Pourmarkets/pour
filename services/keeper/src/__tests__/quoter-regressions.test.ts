@@ -1,4 +1,4 @@
-import { ELYSIUM_ADDRESSES } from '@pour/shared';
+import { ELYSIUM_ADDRESSES, computeV4PoolStateSlot, decodeV4SqrtPriceX96 } from '@pour/shared';
 import { describe, expect, it, vi } from 'vitest';
 import { type Address, type Hex, encodeAbiParameters, getAddress, parseEther, zeroAddress } from 'viem';
 import { runArenaLoop } from '../arenaLoop.js';
@@ -8,9 +8,7 @@ import * as quoterModule from '../quoter.js';
 import {
   Q96,
   buildErc20SimulationStateOverride,
-  computeV4PoolStateSlot,
   createOnChainQuoteProvider,
-  decodeV4SqrtPriceX96,
 } from '../quoter.js';
 
 const TOK_A = getAddress('0x100000000000000000000000000000000000901d');

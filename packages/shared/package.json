@@ -37,6 +37,10 @@
     "./retry": {
       "types": "./dist/retry.d.ts",
       "default": "./dist/retry.js"
+    },
+    "./v4": {
+      "types": "./dist/v4.d.ts",
+      "default": "./dist/v4.js"
     }
   },
   "scripts": {

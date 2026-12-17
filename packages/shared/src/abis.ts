@@ -506,7 +506,6 @@ export const POUR_ERRORS_ABI = [
   {"type":"error","name":"PoolNotAuthorized","inputs":[]},
   {"type":"error","name":"SaltAlreadyUsed","inputs":[]},
   {"type":"error","name":"ScoreNotHigher","inputs":[]},
-  {"type":"error","name":"SelfReferralForbidden","inputs":[]},
   {"type":"error","name":"SignatureExpired","inputs":[]},
   {"type":"error","name":"SlippageExceeded","inputs":[]},
   {"type":"error","name":"Unauthorized","inputs":[]},

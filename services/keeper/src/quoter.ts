@@ -24,7 +24,6 @@ import type { KeeperQuoteProvider } from './gateway.js';
 
 const Q96 = 1n << 96n;
 const Q192 = 1n << 192n;
-const POOLS_MAPPING_SLOT = 6n; // Canonical Uniswap v4 PoolManager `mapping(PoolId => Pool.State) _pools`
 
 const SIM_CALLER: Address = getAddress('0x000000000000000000000000000000000000cAfE');
 const SIM_GAS_BUFFER_WEI = 10n * 10n ** 18n;
@@ -93,22 +92,6 @@ export function buildErc20SimulationStateOverride(params: {
   }
 
   return [{ address: token, stateDiff }];
-}
-
-/** Computes the Uniswap V4 `PoolManager._pools[poolId].slot0` storage slot for `extsload`. */
-export function computeV4PoolStateSlot(poolId: Hex): Hex {
-  return keccak256(
-    encodeAbiParameters(
-      [{ type: 'bytes32' }, { type: 'uint256' }],
-      [poolId, POOLS_MAPPING_SLOT],
-    ),
-  );
-}
-
-/** Extracts `sqrtPriceX96` (lower 160 bits) from a packed Uniswap V4 `slot0` storage word. */
-export function decodeV4SqrtPriceX96(slot0Word: Hex): bigint {
-  const mask160 = (1n << 160n) - 1n;
-  return BigInt(slot0Word) & mask160;
 }
 
 export interface OnChainQuoterOptions {

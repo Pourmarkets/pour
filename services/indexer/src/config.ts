@@ -3,7 +3,7 @@ import { z } from 'zod';
 import {
   AddressSchema,
   DecimalStringSchema,
-  ELYSIUM_108MS_DEFAULTS,
+  ELYSIUM_INDEXER_DEFAULTS,
   ELYSIUM_ADDRESSES,
   ELYSIUM_MAINNET,
   ELYSIUM_TESTNET,
@@ -43,22 +43,22 @@ const RawEnvSchema = z.object({
   INDEXER_BATCH_SIZE: z.coerce
     .bigint()
     .refine((v) => v >= 1n, 'INDEXER_BATCH_SIZE must be >= 1')
-    .default(ELYSIUM_108MS_DEFAULTS.batchSize),
+    .default(ELYSIUM_INDEXER_DEFAULTS.batchSize),
   INDEXER_POLL_INTERVAL_MS: z.coerce
     .number()
     .int()
     .min(100)
-    .default(ELYSIUM_108MS_DEFAULTS.pollIntervalMs),
+    .default(ELYSIUM_INDEXER_DEFAULTS.pollIntervalMs),
   INDEXER_REORG_DEPTH: z.coerce
     .number()
     .int()
     .min(1)
-    .default(ELYSIUM_108MS_DEFAULTS.reorgDepth),
+    .default(ELYSIUM_INDEXER_DEFAULTS.reorgDepth),
   INDEXER_CONFIRMATIONS: z.coerce
     .number()
     .int()
     .min(0)
-    .default(ELYSIUM_108MS_DEFAULTS.confirmations),
+    .default(ELYSIUM_INDEXER_DEFAULTS.confirmations),
   // Test-only bootstrap override; ignored outside NODE_ENV=test so production always uses live on-chain pool prices.
   HYPE_USD_PRICE: DecimalStringSchema.optional(),
   LAUNCH_FACTORY_ADDRESS: AddressSchema,
@@ -100,7 +100,7 @@ export interface IndexerConfig {
   readonly pollIntervalMs: number;
   readonly reorgDepth: number;
   readonly confirmations: number;
-  readonly freshness: typeof ELYSIUM_108MS_DEFAULTS.freshness;
+  readonly freshness: typeof ELYSIUM_INDEXER_DEFAULTS.freshness;
   /** Test-only bootstrap price (always `null` outside `NODE_ENV=test`). */
   readonly hypeUsdPrice: string | null;
   readonly contracts: IndexerContractsConfig;
@@ -186,7 +186,7 @@ export function loadIndexerConfig(env: NodeJS.ProcessEnv = process.env): Indexer
     pollIntervalMs: parsed.INDEXER_POLL_INTERVAL_MS,
     reorgDepth: parsed.INDEXER_REORG_DEPTH,
     confirmations: parsed.INDEXER_CONFIRMATIONS,
-    freshness: ELYSIUM_108MS_DEFAULTS.freshness,
+    freshness: ELYSIUM_INDEXER_DEFAULTS.freshness,
     hypeUsdPrice: parsed.NODE_ENV === 'test' ? (parsed.HYPE_USD_PRICE ?? null) : null,
     contracts,
   };

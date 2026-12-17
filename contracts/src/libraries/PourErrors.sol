@@ -149,9 +149,6 @@ library PourErrors {
     /// @notice Thrown when attempting to initialize a pool directly on `PoolManager` bypassing `LaunchFactory`.
     error DirectPoolInitForbidden();
 
-    /// @notice Thrown when a trader sets themselves as their own referrer.
-    error SelfReferralForbidden();
-
     /// @notice Thrown when an emergency TWAP fallback is invoked before the 24-hour threshold.
     error EmergencyNotReady();
 

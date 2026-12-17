@@ -40,7 +40,7 @@ flowchart LR
     Hook --> Ref["ReferralVault (25% Instant)"]
     Hook --> Arena["DailyArena (24h UTC Pot)"]
     Hook --> Burn["PourBuybackVault ($POUR Burn)"]
-    PM -.->|108ms Logs| Indexer["Elysium Indexer + Postgres"]
+    PM -.->|~100 ms blocks| Indexer["Elysium Indexer + Postgres"]
     Indexer --> API["Fastify REST + WebSocket"]
     API --> Web["pourmarkets.xyz (Next.js 15)"]
     Indexer --> Keeper["Settlement Keeper"]
@@ -106,7 +106,7 @@ Every token locks its creator fee route immutably at launch across one of six no
 | :--- | :--- | :--- |
 | [`contracts/`](contracts/) | Foundry · Solidity `0.8.28` | 13 smart contracts, unit/invariant fuzz suites, live Elysium fork scripts |
 | [`packages/shared/`](packages/shared/) | TypeScript · Viem · Zod | Canonical Elysium config, typed ABIs, fee/arena math, EIP-712, `0x...901d` CREATE2 |
-| [`services/indexer/`](services/indexer/) | Node 22 · Drizzle · Postgres | 108ms Elysium event ingester, 11-table schema, adaptive log halving, atomic reorg rollback |
+| [`services/indexer/`](services/indexer/) | Node 22 · Drizzle · Postgres | ~100 ms blocks Elysium event ingester, 11-table schema, adaptive log halving, atomic reorg rollback |
 | [`services/api/`](services/api/) | Fastify 5 · WebSocket | REST + live WebSocket broadcaster, image validator, X OAuth2 PKCE attestor, salt reservation |
 | [`services/keeper/`](services/keeper/) | TypeScript · Viem | Arena settlement, clipped dividend conversions, ERC-6909 flusher, `$POUR` buybacks |
 | [`apps/web/`](apps/web/) | Next.js 15 · Wagmi · Three.js | `pourmarkets.xyz` web app — Explore, Launch Wizard, Token Terminal, Portfolio, Arena, Claim X, Docs |

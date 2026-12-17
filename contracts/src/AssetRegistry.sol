@@ -2,6 +2,7 @@
 pragma solidity 0.8.28;
 
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
@@ -15,9 +16,6 @@ contract AssetRegistry is IAssetRegistry {
 
     /// @notice Hard protocol ceiling on per-clip price impact during hard-asset conversion (3%).
     uint16 public constant MAX_IMPACT_BPS = 300;
-
-    /// @dev Canonical Uniswap V4 `PoolManager._pools` mapping slot used for `extsload` state reads.
-    uint256 private constant V4_POOLS_SLOT = 6;
 
     /// @notice Canonical Uniswap V4 `PoolManager` queried when validating V4 route pool keys.
     IPoolManager public immutable poolManager;
@@ -259,13 +257,13 @@ contract AssetRegistry is IAssetRegistry {
         if (Currency.unwrap(key.currency0) >= Currency.unwrap(key.currency1)) revert PourErrors.InvalidRoute();
 
         PoolKey memory memKey = key;
-        rawPoolId = PoolId.unwrap(memKey.toId());
-        bytes32 stateSlot = keccak256(abi.encode(rawPoolId, V4_POOLS_SLOT));
+        PoolId pid = memKey.toId();
+        rawPoolId = PoolId.unwrap(pid);
 
-        uint160 sqrtPriceX96 = uint160(uint256(poolManager.extsload(stateSlot)));
+        (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(poolManager, pid);
         if (sqrtPriceX96 == 0) revert PourErrors.InvalidRoute();
 
-        uint128 liquidity = uint128(uint256(poolManager.extsload(bytes32(uint256(stateSlot) + 3))));
+        uint128 liquidity = StateLibrary.getLiquidity(poolManager, pid);
         if (liquidity == 0) revert PourErrors.InvalidRoute();
     }
 

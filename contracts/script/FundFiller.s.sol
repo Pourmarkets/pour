@@ -7,6 +7,8 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
+import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
+import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {HardAssetFiller} from "../src/HardAssetFiller.sol";
 import {PourErrors} from "../src/libraries/PourErrors.sol";
 
@@ -35,8 +37,6 @@ contract FundFiller is Script {
     bytes32 public constant V4_WNVDAX_USDC_POOL_ID = 0x6547eea17cc285cac8310de7e87f41e0b172b8609c17e38fbfd81cd30c81f7bc;
     bytes32 public constant V4_WSPYX_USDC_POOL_ID = 0x2bd3c32637912a6fa1186cf3e15b205da139dbe3dda0f260a4fc0bfa50cb7d43;
     bytes32 public constant V4_WQQQX_USDC_POOL_ID = 0xa5b516e939c386139a3abca4ad8abf18b063d20d4339062825f0a4ec7fe0880b;
-
-    uint256 private constant POOLS_MAPPING_SLOT = 6;
 
     /// @notice Specification for one first-wave main dividend asset.
     struct MainAssetSpec {
@@ -281,9 +281,8 @@ contract FundFiller is Script {
         }
     }
 
-    function _readV4SqrtPriceX96(address poolManager, bytes32 poolId) internal view returns (uint160) {
-        bytes32 stateSlot = keccak256(abi.encode(poolId, POOLS_MAPPING_SLOT));
-        return uint160(uint256(IPoolManager(poolManager).extsload(stateSlot)));
+    function _readV4SqrtPriceX96(address poolManager, bytes32 poolId) internal view returns (uint160 sqrtPriceX96) {
+        (sqrtPriceX96,,,) = StateLibrary.getSlot0(IPoolManager(poolManager), PoolId.wrap(poolId));
     }
 
     function _logFundingItem(uint256 txIndex, FundingItem memory item, bool printSafeCalldata) internal pure {

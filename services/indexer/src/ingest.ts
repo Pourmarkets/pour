@@ -1,5 +1,5 @@
 import {
-  ELYSIUM_108MS_DEFAULTS,
+  ELYSIUM_INDEXER_DEFAULTS,
   ELYSIUM_ADDRESSES,
   type FreshnessState,
   MAX_CONCURRENCY_LIMIT,
@@ -57,10 +57,10 @@ export interface SyncCycleResult {
   readonly reorgedFromBlock?: bigint;
 }
 
-/** Maps block lag against `ELYSIUM_108MS_DEFAULTS.freshness` (`30 / 150 / 600` blocks). */
+/** Maps block lag against `ELYSIUM_INDEXER_DEFAULTS.freshness` (`30 / 150 / 600` blocks). */
 export function classifyFreshness(
   lagBlocks: bigint | number,
-  thresholds: typeof ELYSIUM_108MS_DEFAULTS.freshness = ELYSIUM_108MS_DEFAULTS.freshness,
+  thresholds: typeof ELYSIUM_INDEXER_DEFAULTS.freshness = ELYSIUM_INDEXER_DEFAULTS.freshness,
 ): FreshnessState {
   const lag =
     typeof lagBlocks === 'bigint'
@@ -159,7 +159,7 @@ export function createViemIndexerRpcClient(client: PublicClient): IndexerRpcClie
 }
 
 /**
- * Adaptive 108ms Elysium event ingester with `-32005` batch halving, per-block timestamp hydration,
+ * Adaptive Elysium (~100 ms blocks) event ingester with `-32005` batch halving, per-block timestamp hydration,
  * `Multicall3` pool metadata hydration, and atomic deep-reorg rollback (`reorgDepth = 1024`).
  */
 export class ElysiumIndexer {

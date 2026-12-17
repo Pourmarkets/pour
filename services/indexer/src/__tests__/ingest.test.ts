@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   DAILY_ARENA_ABI,
-  ELYSIUM_108MS_DEFAULTS,
+  ELYSIUM_INDEXER_DEFAULTS,
   ELYSIUM_ADDRESSES,
   LAUNCH_FACTORY_ABI,
   LAUNCH_HOOK_ABI,
@@ -149,7 +149,7 @@ function encodeHypeSwapRecordedLog(
   return { address: ARENA, topics, data, blockNumber, transactionHash: txHash, logIndex };
 }
 
-describe('ElysiumIndexer (108ms adaptive ingester & reorg rollback)', () => {
+describe('ElysiumIndexer (~100 ms blocks adaptive ingester & reorg rollback)', () => {
   it('classifies freshness thresholds (30 / 150 / 600) and detects -32005 log-limit errors', () => {
     expect(classifyFreshness(0n)).toBe('live');
     expect(classifyFreshness(30n)).toBe('live');
@@ -408,7 +408,7 @@ describe('ElysiumIndexer (108ms adaptive ingester & reorg rollback)', () => {
     const finalState = await store.getState();
     expect(finalState?.lastIndexedBlock).toBe(1_000n);
     expect(finalState?.freshnessState).toBe('live');
-    expect(ELYSIUM_108MS_DEFAULTS.confirmations).toBe(50);
+    expect(ELYSIUM_INDEXER_DEFAULTS.confirmations).toBe(50);
   });
 
   it('detects same-height tip reorgs, log.blockHash mismatches, and missing-storedPrev parentHash mismatches (C2)', async () => {

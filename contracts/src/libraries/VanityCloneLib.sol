@@ -34,15 +34,6 @@ library VanityCloneLib {
         return (uint256(uint160(addr)) & mask) == (suffix & mask);
     }
 
-    /// @notice Deterministically deploys an EIP-1167 clone of `implementation` using `salt`.
-    /// @param implementation Non-zero logic contract address.
-    /// @param salt CREATE2 salt used for deployment.
-    /// @return instance Deployed clone address.
-    function deployClone(address implementation, bytes32 salt) internal returns (address instance) {
-        if (implementation == address(0)) revert PourErrors.ZeroAddress();
-        return Clones.cloneDeterministic(implementation, salt);
-    }
-
     /// @notice Deterministically deploys an EIP-1167 clone after verifying its predicted vanity suffix.
     /// @param implementation Non-zero logic contract address.
     /// @param salt CREATE2 salt mined for the desired suffix.
