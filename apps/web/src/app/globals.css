@@ -662,12 +662,12 @@ html.pour-theme-ready body {
 
 .pour-wipe.cover {
   transform: translateY(0);
-  transition: transform 0.56s var(--pour);
+  transition: transform 0.16s var(--pour);
 }
 
 .pour-wipe.leave {
   transform: translateY(120%);
-  transition: transform 0.65s var(--pour);
+  transition: transform 0.19s var(--pour);
 }
 
 /* Espresso footer */
@@ -796,8 +796,8 @@ html.pour-theme-ready body {
 
 .pour-hero-l {
   display: inline-block;
-  animation: pour-drop 0.9s var(--out) both;
-  animation-delay: calc(var(--i, 0) * 38ms + 150ms);
+  animation: pour-drop 0.36s var(--out) both;
+  animation-delay: calc(var(--i, 0) * 12ms + 40ms);
   transform-origin: 50% 100%;
 }
 
@@ -1011,6 +1011,11 @@ html.pour-theme-ready body {
 
   .pour-hero-h1 {
     font-size: clamp(42px, 11.5vw, 72px);
+  }
+
+  .pour-hero-l {
+    animation-duration: 0.32s;
+    animation-delay: calc(var(--i, 0) * 10ms + 20ms);
   }
 
   .pour-hero-lede {
