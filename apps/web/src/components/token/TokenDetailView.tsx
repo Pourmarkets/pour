@@ -201,19 +201,21 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
 
   if (normalizedAddress === null) {
     return (
-      <div className={`pour-box mx-auto max-w-xl text-center ${className}`.trim()}>
-        <span className="mx-auto inline-flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--down)]/25 bg-[var(--down)]/10 text-[var(--down)]">
-          <ShieldAlert className="h-6 w-6" aria-hidden="true" />
-        </span>
-        <h1 className="mt-4 font-display text-3xl text-[var(--ink)] sm:text-4xl">
-          Invalid Token Address
-        </h1>
-        <p className="mt-2 text-sm text-[var(--ink2)]">
-          The requested path does not contain a valid Elysium token address.
-        </p>
-        <Link href="/markets" className="pour-btn pour-btn-solid pour-btn-sm mt-6">
-          ← All markets
-        </Link>
+      <div className={`min-h-[85vh] ${className}`.trim()}>
+        <div className="pour-box mx-auto max-w-xl text-center">
+          <span className="mx-auto inline-flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--down)]/25 bg-[var(--down)]/10 text-[var(--down)]">
+            <ShieldAlert className="h-6 w-6" aria-hidden="true" />
+          </span>
+          <h1 className="mt-4 font-display text-3xl text-[var(--ink)] sm:text-4xl">
+            Invalid Token Address
+          </h1>
+          <p className="mt-2 text-sm text-[var(--ink2)]">
+            The requested path does not contain a valid Elysium token address.
+          </p>
+          <Link href="/markets" className="pour-btn pour-btn-solid pour-btn-sm mt-6">
+            ← All markets
+          </Link>
+        </div>
       </div>
     );
   }
@@ -252,7 +254,7 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
   // Loading: wait for lens (when configured) or indexer (when lens is not configured)
   if ((lensConfigured && lensWaiting && !indexerDetail) || (!lensConfigured && detailQuery.isPending)) {
     return (
-      <div aria-label="Loading token terminal" className={`space-y-6 ${className}`.trim()}>
+      <div aria-label="Loading token terminal" className={`min-h-[85vh] space-y-6 ${className}`.trim()}>
         <div className="pour-box h-28 animate-pulse" />
         <div className="pour-tgrid">
           <div className="pour-box h-96 animate-pulse" />
@@ -265,17 +267,19 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
   // Authoritative "Token Not Found": only when PourLens confirms exists == false (or no lens and API returned 404)
   if (lensConfirmedMissing || (!lensConfigured && !detailQuery.isError && !indexerDetail)) {
     return (
-      <div className={`pour-box mx-auto max-w-xl text-center ${className}`.trim()}>
-        <PourMark size={64} expression="sleep" title="Token not found" className="mx-auto" />
-        <h1 className="mt-4 font-display text-3xl text-[var(--ink)] sm:text-4xl">
-          Token Not Found
-        </h1>
-        <p className="mt-2 text-sm text-[var(--ink2)]">
-          No POUR launch was found at <span className="font-mono">{normalizedAddress}</span>.
-        </p>
-        <Link href="/markets" className="pour-btn pour-btn-solid pour-btn-sm mt-6">
-          ← All markets
-        </Link>
+      <div className={`min-h-[85vh] ${className}`.trim()}>
+        <div className="pour-box mx-auto max-w-xl text-center">
+          <PourMark size={64} expression="sleep" title="Token not found" className="mx-auto" />
+          <h1 className="mt-4 font-display text-3xl text-[var(--ink)] sm:text-4xl">
+            Token Not Found
+          </h1>
+          <p className="mt-2 text-sm text-[var(--ink2)]">
+            No POUR launch was found at <span className="font-mono">{normalizedAddress}</span>.
+          </p>
+          <Link href="/markets" className="pour-btn pour-btn-solid pour-btn-sm mt-6">
+            ← All markets
+          </Link>
+        </div>
       </div>
     );
   }
@@ -283,25 +287,27 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
   // Both chain lens and indexer unavailable
   if (!lensConfirmedExists && !indexerDetail) {
     return (
-      <div className={`pour-box mx-auto max-w-xl text-center ${className}`.trim()}>
-        <h1 className="font-display text-3xl text-[var(--ink)]">Unable to Load Token Terminal</h1>
-        <p className="mt-2 text-sm text-[var(--ink2)]">
-          {detailQuery.error instanceof Error ? detailQuery.error.message : 'Please retry shortly.'}
-        </p>
-        <div className="mt-5 flex flex-wrap justify-center gap-3">
-          <button
-            type="button"
-            onClick={() => {
-              void lensBatchQuery.refetch();
-              void detailQuery.refetch();
-            }}
-            className="pour-btn pour-btn-solid pour-btn-sm"
-          >
-            Retry
-          </button>
-          <Link href="/markets" className="pour-btn pour-btn-sm">
-            ← All markets
-          </Link>
+      <div className={`min-h-[85vh] ${className}`.trim()}>
+        <div className="pour-box mx-auto max-w-xl text-center">
+          <h1 className="font-display text-3xl text-[var(--ink)]">Unable to Load Token Terminal</h1>
+          <p className="mt-2 text-sm text-[var(--ink2)]">
+            {detailQuery.error instanceof Error ? detailQuery.error.message : 'Please retry shortly.'}
+          </p>
+          <div className="mt-5 flex flex-wrap justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                void lensBatchQuery.refetch();
+                void detailQuery.refetch();
+              }}
+              className="pour-btn pour-btn-solid pour-btn-sm"
+            >
+              Retry
+            </button>
+            <Link href="/markets" className="pour-btn pour-btn-sm">
+              ← All markets
+            </Link>
+          </div>
         </div>
       </div>
     );
@@ -361,7 +367,7 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
   const isUp = change24hPct >= 0;
 
   return (
-    <div className={`min-w-0 pb-16 lg:pb-0 ${className}`.trim()}>
+    <div className={`min-h-[85vh] min-w-0 pb-16 lg:pb-0 ${className}`.trim()}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Link href="/markets" className="pour-back">
           ← All markets

@@ -435,6 +435,8 @@ export function WalletModal({ open, onClose, backdropClassName = 'z-[90]' }: Wal
                         src={connector.icon}
                         alt=""
                         aria-hidden="true"
+                        width={32}
+                        height={32}
                         referrerPolicy="no-referrer"
                         className="h-8 w-8 shrink-0 rounded-[10px] object-contain"
                       />

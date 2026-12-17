@@ -384,7 +384,9 @@ export function MarketsDirectory() {
               </option>
             ))}
           </select>
+        </div>
 
+        <div className="mt-3 flex min-h-[30px] flex-wrap items-center gap-3">
           {stats ? (
             <FreshnessPill state={stats.freshnessState} indexedBlock={stats.indexedBlock} />
           ) : statsQuery.isError ? (
@@ -409,7 +411,7 @@ export function MarketsDirectory() {
           )}
         </div>
 
-        <div className="pour-list" data-testid="markets-list">
+        <div className="pour-list min-h-[540px]" data-testid="markets-list">
           {tokensQuery.isPending ? (
             <div data-testid="markets-loading" aria-label="Loading markets" className="space-y-3 py-6">
               {Array.from({ length: 4 }, (_, idx) => (

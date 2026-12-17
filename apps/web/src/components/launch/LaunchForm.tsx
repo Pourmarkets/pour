@@ -1341,7 +1341,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                   <span className="pour-drop-pv">
                     {preparedIcon?.previewUrl ? (
                       /* eslint-disable-next-line @next/next/no-img-element -- local FileReader blob preview */
-                      <img src={preparedIcon.previewUrl} alt={trimmedName || 'Token picture'} />
+                      <img src={preparedIcon.previewUrl} alt={trimmedName || 'Token picture'} width={48} height={48} />
                     ) : (
                       avatarLetter
                     )}
@@ -1712,7 +1712,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                 <span className="pour-av" style={{ background: '#F0A81C', color: '#12100E' }}>
                   {preparedIcon?.previewUrl ? (
                     /* eslint-disable-next-line @next/next/no-img-element -- local FileReader blob preview */
-                    <img src={preparedIcon.previewUrl} alt={trimmedName || 'Token preview'} />
+                    <img src={preparedIcon.previewUrl} alt={trimmedName || 'Token preview'} width={48} height={48} />
                   ) : (
                     avatarLetter
                   )}

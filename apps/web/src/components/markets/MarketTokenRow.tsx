@@ -174,6 +174,8 @@ export const MarketTokenRow = memo(function MarketTokenRow({
               src={safeImg}
               alt=""
               aria-hidden="true"
+              width={42}
+              height={42}
               className="h-full w-full rounded-[14px] object-cover"
               onError={() => setImgFailed(true)}
             />
