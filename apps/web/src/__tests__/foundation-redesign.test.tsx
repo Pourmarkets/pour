@@ -270,34 +270,31 @@ describe('SmoothScroll', () => {
     expect(lenisMock.instances).toHaveLength(0);
   });
 
-  it('scrolls hash links with -10 offset on regular pages and -84 offset on /docs', () => {
-    navMock.pathname = '/';
-    const { rerender } = render(
-      <SmoothScroll>
-        <a href="#fees">Fees</a>
-        <section id="fees">Fee split</section>
-      </SmoothScroll>,
-    );
+  it('resets scroll to top on pathname change without writing URL hashes', () => {
+    const scrollToSpy = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    const replaceStateSpy = vi.spyOn(window.history, 'replaceState');
+    try {
+      navMock.pathname = '/';
+      const { rerender } = render(
+        <SmoothScroll>
+          <div>Home</div>
+        </SmoothScroll>,
+      );
 
-    fireEvent.click(screen.getByRole('link', { name: 'Fees' }));
-    expect(lenisMock.instances[0]?.scrollTo).toHaveBeenCalledWith(
-      document.getElementById('fees'),
-      expect.objectContaining({ offset: -10 }),
-    );
+      navMock.pathname = '/fees';
+      rerender(
+        <SmoothScroll>
+          <div>Fees</div>
+        </SmoothScroll>,
+      );
 
-    navMock.pathname = '/docs';
-    rerender(
-      <SmoothScroll>
-        <a href="#fees">Fees</a>
-        <section id="fees">Fee split</section>
-      </SmoothScroll>,
-    );
-
-    fireEvent.click(screen.getByRole('link', { name: 'Fees' }));
-    expect(lenisMock.instances[0]?.scrollTo).toHaveBeenLastCalledWith(
-      document.getElementById('fees'),
-      expect.objectContaining({ offset: -84 }),
-    );
+      expect(lenisMock.instances[0]?.scrollTo).toHaveBeenCalledWith(0, { immediate: true });
+      expect(scrollToSpy).toHaveBeenCalledWith(0, 0);
+      expect(replaceStateSpy).not.toHaveBeenCalled();
+    } finally {
+      scrollToSpy.mockRestore();
+      replaceStateSpy.mockRestore();
+    }
   });
 });
 

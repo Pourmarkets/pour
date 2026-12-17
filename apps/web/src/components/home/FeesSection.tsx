@@ -44,8 +44,12 @@ function prefersReducedMotion(): boolean {
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
+export interface FeesSectionProps {
+  readonly headingAs?: 'h1' | 'h2';
+}
+
 /** Espresso section visualizing the immutable 1% fee split with flowing molten-gold pipes. */
-export function FeesSection() {
+export function FeesSection({ headingAs = 'h2' }: FeesSectionProps = {}) {
   const flowRef = useRef<HTMLDivElement | null>(null);
   const [visible, setVisible] = useState(false);
 
@@ -77,7 +81,7 @@ export function FeesSection() {
     <section id="fees" data-tone="esp" className="pour-esp pour-fees">
       <div className="pour-wrap">
         <div className="pour-fees-top">
-          <WordReveal text="Where a 1% fee goes." as="h2" />
+          <WordReveal text="Where a 1% fee goes." as={headingAs} />
           <p>A 100 HYPE buy on a 1% token pays 1 HYPE. Here is every drop of it.</p>
         </div>
 

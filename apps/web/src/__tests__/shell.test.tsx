@@ -626,7 +626,7 @@ describe('Navbar', () => {
 
     expect(screen.getByRole('link', { name: 'Markets' })).toHaveAttribute('href', '/markets');
     expect(screen.getByRole('link', { name: 'Launch' })).toHaveAttribute('href', '/launch');
-    expect(screen.getByRole('link', { name: 'Fees' })).toHaveAttribute('href', '/#fees');
+    expect(screen.getByRole('link', { name: 'Fees' })).toHaveAttribute('href', '/fees');
     expect(screen.getByRole('link', { name: 'Docs' })).toHaveAttribute('href', '/docs');
     expect(screen.getByRole('link', { name: 'Launch a token' })).toHaveAttribute('href', '/launch');
 

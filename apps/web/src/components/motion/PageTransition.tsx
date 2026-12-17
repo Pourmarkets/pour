@@ -121,7 +121,7 @@ export function PageTransitionProvider({ children }: PageTransitionProviderProps
       }
 
       event.preventDefault();
-      navigate(`${parsed.pathname}${parsed.search}${parsed.hash}`);
+      navigate(`${parsed.pathname}${parsed.search}`);
     };
 
     document.addEventListener('click', handleInternalLinkClick, true);
