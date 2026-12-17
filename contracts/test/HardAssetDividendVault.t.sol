@@ -645,8 +645,12 @@ contract HardAssetDividendVaultTest is Test {
         filler.setRateBounds(address(usdc), address(slvr), 25e27, 35e27);
         vm.stopPrank();
 
-        // Out-of-bounds rate by compromised keeper reverts InvalidImpactCap.
+        // Out-of-bounds rate by keeper OR governance reverts InvalidImpactCap (collar is unconditional).
         vm.prank(keeper);
+        vm.expectRevert(PourErrors.InvalidImpactCap.selector);
+        filler.setRate(address(0), address(xaut0), 100e3, 600, 250);
+
+        vm.prank(governance);
         vm.expectRevert(PourErrors.InvalidImpactCap.selector);
         filler.setRate(address(0), address(xaut0), 100e3, 600, 250);
 

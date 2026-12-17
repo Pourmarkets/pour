@@ -102,17 +102,23 @@ describe('Solidity <-> TypeScript cryptographic & constant parity', () => {
     expect(hookSrc).toContain(`uint16 public constant TREASURY_BPS = ${TREASURY_BPS};`);
 
     const factorySrc = readSoliditySource('LaunchFactory.sol');
+    const mathSrc = readSoliditySource('libraries/LaunchHookMath.sol');
     const parseSolUint16 = (src: string, name: string): bigint => {
-      const m = src.match(new RegExp(`uint16\\s+public\\s+constant\\s+${name}\\s*=\\s*([0-9_]+);`));
+      const m = src.match(new RegExp(`uint16\\s+(?:public|internal)\\s+constant\\s+${name}\\s*=\\s*([0-9_]+);`));
       expect(m, `${name} missing`).not.toBeNull();
       return BigInt(m![1]!.replaceAll('_', ''));
     };
 
+    expect(parseSolUint16(mathSrc, 'POUR_SPLIT_BURN_BPS')).toBe(POUR_SPLIT_BURN_BPS);
+    expect(parseSolUint16(mathSrc, 'POUR_SPLIT_DIVIDEND_BPS')).toBe(POUR_SPLIT_DIVIDEND_BPS);
+    expect(parseSolUint16(mathSrc, 'POUR_SPLIT_MARKETING_BPS')).toBe(POUR_SPLIT_MARKETING_BPS);
+    expect(parseSolUint16(mathSrc, 'POUR_SPLIT_TREASURY_BPS')).toBe(POUR_SPLIT_TREASURY_BPS);
+
     for (const src of [hookSrc, factorySrc]) {
-      expect(parseSolUint16(src, 'POUR_SPLIT_BURN_BPS')).toBe(POUR_SPLIT_BURN_BPS);
-      expect(parseSolUint16(src, 'POUR_SPLIT_DIVIDEND_BPS')).toBe(POUR_SPLIT_DIVIDEND_BPS);
-      expect(parseSolUint16(src, 'POUR_SPLIT_MARKETING_BPS')).toBe(POUR_SPLIT_MARKETING_BPS);
-      expect(parseSolUint16(src, 'POUR_SPLIT_TREASURY_BPS')).toBe(POUR_SPLIT_TREASURY_BPS);
+      expect(src).toContain('uint16 public constant POUR_SPLIT_BURN_BPS = LaunchHookMath.POUR_SPLIT_BURN_BPS;');
+      expect(src).toContain('uint16 public constant POUR_SPLIT_DIVIDEND_BPS = LaunchHookMath.POUR_SPLIT_DIVIDEND_BPS;');
+      expect(src).toContain('uint16 public constant POUR_SPLIT_MARKETING_BPS = LaunchHookMath.POUR_SPLIT_MARKETING_BPS;');
+      expect(src).toContain('uint16 public constant POUR_SPLIT_TREASURY_BPS = LaunchHookMath.POUR_SPLIT_TREASURY_BPS;');
     }
     expect(
       POUR_SPLIT_BURN_BPS + POUR_SPLIT_DIVIDEND_BPS + POUR_SPLIT_MARKETING_BPS + POUR_SPLIT_TREASURY_BPS,

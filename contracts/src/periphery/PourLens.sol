@@ -183,7 +183,6 @@ contract PourLens {
         bool pourConfigLocked;
         address pourToken;
         bytes32 pourPoolId;
-        address pourBuybackRouter;
         uint256 pourPendingHype;
         uint256 pourTotalHypeSpent;
         uint256 pourTotalBurned;
@@ -553,7 +552,6 @@ contract PourLens {
         snapshot.pourConfigLocked = pourBuybackVault.configLocked();
         snapshot.pourToken = pourBuybackVault.pourToken();
         snapshot.pourPoolId = pourBuybackVault.pourPoolId();
-        snapshot.pourBuybackRouter = pourBuybackVault.buybackRouter();
         snapshot.pourPendingHype = pourBuybackVault.pendingHype();
         snapshot.pourTotalHypeSpent = pourBuybackVault.totalHypeSpent();
         snapshot.pourTotalBurned = pourBuybackVault.totalPourBurned();

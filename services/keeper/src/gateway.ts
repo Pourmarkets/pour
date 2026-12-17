@@ -47,6 +47,11 @@ import type { FillerLoopGateway, FillerRecentFillsStats } from './fillerLoop.js'
 import type { HookLoopGateway, ReferralBucketTarget, TokenBuybackCandidate } from './hookLoop.js';
 import { createOnChainQuoteProvider } from './quoter.js';
 import type { KeeperTargetsProvider, KeeperTargetsSnapshot } from './runner.js';
+import {
+  type KeeperTxPriority,
+  KeeperTxManager,
+  type KeeperTxSubmitParams,
+} from './txManager.js';
 
 export interface KeeperQuoteProvider {
   quoteDexSwap(params: {
@@ -105,12 +110,18 @@ export async function assertGasPriceWithinCeiling(
   return currentGasPrice;
 }
 
-/** Creates bounded-concurrency (`<= 3` reads, serialized `1` tx queue) viem gateways for all 4 keeper loops. */
+export interface KeeperGatewayAlerter {
+  sendOpsAlert(message: string, key?: string): Promise<boolean>;
+  resolveOpsAlert(key: string, message?: string): Promise<boolean>;
+}
+
+/** Creates bounded-concurrency (`<= 3` reads) and priority single-key tx manager gateways for all keeper loops. */
 export function createViemKeeperGateway(
   config: KeeperConfig,
   quoteProvider?: KeeperQuoteProvider,
   getRecentFillsSummary?: (windowStartTimestamp: number) => Promise<ReadonlyMap<Address, FillerRecentFillsStats>>,
   sharedPublicClient?: PublicClient,
+  alerter?: KeeperGatewayAlerter,
 ): ViemKeeperGatewayBundle {
   const chain = config.chainId === 99801 ? ELYSIUM_TESTNET : ELYSIUM_MAINNET;
   const publicClient: PublicClient =
@@ -143,26 +154,46 @@ export function createViemKeeperGateway(
     : null;
 
   const readLimiter = createConcurrencyLimiter(3);
-  const txLimiter = createConcurrencyLimiter(1);
 
   const boundedRead = <T>(fn: () => Promise<T>): Promise<T> => readLimiter(() => withRetry(fn));
 
-  const sendTx = async (writeFn: (client: WalletClient) => Promise<Hex>): Promise<Hex> => {
-    if (!walletClient || !account) {
+  const txManager = account
+    ? new KeeperTxManager({
+        accountAddress: account.address,
+        maxFeePerGasWei: config.maxFeePerGasWei,
+        getPendingNonce: (address) =>
+          boundedRead(() => publicClient.getTransactionCount({ address, blockTag: 'pending' })),
+        getGasPrice: () => boundedRead(() => publicClient.getGasPrice()),
+        getTransactionReceipt: async (hash) => {
+          try {
+            const receipt = await publicClient.getTransactionReceipt({ hash });
+            return { transactionHash: receipt.transactionHash, status: receipt.status };
+          } catch {
+            return null;
+          }
+        },
+        onAlert: alerter
+          ? async (msg, key) => {
+              await alerter.sendOpsAlert(msg, key);
+            }
+          : undefined,
+        onResolveAlert: alerter
+          ? async (key, msg) => {
+              await alerter.resolveOpsAlert(key, msg);
+            }
+          : undefined,
+      })
+    : null;
+
+  const sendTx = async (
+    writeFn: (client: WalletClient, tx: KeeperTxSubmitParams) => Promise<Hex>,
+    priority: KeeperTxPriority = 'routine',
+    label: string = 'keeper-tx',
+  ): Promise<Hex> => {
+    if (!walletClient || !account || !txManager) {
       throw new Error('Keeper wallet client is not initialized (missing KEEPER_PRIVATE_KEY)');
     }
-    return txLimiter(async () => {
-      await assertGasPriceWithinCeiling(
-        () => boundedRead(() => publicClient.getGasPrice()),
-        config.maxFeePerGasWei,
-      );
-      const hash = await writeFn(walletClient);
-      const receipt = await publicClient.waitForTransactionReceipt({ hash, timeout: 60_000 });
-      if (receipt.status !== 'success') {
-        throw new Error(`Transaction ${hash} reverted on-chain`);
-      }
-      return hash;
-    });
+    return txManager.enqueue(priority, label, (tx) => writeFn(walletClient, tx));
   };
 
   const getQuoteAssetConfig = async (quoteAsset: Address): Promise<QuoteAssetClipConfig | null> => {
@@ -261,45 +292,63 @@ export function createViemKeeperGateway(
     },
     quoteDexSwap: (params) => resolvedQuoteProvider.quoteDexSwap(params),
     sendConvertAndDistribute: (params) =>
-      sendTx(async (client) => {
-        const { request } = await publicClient.simulateContract({
-          account: account!,
-          address: config.contracts.dividendVault,
-          abi: HARD_ASSET_DIVIDEND_VAULT_ABI,
-          functionName: 'convertAndDistribute',
-          args: [
-            getAddress(params.token),
-            params.clipAmount,
-            params.minRewardOut,
-            params.deadline,
-          ],
-        });
-        return client.writeContract(request);
-      }),
+      sendTx(
+        async (client, tx) => {
+          const { request } = await publicClient.simulateContract({
+            account: account!,
+            address: config.contracts.dividendVault,
+            abi: HARD_ASSET_DIVIDEND_VAULT_ABI,
+            functionName: 'convertAndDistribute',
+            args: [
+              getAddress(params.token),
+              params.clipAmount,
+              params.minRewardOut,
+              params.deadline,
+            ],
+            nonce: tx.nonce,
+            gasPrice: tx.gasPrice,
+          });
+          return client.writeContract(request);
+        },
+        'routine',
+        'convertAndDistribute',
+      ),
     sendEmergencyConvertWithTwap: (token) =>
-      sendTx(async (client) => {
-        const { request } = await publicClient.simulateContract({
-          account: account!,
-          address: config.contracts.dividendVault,
-          abi: HARD_ASSET_DIVIDEND_VAULT_ABI,
-          functionName: 'emergencyConvertWithTwap',
-          args: [getAddress(token)],
-        });
-        return client.writeContract(request);
-      }),
+      sendTx(
+        async (client, tx) => {
+          const { request } = await publicClient.simulateContract({
+            account: account!,
+            address: config.contracts.dividendVault,
+            abi: HARD_ASSET_DIVIDEND_VAULT_ABI,
+            functionName: 'emergencyConvertWithTwap',
+            args: [getAddress(token)],
+            nonce: tx.nonce,
+            gasPrice: tx.gasPrice,
+          });
+          return client.writeContract(request);
+        },
+        'routine',
+        'emergencyConvertWithTwap',
+      ),
   };
 
   const sendFlushArenaPot = (epoch: bigint): Promise<Hex> =>
-    sendTx(async (client) => {
-      const { request } = await publicClient.simulateContract({
-        account: account!,
-        address: config.contracts.launchHook,
-        abi: LAUNCH_HOOK_ABI,
-        functionName: 'flushArenaPot',
-        args: [epoch],
-      });
-      return client.writeContract(request);
-    });
+    sendTx(
+      async (client, tx) => {
+        const { request } = await publicClient.simulateContract({
+          account: account!,
+          address: config.contracts.launchHook,
+          abi: LAUNCH_HOOK_ABI,
+          functionName: 'flushArenaPot',
+          args: [epoch],
+          nonce: tx.nonce,
+          gasPrice: tx.gasPrice,
+        });
+        return client.writeContract(request);
+      },
+      'arena',
+      `flushArenaPot:${epoch.toString()}`,
+    );
 
   const hookGateway: HookLoopGateway = {
     async getPendingProtocolFees(quoteAsset: Address) {
@@ -375,50 +424,74 @@ export function createViemKeeperGateway(
     getQuoteAssetConfig,
     quoteTokenBuybackOut: (params) => resolvedQuoteProvider.quoteTokenBuybackOut(params),
     sendFlushProtocolFees: (quoteAsset) =>
-      sendTx(async (client) => {
-        const { request } = await publicClient.simulateContract({
-          account: account!,
-          address: config.contracts.launchHook,
-          abi: LAUNCH_HOOK_ABI,
-          functionName: 'flushProtocolFees',
-          args: [getAddress(quoteAsset)],
-        });
-        return client.writeContract(request);
-      }),
+      sendTx(
+        async (client, tx) => {
+          const { request } = await publicClient.simulateContract({
+            account: account!,
+            address: config.contracts.launchHook,
+            abi: LAUNCH_HOOK_ABI,
+            functionName: 'flushProtocolFees',
+            args: [getAddress(quoteAsset)],
+            nonce: tx.nonce,
+            gasPrice: tx.gasPrice,
+          });
+          return client.writeContract(request);
+        },
+        'routine',
+        'flushProtocolFees',
+      ),
     sendFlushArenaPot,
     sendFlushPoolCreatorFees: (poolId) =>
-      sendTx(async (client) => {
-        const { request } = await publicClient.simulateContract({
-          account: account!,
-          address: config.contracts.launchHook,
-          abi: LAUNCH_HOOK_ABI,
-          functionName: 'flushPoolCreatorFees',
-          args: [poolId],
-        });
-        return client.writeContract(request);
-      }),
+      sendTx(
+        async (client, tx) => {
+          const { request } = await publicClient.simulateContract({
+            account: account!,
+            address: config.contracts.launchHook,
+            abi: LAUNCH_HOOK_ABI,
+            functionName: 'flushPoolCreatorFees',
+            args: [poolId],
+            nonce: tx.nonce,
+            gasPrice: tx.gasPrice,
+          });
+          return client.writeContract(request);
+        },
+        'routine',
+        'flushPoolCreatorFees',
+      ),
     sendFlushReferralFees: (referrer, quoteAsset) =>
-      sendTx(async (client) => {
-        const { request } = await publicClient.simulateContract({
-          account: account!,
-          address: config.contracts.launchHook,
-          abi: LAUNCH_HOOK_ABI,
-          functionName: 'flushReferralFees',
-          args: [getAddress(referrer), getAddress(quoteAsset)],
-        });
-        return client.writeContract(request);
-      }),
+      sendTx(
+        async (client, tx) => {
+          const { request } = await publicClient.simulateContract({
+            account: account!,
+            address: config.contracts.launchHook,
+            abi: LAUNCH_HOOK_ABI,
+            functionName: 'flushReferralFees',
+            args: [getAddress(referrer), getAddress(quoteAsset)],
+            nonce: tx.nonce,
+            gasPrice: tx.gasPrice,
+          });
+          return client.writeContract(request);
+        },
+        'routine',
+        'flushReferralFees',
+      ),
     sendExecuteTokenBuybackBurn: (params) =>
-      sendTx(async (client) => {
-        const { request } = await publicClient.simulateContract({
-          account: account!,
-          address: config.contracts.launchHook,
-          abi: LAUNCH_HOOK_ABI,
-          functionName: 'executeTokenBuybackBurn',
-          args: [getAddress(params.token), params.clipAmount, params.minTokenOut, params.deadline],
-        });
-        return client.writeContract(request);
-      }),
+      sendTx(
+        async (client, tx) => {
+          const { request } = await publicClient.simulateContract({
+            account: account!,
+            address: config.contracts.launchHook,
+            abi: LAUNCH_HOOK_ABI,
+            functionName: 'executeTokenBuybackBurn',
+            args: [getAddress(params.token), params.clipAmount, params.minTokenOut, params.deadline],
+            nonce: tx.nonce,
+            gasPrice: tx.gasPrice,
+          });
+          return client.writeContract(request);
+        },
+        'routine',
+        'executeTokenBuybackBurn',
+      ),
   };
 
   const arenaGateway: ArenaLoopGateway = {
@@ -506,38 +579,56 @@ export function createViemKeeperGateway(
       ),
     sendFlushArenaPot,
     sendProposeTokenWinner: (epoch, token) =>
-      sendTx(async (client) => {
-        const { request } = await publicClient.simulateContract({
-          account: account!,
-          address: config.contracts.dailyArena,
-          abi: DAILY_ARENA_ABI,
-          functionName: 'proposeTokenWinner',
-          args: [epoch, getAddress(token)],
-        });
-        return client.writeContract(request);
-      }),
+      sendTx(
+        async (client, tx) => {
+          const { request } = await publicClient.simulateContract({
+            account: account!,
+            address: config.contracts.dailyArena,
+            abi: DAILY_ARENA_ABI,
+            functionName: 'proposeTokenWinner',
+            args: [epoch, getAddress(token)],
+            nonce: tx.nonce,
+            gasPrice: tx.gasPrice,
+          });
+          return client.writeContract(request);
+        },
+        'arena',
+        `proposeTokenWinner:${epoch.toString()}`,
+      ),
     sendProposeTopReferrer: (epoch, referrer) =>
-      sendTx(async (client) => {
-        const { request } = await publicClient.simulateContract({
-          account: account!,
-          address: config.contracts.dailyArena,
-          abi: DAILY_ARENA_ABI,
-          functionName: 'proposeTopReferrer',
-          args: [epoch, getAddress(referrer)],
-        });
-        return client.writeContract(request);
-      }),
+      sendTx(
+        async (client, tx) => {
+          const { request } = await publicClient.simulateContract({
+            account: account!,
+            address: config.contracts.dailyArena,
+            abi: DAILY_ARENA_ABI,
+            functionName: 'proposeTopReferrer',
+            args: [epoch, getAddress(referrer)],
+            nonce: tx.nonce,
+            gasPrice: tx.gasPrice,
+          });
+          return client.writeContract(request);
+        },
+        'arena',
+        `proposeTopReferrer:${epoch.toString()}`,
+      ),
     sendFinalizeEpoch: (epoch) =>
-      sendTx(async (client) => {
-        const { request } = await publicClient.simulateContract({
-          account: account!,
-          address: config.contracts.dailyArena,
-          abi: DAILY_ARENA_ABI,
-          functionName: 'finalizeEpoch',
-          args: [epoch],
-        });
-        return client.writeContract(request);
-      }),
+      sendTx(
+        async (client, tx) => {
+          const { request } = await publicClient.simulateContract({
+            account: account!,
+            address: config.contracts.dailyArena,
+            abi: DAILY_ARENA_ABI,
+            functionName: 'finalizeEpoch',
+            args: [epoch],
+            nonce: tx.nonce,
+            gasPrice: tx.gasPrice,
+          });
+          return client.writeContract(request);
+        },
+        'arena',
+        `finalizeEpoch:${epoch.toString()}`,
+      ),
   };
 
   const buybackGateway: BuybackLoopGateway = {
@@ -639,27 +730,39 @@ export function createViemKeeperGateway(
     quoteHypeToPourOut: (pourToken, clipAmount) =>
       resolvedQuoteProvider.quoteHypeToPourOut(pourToken, clipAmount),
     sendConvertErc20ToHype: (params) =>
-      sendTx(async (client) => {
-        const { request } = await publicClient.simulateContract({
-          account: account!,
-          address: config.contracts.pourBuybackVault,
-          abi: POUR_BUYBACK_VAULT_ABI,
-          functionName: 'convertErc20ToHype',
-          args: [getAddress(params.asset), params.clipAmount, params.minHypeOut, params.deadline],
-        });
-        return client.writeContract(request);
-      }),
+      sendTx(
+        async (client, tx) => {
+          const { request } = await publicClient.simulateContract({
+            account: account!,
+            address: config.contracts.pourBuybackVault,
+            abi: POUR_BUYBACK_VAULT_ABI,
+            functionName: 'convertErc20ToHype',
+            args: [getAddress(params.asset), params.clipAmount, params.minHypeOut, params.deadline],
+            nonce: tx.nonce,
+            gasPrice: tx.gasPrice,
+          });
+          return client.writeContract(request);
+        },
+        'routine',
+        'convertErc20ToHype',
+      ),
     sendExecuteBuybackBurn: (params) =>
-      sendTx(async (client) => {
-        const { request } = await publicClient.simulateContract({
-          account: account!,
-          address: config.contracts.pourBuybackVault,
-          abi: POUR_BUYBACK_VAULT_ABI,
-          functionName: 'executeBuybackBurn',
-          args: [params.clipAmount, params.minPourOut, params.deadline],
-        });
-        return client.writeContract(request);
-      }),
+      sendTx(
+        async (client, tx) => {
+          const { request } = await publicClient.simulateContract({
+            account: account!,
+            address: config.contracts.pourBuybackVault,
+            abi: POUR_BUYBACK_VAULT_ABI,
+            functionName: 'executeBuybackBurn',
+            args: [params.clipAmount, params.minPourOut, params.deadline],
+            nonce: tx.nonce,
+            gasPrice: tx.gasPrice,
+          });
+          return client.writeContract(request);
+        },
+        'routine',
+        'executeBuybackBurn',
+      ),
   };
 
   const fillerGateway: FillerLoopGateway = {
@@ -718,27 +821,45 @@ export function createViemKeeperGateway(
         spreadBps: Number(res[3]),
       };
     },
+    async getPairRoute(quoteAsset: Address, rewardAsset: Address) {
+      if (config.contracts.assetRegistry === zeroAddress) return null;
+      const route = await boundedRead(() =>
+        publicClient.readContract({
+          address: config.contracts.assetRegistry,
+          abi: ASSET_REGISTRY_ABI,
+          functionName: 'getPairRoute',
+          args: [getAddress(quoteAsset), getAddress(rewardAsset)],
+        }),
+      );
+      return { venue: Number(route.venue) };
+    },
     async getRecentFillsSummary(windowStartTimestamp: number) {
       if (!getRecentFillsSummary) return new Map();
       return getRecentFillsSummary(windowStartTimestamp);
     },
     sendSetRate: (params) =>
-      sendTx(async (client) => {
-        const { request } = await publicClient.simulateContract({
-          account: account!,
-          address: config.contracts.hardAssetFiller,
-          abi: HARD_ASSET_FILLER_ABI,
-          functionName: 'setRate',
-          args: [
-            getAddress(params.quoteAsset),
-            getAddress(params.rewardAsset),
-            params.rewardPerQuoteE18,
-            params.maxAge,
-            params.spreadBps,
-          ],
-        });
-        return client.writeContract(request);
-      }),
+      sendTx(
+        async (client, tx) => {
+          const { request } = await publicClient.simulateContract({
+            account: account!,
+            address: config.contracts.hardAssetFiller,
+            abi: HARD_ASSET_FILLER_ABI,
+            functionName: 'setRate',
+            args: [
+              getAddress(params.quoteAsset),
+              getAddress(params.rewardAsset),
+              params.rewardPerQuoteE18,
+              params.maxAge,
+              params.spreadBps,
+            ],
+            nonce: tx.nonce,
+            gasPrice: tx.gasPrice,
+          });
+          return client.writeContract(request);
+        },
+        'routine',
+        'setRate',
+      ),
   };
 
   return {

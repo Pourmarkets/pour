@@ -181,7 +181,6 @@ export interface PourLensProtocolSnapshot {
   readonly pourConfigLocked: boolean;
   readonly pourToken: Address;
   readonly pourPoolId: Hex;
-  readonly pourBuybackRouter: Address;
   readonly pourPendingHype: bigint;
   readonly pourTotalHypeSpent: bigint;
   readonly pourTotalBurned: bigint;

@@ -410,7 +410,7 @@ contract DeployPour is Script {
         );
 
         // 7. Seed AssetRegistry configs (mainnet/local canonical presets; native HYPE only on testnet 99801).
-        _seedOrLogGovernanceSetup(cfg, registry, filler, pourBuybackVault, address(zapRouter));
+        _seedOrLogGovernanceSetup(cfg, registry, filler, pourBuybackVault);
 
         deployed = DeployedAddresses({
             montraRegistryAdapter: cfg.montraRegistry,
@@ -664,8 +664,7 @@ contract DeployPour is Script {
         DeployConfig memory cfg,
         AssetRegistry registry,
         HardAssetFiller filler,
-        PourBuybackVault pourBuybackVault,
-        address zapRouter
+        PourBuybackVault pourBuybackVault
     ) internal {
         bool seedMainnetAssets =
             block.chainid == ELYSIUM_MAINNET_CHAIN_ID || block.chainid == LOCAL_ANVIL_CHAIN_ID;
@@ -674,32 +673,23 @@ contract DeployPour is Script {
 
         if (cfg.deployer == cfg.governance) {
             registry.setAssetConfigsBatch(assets, configs);
-            pourBuybackVault.proposeBuybackRouter(zapRouter);
             if (seedMainnetAssets) {
-                filler.setRateBounds(address(0), ELYSIUM_XAUT0, XAUT0_HYPE_MIN_RATE_E18, XAUT0_HYPE_MAX_RATE_E18);
-                filler.setRateBounds(ELYSIUM_USDC, ELYSIUM_XAUT0, XAUT0_USDC_MIN_RATE_E18, XAUT0_USDC_MAX_RATE_E18);
-                filler.setRateBounds(address(0), ELYSIUM_UETH, UETH_HYPE_MIN_RATE_E18, UETH_HYPE_MAX_RATE_E18);
-                filler.setRateBounds(address(0), ELYSIUM_EQNVDA, EQNVDA_HYPE_MIN_RATE_E18, EQNVDA_HYPE_MAX_RATE_E18);
-                filler.setRateBounds(address(0), ELYSIUM_EQANT, EQANT_HYPE_MIN_RATE_E18, EQANT_HYPE_MAX_RATE_E18);
-                filler.setRateBounds(address(0), ELYSIUM_EQSPY, EQSPY_HYPE_MIN_RATE_E18, EQSPY_HYPE_MAX_RATE_E18);
-                filler.setRateBounds(address(0), ELYSIUM_EQQQQ, EQQQQ_HYPE_MIN_RATE_E18, EQQQQ_HYPE_MAX_RATE_E18);
-                filler.setRateBounds(ELYSIUM_USDC, ELYSIUM_UETH, UETH_USDC_MIN_RATE_E18, UETH_USDC_MAX_RATE_E18);
-                filler.setRateBounds(ELYSIUM_USDC, ELYSIUM_EQNVDA, EQNVDA_USDC_MIN_RATE_E18, EQNVDA_USDC_MAX_RATE_E18);
-                filler.setRateBounds(ELYSIUM_USDC, ELYSIUM_EQANT, EQANT_USDC_MIN_RATE_E18, EQANT_USDC_MAX_RATE_E18);
-                filler.setRateBounds(ELYSIUM_USDC, ELYSIUM_EQSPY, EQSPY_USDC_MIN_RATE_E18, EQSPY_USDC_MAX_RATE_E18);
-                filler.setRateBounds(ELYSIUM_USDC, ELYSIUM_EQQQQ, EQQQQ_USDC_MIN_RATE_E18, EQQQQ_USDC_MAX_RATE_E18);
+                ExtendedRateBound[12] memory coreBounds = canonicalMainnetCoreRateBounds();
+                for (uint256 i = 0; i < coreBounds.length; ++i) {
+                    ExtendedRateBound memory b = coreBounds[i];
+                    filler.setRateBounds(b.quote, b.reward, b.minRateE18, b.maxRateE18);
+                }
                 _applyExtendedMainnetRoutes(registry, filler);
             }
             require(registry.configuredAssets().length == assets.length, "ASSET_SEED_MISMATCH");
-            require(pourBuybackVault.pendingBuybackRouter() == zapRouter, "BUYBACK_ROUTER_PROPOSAL_UNWIRED");
             console2.log("Seeded AssetRegistry entries directly:", assets.length);
             console2.log("=== Post-Deploy Checklist (Direct Governance Setup Complete) ===");
             console2.log(
-                "  1. AssetRegistry configs, 18 Uniswap V4 routes, HardAssetFiller bounds, and PourBuybackVault router proposal were executed during deploy on",
+                "  1. AssetRegistry configs, 18 Uniswap V4 routes, and HardAssetFiller bounds were executed during deploy on",
                 address(registry)
             );
             console2.log(
-                "  2. After 48 hours, call executeBuybackRouter() (optional reference) and, once $POUR launches, call proposePourPool(pourToken, poolId) then executePourPool() after 48 hours on",
+                "  2. Once $POUR launches, call proposePourPool(pourToken, poolId) and then executePourPool() after 48 hours on",
                 address(pourBuybackVault)
             );
             console2.log(
@@ -708,12 +698,9 @@ contract DeployPour is Script {
             );
         } else {
             bytes memory seedCalldata = abi.encodeCall(AssetRegistry.setAssetConfigsBatch, (assets, configs));
-            bytes memory routerCalldata = abi.encodeCall(PourBuybackVault.proposeBuybackRouter, (zapRouter));
             console2.log("Governance is external; submit these transactions from POUR_GOVERNANCE:");
             console2.log("  Tx 1 target (AssetRegistry):", address(registry));
             console2.logBytes(seedCalldata);
-            console2.log("  Tx 2 target (PourBuybackVault):", address(pourBuybackVault));
-            console2.logBytes(routerCalldata);
             if (seedMainnetAssets) {
                 _logRateBoundsTx(
                     address(filler),

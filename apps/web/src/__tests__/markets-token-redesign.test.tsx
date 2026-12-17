@@ -190,12 +190,18 @@ describe('MarketsPage (/markets) and LiveStatusPill', () => {
     expect(matchesMarketsFilter({ ...base, vaultMode: 0 }, 'burn')).toBe(false);
   });
 
-  it('renders Live, Reconnecting, and unavailable Retry states cleanly', () => {
-    const { rerender } = render(<LiveStatusPill status="connected" />);
+  it('renders Live, Delayed, and unavailable Retry states cleanly', () => {
+    const now = 1_765_400_000_000;
+    const { rerender } = render(
+      <LiveStatusPill status="connected" lastDataAtMs={now - 3_000} nowMs={now} />,
+    );
     expect(screen.getByRole('status')).toHaveTextContent('Live');
 
-    rerender(<LiveStatusPill status="reconnecting" />);
-    expect(screen.getByRole('status')).toHaveTextContent('Reconnecting');
+    rerender(<LiveStatusPill status="connected" lastDataAtMs={now - 20_000} nowMs={now} />);
+    expect(screen.getByRole('status')).toHaveTextContent(/Delayed · 20s ago/);
+
+    rerender(<LiveStatusPill status="reconnecting" lastDataAtMs={now - 4_000} nowMs={now} />);
+    expect(screen.getByRole('status')).toHaveTextContent(/Delayed · 4s ago/);
 
     const onRetry = vi.fn();
     rerender(<LiveStatusPill status="closed" onRetry={onRetry} />);

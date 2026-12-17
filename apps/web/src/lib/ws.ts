@@ -31,6 +31,8 @@ export const WsTradeDataSchema = z.object({
   priceQuote: z.string().min(1),
   priceUsd: z.string().min(1),
   volumeUsd: z.string().min(1),
+  marketCapUsd: z.string().min(1).optional(),
+  volume24hUsd: z.string().min(1).optional(),
   blockTimestamp: z.number().int().nonnegative(),
   txHash: z.string().min(1),
 });
@@ -112,6 +114,7 @@ export type WsChannelListener = (message: WsServerMessage) => void;
 export interface PourWsClientOptions {
   readonly WebSocketImpl?: WsConstructor;
   readonly onStatusChange?: (status: WsConnectionStatus) => void;
+  readonly onDataReceived?: (timestampMs: number) => void;
 }
 
 /** Validates and checksum-normalizes a WebSocket channel matching `services/api` `WsChannelSchema`. */
@@ -139,6 +142,7 @@ export function normalizeWsChannel(raw: string): WsChannel {
 export class PourWsClient {
   private readonly wsCtor: WsConstructor | null;
   private readonly onStatusChange?: (status: WsConnectionStatus) => void;
+  private readonly onDataReceived?: (timestampMs: number) => void;
   private readonly listeners = new Map<WsChannel, Set<WsChannelListener>>();
   private socket: WsLike | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -155,6 +159,7 @@ export class PourWsClient {
       typeof WebSocket !== 'undefined' ? (WebSocket as unknown as WsConstructor) : null;
     this.wsCtor = options.WebSocketImpl ?? defaultCtor;
     this.onStatusChange = options.onStatusChange;
+    this.onDataReceived = options.onDataReceived;
   }
 
   subscribe(channelInput: string, listener: WsChannelListener): () => void {
@@ -251,6 +256,8 @@ export class PourWsClient {
       }
       const parsed = WsBroadcastMessageSchema.safeParse(rawJson);
       if (!parsed.success) return;
+
+      this.onDataReceived?.(Date.now());
 
       let channelKey: WsChannel;
       try {

@@ -185,6 +185,8 @@ describe('IndexerStore determinism, idempotency, and reorg rollback', () => {
     expect(swap.trader).toBe(BUYER_1);
     expect(swap.referrer).toBe(REFERRER);
     expect(swap.isBuy).toBe(true);
+    expect(swap.amountQuote).toBe('1000000000000000000'); // gross 1.0 HYPE (0.98 pool + 0.02 fee)
+    expect(Number(swap.volumeUsd)).toBeCloseTo(25, 6);
     expect(swap.referrerFee).toBe('1000000000000000'); // 10/40 of 4e15 = 1e15
 
     const vaultKey = `${HANDLE_HASH}:${TOKEN}:${zeroAddress}`;

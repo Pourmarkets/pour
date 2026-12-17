@@ -220,7 +220,10 @@ describe('runArenaLoop', () => {
 
     expect(missedReports.map((r) => r.action)).toEqual(['missed_window_alert', 'finalized']);
     expect(warnMock).toHaveBeenCalledWith(expect.stringContaining('MISSED CHALLENGE WINDOW'));
-    expect(onAlertMock).toHaveBeenCalledWith(expect.stringContaining('MISSED CHALLENGE WINDOW'));
+    expect(onAlertMock).toHaveBeenCalledWith(
+      expect.stringContaining('MISSED CHALLENGE WINDOW'),
+      `arena-missed:${epoch.toString()}`,
+    );
     expect(deterministicGw.sendFinalizeEpoch).toHaveBeenCalledWith(epoch);
   });
 });

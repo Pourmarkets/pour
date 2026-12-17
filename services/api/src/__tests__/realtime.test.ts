@@ -266,4 +266,86 @@ describe('createRealtimeBroadcaster', () => {
 
     expect(getTokenDetail).toHaveBeenCalledTimes(1);
   });
+
+  it('pushes global trade updates for tokens with zero per-token subscribers and sends periodic stats heartbeats', async () => {
+    let now = 1_000_000;
+    const stats = makeStats({ indexedBlock: 100 });
+    const swap1 = {
+      id: 'g-1',
+      token: TOKEN_A,
+      blockNumber: 100,
+      logIndex: 0,
+      blockTimestamp: 1_765_400_100,
+      txHash: `0x${'11'.repeat(32)}` as `0x${string}`,
+      isBuy: true,
+      amountQuote: '1000000000000000000',
+      priceQuote: '0.001',
+      priceUsd: '0.064',
+      volumeUsd: '64.00',
+      marketCapUsd: '64000.00',
+      volume24hUsd: '1064.00',
+    };
+    const swap2 = {
+      ...swap1,
+      id: 'g-2',
+      token: TOKEN_B,
+      blockNumber: 101,
+      priceUsd: '0.095',
+      volumeUsd: '190.00',
+      marketCapUsd: '95000.00',
+      volume24hUsd: '590.00',
+    };
+    let globalSwaps = [swap1];
+
+    const repo = {
+      getCanonicalStats: vi.fn(() => Promise.resolve(stats)),
+      listTokens: vi.fn(() => Promise.resolve({ items: [], nextCursor: null, hasMore: false, limit: 10 })),
+      getArenaLeaderboard: vi.fn(() => Promise.resolve(makeArena(20432, '0'))),
+      getTokenDetail: vi.fn(() => Promise.resolve(null)),
+      listRecentSwaps: vi.fn(() => Promise.resolve(globalSwaps)),
+      listRecentDividendConversions: vi.fn(() => Promise.resolve([])),
+      listRecentClaims: vi.fn(() => Promise.resolve([])),
+    } as unknown as PourApiRepository;
+
+    const broadcastStats = vi.fn();
+    const broadcastTrade = vi.fn();
+    const wsHub = {
+      getClientCount: () => 1,
+      getChannelSubscriberCount: (ch: string) => (ch === 'trades' || ch === 'stats' ? 1 : 0),
+      getSubscribedTokenAddresses: () => [],
+      broadcastStats,
+      broadcastArena: vi.fn(),
+      broadcastLaunch: vi.fn(),
+      broadcastTokenSwap: vi.fn(),
+      broadcastTrade,
+      broadcastDividend: vi.fn(),
+      broadcastClaim: vi.fn(),
+    } as unknown as WsHub;
+
+    const broadcaster = createRealtimeBroadcaster({
+      repo,
+      wsHub,
+      statsHeartbeatMs: 10_000,
+      nowMs: () => now,
+    });
+
+    // Seed baseline
+    await broadcaster.pollOnce();
+    expect(broadcastTrade).not.toHaveBeenCalled();
+    expect(broadcastStats).not.toHaveBeenCalled();
+
+    // Trade lands on TOKEN_B even though nobody has /token/<TOKEN_B> open
+    now += 2_000;
+    globalSwaps = [swap2, swap1];
+    await broadcaster.pollOnce();
+    expect(broadcastTrade).toHaveBeenCalledTimes(1);
+    expect(broadcastTrade).toHaveBeenCalledWith(TOKEN_B, swap2);
+    expect(broadcastStats).not.toHaveBeenCalled();
+
+    // Quiet market: after 10s heartbeat window elapses, stats refreshes so live badge stays fresh
+    now += 10_000;
+    await broadcaster.pollOnce();
+    expect(broadcastStats).toHaveBeenCalledTimes(1);
+    expect(broadcastStats).toHaveBeenCalledWith(stats);
+  });
 });

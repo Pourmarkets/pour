@@ -99,9 +99,23 @@ export function formatTokenAmount(
   return trimmedFrac.length > 0 ? `${intFormatted}.${trimmedFrac}` : intFormatted;
 }
 
-/** Formats native HYPE amounts from wei (`18` decimals) using pinned `'en-US'` grouping. */
+/** Formats native HYPE amounts from wei (`18` decimals) using pinned `'en-US'` grouping without rounding small non-zero pots to `'0'`. */
 export function formatHypeFromWei(wei: bigint | string, maxFractionDigits: number = 4): string {
-  return formatTokenAmount(wei, 18, maxFractionDigits);
+  const formatted = formatTokenAmount(wei, 18, maxFractionDigits);
+  if (formatted !== '0') {
+    return formatted;
+  }
+  let raw: bigint;
+  try {
+    raw = typeof wei === 'bigint' ? wei : BigInt(wei.trim());
+  } catch {
+    return '0';
+  }
+  if (raw <= 0n) {
+    return '0';
+  }
+  const extended = formatTokenAmount(raw, 18, Math.max(maxFractionDigits, 4));
+  return extended !== '0' ? extended : '<0.0001';
 }
 
 /** Formats basis points (e.g. `40` -> `'0.40%'`, `200` -> `'2.00%'`) in `'en-US'`. */

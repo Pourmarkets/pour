@@ -28,10 +28,10 @@ library LaunchHookFeeRouter {
     using CurrencyLibrary for Currency;
 
     /// @dev Basis points denominator (`100%`).
-    uint16 private constant BPS_DENOMINATOR = 10_000;
+    uint16 private constant BPS_DENOMINATOR = LaunchHookMath.BPS_DENOMINATOR;
 
     /// @dev Creator fee share routed to native `HYPE` holder dividends in `VaultMode.POUR_SPLIT` (`20%`).
-    uint16 private constant POUR_SPLIT_DIVIDEND_BPS = 2000;
+    uint16 private constant POUR_SPLIT_DIVIDEND_BPS = LaunchHookMath.POUR_SPLIT_DIVIDEND_BPS;
 
     /// @dev Duration after launch during which verified CTO pools receive the day-one arena ranking boost.
     uint256 private constant CTO_BOOST_DURATION = 1 days;

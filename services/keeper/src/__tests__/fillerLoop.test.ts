@@ -309,4 +309,74 @@ describe('runFillerRateLoop', () => {
     expect(result.lowStockWarnings[0]?.avgDailyOut).toBe(100_000n);
     expect(warn).toHaveBeenCalledTimes(1);
   });
+
+  it('suppresses zero-inventory main-asset false alarms for V4-routed assets and resolves keyed alerts on restock', async () => {
+    const now = 1_750_005_000;
+    const warn = vi.fn();
+    const onAlert = vi.fn();
+    const onResolveAlert = vi.fn();
+    const { gateway } = createMockGateway({
+      sqrtPrices: {
+        [V4_HYPE_USDC_POOL_ID]: HYPE_USDC_SQRT_X96,
+        [UBTC_SPEC.v4PoolId]: UBTC_USDC_SQRT_X96,
+      },
+      balances: { [getAddress(UBTC_SPEC.address)]: 0n },
+      bounds: ubtcBounds,
+    });
+
+    const v4Gateway: FillerLoopGateway = {
+      ...gateway,
+      getPairRoute: vi.fn(() => Promise.resolve({ venue: 2 })),
+    };
+
+    const v4Res = await runFillerRateLoop({
+      gateway: v4Gateway,
+      assets: [UBTC_SPEC],
+      dryRun: false,
+      now: () => now,
+      logger: { warn, info: vi.fn() },
+      onAlert,
+      onResolveAlert,
+    });
+
+    expect(v4Res.lowStockWarnings).toHaveLength(0);
+    expect(warn).not.toHaveBeenCalled();
+    expect(onAlert).not.toHaveBeenCalled();
+
+    // Filler-only asset (venue 0) with zero stock triggers keyed alert
+    const fillerOnlyGateway: FillerLoopGateway = {
+      ...gateway,
+      getPairRoute: vi.fn(() => Promise.resolve({ venue: 0 })),
+    };
+    const fillerRes = await runFillerRateLoop({
+      gateway: fillerOnlyGateway,
+      assets: [UBTC_SPEC],
+      dryRun: false,
+      now: () => now,
+      logger: { warn, info: vi.fn() },
+      onAlert,
+      onResolveAlert,
+    });
+    expect(fillerRes.lowStockWarnings).toHaveLength(1);
+    expect(onAlert).toHaveBeenCalledWith(expect.stringContaining('LOW STOCK (UBTC'), 'filler-low-stock:UBTC');
+
+    // Once restocked, resolveOpsAlert fires for the same key
+    const restockedGateway: FillerLoopGateway = {
+      ...fillerOnlyGateway,
+      getInventoryBalance: vi.fn(() => Promise.resolve(5_000_000n)),
+    };
+    await runFillerRateLoop({
+      gateway: restockedGateway,
+      assets: [UBTC_SPEC],
+      dryRun: false,
+      now: () => now,
+      logger: { warn, info: vi.fn() },
+      onAlert,
+      onResolveAlert,
+    });
+    expect(onResolveAlert).toHaveBeenCalledWith(
+      'filler-low-stock:UBTC',
+      expect.stringContaining('UBTC filler stock healthy'),
+    );
+  });
 });

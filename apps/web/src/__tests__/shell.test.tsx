@@ -631,6 +631,36 @@ describe('WalletModal', () => {
     });
   });
 
+  it('clears the stale no-wallet alert as soon as a browser wallet announces (L-N1)', async () => {
+    wagmiMock.connectors = [{ id: 'injected', uid: 'uid-injected', name: 'Injected', type: 'injected' }];
+
+    const { rerender } = render(
+      <Providers>
+        <WalletModal open={true} onClose={() => {}} />
+      </Providers>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /connect browser wallet/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(/no browser wallet extension detected/i);
+    });
+
+    wagmiMock.connectors = [
+      { id: 'injected', uid: 'uid-injected', name: 'Injected', type: 'injected' },
+      { id: 'io.metamask', uid: 'uid-metamask', name: 'MetaMask', type: 'injected' },
+    ];
+    rerender(
+      <Providers>
+        <WalletModal open={true} onClose={() => {}} />
+      </Providers>,
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: /metamask/i })).toBeInTheDocument();
+  });
+
   it('uses account chainId (not default config chainId) and active connector provider for wallet_addEthereumChain', async () => {
     const activeProviderRequest = vi.fn().mockResolvedValue(null);
     const windowEthereumRequest = vi.fn().mockResolvedValue(null);

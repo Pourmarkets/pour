@@ -423,30 +423,6 @@ export function createOnChainQuoteProvider(options: OnChainQuoterOptions): Keepe
       }
     }
 
-    if (zapRouter !== zeroAddress) {
-      const data = encodeFunctionData({
-        abi: ZAP_ROUTER_ABI,
-        functionName: 'buyExactHypeToDead',
-        args: [poolId, token, 1n],
-      });
-      const res = await boundedRead(() =>
-        options.publicClient.call({
-          account: SIM_CALLER,
-          to: zapRouter,
-          data,
-          value: clipAmount,
-          stateOverride: [{ address: SIM_CALLER, balance: clipAmount + SIM_GAS_BUFFER_WEI }],
-        }),
-      );
-      if (res.data && res.data !== '0x') {
-        return decodeFunctionResult({
-          abi: ZAP_ROUTER_ABI,
-          functionName: 'buyExactHypeToDead',
-          data: res.data,
-        });
-      }
-    }
-
     return 0n;
   }
 

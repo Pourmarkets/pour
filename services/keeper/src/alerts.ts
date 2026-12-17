@@ -2,6 +2,10 @@ import { withRetry } from '@pour/shared';
 import { type Address, formatEther } from 'viem';
 import { DEFAULT_LOW_GAS_ALERT_COOLDOWN_MS, DEFAULT_LOW_GAS_THRESHOLD_WEI } from './config.js';
 
+export const DEFAULT_OPS_ALERT_COOLDOWN_MS = 15 * 60_000;
+export const DEFAULT_MAX_ALERTS_PER_MINUTE = 10;
+const GLOBAL_RATE_WINDOW_MS = 60_000;
+
 export interface AlerterLogger {
   warn(message: string): void;
 }
@@ -10,6 +14,8 @@ export interface LowGasAlerterOptions {
   readonly chainId: number;
   readonly thresholdWei?: bigint;
   readonly cooldownMs?: number;
+  readonly opsCooldownMs?: number;
+  readonly maxAlertsPerMinute?: number;
   readonly telegramBotToken?: string | null;
   readonly telegramChatId?: string | null;
   readonly dryRun?: boolean;
@@ -34,15 +40,28 @@ export interface GasCheckResult {
     | 'failed_delivery';
 }
 
+interface OpsAlertBucket {
+  active: boolean;
+  lastSentAtMs: number;
+  suppressedCount: number;
+  lastMessage: string;
+}
+
 function createHttpError(message: string, status: number): Error {
   return Object.assign(new Error(message), { status });
 }
 
-/** Rate-limited internal ops Telegram alerter when keeper native HYPE drops below 0.25 HYPE. */
+function deriveFallbackKey(message: string): string {
+  return `ops:${message.trim().slice(0, 64)}`;
+}
+
+/** Rate-limited internal ops Telegram alerter with per-key 15-minute cooldowns, held-back counts, global per-minute cap, and single resolved notifications. */
 export class LowGasAlerter {
   private readonly chainId: number;
   private readonly thresholdWei: bigint;
   private readonly cooldownMs: number;
+  private readonly opsCooldownMs: number;
+  private readonly maxAlertsPerMinute: number;
   private readonly telegramBotToken: string | null;
   private readonly telegramChatId: string | null;
   private readonly dryRun: boolean;
@@ -55,11 +74,15 @@ export class LowGasAlerter {
   private lastAttemptFailedAtMs: number | null = null;
   private inLowGasState = false;
   private readonly failureBackoffMs = 60_000;
+  private readonly opsBuckets = new Map<string, OpsAlertBucket>();
+  private readonly globalSendTimestamps: number[] = [];
 
   constructor(options: LowGasAlerterOptions) {
     this.chainId = options.chainId;
     this.thresholdWei = options.thresholdWei ?? DEFAULT_LOW_GAS_THRESHOLD_WEI;
     this.cooldownMs = options.cooldownMs ?? DEFAULT_LOW_GAS_ALERT_COOLDOWN_MS;
+    this.opsCooldownMs = options.opsCooldownMs ?? DEFAULT_OPS_ALERT_COOLDOWN_MS;
+    this.maxAlertsPerMinute = Math.max(1, options.maxAlertsPerMinute ?? DEFAULT_MAX_ALERTS_PER_MINUTE);
     this.telegramBotToken = options.telegramBotToken ?? null;
     this.telegramChatId = options.telegramChatId ?? null;
     this.dryRun = options.dryRun ?? false;
@@ -68,13 +91,116 @@ export class LowGasAlerter {
     this.logger = options.logger ?? console;
   }
 
-  /** Logs a clear operational alert and dispatches it to Telegram when configured. */
-  async sendOpsAlert(message: string): Promise<boolean> {
+  private pruneGlobalWindow(now: number): void {
+    const cutoff = now - GLOBAL_RATE_WINDOW_MS;
+    while (this.globalSendTimestamps.length > 0 && this.globalSendTimestamps[0]! <= cutoff) {
+      this.globalSendTimestamps.shift();
+    }
+  }
+
+  private isGlobalCapReached(now: number): boolean {
+    this.pruneGlobalWindow(now);
+    return this.globalSendTimestamps.length >= this.maxAlertsPerMinute;
+  }
+
+  private recordGlobalSend(now: number): void {
+    this.pruneGlobalWindow(now);
+    this.globalSendTimestamps.push(now);
+  }
+
+  /**
+   * Keyed rate-limited operational alert:
+   * - Sends the first occurrence for `key` immediately (subject to global per-minute cap).
+   * - Suppresses repeat alerts for `key` within `opsCooldownMs` (default 15 minutes), counting held-back events.
+   * - Includes the held-back summary count on the next alert after the cooldown window elapses.
+   */
+  async sendOpsAlert(message: string, key?: string): Promise<boolean> {
+    const resolvedKey = key && key.trim().length > 0 ? key.trim() : deriveFallbackKey(message);
+    const now = this.nowMs();
+    const existing = this.opsBuckets.get(resolvedKey);
+
+    if (existing && existing.active) {
+      if (existing.lastSentAtMs > 0 && now - existing.lastSentAtMs < this.opsCooldownMs) {
+        existing.suppressedCount += 1;
+        existing.lastMessage = message;
+        return false;
+      }
+      if (this.isGlobalCapReached(now)) {
+        existing.suppressedCount += 1;
+        existing.lastMessage = message;
+        return false;
+      }
+      const windowMin = Math.max(1, Math.round(this.opsCooldownMs / 60_000));
+      const summary =
+        existing.suppressedCount > 0
+          ? `${message} (${existing.suppressedCount} times in the last ${windowMin} min)`
+          : message;
+
+      this.logger.warn(summary);
+      existing.lastSentAtMs = now;
+      existing.suppressedCount = 0;
+      existing.lastMessage = message;
+
+      if (this.dryRun || !this.telegramBotToken || !this.telegramChatId) {
+        return false;
+      }
+      this.recordGlobalSend(now);
+      return this.postTelegram(`[POUR Keeper Ops] ${summary}`);
+    }
+
+    if (this.isGlobalCapReached(now)) {
+      this.opsBuckets.set(resolvedKey, {
+        active: true,
+        lastSentAtMs: 0,
+        suppressedCount: 1,
+        lastMessage: message,
+      });
+      return false;
+    }
+
     this.logger.warn(message);
+    this.opsBuckets.set(resolvedKey, {
+      active: true,
+      lastSentAtMs: now,
+      suppressedCount: 0,
+      lastMessage: message,
+    });
+
     if (this.dryRun || !this.telegramBotToken || !this.telegramChatId) {
       return false;
     }
+    this.recordGlobalSend(now);
     return this.postTelegram(`[POUR Keeper Ops] ${message}`);
+  }
+
+  /** Emits a single "resolved" notification when an active keyed alert condition clears. */
+  async resolveOpsAlert(key: string, message?: string): Promise<boolean> {
+    const resolvedKey = key.trim();
+    const existing = this.opsBuckets.get(resolvedKey);
+    if (!existing || !existing.active) {
+      return false;
+    }
+
+    const now = this.nowMs();
+    const suppressedBeforeClear = existing.suppressedCount;
+    existing.active = false;
+    existing.suppressedCount = 0;
+
+    const baseDetail = message ?? existing.lastMessage;
+    const summary =
+      suppressedBeforeClear > 0
+        ? `RESOLVED [${resolvedKey}]: ${baseDetail} (${suppressedBeforeClear} suppressed before recovery)`
+        : `RESOLVED [${resolvedKey}]: ${baseDetail}`;
+
+    this.logger.warn(summary);
+    if (this.dryRun || !this.telegramBotToken || !this.telegramChatId) {
+      return false;
+    }
+    if (this.isGlobalCapReached(now)) {
+      return false;
+    }
+    this.recordGlobalSend(now);
+    return this.postTelegram(`[POUR Keeper Ops] ${summary}`);
   }
 
   private async postTelegram(text: string): Promise<boolean> {
@@ -121,6 +247,7 @@ export class LowGasAlerter {
         this.lastLogWarnAtMs = null;
         this.lastAttemptFailedAtMs = null;
         if (!this.dryRun && this.telegramBotToken && this.telegramChatId) {
+          this.recordGlobalSend(now);
           const ok = await this.postTelegram(
             `[POUR Keeper Ops] RECOVERED on chain ${this.chainId}: ${keeperAddress} balance is ${balanceHype} HYPE (>= ${thresholdHype} HYPE).`,
           );
@@ -197,6 +324,18 @@ export class LowGasAlerter {
       };
     }
 
+    if (this.isGlobalCapReached(now)) {
+      return {
+        keeperAddress,
+        balanceWei,
+        balanceHype,
+        thresholdWei: this.thresholdWei,
+        isLow: true,
+        alertStatus: 'suppressed_cooldown',
+      };
+    }
+
+    this.recordGlobalSend(now);
     const ok = await this.postTelegram(
       `[POUR Keeper Ops] LOW GAS WARNING on chain ${this.chainId}: ${keeperAddress} has ${balanceHype} HYPE (< ${thresholdHype} HYPE). Refill keeper gas wallet immediately.`,
     );

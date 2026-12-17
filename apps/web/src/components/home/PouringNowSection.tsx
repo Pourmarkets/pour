@@ -19,7 +19,7 @@ const HOME_MARKETS_QUERY = { filter: 'all', sort: 'trending', limit: 5 } as cons
 export function PouringNowSection() {
   const { appLive } = getWebConfig();
   const mounted = useMounted();
-  const { connected, status } = useLiveStream({
+  const { connected, status, lastDataAtMs: wsLastDataAtMs } = useLiveStream({
     subscribeArena: false,
     subscribeTrades: true,
     enabled: appLive,
@@ -28,6 +28,7 @@ export function PouringNowSection() {
 
   const {
     data: result,
+    dataUpdatedAt: tokensUpdatedAt,
     isPending,
     isError,
     refetch,
@@ -37,7 +38,7 @@ export function PouringNowSection() {
     enabled: appLive,
     retry: false,
     placeholderData: keepPreviousData,
-    refetchInterval: connected ? false : 15_000,
+    refetchInterval: connected ? 10_000 : 15_000,
   });
 
   const statsQuery = useQuery({
@@ -46,7 +47,7 @@ export function PouringNowSection() {
     enabled: appLive,
     retry: false,
     placeholderData: keepPreviousData,
-    refetchInterval: 15_000,
+    refetchInterval: connected ? 10_000 : 15_000,
   });
 
   useEffect(() => {
@@ -70,7 +71,12 @@ export function PouringNowSection() {
   const effectiveNow = nowSeconds > 0 ? nowSeconds : Math.floor(Date.now() / 1000);
   const livePrice = resolveLiveHypeUsdPrice(stats, effectiveNow);
   const priceAge = formatPriceAge(livePrice.ageSeconds);
-  const showLiveBadge = status === 'connected' && !isError && !isPending;
+  const lastDataAtMs =
+    Math.max(
+      wsLastDataAtMs ?? 0,
+      !isError && tokensUpdatedAt > 0 ? tokensUpdatedAt : 0,
+      !statsQuery.isError && statsQuery.dataUpdatedAt > 0 ? statsQuery.dataUpdatedAt : 0,
+    ) || null;
 
   return (
     <section id="pouring" data-tone="paper" className="pour-markets">
@@ -87,7 +93,16 @@ export function PouringNowSection() {
                 {livePrice.isFresh && priceAge ? ` · ${priceAge}` : ''}
               </span>
             )}
-            {showLiveBadge && <LiveStatusPill status="connected" />}
+            {!isPending && (
+              <LiveStatusPill
+                status={isError ? 'closed' : status}
+                lastDataAtMs={lastDataAtMs}
+                onRetry={() => {
+                  void refetch();
+                  void statsQuery.refetch();
+                }}
+              />
+            )}
             <Link href="/markets" className="pour-btn">
               All markets
             </Link>

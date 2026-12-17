@@ -486,6 +486,8 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
               Example with a 1% fee. On a trade without a referrer, the referral share goes half to
               the Arena and half to the $POUR burn in HYPE pools, and all to the burn in other pools.
               The Arena only runs on HYPE pools, so other pools send its share to the burn too.
+              Trade volume across markets, token pages and the Arena is measured in gross quote
+              volume before fees.
             </p>
             <div className="pour-dnote">
               <b>Fixed forever</b>
@@ -683,10 +685,10 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
             <p>
               0.14% of every trade, plus the shares redirected above, buys $POUR and sends it to the
               burn address. The vault that holds this money has no withdraw function, so it can only
-              ever become burned $POUR. Locking the $POUR pool or updating the buyback router before
-              lock takes a public 48-hour waiting period, and only a token launched through Pour&apos;s
-              factory with an authorized HYPE pool can be locked. Running totals of HYPE spent and
-              $POUR burned are public on-chain.
+              ever become burned $POUR. Locking the $POUR pool takes a public 48-hour waiting
+              period, and only a token launched through Pour&apos;s factory with an authorized HYPE
+              pool can be locked. Running totals of HYPE spent and $POUR burned are public
+              on-chain.
             </p>
           </section>
         );

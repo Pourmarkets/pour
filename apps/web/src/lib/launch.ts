@@ -20,9 +20,11 @@ import {
 import {
   type Address,
   type Hex,
+  encodeAbiParameters,
   formatUnits,
   getAddress,
   isAddress,
+  keccak256,
   zeroAddress,
   zeroHash,
 } from 'viem';
@@ -145,9 +147,49 @@ export interface ParsedPairRouteInfo {
   readonly hasHop2: boolean;
   readonly hop1Fee: number;
   readonly hop2Fee: number;
+  readonly hop1PoolId?: Hex;
+  readonly hop2PoolId?: Hex;
 }
 
-/** Parses an `AssetRegistry.getPairRoute` struct into its venue and V4 hop fee tiers. */
+function tryComputeV4HopPoolId(hop: unknown): Hex | undefined {
+  if (!hop || typeof hop !== 'object') return undefined;
+  const k = hop as {
+    currency0?: unknown;
+    currency1?: unknown;
+    fee?: unknown;
+    tickSpacing?: unknown;
+    hooks?: unknown;
+  };
+  if (
+    typeof k.currency0 !== 'string' ||
+    typeof k.currency1 !== 'string' ||
+    typeof k.hooks !== 'string' ||
+    !isAddress(k.currency0) ||
+    !isAddress(k.currency1) ||
+    !isAddress(k.hooks)
+  ) {
+    return undefined;
+  }
+  const fee = Number(k.fee ?? 0);
+  const tickSpacing = Number(k.tickSpacing ?? 0);
+  if (!Number.isInteger(fee) || !Number.isInteger(tickSpacing) || tickSpacing <= 0) {
+    return undefined;
+  }
+  return keccak256(
+    encodeAbiParameters(
+      [
+        { type: 'address' },
+        { type: 'address' },
+        { type: 'uint24' },
+        { type: 'int24' },
+        { type: 'address' },
+      ],
+      [getAddress(k.currency0), getAddress(k.currency1), fee, tickSpacing, getAddress(k.hooks)],
+    ),
+  );
+}
+
+/** Parses an `AssetRegistry.getPairRoute` struct into its venue, V4 hop fee tiers, and optional hop pool IDs. */
 export function parsePairRouteInfo(raw: unknown): ParsedPairRouteInfo | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const route = raw as {
@@ -158,11 +200,16 @@ export function parsePairRouteInfo(raw: unknown): ParsedPairRouteInfo | null {
   };
   const venueNum = Number(route.venue ?? 0);
   if (venueNum !== 0 && venueNum !== 1 && venueNum !== 2) return null;
+  const hasHop2 = Boolean(route.hasHop2);
+  const hop1PoolId = venueNum === 2 ? tryComputeV4HopPoolId(route.hop1) : undefined;
+  const hop2PoolId = venueNum === 2 && hasHop2 ? tryComputeV4HopPoolId(route.hop2) : undefined;
   return {
     venue: venueNum,
-    hasHop2: Boolean(route.hasHop2),
+    hasHop2,
     hop1Fee: Number(route.hop1?.fee ?? 0),
     hop2Fee: Number(route.hop2?.fee ?? 0),
+    ...(hop1PoolId ? { hop1PoolId } : {}),
+    ...(hop2PoolId ? { hop2PoolId } : {}),
   };
 }
 

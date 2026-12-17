@@ -325,9 +325,6 @@ contract PourLensTest is Test {
                 v3FeeTier: 3000
             })
         );
-        pourBuybackVault.proposeBuybackRouter(address(zapRouter));
-        vm.warp(block.timestamp + pourBuybackVault.CONFIG_TIMELOCK());
-        pourBuybackVault.executeBuybackRouter();
         vm.stopPrank();
 
         vm.deal(creator, 1000 ether);
@@ -572,6 +569,7 @@ contract PourLensTest is Test {
         PairRoute memory twapOnlyRoute;
         twapOnlyRoute.venue = RouteVenue.V3;
         twapOnlyRoute.twapPool = makeAddr("rewardTwapPool");
+        vm.etch(twapOnlyRoute.twapPool, hex"00");
         vm.prank(governance);
         registry.setPairRoute(address(0), address(rewardAsset), twapOnlyRoute);
         PourLens.TokenOverview memory ovStalled = lens.getTokenOverview(divToken);
@@ -961,7 +959,6 @@ contract PourLensTest is Test {
         assertEq(snap.vanityMask, VanityCloneLib.DEFAULT_VANITY_MASK);
         assertEq(snap.currentEpoch, dailyArena.currentEpoch());
         assertFalse(snap.pourConfigLocked);
-        assertEq(snap.pourBuybackRouter, address(zapRouter));
         assertGt(snap.pourPendingHype, 0);
         assertEq(snap.pourMaxClipHype, 50 ether);
         assertEq(snap.pourCooldownSeconds, 300);

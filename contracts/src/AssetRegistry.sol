@@ -134,6 +134,15 @@ contract AssetRegistry is IAssetRegistry {
             if (route.twapPool == address(0) && route.v3FeeTier == 0) {
                 revert PourErrors.InvalidRoute();
             }
+            if (
+                route.v3FeeTier != 0 && route.v3FeeTier != 100 && route.v3FeeTier != 500 && route.v3FeeTier != 3000
+                    && route.v3FeeTier != 10_000
+            ) {
+                revert PourErrors.InvalidRoute();
+            }
+            if (route.twapPool != address(0) && route.twapPool.code.length == 0) {
+                revert PourErrors.InvalidRoute();
+            }
 
             _pairRoutes[quoteAsset][rewardAsset] = route;
             emit PairRouteConfigured(

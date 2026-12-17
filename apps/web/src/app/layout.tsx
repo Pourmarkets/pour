@@ -87,7 +87,9 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
       suppressHydrationWarning
     >
       <head>
-        <script nonce={nonce}>{THEME_INIT_SCRIPT}</script>
+        <script nonce={nonce} suppressHydrationWarning>
+          {THEME_INIT_SCRIPT}
+        </script>
       </head>
       <body className="min-h-screen font-sans antialiased selection:bg-amber-300/40">
         <Providers>

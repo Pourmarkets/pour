@@ -66,33 +66,42 @@ function isSafeIconUrl(icon: string | undefined): icon is string {
   );
 }
 
-function isMetaMaskConnector(connector: Connector): boolean {
-  const id = connector.id.toLowerCase();
-  const name = connector.name.toLowerCase();
-  return id === 'io.metamask' || id === 'io.metamask.flask' || id === 'metamask' || name.includes('metamask');
+interface WalletBrandMeta {
+  readonly isMetaMask: boolean;
+  readonly rank: number;
+  readonly tileColor: string;
 }
 
-function walletSortRank(connector: Connector): number {
+function matchWalletBrand(connector: Connector): WalletBrandMeta {
   const id = connector.id.toLowerCase();
   const name = connector.name.toLowerCase();
-  if (id === 'io.metamask' || id === 'metamask' || name === 'metamask') return 0;
-  if (id.includes('metamask') || name.includes('metamask')) return 1;
-  if (id.includes('rabby') || name.includes('rabby')) return 2;
-  if (id.includes('okex') || id.includes('okx') || name.includes('okx')) return 3;
-  if (id.includes('coinbase') || name.includes('coinbase')) return 4;
-  if (id.includes('phantom') || name.includes('phantom')) return 5;
-  return 10;
+  if (id === 'io.metamask' || id === 'metamask' || name === 'metamask') {
+    return { isMetaMask: true, rank: 0, tileColor: '#E2761B' };
+  }
+  if (id === 'io.metamask.flask' || id.includes('metamask') || name.includes('metamask')) {
+    return { isMetaMask: true, rank: 1, tileColor: '#E2761B' };
+  }
+  if (id.includes('rabby') || name.includes('rabby')) {
+    return { isMetaMask: false, rank: 2, tileColor: '#7084FF' };
+  }
+  if (id.includes('okex') || id.includes('okx') || name.includes('okx')) {
+    return { isMetaMask: false, rank: 3, tileColor: '#12100E' };
+  }
+  if (id.includes('coinbase') || name.includes('coinbase')) {
+    return { isMetaMask: false, rank: 4, tileColor: '#0052FF' };
+  }
+  if (id.includes('phantom') || name.includes('phantom')) {
+    return { isMetaMask: false, rank: 5, tileColor: '#AB9FF2' };
+  }
+  return { isMetaMask: false, rank: 10, tileColor: '#C98212' };
+}
+
+function isMetaMaskConnector(connector: Connector): boolean {
+  return matchWalletBrand(connector).isMetaMask;
 }
 
 function walletTileColor(connector: Connector): string {
-  const id = connector.id.toLowerCase();
-  const name = connector.name.toLowerCase();
-  if (id.includes('metamask') || name.includes('metamask')) return '#E2761B';
-  if (id.includes('rabby') || name.includes('rabby')) return '#7084FF';
-  if (id.includes('okex') || id.includes('okx') || name.includes('okx')) return '#12100E';
-  if (id.includes('coinbase') || name.includes('coinbase')) return '#0052FF';
-  if (id.includes('phantom') || name.includes('phantom')) return '#AB9FF2';
-  return '#C98212';
+  return matchWalletBrand(connector).tileColor;
 }
 
 export function resolveBrowserConnectors(
@@ -117,7 +126,7 @@ export function resolveBrowserConnectors(
     }
   }
 
-  return resolved.sort((a, b) => walletSortRank(a) - walletSortRank(b));
+  return resolved.sort((a, b) => matchWalletBrand(a).rank - matchWalletBrand(b).rank);
 }
 
 /** Switches to the configured Elysium chain with automatic `wallet_addEthereumChain` fallback when unrecognized. */
@@ -211,6 +220,13 @@ export function WalletModal({ open, onClose, backdropClassName = 'z-[90]' }: Wal
     () => resolveBrowserConnectors(connectors, mounted),
     [connectors, mounted],
   );
+
+  // Clear stale "No browser wallet extension detected" notice once a late EIP-6963 provider announces.
+  useEffect(() => {
+    if (detectedWallets.length > 0 && feedback?.includes('No browser wallet extension detected')) {
+      setFeedback(null);
+    }
+  }, [detectedWallets.length, feedback]);
 
   const webConfig = getWebConfig();
   const currentUrl =
@@ -435,6 +451,8 @@ export function WalletModal({ open, onClose, backdropClassName = 'z-[90]' }: Wal
                         src={connector.icon}
                         alt=""
                         aria-hidden="true"
+                        width={32}
+                        height={32}
                         referrerPolicy="no-referrer"
                         className="h-8 w-8 shrink-0 rounded-[10px] object-contain"
                       />

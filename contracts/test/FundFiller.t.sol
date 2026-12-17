@@ -73,9 +73,11 @@ contract FundFillerTest is Test {
         MockMintableERC20 mockUbtc = new MockMintableERC20("Unit Bitcoin", "UBTC", 8);
         vm.etch(ubtc, address(mockUbtc).code);
 
-        // Seed a filler rate for fallback HYPE valuation: 100,000 satoshis (0.001 BTC) per HYPE => 0.05 BTC = 50 HYPE.
-        vm.prank(governance);
+        // Seed a filler collar + rate for fallback HYPE valuation: 100,000 satoshis (0.001 BTC) per HYPE => 0.05 BTC = 50 HYPE.
+        vm.startPrank(governance);
+        filler.setRateBounds(address(0), ubtc, 10_000, 1_000_000);
         filler.setRate(address(0), ubtc, 100_000, 3600, 50);
+        vm.stopPrank();
 
         FundFiller.FundingItem[] memory items = script.runWithInput(
             FundFiller.FundInput({

@@ -53,16 +53,7 @@ contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
     /// @notice Canonical `LaunchHook` executing fee-exempt native `HYPE -> $POUR` buyback-and-burns.
     address public launchHook;
 
-    /// @notice Configured V4 buyback router reference (immutable once `configLocked` is true).
-    address public buybackRouter;
-
-    /// @notice Proposed buyback router pending completion of the 48-hour timelock.
-    address public pendingBuybackRouter;
-
-    /// @notice Earliest timestamp when `pendingBuybackRouter` may be executed.
-    uint256 public buybackRouterReadyAt;
-
-    /// @notice Permanently true after `executePourPool` locks `pourToken`, `pourPoolId`, and `buybackRouter`.
+    /// @notice Permanently true after `executePourPool` locks `pourToken` and `pourPoolId`.
     bool public configLocked;
 
     /// @notice Protocol token permanently targeted for buyback-and-burn.
@@ -119,23 +110,14 @@ contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
     /// @notice Emitted once when the canonical `LaunchHook` is permanently bound for fee-exempt buybacks.
     event HookSet(address indexed hook);
 
-    /// @notice Emitted when governance proposes a buyback router change subject to the 48-hour timelock.
-    event BuybackRouterProposed(address indexed currentRouter, address indexed proposedRouter, uint256 readyAt);
-
-    /// @notice Emitted when governance cancels a pending buyback router proposal.
-    event BuybackRouterProposalCancelled(address indexed cancelledRouter);
-
-    /// @notice Emitted when a timelocked buyback router update executes prior to permanent lock.
-    event BuybackRouterUpdated(address indexed previousRouter, address indexed newRouter);
-
     /// @notice Emitted when governance proposes the `$POUR` token and authorized V4 pool subject to the 48-hour timelock.
     event PourPoolProposed(address indexed pourToken, bytes32 indexed poolId, uint256 readyAt);
 
     /// @notice Emitted when governance cancels a pending `$POUR` pool proposal.
     event PourPoolProposalCancelled(address indexed pourToken, bytes32 indexed poolId);
 
-    /// @notice Emitted once when the protocol token, V4 pool identifier, and router are permanently locked.
-    event PourPoolLocked(address indexed pourToken, bytes32 indexed poolId, address indexed buybackRouter);
+    /// @notice Emitted once when the protocol token and V4 pool identifier are permanently locked.
+    event PourPoolLocked(address indexed pourToken, bytes32 indexed poolId);
 
     /// @notice Emitted whenever protocol fees accrue in native `HYPE` (`address(0)`) or an ERC-20 quote asset.
     event FeeAccrued(address indexed asset, address indexed sender, uint256 amount);
@@ -249,47 +231,6 @@ contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
         emit HookSet(hook);
     }
 
-    /// @notice Proposes a V4 buyback router update prior to permanent lock, subject to `CONFIG_TIMELOCK` (48 hours).
-    /// @param router_ Non-zero deployed contract address.
-    function proposeBuybackRouter(address router_) external onlyGovernance {
-        if (configLocked) revert PourErrors.ConfigLocked();
-        if (router_ == address(0) || router_.code.length == 0) revert PourErrors.ZeroAddress();
-
-        uint256 readyAt = block.timestamp + CONFIG_TIMELOCK;
-        pendingBuybackRouter = router_;
-        buybackRouterReadyAt = readyAt;
-
-        emit BuybackRouterProposed(buybackRouter, router_, readyAt);
-    }
-
-    /// @notice Executes the pending buyback router proposal once the 48-hour timelock has elapsed.
-    function executeBuybackRouter() external onlyGovernance {
-        if (configLocked) revert PourErrors.ConfigLocked();
-        address nextRouter = pendingBuybackRouter;
-        if (nextRouter == address(0)) revert PourErrors.ZeroAddress();
-        // 48-hour timelock is unaffected by minor block timestamp drift.
-        // forge-lint: disable-next-line(block-timestamp)
-        if (block.timestamp < buybackRouterReadyAt) revert PourErrors.CooldownActive();
-
-        address previousRouter = buybackRouter;
-        buybackRouter = nextRouter;
-        delete pendingBuybackRouter;
-        delete buybackRouterReadyAt;
-
-        emit BuybackRouterUpdated(previousRouter, nextRouter);
-    }
-
-    /// @notice Cancels any pending buyback router proposal.
-    function cancelBuybackRouterProposal() external onlyGovernance {
-        address cancelled = pendingBuybackRouter;
-        if (cancelled == address(0)) revert PourErrors.ZeroAddress();
-
-        delete pendingBuybackRouter;
-        delete buybackRouterReadyAt;
-
-        emit BuybackRouterProposalCancelled(cancelled);
-    }
-
     /// @inheritdoc IPourBuybackVault
     // `_validatePourPool` enforces non-zero `pourToken_` and factory/hook authorization.
     // forge-lint: disable-next-line(missing-zero-check)
@@ -324,10 +265,8 @@ contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
         delete pendingPourToken;
         delete pendingPourPoolId;
         delete pourPoolReadyAt;
-        delete pendingBuybackRouter;
-        delete buybackRouterReadyAt;
 
-        emit PourPoolLocked(token, poolId, buybackRouter);
+        emit PourPoolLocked(token, poolId);
     }
 
     /// @inheritdoc IPourBuybackVault

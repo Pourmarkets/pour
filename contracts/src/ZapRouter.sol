@@ -15,19 +15,16 @@ import {Currency, CurrencyLibrary} from "@uniswap/v4-core/src/types/Currency.sol
 import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {LaunchHook} from "./LaunchHook.sol";
-import {IPourBuybackRouter, ISwapRouter02, IWHYPE} from "./interfaces/IPourInterfaces.sol";
+import {ISwapRouter02, IWHYPE} from "./interfaces/IPourInterfaces.sol";
 import {PourErrors} from "./libraries/PourErrors.sol";
 
 /// @title ZapRouter
 /// @notice Stateless 1-click native `HYPE` swap router for authorized POUR Uniswap V4 pools.
 /// @dev Strictly non-custodial: omits any administrative, owner, withdraw, or sweep functions.
-contract ZapRouter is IUnlockCallback, IPourBuybackRouter, ReentrancyGuard {
+contract ZapRouter is IUnlockCallback, ReentrancyGuard {
     using SafeERC20 for IERC20;
     using PoolIdLibrary for PoolKey;
     using CurrencyLibrary for Currency;
-
-    /// @notice Canonical burn address receiving all protocol token buyback-and-burn output.
-    address public constant DEAD_ADDRESS = 0x000000000000000000000000000000000000dEaD;
 
     /// @notice Canonical Uniswap V4 `PoolManager`.
     IPoolManager public immutable poolManager;
@@ -66,9 +63,6 @@ contract ZapRouter is IUnlockCallback, IPourBuybackRouter, ReentrancyGuard {
         bool keepQuote,
         address referrer
     );
-
-    /// @notice Emitted whenever a protocol token buyback-and-burn delivers verified output to `DEAD_ADDRESS`.
-    event PourBuybackExecuted(PoolId indexed poolId, address indexed pourToken, uint256 hypeIn, uint256 pourOut);
 
     /// @notice Deploys the stateless `ZapRouter` with verified contract dependencies.
     /// @param poolManager_ Deployed Uniswap V4 `PoolManager` contract.
@@ -217,41 +211,6 @@ contract ZapRouter is IUnlockCallback, IPourBuybackRouter, ReentrancyGuard {
         // forge-lint: disable-next-line(reentrancy-events)
         emit ZapSell(poolId, msg.sender, token, quoteAsset, memeIn, amountOut, keepQuote, effectiveReferrer);
         _sendNative(msg.sender, amountOut);
-    }
-
-    /// @inheritdoc IPourBuybackRouter
-    function buyExactHypeToDead(bytes32 poolId, address pourToken, uint256 minPourOut)
-        external
-        payable
-        override
-        nonReentrant
-        returns (uint256 pourOut)
-    {
-        if (msg.value == 0) revert PourErrors.ZeroAmount();
-        if (minPourOut == 0) revert PourErrors.SlippageExceeded();
-
-        PoolId id = PoolId.wrap(poolId);
-        if (!launchHook.poolAuthorized(id)) revert PourErrors.PoolNotAuthorized();
-
-        // Only token, quoteAsset, and currency ordering are required for buyback validation.
-        // forge-lint: disable-next-line(unused-return)
-        (address token, address quoteAsset,,,,,,, bool tokenIsCurrency0,,,) = launchHook.poolConfigs(id);
-        if (token != pourToken || quoteAsset != address(0)) revert PourErrors.PoolNotAuthorized();
-
-        (Currency currency0, Currency currency1, uint24 fee, int24 tickSpacing, IHooks hooks) = launchHook.poolKeys(id);
-        PoolKey memory key =
-            PoolKey({currency0: currency0, currency1: currency1, fee: fee, tickSpacing: tickSpacing, hooks: hooks});
-
-        uint256 deadBefore = IERC20(pourToken).balanceOf(DEAD_ADDRESS);
-        _executeV4Swap(
-            key, !tokenIsCurrency0, msg.value, address(0), pourToken, DEAD_ADDRESS, abi.encode(address(0), address(0))
-        );
-        pourOut = IERC20(pourToken).balanceOf(DEAD_ADDRESS) - deadBefore;
-        if (pourOut < minPourOut) revert PourErrors.SlippageExceeded();
-
-        // Emitted under `nonReentrant` once exact `DEAD_ADDRESS` balance delta is measured.
-        // forge-lint: disable-next-line(reentrancy-events)
-        emit PourBuybackExecuted(id, pourToken, msg.value, pourOut);
     }
 
     /// @inheritdoc IUnlockCallback
