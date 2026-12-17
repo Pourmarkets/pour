@@ -467,13 +467,15 @@ export function registerSocialRoutes(app: FastifyInstance, deps: SocialRouteDeps
       }
 
       const rawCookieHeader = typeof request.headers.cookie === 'string' ? request.headers.cookie.trim() : '';
-      if (rawCookieHeader.length > 0) {
-        const cookies = parseCookieHeader(rawCookieHeader);
-        const cookieState = cookies.get(OAUTH_STATE_COOKIE_NAME);
-        if (!cookieState || !timingSafeEqualStrings(cookieState, body.state)) {
-          reply.header('Set-Cookie', buildOAuthStateCookie('', 0, deps.config.nodeEnv === 'production'));
-          throw new ApiError(403, 'OAUTH_STATE_COOKIE_MISMATCH', 'OAuth state cookie does not match session state');
-        }
+      const cookies = parseCookieHeader(rawCookieHeader);
+      const cookieState = cookies.get(OAUTH_STATE_COOKIE_NAME);
+      if (!cookieState) {
+        reply.header('Set-Cookie', buildOAuthStateCookie('', 0, deps.config.nodeEnv === 'production'));
+        throw new ApiError(403, 'OAUTH_STATE_COOKIE_MISSING', 'Missing OAuth state cookie');
+      }
+      if (!timingSafeEqualStrings(cookieState, body.state)) {
+        reply.header('Set-Cookie', buildOAuthStateCookie('', 0, deps.config.nodeEnv === 'production'));
+        throw new ApiError(403, 'OAUTH_STATE_COOKIE_MISMATCH', 'OAuth state cookie does not match session state');
       }
 
       const session = deps.oauthStateStore.consume(body.state, recipient);

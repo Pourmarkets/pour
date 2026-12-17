@@ -98,6 +98,37 @@ function scanCommitMessages() {
   return { checked: records.length, violations };
 }
 
+const REQUIRED_IGNORED_PATHS = [
+  '.design/',
+  `.${['ag', 'ents'].join('')}/`,
+  `.${['ag', 'ent'].join('')}/`,
+  'AGENTS.md',
+];
+
+const FORBIDDEN_TRACKED_PATH_PATTERNS = [
+  new RegExp(`(?:^|\\/)${['CLAU', 'DE'].join('')}\\.md$`, 'i'),
+  new RegExp(`(?:^|\\/)${['GEM', 'INI'].join('')}\\.md$`, 'i'),
+  new RegExp(`(?:^|\\/)\\.${['super', 'powers'].join('')}(?:\\/|$)`, 'i'),
+  new RegExp(`(?:^|\\/)docs\\/${['super', 'powers'].join('')}(?:\\/|$)`, 'i'),
+  /(?:^|\/)\.design(?:\/|$)/i,
+  new RegExp(`(?:^|\\/)\\.${['ag', 'ent'].join('')}s?(?:\\/|$)`, 'i'),
+  /(?:^|\/)AGENTS\.md$/i,
+];
+
+function checkRequiredGitIgnores() {
+  const missing = [];
+  for (const target of REQUIRED_IGNORED_PATHS) {
+    try {
+      execFileSync('git', ['check-ignore', '-q', target], {
+        stdio: 'ignore',
+      });
+    } catch {
+      missing.push({ ignoreCheck: target, reason: 'path is not ignored by git' });
+    }
+  }
+  return missing;
+}
+
 const files = execSync('git ls-files', { encoding: 'utf8' })
   .trim()
   .split(/\r?\n/)
@@ -109,7 +140,14 @@ const files = execSync('git ls-files', { encoding: 'utf8' })
   );
 
 const violations = [];
+violations.push(...checkRequiredGitIgnores());
+
 for (const file of files) {
+  for (const pathPattern of FORBIDDEN_TRACKED_PATH_PATTERNS) {
+    if (pathPattern.test(file)) {
+      violations.push({ file, pattern: `forbidden_path:${pathPattern.source}` });
+    }
+  }
   let content;
   try {
     content = readFileSync(file, 'utf8');

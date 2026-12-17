@@ -165,6 +165,7 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
     const claimRes = await app.inject({
       method: 'POST',
       url: '/v1/social/claim-attestation',
+      headers: { cookie: `${OAUTH_STATE_COOKIE_NAME}=${startBody.state}` },
       payload: {
         state: startBody.state,
         code: 'oauth-auth-code-123',
@@ -244,6 +245,7 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
     const replayRes = await app.inject({
       method: 'POST',
       url: '/v1/social/claim-attestation',
+      headers: { cookie: `${OAUTH_STATE_COOKIE_NAME}=${startBody.state}` },
       payload: {
         state: startBody.state,
         code: 'oauth-auth-code-123',
@@ -258,6 +260,7 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
     const zeroTokRes = await app.inject({
       method: 'POST',
       url: '/v1/social/claim-attestation',
+      headers: { cookie: `${OAUTH_STATE_COOKIE_NAME}=${startBody.state}` },
       payload: {
         state: startBody.state,
         code: 'oauth-auth-code-123',
@@ -285,6 +288,7 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
     const csrfRes = await app.inject({
       method: 'POST',
       url: '/v1/social/claim-attestation',
+      headers: { cookie: `${OAUTH_STATE_COOKIE_NAME}=${state1}` },
       payload: { state: state1, code: 'code', recipient: ATTACKER, token: TOKEN_A, quoteAsset: zeroAddress },
     });
     expect(csrfRes.statusCode).toBe(403);
@@ -292,6 +296,7 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
     const postBurn = await app.inject({
       method: 'POST',
       url: '/v1/social/claim-attestation',
+      headers: { cookie: `${OAUTH_STATE_COOKIE_NAME}=${state1}` },
       payload: { state: state1, code: 'code', recipient: RECIPIENT, token: TOKEN_A, quoteAsset: zeroAddress },
     });
     expect(postBurn.statusCode).toBe(401);
@@ -307,6 +312,7 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
     const expiredRes = await app.inject({
       method: 'POST',
       url: '/v1/social/claim-attestation',
+      headers: { cookie: `${OAUTH_STATE_COOKIE_NAME}=${state2}` },
       payload: { state: state2, code: 'code', recipient: RECIPIENT, token: TOKEN_A, quoteAsset: zeroAddress },
     });
     expect(expiredRes.statusCode).toBe(401);
@@ -342,6 +348,7 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
     const overflowRes = await app.inject({
       method: 'POST',
       url: '/v1/social/claim-attestation',
+      headers: { cookie: `${OAUTH_STATE_COOKIE_NAME}=${state1}` },
       payload: { state: state1, code: 'c1', recipient: RECIPIENT, token: TOKEN_A, quoteAsset: zeroAddress },
     });
     expect(overflowRes.statusCode).toBe(502);
@@ -356,6 +363,7 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
     const rpcErrRes = await app.inject({
       method: 'POST',
       url: '/v1/social/claim-attestation',
+      headers: { cookie: `${OAUTH_STATE_COOKIE_NAME}=${state2}` },
       payload: { state: state2, code: 'c2', recipient: RECIPIENT, token: TOKEN_A, quoteAsset: zeroAddress },
     });
     expect(rpcErrRes.statusCode).toBe(503);
@@ -419,6 +427,25 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
     expect(setCookie).toContain('HttpOnly');
     expect(setCookie).toContain('SameSite=Lax');
     expect(setCookie).toContain('Path=/');
+
+    // Missing cookie header is rejected with 403 (audit M14)
+    const missingCookieRes = await app.inject({
+      method: 'POST',
+      url: '/v1/social/claim-attestation',
+      payload: { state, code: 'oauth-auth-code', recipient: RECIPIENT, token: TOKEN_A, quoteAsset: zeroAddress },
+    });
+    expect(missingCookieRes.statusCode).toBe(403);
+    expect(missingCookieRes.json<{ error: { code: string } }>().error.code).toBe('OAUTH_STATE_COOKIE_MISSING');
+
+    // Cookie header without the OAuth state cookie is also rejected with 403
+    const unrelatedCookieRes = await app.inject({
+      method: 'POST',
+      url: '/v1/social/claim-attestation',
+      headers: { cookie: 'other_cookie=1' },
+      payload: { state, code: 'oauth-auth-code', recipient: RECIPIENT, token: TOKEN_A, quoteAsset: zeroAddress },
+    });
+    expect(unrelatedCookieRes.statusCode).toBe(403);
+    expect(unrelatedCookieRes.json<{ error: { code: string } }>().error.code).toBe('OAUTH_STATE_COOKIE_MISSING');
 
     // Mismatched cookie is rejected with 403
     const mismatchRes = await app.inject({

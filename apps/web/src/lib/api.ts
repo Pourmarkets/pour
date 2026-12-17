@@ -337,6 +337,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
       const liveUrl = requireLiveBaseUrl();
       const res = await fetchFn(buildUrl(liveUrl, '/v1/social/oauth/start'), {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ recipient: normalized }),
         signal: AbortSignal.timeout(WRITE_TIMEOUT_MS),
@@ -357,6 +358,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
       const liveUrl = requireLiveBaseUrl();
       const res = await fetchFn(buildUrl(liveUrl, '/v1/social/claim-attestation'), {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           state: payload.state,
