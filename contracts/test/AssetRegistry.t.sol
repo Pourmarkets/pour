@@ -349,9 +349,19 @@ contract AssetRegistryTest is Test {
         assertEq(route.v3FeeTier, 0);
 
         // Non-governance cannot configure pair routes.
+        vm.etch(address(0x4001), hex"00");
+        vm.etch(address(0x4002), hex"00");
         vm.prank(STRANGER);
         vm.expectRevert(PourErrors.Unauthorized.selector);
         registry.setPairRoute(W_NVDAX, GOLD_TOKEN, _v3Route(address(0x4001), 500, 0));
+
+        // Invalid V3 fee tier or EOA twapPool MUST revert InvalidRoute.
+        vm.startPrank(GOVERNANCE);
+        vm.expectRevert(PourErrors.InvalidRoute.selector);
+        registry.setPairRoute(W_NVDAX, GOLD_TOKEN, _v3Route(address(0x4001), 1234, 0));
+        vm.expectRevert(PourErrors.InvalidRoute.selector);
+        registry.setPairRoute(W_NVDAX, GOLD_TOKEN, _v3Route(address(0x4009), 500, 0));
+        vm.stopPrank();
 
         // Governance explicit pair route overrides fallback cleanly.
         vm.prank(GOVERNANCE);
@@ -381,6 +391,8 @@ contract AssetRegistryTest is Test {
         registry.setAssetConfig(GOLD_TOKEN, rewardCfg);
 
         // Custom twapPool with v3FeeTier == 0 must fall back to rewardCfg.v3FeeTier.
+        vm.etch(address(0x5001), hex"00");
+        vm.etch(address(0x5002), hex"00");
         vm.prank(GOVERNANCE);
         registry.setPairRoute(NATIVE_HYPE, GOLD_TOKEN, _v3Route(address(0x5001), 0, 0));
         PairRoute memory route = registry.getPairRoute(NATIVE_HYPE, GOLD_TOKEN);

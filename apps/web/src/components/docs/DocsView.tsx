@@ -486,6 +486,8 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
               Example with a 1% fee. On a trade without a referrer, the referral share goes half to
               the Arena and half to the $POUR burn in HYPE pools, and all to the burn in other pools.
               The Arena only runs on HYPE pools, so other pools send its share to the burn too.
+              Trade volume across markets, token pages and the Arena is measured in gross quote
+              volume before fees.
             </p>
             <div className="pour-dnote">
               <b>Fixed forever</b>

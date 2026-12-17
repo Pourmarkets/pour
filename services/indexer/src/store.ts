@@ -915,7 +915,16 @@ function processIncomingBatchEvents(
         quoteDecimals,
       });
       const priceUsd = multiplyDecimals(priceQuote, quotePriceUsd, 18);
-      const volumeQuoteFormatted = formatDecimalFromBigInt(amountQuote, quoteDecimals, 18);
+      const swapTotalFee =
+        feeEvent?.kind === 'SwapFeeRouted'
+          ? feeEvent.args.totalFee
+          : feeEvent?.kind === 'SwapFeeDeferred'
+            ? feeEvent.args.totalFee
+            : 0n;
+      // Buys deduct fees in beforeSwap (or add on exact-out in afterSwap), so PoolSwap emits net quote.
+      // Sells emit gross quote in PoolSwap before afterSwap deducts the fee. Record gross quote consistently.
+      const grossQuoteAmount = isBuy ? amountQuote + swapTotalFee : amountQuote;
+      const volumeQuoteFormatted = formatDecimalFromBigInt(grossQuoteAmount, quoteDecimals, 18);
       const volumeUsd = multiplyDecimals(volumeQuoteFormatted, quotePriceUsd, 18);
 
       const devBuyBypass = devBuyBypassByPool.get(poolId) ?? false;
@@ -990,7 +999,7 @@ function processIncomingBatchEvents(
         referrer,
         isBuy,
         amountToken: amountToken.toString(),
-        amountQuote: amountQuote.toString(),
+        amountQuote: grossQuoteAmount.toString(),
         priceQuote,
         priceUsd,
         volumeUsd,

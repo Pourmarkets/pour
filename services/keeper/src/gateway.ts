@@ -821,6 +821,18 @@ export function createViemKeeperGateway(
         spreadBps: Number(res[3]),
       };
     },
+    async getPairRoute(quoteAsset: Address, rewardAsset: Address) {
+      if (config.contracts.assetRegistry === zeroAddress) return null;
+      const route = await boundedRead(() =>
+        publicClient.readContract({
+          address: config.contracts.assetRegistry,
+          abi: ASSET_REGISTRY_ABI,
+          functionName: 'getPairRoute',
+          args: [getAddress(quoteAsset), getAddress(rewardAsset)],
+        }),
+      );
+      return { venue: Number(route.venue) };
+    },
     async getRecentFillsSummary(windowStartTimestamp: number) {
       if (!getRecentFillsSummary) return new Map();
       return getRecentFillsSummary(windowStartTimestamp);

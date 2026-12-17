@@ -2,18 +2,24 @@
 
 import {
   ASSET_REGISTRY_ABI,
+  ELYSIUM_ADDRESSES,
+  ERC20_ABI,
   HARD_ASSET_DIVIDEND_VAULT_ABI,
   HARD_ASSET_FILLER_ABI,
+  POOL_MANAGER_ABI,
+  computeV4PoolLiquiditySlot,
+  decodeV4Liquidity,
   getExplorerTxUrl,
 } from '@pour/shared';
 import { keepPreviousData, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, ExternalLink } from 'lucide-react';
 import { useEffect, useId, useMemo, useState } from 'react';
-import { getAddress, isAddress, zeroAddress } from 'viem';
+import { type Hex, getAddress, isAddress, zeroAddress } from 'viem';
 import {
   useAccount,
   useChainId,
   useReadContract,
+  useReadContracts,
   useWaitForTransactionReceipt,
   useWriteContract,
 } from 'wagmi';
@@ -172,7 +178,7 @@ export function ClaimableDividendBox({
     functionName: 'filler',
     chainId: webConfig.chainId,
     query: {
-      enabled: mounted && contractsReady && isFillerPaid,
+      enabled: mounted && contractsReady && (isFillerPaid || onChainPairRoute?.venue === 2),
       placeholderData: keepPreviousData,
     },
   });
@@ -183,6 +189,83 @@ export function ClaimableDividendBox({
     getAddress(fillerAddressData) !== zeroAddress
       ? getAddress(fillerAddressData)
       : undefined;
+
+  const v4HealthContracts = useMemo(() => {
+    if (onChainPairRoute?.venue !== 2 || !onChainPairRoute.hop1PoolId) return [];
+    const calls: Array<{
+      readonly address: `0x${string}`;
+      readonly abi: readonly unknown[];
+      readonly functionName: string;
+      readonly args: readonly unknown[];
+      readonly chainId: number;
+    }> = [
+      {
+        address: ELYSIUM_ADDRESSES.PoolManager,
+        abi: POOL_MANAGER_ABI,
+        functionName: 'extsload',
+        args: [computeV4PoolLiquiditySlot(onChainPairRoute.hop1PoolId)],
+        chainId: webConfig.chainId,
+      },
+    ];
+    if (onChainPairRoute.hasHop2 && onChainPairRoute.hop2PoolId) {
+      calls.push({
+        address: ELYSIUM_ADDRESSES.PoolManager,
+        abi: POOL_MANAGER_ABI,
+        functionName: 'extsload',
+        args: [computeV4PoolLiquiditySlot(onChainPairRoute.hop2PoolId)],
+        chainId: webConfig.chainId,
+      });
+    }
+    if (resolvedFillerAddress && normalizedReward !== zeroAddress) {
+      calls.push({
+        address: normalizedReward,
+        abi: ERC20_ABI,
+        functionName: 'balanceOf',
+        args: [resolvedFillerAddress],
+        chainId: webConfig.chainId,
+      });
+    }
+    return calls;
+  }, [normalizedReward, onChainPairRoute, resolvedFillerAddress, webConfig.chainId]);
+
+  const { data: rawV4HealthData } = useReadContracts({
+    contracts: v4HealthContracts as never,
+    query: {
+      enabled: mounted && contractsReady && v4HealthContracts.length > 0,
+      placeholderData: keepPreviousData,
+    },
+  });
+
+  const v4HealthData = rawV4HealthData as
+    | readonly { readonly status?: string; readonly result?: unknown }[]
+    | undefined;
+
+  const v4RouteHealth = useMemo(() => {
+    if (onChainPairRoute?.venue !== 2 || !v4HealthData || v4HealthData.length === 0) return null;
+    const hop1Entry = v4HealthData[0];
+    if (hop1Entry?.status !== 'success' || typeof hop1Entry.result !== 'string') return null;
+    const hop1Liq = decodeV4Liquidity(hop1Entry.result as Hex);
+
+    let cursor = 1;
+    let hop2Ok = true;
+    if (onChainPairRoute.hasHop2 && onChainPairRoute.hop2PoolId) {
+      const hop2Entry = v4HealthData[cursor++];
+      if (hop2Entry?.status !== 'success' || typeof hop2Entry.result !== 'string') return null;
+      hop2Ok = decodeV4Liquidity(hop2Entry.result as Hex) > 0n;
+    }
+
+    const fillerEntry = v4HealthData[cursor];
+    const fillerReserveBalance =
+      fillerEntry?.status === 'success' && typeof fillerEntry.result === 'bigint'
+        ? fillerEntry.result
+        : null;
+
+    return {
+      isLiquid: hop1Liq > 0n && hop2Ok,
+      fillerReserveStocked: fillerReserveBalance !== null && fillerReserveBalance > 0n,
+      hasFillerCheck: fillerReserveBalance !== null,
+    };
+  }, [onChainPairRoute, v4HealthData]);
 
   const { data: fillerRateData } = useReadContract({
     address: resolvedFillerAddress ?? zeroAddress,
@@ -397,6 +480,21 @@ export function ClaimableDividendBox({
                   className="mt-1.5 text-xs leading-snug text-[var(--ink2)]"
                 >
                   {v4RouteSummary}
+                  {v4RouteHealth && (
+                    <span
+                      data-testid="v4-route-health"
+                      className={`ml-1.5 font-medium ${
+                        v4RouteHealth.isLiquid ? 'text-[var(--up)]' : 'text-[var(--down)]'
+                      }`}
+                    >
+                      · {v4RouteHealth.isLiquid ? 'Route liquid' : 'Route dry'}
+                      {v4RouteHealth.hasFillerCheck
+                        ? v4RouteHealth.fillerReserveStocked
+                          ? ' (emergency filler stocked)'
+                          : ' (no filler reserve)'
+                        : ''}
+                    </span>
+                  )}
                 </p>
               )}
               {fillerSummary && (

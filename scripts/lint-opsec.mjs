@@ -33,6 +33,21 @@ const FORBIDDEN_PATTERNS = [
   ),
 ];
 
+const POST_BASELINE_COMMIT = '68519b7';
+
+function countCommitsInRange(range) {
+  try {
+    const out = execFileSync('git', ['rev-list', '--count', range], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    const parsed = Number.parseInt(out, 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  } catch {
+    return 0;
+  }
+}
+
 function resolveCommitRange() {
   const envRange = process.env.OPSEC_COMMIT_RANGE?.trim();
   if (envRange) {
@@ -44,22 +59,26 @@ function resolveCommitRange() {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
-    if (upstream.length > 0) {
+    if (upstream.length > 0 && countCommitsInRange('@{u}..HEAD') > 0) {
       return '@{u}..HEAD';
     }
   } catch {
-    // Fall back to origin/main when no upstream branch is configured.
+    // Fall back to origin/main or post-baseline scan when no ahead commits exist on upstream.
   }
 
-  try {
-    execFileSync('git', ['rev-parse', '--verify', 'origin/main'], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
+  if (countCommitsInRange('origin/main..HEAD') > 0) {
     return 'origin/main..HEAD';
-  } catch {
-    return null;
   }
+
+  if (countCommitsInRange(`${POST_BASELINE_COMMIT}..HEAD`) > 0) {
+    return `${POST_BASELINE_COMMIT}..HEAD`;
+  }
+
+  if (countCommitsInRange('HEAD~1..HEAD') > 0) {
+    return 'HEAD~1..HEAD';
+  }
+
+  return 'HEAD';
 }
 
 function scanCommitMessages() {
@@ -70,7 +89,11 @@ function scanCommitMessages() {
 
   let output = '';
   try {
-    output = execFileSync('git', ['log', '--format=%h%x1f%B%x1e', range], {
+    const args =
+      range === 'HEAD'
+        ? ['log', '-n', '1', '--format=%h%x1f%an <%ae> | %cn <%ce>%n%B%x1e', 'HEAD']
+        : ['log', '--format=%h%x1f%an <%ae> | %cn <%ce>%n%B%x1e', range];
+    output = execFileSync('git', args, {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     });

@@ -674,18 +674,11 @@ contract DeployPour is Script {
         if (cfg.deployer == cfg.governance) {
             registry.setAssetConfigsBatch(assets, configs);
             if (seedMainnetAssets) {
-                filler.setRateBounds(address(0), ELYSIUM_XAUT0, XAUT0_HYPE_MIN_RATE_E18, XAUT0_HYPE_MAX_RATE_E18);
-                filler.setRateBounds(ELYSIUM_USDC, ELYSIUM_XAUT0, XAUT0_USDC_MIN_RATE_E18, XAUT0_USDC_MAX_RATE_E18);
-                filler.setRateBounds(address(0), ELYSIUM_UETH, UETH_HYPE_MIN_RATE_E18, UETH_HYPE_MAX_RATE_E18);
-                filler.setRateBounds(address(0), ELYSIUM_EQNVDA, EQNVDA_HYPE_MIN_RATE_E18, EQNVDA_HYPE_MAX_RATE_E18);
-                filler.setRateBounds(address(0), ELYSIUM_EQANT, EQANT_HYPE_MIN_RATE_E18, EQANT_HYPE_MAX_RATE_E18);
-                filler.setRateBounds(address(0), ELYSIUM_EQSPY, EQSPY_HYPE_MIN_RATE_E18, EQSPY_HYPE_MAX_RATE_E18);
-                filler.setRateBounds(address(0), ELYSIUM_EQQQQ, EQQQQ_HYPE_MIN_RATE_E18, EQQQQ_HYPE_MAX_RATE_E18);
-                filler.setRateBounds(ELYSIUM_USDC, ELYSIUM_UETH, UETH_USDC_MIN_RATE_E18, UETH_USDC_MAX_RATE_E18);
-                filler.setRateBounds(ELYSIUM_USDC, ELYSIUM_EQNVDA, EQNVDA_USDC_MIN_RATE_E18, EQNVDA_USDC_MAX_RATE_E18);
-                filler.setRateBounds(ELYSIUM_USDC, ELYSIUM_EQANT, EQANT_USDC_MIN_RATE_E18, EQANT_USDC_MAX_RATE_E18);
-                filler.setRateBounds(ELYSIUM_USDC, ELYSIUM_EQSPY, EQSPY_USDC_MIN_RATE_E18, EQSPY_USDC_MAX_RATE_E18);
-                filler.setRateBounds(ELYSIUM_USDC, ELYSIUM_EQQQQ, EQQQQ_USDC_MIN_RATE_E18, EQQQQ_USDC_MAX_RATE_E18);
+                ExtendedRateBound[12] memory coreBounds = canonicalMainnetCoreRateBounds();
+                for (uint256 i = 0; i < coreBounds.length; ++i) {
+                    ExtendedRateBound memory b = coreBounds[i];
+                    filler.setRateBounds(b.quote, b.reward, b.minRateE18, b.maxRateE18);
+                }
                 _applyExtendedMainnetRoutes(registry, filler);
             }
             require(registry.configuredAssets().length == assets.length, "ASSET_SEED_MISMATCH");

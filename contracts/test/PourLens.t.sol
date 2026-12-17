@@ -569,6 +569,7 @@ contract PourLensTest is Test {
         PairRoute memory twapOnlyRoute;
         twapOnlyRoute.venue = RouteVenue.V3;
         twapOnlyRoute.twapPool = makeAddr("rewardTwapPool");
+        vm.etch(twapOnlyRoute.twapPool, hex"00");
         vm.prank(governance);
         registry.setPairRoute(address(0), address(rewardAsset), twapOnlyRoute);
         PourLens.TokenOverview memory ovStalled = lens.getTokenOverview(divToken);

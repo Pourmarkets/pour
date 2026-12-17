@@ -197,13 +197,9 @@ contract HardAssetFiller is IHardAssetFiller, ReentrancyGuard {
         if (rewardPerQuoteE18 == 0 || maxAge == 0) revert PourErrors.ZeroAmount();
         if (spreadBps > MAX_SPREAD_BPS) revert PourErrors.InvalidImpactCap();
 
-        if (msg.sender != governance) {
-            RateBounds memory bounds = rateBounds[quoteAsset][rewardAsset];
-            if (
-                bounds.minRateE18 == 0 || rewardPerQuoteE18 < bounds.minRateE18 || rewardPerQuoteE18 > bounds.maxRateE18
-            ) {
-                revert PourErrors.InvalidImpactCap();
-            }
+        RateBounds memory bounds = rateBounds[quoteAsset][rewardAsset];
+        if (bounds.minRateE18 == 0 || rewardPerQuoteE18 < bounds.minRateE18 || rewardPerQuoteE18 > bounds.maxRateE18) {
+            revert PourErrors.InvalidImpactCap();
         }
 
         rates[quoteAsset][rewardAsset] = RateConfig({

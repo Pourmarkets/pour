@@ -72,6 +72,7 @@ Mainnet deploys with three plain wallets by default (no Safe multisig required):
 6. Optionally fund `HardAssetFiller` with Treasury inventory (see **Section 2b** below) for filler-only assets (`UETH`, Tier-3 equities) or optional V4 emergency fallback; V4-routed assets (`kHYPE`, `KNTQ`, `USDC`, `wSPYx`, `wNVDAx`, `wQQQx`, `EQSPCX`, `EQTSLA`, `UBTC`) swap automatically through Uniswap V4 with zero filler inventory.
 
 ### 2b. `HardAssetFiller` Inventory Operations
+- **V4 Emergency Reserve Float:** While V4-routed main assets (`UBTC`, `EQTSLA`, `EQSPCX`, `wNVDAx`, `wSPYx`, `wQQQx`, `kHYPE`, `KNTQ`, `USDC`) swap automatically through Uniswap V4 during normal operation, operators should keep a small reserve float in `HardAssetFiller` for the live main assets so the permissionless 24-hour `emergencyConvertWithTwap` fallback remains actionable if a public V4 pool loses liquidity.
 - **First-Wave Stocking (`contracts/script/FundFiller.s.sol`):** Stock the 6 live day-one main dividend assets (`UBTC`, `EQTSLA`, `EQSPCX`, `wNVDAx`, `wSPYx`, `wQQQx`) by setting `POUR_HARD_ASSET_FILLER`, `TREASURY_PRIVATE_KEY`, and per-asset token amounts (`FUND_UBTC`, `FUND_EQTSLA`, `FUND_EQSPCX`, `FUND_WNVDAX`, `FUND_WSPYX`, `FUND_WQQQX` in human token units, e.g. `0.05`, `2.5`; omit `FUND_XAUT0` while `XAUt0` has zero live supply on Elysium `99901`):
   ```bash
   # Direct mode from the plain treasury wallet (sends ERC-20 transfers directly):

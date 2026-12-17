@@ -32,6 +32,8 @@ describe('deterministic en-US formatters', () => {
     expect(formatHypeFromWei('0')).toBe('0');
     expect(formatHypeFromWei(1500000000000000000n)).toBe('1.5');
     expect(formatHypeFromWei('1234567890000000000000')).toBe('1,234.5678');
+    expect(formatHypeFromWei('5500000000000000', 1)).toBe('0.0055');
+    expect(formatHypeFromWei('1000000000000', 1)).toBe('<0.0001');
     expect(formatHypeFromWei('invalid')).toBe('0');
 
     expect(formatTokenAmount('2500000', 6)).toBe('2.5');

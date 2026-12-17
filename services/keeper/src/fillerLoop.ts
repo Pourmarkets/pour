@@ -41,6 +41,7 @@ export interface FillerLoopGateway {
   getInventoryBalance(rewardAsset: Address): Promise<bigint>;
   getRateBounds(quoteAsset: Address, rewardAsset: Address): Promise<FillerRateBoundsOnChain>;
   getRate(quoteAsset: Address, rewardAsset: Address): Promise<FillerRateOnChain>;
+  getPairRoute?(quoteAsset: Address, rewardAsset: Address): Promise<{ readonly venue: number } | null>;
   getRecentFillsSummary(windowStartTimestamp: number): Promise<ReadonlyMap<Address, FillerRecentFillsStats>>;
   sendSetRate(params: {
     readonly quoteAsset: Address;
@@ -105,6 +106,8 @@ export interface FillerLoopOptions {
   readonly dryRun: boolean;
   readonly now?: () => number;
   readonly logger?: FillerLogger;
+  readonly onAlert?: (message: string, key?: string) => void | Promise<void>;
+  readonly onResolveAlert?: (key: string, message?: string) => void | Promise<void>;
 }
 
 /**
@@ -245,6 +248,16 @@ export async function runFillerRateLoop(options: FillerLoopOptions): Promise<Fil
       continue;
     }
 
+    let hasV4PrimaryRoute = false;
+    if (options.gateway.getPairRoute) {
+      try {
+        const route = await options.gateway.getPairRoute(zeroAddress, rewardAsset);
+        hasV4PrimaryRoute = route?.venue === 2;
+      } catch {
+        hasV4PrimaryRoute = false;
+      }
+    }
+
     const fills = recentFillsByAsset.get(rewardAsset) ?? { count: 0, totalRewardOut: 0n };
     const stockEval = evaluateFillerAssetStock({
       balance,
@@ -255,7 +268,12 @@ export async function runFillerRateLoop(options: FillerLoopOptions): Promise<Fil
       isMainAsset: spec.isMainAsset,
     });
 
-    if (stockEval.lowStock) {
+    // V4-routed assets swap directly on Uniswap V4 without filler inventory; do not spam false-alarm
+    // "main asset inventory is 0 with no fills yet" alerts unless actual filler fills deplete reserve coverage.
+    const suppressZeroMainForV4 = hasV4PrimaryRoute && stockEval.reason === 'zero_main_stock';
+    const alertKey = `filler-low-stock:${spec.symbol}`;
+
+    if (stockEval.lowStock && !suppressZeroMainForV4) {
       const warning: FillerLowStockWarning = {
         symbol: spec.symbol,
         rewardAsset,
@@ -268,14 +286,23 @@ export async function runFillerRateLoop(options: FillerLoopOptions): Promise<Fil
         reason: stockEval.reason,
       };
       lowStockWarnings.push(warning);
-      if (stockEval.reason === 'zero_main_stock') {
-        logger.warn(
-          `[keeper][filler] LOW STOCK (${spec.symbol} ${rewardAsset}): main asset inventory is 0 with no fills yet`,
-        );
-      } else {
-        logger.warn(
-          `[keeper][filler] LOW STOCK (${spec.symbol} ${rewardAsset}): balance=${balance.toString()} covers ${stockEval.daysRemaining ?? 0}d (< ${lowStockDays}d threshold, avgDailyOut=${stockEval.avgDailyOut.toString()} over ${fills.count} recent fills)`,
-        );
+      const alertMsg =
+        stockEval.reason === 'zero_main_stock'
+          ? `[keeper][filler] LOW STOCK (${spec.symbol} ${rewardAsset}): main asset inventory is 0 with no fills yet`
+          : `[keeper][filler] LOW STOCK (${spec.symbol} ${rewardAsset}): balance=${balance.toString()} covers ${stockEval.daysRemaining ?? 0}d (< ${lowStockDays}d threshold, avgDailyOut=${stockEval.avgDailyOut.toString()} over ${fills.count} recent fills)`;
+      logger.warn(alertMsg);
+      if (!options.dryRun && options.onAlert) {
+        try {
+          await options.onAlert(alertMsg, alertKey);
+        } catch {
+          // Never fail filler loop on ops alert error
+        }
+      }
+    } else if (!stockEval.lowStock && options.onResolveAlert) {
+      try {
+        await options.onResolveAlert(alertKey, `${spec.symbol} filler stock healthy (balance=${balance.toString()})`);
+      } catch {
+        // Ignore alert resolution errors
       }
     }
 

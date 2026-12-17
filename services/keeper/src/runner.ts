@@ -233,6 +233,12 @@ export class KeeperRunner {
             lowStockDays: this.options.fillerLowStockDays,
             dryRun: this.options.dryRun,
             now: () => startedAt,
+            onAlert: async (message, key) => {
+              await this.options.lowGasAlerter.sendOpsAlert(message, key);
+            },
+            onResolveAlert: async (key, message) => {
+              await this.options.lowGasAlerter.resolveOpsAlert(key, message);
+            },
           });
           fillerActions = fillerRes.rateActions;
           fillerLowStockWarnings = fillerRes.lowStockWarnings;

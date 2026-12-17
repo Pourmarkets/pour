@@ -27,6 +27,12 @@ library LaunchHookMath {
     /// @dev Linear anti-sniper decay window in seconds (15 minutes).
     uint256 internal constant SNIPER_DECAY_DURATION = 900;
 
+    /// @dev Fixed `POUR_SPLIT` creator-fee shares in basis points (sum == `BPS_DENOMINATOR`).
+    uint16 internal constant POUR_SPLIT_BURN_BPS = 5000;
+    uint16 internal constant POUR_SPLIT_DIVIDEND_BPS = 2000;
+    uint16 internal constant POUR_SPLIT_MARKETING_BPS = 1500;
+    uint16 internal constant POUR_SPLIT_TREASURY_BPS = 1500;
+
     /// @dev Computed exact wei split of a swap fee across every protocol, sniper, and creator destination.
     struct FeeSplits {
         uint256 protocolFee;

@@ -60,16 +60,16 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
     uint16 public constant TREASURY_BPS = 10;
 
     /// @notice Creator fee share routed to `$POUR` buyback-and-burn in `VaultMode.POUR_SPLIT` (`50%`).
-    uint16 public constant POUR_SPLIT_BURN_BPS = 5000;
+    uint16 public constant POUR_SPLIT_BURN_BPS = LaunchHookMath.POUR_SPLIT_BURN_BPS;
 
     /// @notice Creator fee share routed to native `HYPE` holder dividends in `VaultMode.POUR_SPLIT` (`20%`).
-    uint16 public constant POUR_SPLIT_DIVIDEND_BPS = 2000;
+    uint16 public constant POUR_SPLIT_DIVIDEND_BPS = LaunchHookMath.POUR_SPLIT_DIVIDEND_BPS;
 
     /// @notice Creator fee share routed to the marketing wallet in `VaultMode.POUR_SPLIT` (`15%`).
-    uint16 public constant POUR_SPLIT_MARKETING_BPS = 1500;
+    uint16 public constant POUR_SPLIT_MARKETING_BPS = LaunchHookMath.POUR_SPLIT_MARKETING_BPS;
 
     /// @notice Creator fee share routed to the treasury wallet in `VaultMode.POUR_SPLIT` (`15%`).
-    uint16 public constant POUR_SPLIT_TREASURY_BPS = 1500;
+    uint16 public constant POUR_SPLIT_TREASURY_BPS = LaunchHookMath.POUR_SPLIT_TREASURY_BPS;
 
     /// @notice Initial anti-sniper buy fee in basis points at `t = 0` (`99%`).
     uint16 public constant SNIPER_START_FEE_BPS = 9900;
