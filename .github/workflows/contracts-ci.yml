@@ -36,5 +36,20 @@ jobs:
       - name: Enforce 22,000-byte contract runtime size ceiling
         run: node ../scripts/check-contract-sizes.mjs
 
-      - name: Run Foundry test suite
-        run: forge test -vv
+      - name: Run Foundry unit and invariant suite
+        run: forge test --no-match-contract ElysiumForkTest -vv
+
+      - name: Run Elysium mainnet fork suite (pinned block, fail on any skip)
+        env:
+          ELYSIUM_RPC_URL: https://rpc.elysium.kinetiq.xyz
+        run: |
+          set -o pipefail
+          forge test --match-contract ElysiumForkTest -vv | tee /tmp/fork-test.log
+          if grep -q "\[SKIP" /tmp/fork-test.log; then
+            echo "Fork suite reported skipped tests; failing CI."
+            exit 1
+          fi
+          if ! grep -Eq "Suite result: ok\. [1-9][0-9]* passed; 0 failed; 0 skipped" /tmp/fork-test.log; then
+            echo "Fork suite did not confirm all tests passed with zero skips."
+            exit 1
+          fi

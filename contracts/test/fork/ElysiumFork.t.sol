@@ -9,6 +9,7 @@ import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
+import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
@@ -31,6 +32,8 @@ import {
     ISwapRouter02,
     IWHYPE,
     LaunchParams,
+    PairRoute,
+    RouteVenue,
     SplitRecipient,
     VaultMode
 } from "../../src/interfaces/IPourInterfaces.sol";
@@ -54,8 +57,10 @@ interface IMontraProtocolDirectory {
 /// @dev Skips cleanly when `ELYSIUM_RPC_URL` is unset so offline CI stays green without network access.
 contract ElysiumForkTest is Test {
     using PoolIdLibrary for PoolKey;
+    using StateLibrary for IPoolManager;
 
     uint256 internal constant ELYSIUM_MAINNET_CHAIN_ID = 99_901;
+    uint256 internal constant PINNED_FORK_BLOCK = 26_031_073;
 
     uint160 internal constant HOOK_FLAGS = Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.AFTER_SWAP_FLAG
         | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG | Hooks.AFTER_SWAP_RETURNS_DELTA_FLAG;
@@ -102,7 +107,8 @@ contract ElysiumForkTest is Test {
     address internal constant EQSPY = 0xacC8303c19a7D686339304405E0519fC14f90b87;
     address internal constant EQQQQ = 0x6c4a8a4712c8dEB7d14b97A35c6e96d2e83aE1b7;
 
-    address internal governance = makeAddr("forkGovernance");
+    uint256 internal constant FORK_DEPLOYER_PK = 0xF02C01;
+    address internal governance = vm.addr(FORK_DEPLOYER_PK);
     address internal keeper = makeAddr("forkKeeper");
     address internal treasury = makeAddr("forkTreasury");
     address internal oauthAttestor = makeAddr("forkOauthAttestor");
@@ -117,8 +123,9 @@ contract ElysiumForkTest is Test {
             return;
         }
 
-        vm.createSelectFork(rpcUrl);
+        vm.createSelectFork(rpcUrl, PINNED_FORK_BLOCK);
         assertEq(block.chainid, ELYSIUM_MAINNET_CHAIN_ID, "unexpected fork chain id");
+        assertEq(block.number, PINNED_FORK_BLOCK, "unexpected fork block number");
     }
 
     function test_canonicalElysiumInfrastructureAndHardAssetsHaveDeployedCode() public view {
@@ -498,26 +505,10 @@ contract ElysiumForkTest is Test {
         assertGt(protocolSnap.quoteBalances[0].referralTotalUnclaimed, 0, "PourLens referralTotalUnclaimed mismatch");
     }
 
-    function test_kntqQuoteLaunchAndZapBuySellOnLiveElysiumFork() public {
+    function test_usdcQuoteLaunchAndZapBuySellOnLiveElysiumFork() public {
         ForkStack memory s = _deployForkStack();
 
-        vm.prank(governance);
-        s.registry
-            .setAssetConfig(
-                KNTQ,
-                AssetConfig({
-                    directQuoteEnabled: true,
-                    dividendRewardEnabled: true,
-                    startTick: 111_200,
-                    lpRangeTicks: 49_600,
-                    maxImpactBps: 300,
-                    cooldownSeconds: 300,
-                    minConvertAmount: 30 ether,
-                    maxClipQuote: 3500 ether,
-                    twapPool: address(0),
-                    v3FeeTier: 3000
-                })
-            );
+        assertTrue(s.registry.isDirectQuoteEnabled(USDC), "USDC must be directQuoteEnabled by DeployPour");
 
         vm.deal(creator, 10 ether);
         vm.deal(trader, 10 ether);
@@ -525,9 +516,9 @@ contract ElysiumForkTest is Test {
         (bytes32 userSalt, address predictedToken) =
             _mineClientSalt(address(s.memeImpl), address(s.factory), creator, 1);
         LaunchParams memory params = LaunchParams({
-            name: "Kinetiq Gold",
-            symbol: "KGOLD",
-            quoteAsset: KNTQ,
+            name: "Elysium Dollar",
+            symbol: "EUSD",
+            quoteAsset: USDC,
             totalFeeBps: 200,
             antiSniperEnabled: false,
             vaultMode: VaultMode.BUYBACK_BURN,
@@ -546,24 +537,24 @@ contract ElysiumForkTest is Test {
         (address token, bytes32 rawPoolId) = s.factory.launch(params);
         PoolId poolId = PoolId.wrap(rawPoolId);
 
-        assertEq(token, predictedToken, "KNTQ-quoted vanity token address mismatch");
-        assertEq(uint256(uint160(token)) & 0xffff, 0x901d, "KNTQ-quoted vanity suffix mismatch");
+        assertEq(token, predictedToken, "USDC-quoted vanity token address mismatch");
+        assertEq(uint256(uint160(token)) & 0xffff, 0x901d, "USDC-quoted vanity suffix mismatch");
 
         (Currency c0, Currency c1, uint24 fee, int24 tickSpacing, IHooks hooks_) = s.hook.poolKeys(poolId);
         PoolKey memory key = PoolKey({currency0: c0, currency1: c1, fee: fee, tickSpacing: tickSpacing, hooks: hooks_});
 
-        // 1-click buy via native HYPE -> live V4 HYPE/KNTQ (fee=3000) -> KNTQ/KGOLD POUR pool.
+        // 1-click buy via native HYPE -> live V4 HYPE/USDC (fee=3000) -> USDC/EUSD POUR pool.
         vm.prank(trader, trader);
         uint256 memeOut = s.zapRouter.buyExactHype{value: 2 ether}(key, 1, referrer, 3000, block.timestamp + 60);
-        assertGt(memeOut, 0, "Zap buy on KNTQ-quoted pool must deliver tokens");
+        assertGt(memeOut, 0, "Zap buy on USDC-quoted pool must deliver tokens");
         assertEq(IERC20(token).balanceOf(trader), memeOut);
 
-        if (s.hook.pendingReferralFees(referrer, KNTQ) > 0) {
-            s.hook.flushReferralFees(referrer, KNTQ);
+        if (s.hook.pendingReferralFees(referrer, USDC) > 0) {
+            s.hook.flushReferralFees(referrer, USDC);
         }
-        assertGt(s.referralVault.claimable(referrer, KNTQ), 0, "referrer must accrue KNTQ fee kickback");
+        assertGt(s.referralVault.claimable(referrer, USDC), 0, "referrer must accrue USDC fee kickback");
 
-        // 1-click sell half back to native HYPE via live V4 HYPE/KNTQ pool.
+        // 1-click sell back to native HYPE via live V4 HYPE/USDC pool.
         uint256 sellToHype = memeOut / 3;
         uint256 traderHypeBefore = trader.balance;
         vm.startPrank(trader, trader);
@@ -573,45 +564,105 @@ contract ElysiumForkTest is Test {
         assertGt(hypeOut, 0, "Zap sell to native HYPE must succeed");
         assertEq(trader.balance - traderHypeBefore, hypeOut);
 
-        // 1-click sell with keepQuote=true delivers KNTQ directly.
-        uint256 sellToKntq = memeOut / 3;
-        uint256 traderKntqBefore = IERC20(KNTQ).balanceOf(trader);
+        // 1-click sell with keepQuote=true delivers USDC directly.
+        uint256 sellToUsdc = memeOut / 3;
+        uint256 traderUsdcBefore = IERC20(USDC).balanceOf(trader);
         vm.startPrank(trader, trader);
-        IERC20(token).approve(address(s.zapRouter), sellToKntq);
-        uint256 kntqOut = s.zapRouter.sellExactMeme(key, sellToKntq, 1, referrer, true, 3000, block.timestamp + 60);
+        IERC20(token).approve(address(s.zapRouter), sellToUsdc);
+        uint256 usdcOut = s.zapRouter.sellExactMeme(key, sellToUsdc, 1, referrer, true, 3000, block.timestamp + 60);
         vm.stopPrank();
-        assertGt(kntqOut, 0, "Zap sell with keepQuote=true must deliver KNTQ");
-        assertEq(IERC20(KNTQ).balanceOf(trader) - traderKntqBefore, kntqOut);
+        assertGt(usdcOut, 0, "Zap sell with keepQuote=true must deliver USDC");
+        assertEq(IERC20(USDC).balanceOf(trader) - traderUsdcBefore, usdcOut);
 
         assertEq(address(s.zapRouter).balance, 0, "ZapRouter must hold 0 stranded HYPE");
-        assertEq(IERC20(KNTQ).balanceOf(address(s.zapRouter)), 0, "ZapRouter must hold 0 stranded KNTQ");
+        assertEq(IERC20(USDC).balanceOf(address(s.zapRouter)), 0, "ZapRouter must hold 0 stranded USDC");
         assertEq(IERC20(token).balanceOf(address(s.zapRouter)), 0, "ZapRouter must hold 0 stranded MemeToken");
+    }
+
+    /// @notice Verifies every Task 31 V4 dividend route seeded by DeployPour is live on Elysium PoolManager
+    ///         and executes a 2-hop USDC -> HYPE -> wSPYx conversion with zero filler inventory.
+    function test_canonicalV4DividendRoutesLiveAndExecutableWithoutFiller() public {
+        ForkStack memory s = _deployForkStack();
+        DeployPour deploy = new DeployPour();
+        DeployPour.MainnetV4RouteEntry[18] memory expectedRoutes = deploy.canonicalMainnetV4Routes();
+
+        for (uint256 i; i < expectedRoutes.length; ++i) {
+            PairRoute memory liveRoute = s.registry.getPairRoute(expectedRoutes[i].quote, expectedRoutes[i].reward);
+            assertEq(uint8(liveRoute.venue), uint8(RouteVenue.V4), "expected RouteVenue.V4");
+            assertEq(liveRoute.hasHop2, expectedRoutes[i].route.hasHop2, "hasHop2 mismatch");
+            assertEq(liveRoute.maxClipQuote, expectedRoutes[i].route.maxClipQuote, "maxClipQuote mismatch");
+            assertGt(liveRoute.maxClipQuote, 0, "route maxClipQuote must be > 0");
+
+            (uint160 sp1,,,) = IPoolManager(POOL_MANAGER).getSlot0(liveRoute.hop1.toId());
+            uint128 liq1 = IPoolManager(POOL_MANAGER).getLiquidity(liveRoute.hop1.toId());
+            assertGt(sp1, 0, "V4 hop1 pool uninitialized");
+            assertGt(liq1, 0, "V4 hop1 pool liquidity zero");
+
+            if (liveRoute.hasHop2) {
+                (uint160 sp2,,,) = IPoolManager(POOL_MANAGER).getSlot0(liveRoute.hop2.toId());
+                uint128 liq2 = IPoolManager(POOL_MANAGER).getLiquidity(liveRoute.hop2.toId());
+                assertGt(sp2, 0, "V4 hop2 pool uninitialized");
+                assertGt(liq2, 0, "V4 hop2 pool liquidity zero");
+            }
+        }
+
+        // Confirm filler-only assets remain RouteVenue.NONE.
+        assertEq(uint8(s.registry.getPairRoute(address(0), UETH).venue), uint8(RouteVenue.NONE));
+        assertEq(uint8(s.registry.getPairRoute(address(0), XAUT0).venue), uint8(RouteVenue.NONE));
+        assertEq(uint8(s.registry.getPairRoute(address(0), EQAAPL).venue), uint8(RouteVenue.NONE));
+
+        // Execute a real 2-hop USDC -> HYPE -> wSPYx dividend conversion with zero HardAssetFiller inventory.
+        assertEq(IERC20(WSPYX).balanceOf(address(s.filler)), 0, "filler must start empty for V4 test");
+        vm.deal(creator, 10 ether);
+        vm.deal(trader, 20 ether);
+        (bytes32 userSalt,) = _mineClientSalt(address(s.memeImpl), address(s.factory), creator, 900_000);
+        vm.prank(creator);
+        (address token, bytes32 rawPoolId) = s.factory
+            .launch(
+                LaunchParams({
+                    name: "Index Cat",
+                    symbol: "SPCAT",
+                    quoteAsset: USDC,
+                    totalFeeBps: 200,
+                    antiSniperEnabled: false,
+                    vaultMode: VaultMode.HARD_ASSET_DIVIDEND,
+                    dividendRewardAsset: WSPYX,
+                    xHandleHash: bytes32(0),
+                    teamSplits: new SplitRecipient[](0),
+                    ctoOriginAddress: address(0),
+                    userSalt: userSalt,
+                    saltSig: "",
+                    saltDeadline: 0,
+                    devBuyQuote: 0,
+                    minDevTokensOut: 0
+                })
+            );
+        PoolId poolId = PoolId.wrap(rawPoolId);
+        (Currency c0, Currency c1, uint24 fee, int24 tickSpacing, IHooks hooks_) = s.hook.poolKeys(poolId);
+        PoolKey memory key = PoolKey({currency0: c0, currency1: c1, fee: fee, tickSpacing: tickSpacing, hooks: hooks_});
+
+        vm.prank(trader, trader);
+        assertGt(s.zapRouter.buyExactHype{value: 10 ether}(key, 1, address(0), 3000, block.timestamp + 60), 0);
+        if (s.hook.pendingPoolCreatorFees(poolId) > 0) {
+            s.hook.flushPoolCreatorFees(poolId);
+        }
+        (,,,, uint256 pendingQuote,,,,,) = s.dividendVault.tokenStates(token);
+        assertGt(pendingQuote, 0, "pending USDC creator fee zero");
+
+        uint256 vaultBefore = IERC20(WSPYX).balanceOf(address(s.dividendVault));
+        vm.prank(keeper);
+        s.dividendVault.convertAndDistribute(token, pendingQuote, 1, block.timestamp + 60);
+        assertGt(
+            IERC20(WSPYX).balanceOf(address(s.dividendVault)) - vaultBefore,
+            0,
+            "2-hop V4 conversion must deliver wSPYx without filler"
+        );
     }
 
     function test_goldXaut0DividendVaultAndHardAssetFillerOnLiveElysiumFork() public {
         ForkStack memory s = _deployForkStack();
 
-        vm.startPrank(governance);
-        s.registry
-            .setAssetConfig(
-                XAUT0,
-                AssetConfig({
-                    directQuoteEnabled: false,
-                    dividendRewardEnabled: true,
-                    startTick: 0,
-                    lpRangeTicks: 0,
-                    maxImpactBps: 300,
-                    cooldownSeconds: 300,
-                    minConvertAmount: 1e3,
-                    maxClipQuote: 2e6,
-                    twapPool: address(0),
-                    v3FeeTier: 0
-                })
-            );
-        s.filler.setRateBounds(address(0), XAUT0, 500, 500_000);
-        vm.stopPrank();
-
-        // Out-of-bounds keeper rate must revert; bounded rate succeeds.
+        // Out-of-bounds keeper rate must revert against DeployPour bounds; bounded rate succeeds.
         vm.startPrank(keeper);
         vm.expectRevert(PourErrors.InvalidImpactCap.selector);
         s.filler.setRate(address(0), XAUT0, 1_000_000, 3600, 50);
@@ -623,7 +674,7 @@ contract ElysiumForkTest is Test {
         assertEq(IERC20(XAUT0).balanceOf(address(s.filler)), 10e6, "XAUt0 filler inventory mismatch");
 
         vm.deal(creator, 10 ether);
-        vm.deal(trader, 10 ether);
+        vm.deal(trader, 20 ether);
 
         (bytes32 userSalt, address predictedToken) =
             _mineClientSalt(address(s.memeImpl), address(s.factory), creator, 1);
@@ -654,7 +705,7 @@ contract ElysiumForkTest is Test {
         PoolKey memory key = PoolKey({currency0: c0, currency1: c1, fee: fee, tickSpacing: tickSpacing, hooks: hooks_});
 
         vm.prank(trader, trader);
-        uint256 memeOut = s.zapRouter.buyExactHype{value: 5 ether}(key, 1, address(0), 0, block.timestamp + 60);
+        uint256 memeOut = s.zapRouter.buyExactHype{value: 8 ether}(key, 1, address(0), 0, block.timestamp + 60);
         assertGt(memeOut, 0, "Zap buy on XAUt0 dividend token must succeed");
 
         if (s.hook.pendingPoolCreatorFees(poolId) > 0) {
@@ -772,7 +823,7 @@ contract ElysiumForkTest is Test {
         ];
 
         vm.deal(creator, 50 ether);
-        vm.deal(trader, 50 ether);
+        vm.deal(trader, 100 ether);
 
         for (uint256 i; i < checks.length; ++i) {
             _verifyTier3RewardAsset(s, checks[i], sqrtPriceHypeX96, i);
@@ -814,27 +865,9 @@ contract ElysiumForkTest is Test {
         assertGe(spotUsdcRateE18, c.usdcMinRateE18, "live spot USDC rate below DeployPour min bound");
         assertLe(spotUsdcRateE18, c.usdcMaxRateE18, "live spot USDC rate above DeployPour max bound");
 
-        // 3. Seed AssetRegistry and HardAssetFiller using DeployPour canonical HYPE and USDC rate bounds.
-        vm.startPrank(governance);
-        s.registry
-            .setAssetConfig(
-                c.asset,
-                AssetConfig({
-                    directQuoteEnabled: false,
-                    dividendRewardEnabled: true,
-                    startTick: 0,
-                    lpRangeTicks: 0,
-                    maxImpactBps: 300,
-                    cooldownSeconds: 300,
-                    minConvertAmount: c.expectedDecimals == 18 ? 0.01 ether : 1e6,
-                    maxClipQuote: c.expectedDecimals == 18 ? 10 ether : 100e8,
-                    twapPool: address(0),
-                    v3FeeTier: 0
-                })
-            );
-        s.filler.setRateBounds(address(0), c.asset, c.minRateE18, c.maxRateE18);
-        s.filler.setRateBounds(USDC, c.asset, c.usdcMinRateE18, c.usdcMaxRateE18);
-        vm.stopPrank();
+        // 3. Verify DeployPour already seeded AssetRegistry and HardAssetFiller bounds for this Tier-3 asset.
+        assertTrue(s.registry.isDividendRewardEnabled(c.asset), "Tier-3 reward asset missing from DeployPour config");
+        assertEq(uint8(s.registry.getPairRoute(address(0), c.asset).venue), uint8(RouteVenue.NONE));
 
         vm.startPrank(keeper);
         vm.expectRevert(PourErrors.InvalidImpactCap.selector);
@@ -877,7 +910,7 @@ contract ElysiumForkTest is Test {
         PoolKey memory key = PoolKey({currency0: c0, currency1: c1, fee: fee, tickSpacing: tickSpacing, hooks: hooks_});
 
         vm.prank(trader, trader);
-        uint256 memeOut = s.zapRouter.buyExactHype{value: 4 ether}(key, 1, address(0), 0, block.timestamp + 60);
+        uint256 memeOut = s.zapRouter.buyExactHype{value: 8 ether}(key, 1, address(0), 0, block.timestamp + 60);
         assertGt(memeOut, 0, "Zap buy failed");
 
         if (s.hook.pendingPoolCreatorFees(poolId) > 0) {
@@ -1070,34 +1103,17 @@ contract ElysiumForkTest is Test {
             assertGt(spotUsdc, 0, "spotUsdc zero");
         }
 
-        // 3. Configure UBTC via HardAssetFiller using DeployPour bounds, launch HYPE/UBTC token, buy, convert, warp 6h, and claim UBTC.
-        vm.startPrank(governance);
-        s.registry
-            .setAssetConfig(
-                UBTC,
-                AssetConfig({
-                    directQuoteEnabled: true,
-                    dividendRewardEnabled: true,
-                    startTick: 460_000,
-                    lpRangeTicks: 49_600,
-                    maxImpactBps: 300,
-                    cooldownSeconds: 300,
-                    minConvertAmount: 1e4,
-                    maxClipQuote: 0.05e8,
-                    twapPool: address(0),
-                    v3FeeTier: 0
-                })
-            );
-        s.filler.setRateBounds(address(0), UBTC, deploy.UBTC_HYPE_MIN_RATE_E18(), deploy.UBTC_HYPE_MAX_RATE_E18());
-        s.filler.setRateBounds(USDC, UBTC, deploy.UBTC_USDC_MIN_RATE_E18(), deploy.UBTC_USDC_MAX_RATE_E18());
-        vm.stopPrank();
-
-        vm.prank(keeper);
-        s.filler.setRate(address(0), UBTC, ubtcHypeSpotRate, 3600, 50);
-        deal(UBTC, address(s.filler), 1e8);
+        // 3. Convert UBTC dividends directly via DeployPour's live Task 31 V4 route with zero filler inventory.
+        assertEq(
+            uint8(s.registry.getPairRoute(address(0), UBTC).venue),
+            uint8(RouteVenue.V4),
+            "HYPE->UBTC must use V4 route registered by DeployPour"
+        );
+        assertEq(IERC20(UBTC).balanceOf(address(s.filler)), 0, "filler must hold zero UBTC for V4 swap proof");
+        assertGt(ubtcHypeSpotRate, 0, "ubtcHypeSpotRate zero");
 
         vm.deal(creator, 10 ether);
-        vm.deal(trader, 20 ether);
+        vm.deal(trader, 30 ether);
         (bytes32 userSalt,) = _mineClientSalt(address(s.memeImpl), address(s.factory), creator, 777_000);
         vm.prank(creator);
         (address token, bytes32 rawPoolId) = s.factory
@@ -1126,7 +1142,7 @@ contract ElysiumForkTest is Test {
         PoolKey memory key = PoolKey({currency0: c0, currency1: c1, fee: fee, tickSpacing: tickSpacing, hooks: hooks_});
 
         vm.prank(trader, trader);
-        assertGt(s.zapRouter.buyExactHype{value: 10 ether}(key, 1, address(0), 0, block.timestamp + 60), 0);
+        assertGt(s.zapRouter.buyExactHype{value: 20 ether}(key, 1, address(0), 0, block.timestamp + 60), 0);
         if (s.hook.pendingPoolCreatorFees(poolId) > 0) {
             s.hook.flushPoolCreatorFees(poolId);
         }
@@ -1238,117 +1254,39 @@ contract ElysiumForkTest is Test {
     }
 
     function _deployForkStack() internal returns (ForkStack memory s) {
-        s.registry = new AssetRegistry(governance, POOL_MANAGER);
-        s.referralVault = new ReferralVault();
-        s.socialFeeVault = new SocialFeeVault(governance, oauthAttestor);
-        s.filler = new HardAssetFiller(governance, treasury, keeper);
-        s.dividendVault = new HardAssetDividendVault(
-            governance, keeper, address(s.registry), POOL_MANAGER, SWAP_ROUTER_02, WHYPE, address(s.filler)
-        );
-        s.dailyArena = new DailyArena();
-        s.pourBuybackVault =
-            new PourBuybackVault(governance, keeper, address(s.registry), SWAP_ROUTER_02, WHYPE, 50 ether, 300);
-        s.memeImpl = new MemeToken();
-
-        // Deploy LaunchHook through Elysium's live Arachnid Deterministic Deployer with exact 0x20CC flag bits.
-        bytes memory hookCreationCode = abi.encodePacked(
-            type(LaunchHook).creationCode,
-            abi.encode(
-                POOL_MANAGER,
-                address(s.registry),
-                address(s.referralVault),
-                address(s.socialFeeVault),
-                address(s.dividendVault),
-                address(s.dailyArena),
-                address(s.pourBuybackVault),
-                treasury,
-                governance,
-                keeper,
-                address(this)
-            )
-        );
-        (bytes32 hookSalt, address predictedHook) = _mineHookSalt(ARACHNID_CREATE2, keccak256(hookCreationCode));
-        (bool deployedOk, bytes memory deployRet) = ARACHNID_CREATE2.call(abi.encodePacked(hookSalt, hookCreationCode));
-        require(deployedOk && deployRet.length == 20, "ARACHNID_HOOK_DEPLOY_FAILED");
-        address deployedHook = address(bytes20(deployRet));
-        assertEq(deployedHook, predictedHook, "CREATE2 predicted hook mismatch");
-        assertEq(uint160(deployedHook) & Hooks.ALL_HOOK_MASK, HOOK_FLAGS, "hook flag mask mismatch");
-        s.hook = LaunchHook(payable(deployedHook));
-
-        s.zapRouter = new ZapRouter(POOL_MANAGER, address(s.hook), SWAP_ROUTER_02, WHYPE);
-        s.montraAdapter = new MontraRegistryAdapter(MONTRA_PROTOCOL_REGISTRY);
-        s.factory = new LaunchFactory(
-            POOL_MANAGER,
-            address(s.registry),
-            address(s.hook),
-            address(s.dividendVault),
-            address(s.memeImpl),
-            WHYPE,
-            address(s.montraAdapter),
-            governance,
-            address(0)
+        vm.deal(governance, 50 ether);
+        DeployPour deploy = new DeployPour();
+        DeployPour.DeployedAddresses memory d = deploy.runWithInput(
+            DeployPour.DeployInput({
+                deployerPk: FORK_DEPLOYER_PK,
+                governance: governance,
+                treasury: treasury,
+                keeper: keeper,
+                oauthAttestor: oauthAttestor,
+                saltSigner: address(0),
+                poolManager: POOL_MANAGER,
+                swapRouter02: SWAP_ROUTER_02,
+                whype: WHYPE,
+                montraRegistry: address(0),
+                montraDirectory: MONTRA_PROTOCOL_REGISTRY,
+                pourBuybackMaxClipHype: 0,
+                pourBuybackCooldownSeconds: 0,
+                requireSafe: false
+            })
         );
 
-        s.factory.setZapRouterOnce(address(s.zapRouter));
-        s.hook.setLaunchFactoryOnce(address(s.factory));
-        s.referralVault.setHookOnce(address(s.hook));
-        s.socialFeeVault.setHookOnce(address(s.hook));
-        s.dividendVault.setFactoryAndHookOnce(address(s.factory), address(s.hook));
-        s.dailyArena.setHookOnce(address(s.hook));
-        s.pourBuybackVault.setHookOnce(address(s.hook));
-        s.filler.setDividendVaultOnce(address(s.dividendVault));
-
-        vm.startPrank(governance);
-        s.registry
-            .setAssetConfig(
-                address(0),
-                AssetConfig({
-                    directQuoteEnabled: true,
-                    dividendRewardEnabled: true,
-                    startTick: 60_000,
-                    lpRangeTicks: 60_000,
-                    maxImpactBps: 300,
-                    cooldownSeconds: 300,
-                    minConvertAmount: 0.05 ether,
-                    maxClipQuote: 10 ether,
-                    twapPool: address(0),
-                    v3FeeTier: 3000
-                })
-            );
-        s.registry
-            .setAssetConfig(
-                WNVDAX,
-                AssetConfig({
-                    directQuoteEnabled: true,
-                    dividendRewardEnabled: true,
-                    startTick: 60_000,
-                    lpRangeTicks: 60_000,
-                    maxImpactBps: 300,
-                    cooldownSeconds: 300,
-                    minConvertAmount: 0.05 ether,
-                    maxClipQuote: 10 ether,
-                    twapPool: address(0),
-                    v3FeeTier: 3000
-                })
-            );
-        vm.stopPrank();
-    }
-
-    function _mineHookSalt(address create2Deployer, bytes32 initCodeHash)
-        internal
-        pure
-        returns (bytes32 salt, address predicted)
-    {
-        for (uint256 i; i < 200_000; ++i) {
-            salt = bytes32(i);
-            predicted = address(
-                uint160(uint256(keccak256(abi.encodePacked(bytes1(0xff), create2Deployer, salt, initCodeHash))))
-            );
-            if ((uint160(predicted) & Hooks.ALL_HOOK_MASK) == HOOK_FLAGS) {
-                return (salt, predicted);
-            }
-        }
-        revert("HOOK_SALT_NOT_FOUND");
+        s.registry = AssetRegistry(d.assetRegistry);
+        s.referralVault = ReferralVault(d.referralVault);
+        s.socialFeeVault = SocialFeeVault(d.socialFeeVault);
+        s.filler = HardAssetFiller(d.hardAssetFiller);
+        s.dividendVault = HardAssetDividendVault(payable(d.hardAssetDividendVault));
+        s.dailyArena = DailyArena(d.dailyArena);
+        s.pourBuybackVault = PourBuybackVault(payable(d.pourBuybackVault));
+        s.memeImpl = MemeToken(d.memeTokenImpl);
+        s.hook = LaunchHook(payable(d.launchHook));
+        s.zapRouter = ZapRouter(payable(d.zapRouter));
+        s.montraAdapter = MontraRegistryAdapter(d.montraRegistryAdapter);
+        s.factory = LaunchFactory(payable(d.launchFactory));
     }
 
     function _mineClientSalt(address impl, address factoryAddr, address who, uint256 startNonce)

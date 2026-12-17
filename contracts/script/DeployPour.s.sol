@@ -254,6 +254,24 @@ contract DeployPour is Script {
     uint128 public constant MAX_CLIP_USDC_EQTSLA = 1000e6; // 0.6943% impact (1.5k = 1.05%)
     uint128 public constant MAX_CLIP_USDC_UBTC = 500e6; // 0.8514% impact (1k = 1.71%)
 
+    /// @notice Injectable deployment inputs allowing deterministic test execution without mutating process env vars.
+    struct DeployInput {
+        uint256 deployerPk;
+        address governance;
+        address treasury;
+        address keeper;
+        address oauthAttestor;
+        address saltSigner;
+        address poolManager;
+        address swapRouter02;
+        address whype;
+        address montraRegistry;
+        address montraDirectory;
+        uint128 pourBuybackMaxClipHype;
+        uint32 pourBuybackCooldownSeconds;
+        bool requireSafe;
+    }
+
     /// @notice Resolved external dependencies and protocol role addresses for a single deployment run.
     struct DeployConfig {
         address deployer;
@@ -288,6 +306,11 @@ contract DeployPour is Script {
     }
 
     function run() external returns (DeployedAddresses memory deployed) {
+        DeployInput memory input = _loadInputFromEnv();
+        return runWithInput(input);
+    }
+
+    function runWithInput(DeployInput memory input) public returns (DeployedAddresses memory deployed) {
         if (
             block.chainid != ELYSIUM_TESTNET_CHAIN_ID && block.chainid != ELYSIUM_MAINNET_CHAIN_ID
                 && block.chainid != LOCAL_ANVIL_CHAIN_ID
@@ -296,17 +319,22 @@ contract DeployPour is Script {
         }
         if (ARACHNID_CREATE2.code.length == 0) revert PourErrors.ZeroAddress();
 
-        uint256 deployerPk = vm.envOr("DEPLOYER_PRIVATE_KEY", uint256(0));
-        address deployer = deployerPk != 0 ? vm.addr(deployerPk) : msg.sender;
+        address deployer = input.deployerPk != 0 ? vm.addr(input.deployerPk) : msg.sender;
 
-        if (deployerPk != 0) {
-            vm.startBroadcast(deployerPk);
+        if (input.deployerPk != 0) {
+            vm.startBroadcast(input.deployerPk);
         } else {
             vm.startBroadcast(deployer);
         }
 
-        DeployConfig memory cfg = _loadAndValidateConfig(deployer);
+        DeployConfig memory cfg = _resolveAndValidateConfig(deployer, input);
+        deployed = _deployAndConfigure(cfg);
 
+        vm.stopBroadcast();
+        _logDeploymentSummary(deployed);
+    }
+
+    function _deployAndConfigure(DeployConfig memory cfg) internal returns (DeployedAddresses memory deployed) {
         // 1. Deploy independent core contracts and vaults.
         AssetRegistry registry = new AssetRegistry(cfg.governance, cfg.poolManager);
         MemeToken memeImpl = new MemeToken();
@@ -383,8 +411,6 @@ contract DeployPour is Script {
         // 7. Seed AssetRegistry configs (mainnet/local canonical presets; native HYPE only on testnet 99801).
         _seedOrLogGovernanceSetup(cfg, registry, filler, pourBuybackVault, address(zapRouter));
 
-        vm.stopBroadcast();
-
         deployed = DeployedAddresses({
             montraRegistryAdapter: cfg.montraRegistry,
             assetRegistry: address(registry),
@@ -400,32 +426,74 @@ contract DeployPour is Script {
             zapRouter: address(zapRouter),
             pourLens: address(pourLens)
         });
-
-        _logDeploymentSummary(deployed);
     }
 
-    function _loadAndValidateConfig(address deployer) internal returns (DeployConfig memory cfg) {
-        cfg.deployer = deployer;
-        cfg.pourBuybackMaxClipHype =
+    function _loadInputFromEnv() internal view returns (DeployInput memory input) {
+        input.deployerPk = vm.envOr("DEPLOYER_PRIVATE_KEY", uint256(0));
+        address deployer = input.deployerPk != 0 ? vm.addr(input.deployerPk) : msg.sender;
+        input.pourBuybackMaxClipHype =
             uint128(vm.envOr("POUR_BUYBACK_MAX_CLIP_HYPE", uint256(DEFAULT_POUR_BUYBACK_MAX_CLIP_HYPE)));
-        cfg.pourBuybackCooldownSeconds =
+        input.pourBuybackCooldownSeconds =
             uint32(vm.envOr("POUR_BUYBACK_COOLDOWN", uint256(DEFAULT_POUR_BUYBACK_COOLDOWN)));
-        cfg.saltSigner = vm.envOr("POUR_SALT_SIGNER", address(0));
+        input.saltSigner = vm.envOr("POUR_SALT_SIGNER", address(0));
+        input.requireSafe = vm.envOr("POUR_REQUIRE_SAFE", false);
 
         if (block.chainid == ELYSIUM_MAINNET_CHAIN_ID) {
-            cfg.governance = vm.envAddress("POUR_GOVERNANCE");
-            cfg.treasury = vm.envAddress("POUR_TREASURY");
-            cfg.keeper = vm.envAddress("POUR_KEEPER");
-            cfg.oauthAttestor = vm.envAddress("POUR_OAUTH_ATTESTOR");
-            cfg.poolManager = vm.envOr("POUR_POOL_MANAGER", ELYSIUM_POOL_MANAGER);
-            cfg.swapRouter02 = vm.envOr("POUR_SWAP_ROUTER_02", ELYSIUM_SWAP_ROUTER_02);
-            cfg.whype = vm.envOr("POUR_WHYPE", ELYSIUM_WHYPE);
+            input.governance = vm.envAddress("POUR_GOVERNANCE");
+            input.treasury = vm.envAddress("POUR_TREASURY");
+            input.keeper = vm.envAddress("POUR_KEEPER");
+            input.oauthAttestor = vm.envAddress("POUR_OAUTH_ATTESTOR");
+            input.poolManager = vm.envOr("POUR_POOL_MANAGER", ELYSIUM_POOL_MANAGER);
+            input.swapRouter02 = vm.envOr("POUR_SWAP_ROUTER_02", ELYSIUM_SWAP_ROUTER_02);
+            input.whype = vm.envOr("POUR_WHYPE", ELYSIUM_WHYPE);
+            input.montraRegistry = vm.envOr("POUR_MONTRA_REGISTRY", address(0));
+            input.montraDirectory = vm.envOr("POUR_MONTRA_DIRECTORY", ELYSIUM_MONTRA_DIRECTORY);
+        } else if (block.chainid == ELYSIUM_TESTNET_CHAIN_ID) {
+            input.governance = vm.envOr("POUR_GOVERNANCE", deployer);
+            input.treasury = vm.envOr("POUR_TREASURY", deployer);
+            input.keeper = vm.envOr("POUR_KEEPER", deployer);
+            input.oauthAttestor = vm.envOr("POUR_OAUTH_ATTESTOR", deployer);
+            input.poolManager = vm.envAddress("POUR_POOL_MANAGER");
+            input.swapRouter02 = vm.envAddress("POUR_SWAP_ROUTER_02");
+            input.whype = vm.envAddress("POUR_WHYPE");
+            input.montraRegistry = vm.envAddress("POUR_MONTRA_REGISTRY");
+        } else {
+            input.governance = vm.envOr("POUR_GOVERNANCE", deployer);
+            input.treasury = vm.envOr("POUR_TREASURY", deployer);
+            input.keeper = vm.envOr("POUR_KEEPER", deployer);
+            input.oauthAttestor = vm.envOr("POUR_OAUTH_ATTESTOR", deployer);
+            input.poolManager = vm.envOr("POUR_POOL_MANAGER", address(0));
+            input.swapRouter02 = vm.envOr("POUR_SWAP_ROUTER_02", address(0));
+            input.whype = vm.envOr("POUR_WHYPE", address(0));
+            input.montraRegistry = vm.envOr("POUR_MONTRA_REGISTRY", address(0));
+        }
+    }
+
+    function _resolveAndValidateConfig(address deployer, DeployInput memory input)
+        internal
+        returns (DeployConfig memory cfg)
+    {
+        cfg.deployer = deployer;
+        cfg.pourBuybackMaxClipHype =
+            input.pourBuybackMaxClipHype != 0 ? input.pourBuybackMaxClipHype : DEFAULT_POUR_BUYBACK_MAX_CLIP_HYPE;
+        cfg.pourBuybackCooldownSeconds =
+            input.pourBuybackCooldownSeconds != 0 ? input.pourBuybackCooldownSeconds : DEFAULT_POUR_BUYBACK_COOLDOWN;
+        cfg.saltSigner = input.saltSigner;
+
+        if (block.chainid == ELYSIUM_MAINNET_CHAIN_ID) {
+            cfg.governance = input.governance;
+            cfg.treasury = input.treasury;
+            cfg.keeper = input.keeper;
+            cfg.oauthAttestor = input.oauthAttestor;
+            cfg.poolManager = input.poolManager != address(0) ? input.poolManager : ELYSIUM_POOL_MANAGER;
+            cfg.swapRouter02 = input.swapRouter02 != address(0) ? input.swapRouter02 : ELYSIUM_SWAP_ROUTER_02;
+            cfg.whype = input.whype != address(0) ? input.whype : ELYSIUM_WHYPE;
             // Auto-deploy canonical MontraRegistryAdapter against Elysium's Montra Protocol Directory when unset.
-            address configuredMontra = vm.envOr("POUR_MONTRA_REGISTRY", address(0));
-            if (configuredMontra != address(0)) {
-                cfg.montraRegistry = configuredMontra;
+            if (input.montraRegistry != address(0)) {
+                cfg.montraRegistry = input.montraRegistry;
             } else {
-                address montraDir = vm.envOr("POUR_MONTRA_DIRECTORY", ELYSIUM_MONTRA_DIRECTORY);
+                address montraDir =
+                    input.montraDirectory != address(0) ? input.montraDirectory : ELYSIUM_MONTRA_DIRECTORY;
                 MontraRegistryAdapter adapter = new MontraRegistryAdapter(montraDir);
                 address liveLens = adapter.resolveLens();
                 if (liveLens == address(0) || liveLens.code.length == 0) {
@@ -434,32 +502,31 @@ contract DeployPour is Script {
                 cfg.montraRegistry = address(adapter);
             }
 
-            bool requireSafe = vm.envOr("POUR_REQUIRE_SAFE", false);
-            if (requireSafe) {
+            if (input.requireSafe) {
                 // Enforce >= 2-of-3 Safe multisig threshold and owner count on both Governance and Treasury when opted in.
                 _requireSafeThreshold(cfg.governance);
                 _requireSafeThreshold(cfg.treasury);
             }
             _requireMontraRegistryInterface(cfg.montraRegistry);
         } else if (block.chainid == ELYSIUM_TESTNET_CHAIN_ID) {
-            cfg.governance = vm.envOr("POUR_GOVERNANCE", deployer);
-            cfg.treasury = vm.envOr("POUR_TREASURY", deployer);
-            cfg.keeper = vm.envOr("POUR_KEEPER", deployer);
-            cfg.oauthAttestor = vm.envOr("POUR_OAUTH_ATTESTOR", deployer);
-            cfg.poolManager = vm.envAddress("POUR_POOL_MANAGER");
-            cfg.swapRouter02 = vm.envAddress("POUR_SWAP_ROUTER_02");
-            cfg.whype = vm.envAddress("POUR_WHYPE");
-            cfg.montraRegistry = vm.envAddress("POUR_MONTRA_REGISTRY");
+            cfg.governance = input.governance != address(0) ? input.governance : deployer;
+            cfg.treasury = input.treasury != address(0) ? input.treasury : deployer;
+            cfg.keeper = input.keeper != address(0) ? input.keeper : deployer;
+            cfg.oauthAttestor = input.oauthAttestor != address(0) ? input.oauthAttestor : deployer;
+            cfg.poolManager = input.poolManager;
+            cfg.swapRouter02 = input.swapRouter02;
+            cfg.whype = input.whype;
+            cfg.montraRegistry = input.montraRegistry;
         } else {
             // Local simulation (chainId 31337): allow zero-env dry-run by deploying stubs for missing external deps.
-            cfg.governance = vm.envOr("POUR_GOVERNANCE", deployer);
-            cfg.treasury = vm.envOr("POUR_TREASURY", deployer);
-            cfg.keeper = vm.envOr("POUR_KEEPER", deployer);
-            cfg.oauthAttestor = vm.envOr("POUR_OAUTH_ATTESTOR", deployer);
-            cfg.poolManager = _resolveOrDeployLocalStub("POUR_POOL_MANAGER");
-            cfg.swapRouter02 = _resolveOrDeployLocalStub("POUR_SWAP_ROUTER_02");
-            cfg.whype = _resolveOrDeployLocalStub("POUR_WHYPE");
-            cfg.montraRegistry = _resolveOrDeployLocalStub("POUR_MONTRA_REGISTRY");
+            cfg.governance = input.governance != address(0) ? input.governance : deployer;
+            cfg.treasury = input.treasury != address(0) ? input.treasury : deployer;
+            cfg.keeper = input.keeper != address(0) ? input.keeper : deployer;
+            cfg.oauthAttestor = input.oauthAttestor != address(0) ? input.oauthAttestor : deployer;
+            cfg.poolManager = _resolveOrDeployLocalStub(input.poolManager);
+            cfg.swapRouter02 = _resolveOrDeployLocalStub(input.swapRouter02);
+            cfg.whype = _resolveOrDeployLocalStub(input.whype);
+            cfg.montraRegistry = _resolveOrDeployLocalStub(input.montraRegistry);
         }
 
         if (
@@ -484,8 +551,8 @@ contract DeployPour is Script {
         console2.log("SaltSigner:    ", cfg.saltSigner, cfg.saltSigner.code.length > 0 ? "(contract)" : "(EOA)");
     }
 
-    function _resolveOrDeployLocalStub(string memory envKey) internal returns (address addr) {
-        addr = vm.envOr(envKey, address(0));
+    function _resolveOrDeployLocalStub(address configured) internal returns (address addr) {
+        addr = configured;
         if (addr == address(0) || addr.code.length == 0) {
             // Minimal 1-byte STOP contract deployed strictly for local chainId 31337 dry-run simulations.
             bytes memory stubInitCode = hex"6001600c60003960016000f300";
@@ -1130,32 +1197,88 @@ contract DeployPour is Script {
         );
     }
 
+    /// @notice Returns all 18 canonical Elysium Mainnet (99901) Uniswap V4 dividend pair routes.
+    function canonicalMainnetV4Routes() public pure returns (MainnetV4RouteEntry[18] memory) {
+        return _extendedMainnetV4Routes();
+    }
+
+    /// @notice Returns the 12 core Elysium Mainnet (99901) HardAssetFiller rate bounds (XAUt0 and 5 Tier-3 assets).
+    function canonicalMainnetCoreRateBounds() public pure returns (ExtendedRateBound[12] memory bounds) {
+        bounds[0] = ExtendedRateBound(
+            address(0), ELYSIUM_XAUT0, XAUT0_HYPE_MIN_RATE_E18, XAUT0_HYPE_MAX_RATE_E18, "HYPE->XAUt0"
+        );
+        bounds[1] = ExtendedRateBound(
+            ELYSIUM_USDC, ELYSIUM_XAUT0, XAUT0_USDC_MIN_RATE_E18, XAUT0_USDC_MAX_RATE_E18, "USDC->XAUt0"
+        );
+        bounds[2] =
+            ExtendedRateBound(address(0), ELYSIUM_UETH, UETH_HYPE_MIN_RATE_E18, UETH_HYPE_MAX_RATE_E18, "HYPE->UETH");
+        bounds[3] = ExtendedRateBound(
+            address(0), ELYSIUM_EQNVDA, EQNVDA_HYPE_MIN_RATE_E18, EQNVDA_HYPE_MAX_RATE_E18, "HYPE->EQNVDA"
+        );
+        bounds[4] = ExtendedRateBound(
+            address(0), ELYSIUM_EQANT, EQANT_HYPE_MIN_RATE_E18, EQANT_HYPE_MAX_RATE_E18, "HYPE->EQANT"
+        );
+        bounds[5] = ExtendedRateBound(
+            address(0), ELYSIUM_EQSPY, EQSPY_HYPE_MIN_RATE_E18, EQSPY_HYPE_MAX_RATE_E18, "HYPE->EQSPY"
+        );
+        bounds[6] = ExtendedRateBound(
+            address(0), ELYSIUM_EQQQQ, EQQQQ_HYPE_MIN_RATE_E18, EQQQQ_HYPE_MAX_RATE_E18, "HYPE->EQQQQ"
+        );
+        bounds[7] =
+            ExtendedRateBound(ELYSIUM_USDC, ELYSIUM_UETH, UETH_USDC_MIN_RATE_E18, UETH_USDC_MAX_RATE_E18, "USDC->UETH");
+        bounds[8] = ExtendedRateBound(
+            ELYSIUM_USDC, ELYSIUM_EQNVDA, EQNVDA_USDC_MIN_RATE_E18, EQNVDA_USDC_MAX_RATE_E18, "USDC->EQNVDA"
+        );
+        bounds[9] = ExtendedRateBound(
+            ELYSIUM_USDC, ELYSIUM_EQANT, EQANT_USDC_MIN_RATE_E18, EQANT_USDC_MAX_RATE_E18, "USDC->EQANT"
+        );
+        bounds[10] = ExtendedRateBound(
+            ELYSIUM_USDC, ELYSIUM_EQSPY, EQSPY_USDC_MIN_RATE_E18, EQSPY_USDC_MAX_RATE_E18, "USDC->EQSPY"
+        );
+        bounds[11] = ExtendedRateBound(
+            ELYSIUM_USDC, ELYSIUM_EQQQQ, EQQQQ_USDC_MIN_RATE_E18, EQQQQ_USDC_MAX_RATE_E18, "USDC->EQQQQ"
+        );
+    }
+
+    /// @notice Returns the 28 extended Elysium Mainnet (99901) HardAssetFiller rate bounds.
+    function canonicalMainnetExtendedRateBounds() public pure returns (ExtendedRateBound[28] memory) {
+        return _extendedMainnetRateBounds();
+    }
+
     function _applyExtendedMainnetRoutes(AssetRegistry registry, HardAssetFiller filler) internal {
-        MainnetV4RouteEntry[18] memory routes = _extendedMainnetV4Routes();
-        for (uint256 i; i < routes.length; ++i) {
-            registry.setPairRoute(routes[i].quote, routes[i].reward, routes[i].route);
+        {
+            MainnetV4RouteEntry[18] memory routes = _extendedMainnetV4Routes();
+            for (uint256 i; i < routes.length; ++i) {
+                registry.setPairRoute(routes[i].quote, routes[i].reward, routes[i].route);
+            }
         }
-        ExtendedRateBound[28] memory bounds = _extendedMainnetRateBounds();
-        for (uint256 i; i < bounds.length; ++i) {
-            filler.setRateBounds(bounds[i].quote, bounds[i].reward, bounds[i].minRateE18, bounds[i].maxRateE18);
+        {
+            ExtendedRateBound[28] memory bounds = _extendedMainnetRateBounds();
+            for (uint256 i; i < bounds.length; ++i) {
+                filler.setRateBounds(bounds[i].quote, bounds[i].reward, bounds[i].minRateE18, bounds[i].maxRateE18);
+            }
         }
     }
 
     function _logExtendedMainnetRouteTxs(address registryAddr, address fillerAddr) internal pure {
-        MainnetV4RouteEntry[18] memory routes = _extendedMainnetV4Routes();
-        for (uint256 i; i < routes.length; ++i) {
-            _logPairRouteTx(registryAddr, routes[i].label, routes[i].quote, routes[i].reward, routes[i].route);
+        {
+            MainnetV4RouteEntry[18] memory routes = _extendedMainnetV4Routes();
+            for (uint256 i; i < routes.length; ++i) {
+                _logPairRouteTx(registryAddr, routes[i].label, routes[i].quote, routes[i].reward, routes[i].route);
+            }
         }
-        ExtendedRateBound[28] memory bounds = _extendedMainnetRateBounds();
-        for (uint256 i; i < bounds.length; ++i) {
-            _logRateBoundsTx(
-                fillerAddr,
-                bounds[i].label,
-                bounds[i].quote,
-                bounds[i].reward,
-                bounds[i].minRateE18,
-                bounds[i].maxRateE18
-            );
+        {
+            ExtendedRateBound[28] memory bounds = _extendedMainnetRateBounds();
+            for (uint256 i; i < bounds.length; ++i) {
+                _logRateBoundsTx(
+                    fillerAddr,
+                    bounds[i].label,
+                    bounds[i].quote,
+                    bounds[i].reward,
+                    bounds[i].minRateE18,
+                    bounds[i].maxRateE18
+                );
+            }
         }
     }
 

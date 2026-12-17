@@ -47,6 +47,16 @@ contract FundFiller is Script {
         bytes32 v4UsdcPoolId;
     }
 
+    /// @notice Injectable funding inputs allowing deterministic test execution without mutating process env vars.
+    struct FundInput {
+        address filler;
+        address treasury;
+        address poolManager;
+        bool forceSafeOutput;
+        uint256 senderPk;
+        string[7] rawAmounts;
+    }
+
     /// @notice Single funding transfer item resolved from environment configuration.
     struct FundingItem {
         string symbol;
@@ -81,8 +91,6 @@ contract FundFiller is Script {
         if (filler == address(0) || filler.code.length == 0) revert PourErrors.ZeroAddress();
 
         address treasury = vm.envOr("POUR_TREASURY", HardAssetFiller(filler).treasury());
-        if (treasury == address(0)) revert PourErrors.ZeroAddress();
-
         address poolManager = vm.envOr("POUR_POOL_MANAGER", ELYSIUM_POOL_MANAGER);
         bool forceSafeOutput = vm.envOr("FUND_FILLER_PRINT_SAFE_TXS", false);
 
@@ -90,13 +98,39 @@ contract FundFiller is Script {
         if (senderPk == 0) {
             senderPk = vm.envOr("DEPLOYER_PRIVATE_KEY", uint256(0));
         }
-        address sender = senderPk != 0 ? vm.addr(senderPk) : msg.sender;
 
-        items = _collectFundingItems(filler, poolManager);
-        bool directMode = !forceSafeOutput && sender == treasury;
+        MainAssetSpec[7] memory specs = mainAssetSpecs();
+        string[7] memory rawAmounts;
+        for (uint256 i; i < specs.length; ++i) {
+            rawAmounts[i] = vm.envOr(specs[i].envVar, string("0"));
+        }
+
+        return runWithInput(
+            FundInput({
+                filler: filler,
+                treasury: treasury,
+                poolManager: poolManager,
+                forceSafeOutput: forceSafeOutput,
+                senderPk: senderPk,
+                rawAmounts: rawAmounts
+            })
+        );
+    }
+
+    /// @notice Executes filler funding from an explicit configuration struct with zero environment variable reads.
+    function runWithInput(FundInput memory input) public returns (FundingItem[] memory items) {
+        if (input.filler == address(0) || input.filler.code.length == 0) revert PourErrors.ZeroAddress();
+
+        address treasury = input.treasury != address(0) ? input.treasury : HardAssetFiller(input.filler).treasury();
+        if (treasury == address(0)) revert PourErrors.ZeroAddress();
+
+        address sender = input.senderPk != 0 ? vm.addr(input.senderPk) : msg.sender;
+
+        items = _collectFundingItems(input.filler, input.poolManager, input.rawAmounts);
+        bool directMode = !input.forceSafeOutput && sender == treasury;
 
         console2.log("=== POUR HardAssetFiller Funding Plan ===");
-        console2.log("HardAssetFiller:", filler);
+        console2.log("HardAssetFiller:", input.filler);
         console2.log("Treasury:       ", treasury);
         console2.log("Mode:           ", directMode ? "DIRECT_TRANSFER" : "TREASURY_SAFE_TX_OUTPUT");
 
@@ -106,13 +140,13 @@ contract FundFiller is Script {
         }
 
         if (directMode) {
-            if (senderPk != 0) {
-                vm.startBroadcast(senderPk);
+            if (input.senderPk != 0) {
+                vm.startBroadcast(input.senderPk);
             } else {
                 vm.startBroadcast(sender);
             }
             for (uint256 i; i < items.length; ++i) {
-                IERC20(items[i].token).safeTransfer(filler, items[i].rawAmount);
+                IERC20(items[i].token).safeTransfer(input.filler, items[i].rawAmount);
                 _logFundingItem(i + 1, items[i], false);
             }
             vm.stopBroadcast();
@@ -213,7 +247,7 @@ contract FundFiller is Script {
         return FullMath.mulDiv(rawAmount, 1e18, spotHypeRateE18);
     }
 
-    function _collectFundingItems(address filler, address poolManager)
+    function _collectFundingItems(address filler, address poolManager, string[7] memory rawAmounts)
         internal
         view
         returns (FundingItem[] memory items)
@@ -223,7 +257,7 @@ contract FundFiller is Script {
         uint256 count;
 
         for (uint256 i; i < specs.length; ++i) {
-            string memory rawStr = vm.envOr(specs[i].envVar, string("0"));
+            string memory rawStr = rawAmounts[i];
             uint256 rawAmount = parseTokenAmount(rawStr, specs[i].decimals);
             if (rawAmount == 0) continue;
 
