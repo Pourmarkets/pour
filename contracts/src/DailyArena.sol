@@ -203,7 +203,7 @@ contract DailyArena is IDailyArena, ReentrancyGuard {
         address hook = launchHook;
         if (hook == address(0) || msg.sender != hook) revert PourErrors.Unauthorized();
         if (token == address(0)) revert PourErrors.ZeroAddress();
-        if (msg.value != potContributionHype) revert PourErrors.ZeroAmount();
+        if (msg.value != potContributionHype) revert PourErrors.ValueMismatch();
 
         uint256 epoch = block.timestamp / EPOCH_DURATION;
 
@@ -389,6 +389,9 @@ contract DailyArena is IDailyArena, ReentrancyGuard {
 
         uint256 spent = buybackAmount + refTotalAwarded;
         uint256 surplus = pot - spent;
+        if (address(this).balance < totalClaimablePrizes + buybackAmount) {
+            revert PourErrors.InsufficientLiquidity();
+        }
         if (surplus > 0) {
             // Always roll into the live unfinalized epoch (`>= epoch + 1`) to block post-window pot stuffing.
             uint256 rolloverEpoch = currentEpoch();

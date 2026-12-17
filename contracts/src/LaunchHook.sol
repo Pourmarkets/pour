@@ -135,6 +135,9 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
     /// @notice Canonical `LaunchFactory` authorized to register pools, toggle dev-buy bypass, and lock initial LP.
     address public launchFactory;
 
+    /// @notice Canonical `ZapRouter` authorized to pass the originating payer address in `hookData`.
+    address public zapRouter;
+
     /// @notice Pool configuration keyed by Uniswap V4 `PoolId`.
     mapping(PoolId poolId => PoolConfig) public poolConfigs;
 
@@ -200,6 +203,9 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
 
     /// @notice Emitted once when the canonical `LaunchFactory` is permanently bound.
     event LaunchFactorySet(address indexed factory);
+
+    /// @notice Emitted once when the canonical `ZapRouter` is permanently bound.
+    event ZapRouterSet(address indexed router);
 
     /// @notice Emitted when `launchFactory` registers a newly launched pool configuration.
     event PoolRegistered(
@@ -398,6 +404,16 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
 
         launchFactory = factory;
         emit LaunchFactorySet(factory);
+    }
+
+    /// @inheritdoc ILaunchHook
+    function setZapRouterOnce(address router) external override {
+        if (msg.sender != deployer) revert PourErrors.Unauthorized();
+        if (zapRouter != address(0)) revert PourErrors.ConfigLocked();
+        if (router == address(0) || router.code.length == 0) revert PourErrors.ZeroAddress();
+
+        zapRouter = router;
+        emit ZapRouterSet(router);
     }
 
     /// @inheritdoc ILaunchHook
@@ -660,7 +676,7 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         PoolConfig storage cfg = poolConfigs[poolId];
         address quoteAsset = cfg.quoteAsset;
         uint256 pending = tokenBuybackPending[token][quoteAsset];
-        if (clipAmount > pending) revert PourErrors.ZeroAmount();
+        if (clipAmount > pending) revert PourErrors.ExceedsPending();
 
         AssetConfig memory quoteCfg = assetRegistry.getAssetConfig(quoteAsset);
         if (quoteCfg.maxClipQuote == 0) revert PourErrors.InvalidClipConfig();
@@ -1137,7 +1153,8 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
             dividendVault: dividendVault,
             dailyArena: dailyArena,
             pourBuybackVault: pourBuybackVault,
-            treasury: treasury
+            treasury: treasury,
+            zapRouter: zapRouter
         });
     }
 

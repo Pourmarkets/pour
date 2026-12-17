@@ -367,6 +367,8 @@ const ClaimAttestationBodySchema = z.object({
   state: z.string().min(16).max(256),
   code: z.string().min(1).max(1024),
   recipient: AddressSchema,
+  token: AddressSchema,
+  quoteAsset: AddressSchema,
 });
 
 const UnclaimedPageSchema = createCursorPageSchema(UnclaimedXVaultSchema);
@@ -445,8 +447,13 @@ export function registerSocialRoutes(app: FastifyInstance, deps: SocialRouteDeps
     async (request, reply) => {
       const body = ClaimAttestationBodySchema.parse(request.body);
       const recipient = getAddress(body.recipient);
+      const token = getAddress(body.token);
+      const quoteAsset = getAddress(body.quoteAsset);
       if (recipient === zeroAddress) {
         throw new ApiError(400, 'INVALID_RECIPIENT', 'Recipient cannot be the zero address');
+      }
+      if (token === zeroAddress) {
+        throw new ApiError(400, 'INVALID_TOKEN', 'Token cannot be the zero address');
       }
 
       if (
@@ -510,8 +517,10 @@ export function registerSocialRoutes(app: FastifyInstance, deps: SocialRouteDeps
       const typedData = buildClaimAttestationTypedData({
         chainId: deps.config.chainId,
         verifyingContract: deps.config.contracts.socialFeeVault,
+        token,
         handleHash,
         xUserId: xUserIdBig,
+        quoteAsset,
         recipient,
         nonce,
         deadline: BigInt(deadline),
@@ -521,6 +530,8 @@ export function registerSocialRoutes(app: FastifyInstance, deps: SocialRouteDeps
       const signature = await attestor.signTypedData(typedData);
 
       return reply.code(200).send({
+        token,
+        quoteAsset,
         handle,
         handleHash,
         xUserId: xUserIdBig.toString(),
@@ -533,8 +544,10 @@ export function registerSocialRoutes(app: FastifyInstance, deps: SocialRouteDeps
           types: typedData.types,
           primaryType: typedData.primaryType,
           message: {
+            token: typedData.message.token,
             handleHash: typedData.message.handleHash,
             xUserId: typedData.message.xUserId.toString(),
+            quoteAsset: typedData.message.quoteAsset,
             recipient: typedData.message.recipient,
             nonce: typedData.message.nonce.toString(),
             deadline: typedData.message.deadline.toString(),

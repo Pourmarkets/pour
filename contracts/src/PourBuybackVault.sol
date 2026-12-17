@@ -371,7 +371,7 @@ contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
 
         uint256 credited;
         if (asset == address(0)) {
-            if (msg.value != amount) revert PourErrors.ZeroAmount();
+            if (msg.value != amount) revert PourErrors.ValueMismatch();
             pendingHype += amount;
             credited = amount;
         } else {
@@ -383,7 +383,7 @@ contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
 
     /// @dev Pulls and credits an ERC-20 fee under `nonReentrant` since `safeTransferFrom` executes untrusted token code.
     function _accrueErc20Fee(address asset, uint256 amount) internal nonReentrant returns (uint256 credited) {
-        if (msg.value != 0) revert PourErrors.ZeroAmount();
+        if (msg.value != 0) revert PourErrors.ValueMismatch();
         uint256 balBefore = IERC20(asset).balanceOf(address(this));
         IERC20(asset).safeTransferFrom(msg.sender, address(this), amount);
         credited = IERC20(asset).balanceOf(address(this)) - balBefore;
@@ -496,7 +496,8 @@ contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
         // Keeper deadline and cooldown windows tolerate minor validator timestamp drift.
         // forge-lint: disable-next-line(block-timestamp)
         if (block.timestamp > deadline) revert PourErrors.SignatureExpired();
-        if (clipAmount == 0 || clipAmount > pendingHype) revert PourErrors.ZeroAmount();
+        if (clipAmount == 0) revert PourErrors.ZeroAmount();
+        if (clipAmount > pendingHype) revert PourErrors.ExceedsPending();
         if (clipAmount > maxClipHype) revert PourErrors.ExceedsMaxClip();
 
         uint40 lastBurn = lastBurnAt;

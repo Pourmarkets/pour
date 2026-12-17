@@ -169,10 +169,14 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
         state: startBody.state,
         code: 'oauth-auth-code-123',
         recipient: RECIPIENT,
+        token: TOKEN_A,
+        quoteAsset: zeroAddress,
       },
     });
     expect(claimRes.statusCode).toBe(200);
     const claimBody = claimRes.json<{
+      token: Address;
+      quoteAsset: Address;
       handle: string;
       handleHash: Hex;
       xUserId: string;
@@ -188,6 +192,8 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
     const computedChallenge = createHash('sha256').update(callArgs!.codeVerifier).digest('base64url');
     expect(computedChallenge).toBe(challenge);
 
+    expect(claimBody.token).toBe(TOKEN_A);
+    expect(claimBody.quoteAsset).toBe(zeroAddress);
     expect(claimBody.handle).toBe('pour_kol');
     expect(claimBody.handleHash).toBe(hashXHandle('pour_kol'));
     expect(claimBody.xUserId).toBe('144291883101');
@@ -198,8 +204,10 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
     const typedData = buildClaimAttestationTypedData({
       chainId: 99901,
       verifyingContract: SOCIAL_VAULT,
+      token: claimBody.token,
       handleHash: claimBody.handleHash,
       xUserId: BigInt(claimBody.xUserId),
+      quoteAsset: claimBody.quoteAsset,
       recipient: claimBody.recipient,
       nonce: BigInt(claimBody.nonce),
       deadline: BigInt(claimBody.deadline),
@@ -212,6 +220,26 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
     });
     expect(verified).toBe(true);
 
+    // Signature bound to TOKEN_A must not verify for TOKEN_B
+    const crossTokenTypedData = buildClaimAttestationTypedData({
+      chainId: 99901,
+      verifyingContract: SOCIAL_VAULT,
+      token: TOKEN_B,
+      handleHash: claimBody.handleHash,
+      xUserId: BigInt(claimBody.xUserId),
+      quoteAsset: claimBody.quoteAsset,
+      recipient: claimBody.recipient,
+      nonce: BigInt(claimBody.nonce),
+      deadline: BigInt(claimBody.deadline),
+    });
+    expect(
+      await verifyTypedData({
+        ...crossTokenTypedData,
+        address: ATTESTOR_ACCOUNT.address,
+        signature: claimBody.signature,
+      }),
+    ).toBe(false);
+
     // Single-use state replay MUST fail
     const replayRes = await app.inject({
       method: 'POST',
@@ -220,9 +248,25 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
         state: startBody.state,
         code: 'oauth-auth-code-123',
         recipient: RECIPIENT,
+        token: TOKEN_A,
+        quoteAsset: zeroAddress,
       },
     });
     expect(replayRes.statusCode).toBe(401);
+
+    // Zero token address rejected with 400
+    const zeroTokRes = await app.inject({
+      method: 'POST',
+      url: '/v1/social/claim-attestation',
+      payload: {
+        state: startBody.state,
+        code: 'oauth-auth-code-123',
+        recipient: RECIPIENT,
+        token: zeroAddress,
+        quoteAsset: zeroAddress,
+      },
+    });
+    expect(zeroTokRes.statusCode).toBe(400);
     await app.close();
   });
 
@@ -241,14 +285,14 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
     const csrfRes = await app.inject({
       method: 'POST',
       url: '/v1/social/claim-attestation',
-      payload: { state: state1, code: 'code', recipient: ATTACKER },
+      payload: { state: state1, code: 'code', recipient: ATTACKER, token: TOKEN_A, quoteAsset: zeroAddress },
     });
     expect(csrfRes.statusCode).toBe(403);
 
     const postBurn = await app.inject({
       method: 'POST',
       url: '/v1/social/claim-attestation',
-      payload: { state: state1, code: 'code', recipient: RECIPIENT },
+      payload: { state: state1, code: 'code', recipient: RECIPIENT, token: TOKEN_A, quoteAsset: zeroAddress },
     });
     expect(postBurn.statusCode).toBe(401);
 
@@ -263,7 +307,7 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
     const expiredRes = await app.inject({
       method: 'POST',
       url: '/v1/social/claim-attestation',
-      payload: { state: state2, code: 'code', recipient: RECIPIENT },
+      payload: { state: state2, code: 'code', recipient: RECIPIENT, token: TOKEN_A, quoteAsset: zeroAddress },
     });
     expect(expiredRes.statusCode).toBe(401);
 
@@ -298,7 +342,7 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
     const overflowRes = await app.inject({
       method: 'POST',
       url: '/v1/social/claim-attestation',
-      payload: { state: state1, code: 'c1', recipient: RECIPIENT },
+      payload: { state: state1, code: 'c1', recipient: RECIPIENT, token: TOKEN_A, quoteAsset: zeroAddress },
     });
     expect(overflowRes.statusCode).toBe(502);
 
@@ -312,7 +356,7 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
     const rpcErrRes = await app.inject({
       method: 'POST',
       url: '/v1/social/claim-attestation',
-      payload: { state: state2, code: 'c2', recipient: RECIPIENT },
+      payload: { state: state2, code: 'c2', recipient: RECIPIENT, token: TOKEN_A, quoteAsset: zeroAddress },
     });
     expect(rpcErrRes.statusCode).toBe(503);
 
@@ -381,7 +425,7 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
       method: 'POST',
       url: '/v1/social/claim-attestation',
       headers: { cookie: `${OAUTH_STATE_COOKIE_NAME}=wrong-state-value` },
-      payload: { state, code: 'oauth-auth-code', recipient: RECIPIENT },
+      payload: { state, code: 'oauth-auth-code', recipient: RECIPIENT, token: TOKEN_A, quoteAsset: zeroAddress },
     });
     expect(mismatchRes.statusCode).toBe(403);
     expect(mismatchRes.json<{ error: { code: string } }>().error.code).toBe('OAUTH_STATE_COOKIE_MISMATCH');
@@ -391,7 +435,7 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
       method: 'POST',
       url: '/v1/social/claim-attestation',
       headers: { cookie: `${OAUTH_STATE_COOKIE_NAME}=${state}` },
-      payload: { state, code: 'oauth-auth-code', recipient: RECIPIENT },
+      payload: { state, code: 'oauth-auth-code', recipient: RECIPIENT, token: TOKEN_A, quoteAsset: zeroAddress },
     });
     expect(matchedRes.statusCode).toBe(200);
     expect(String(matchedRes.headers['set-cookie'] ?? '')).toContain('Max-Age=0');

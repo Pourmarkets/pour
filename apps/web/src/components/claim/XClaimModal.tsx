@@ -122,7 +122,7 @@ export function XClaimModal({
       setAttesting(false);
       return;
     }
-    if (!mounted || !address || !oauthCallback) return;
+    if (!mounted || !address || !oauthCallback || !vault) return;
     if (
       oauthCallback.expectedRecipient &&
       oauthCallback.expectedRecipient.toLowerCase() !== address.toLowerCase()
@@ -132,7 +132,7 @@ export function XClaimModal({
       );
       return;
     }
-    const requestKey = `${oauthCallback.state}:${oauthCallback.code}:${address.toLowerCase()}`;
+    const requestKey = `${oauthCallback.state}:${oauthCallback.code}:${address.toLowerCase()}:${vault.token.toLowerCase()}:${vault.quoteAsset.toLowerCase()}`;
     if (processedCallbackKeyRef.current === requestKey) return;
     processedCallbackKeyRef.current = requestKey;
     activeRequestKeyRef.current = requestKey;
@@ -144,6 +144,8 @@ export function XClaimModal({
       state: oauthCallback.state,
       code: oauthCallback.code,
       recipient: address,
+      token: vault.token,
+      quoteAsset: vault.quoteAsset,
     })
       .then((res) => {
         if (!isMountedRef.current || activeRequestKeyRef.current !== requestKey) return;
@@ -187,7 +189,9 @@ export function XClaimModal({
   const handleMatches =
     vault !== null &&
     attestation !== null &&
-    attestation.handleHash.toLowerCase() === vault.handleHash.toLowerCase();
+    attestation.handleHash.toLowerCase() === vault.handleHash.toLowerCase() &&
+    attestation.token.toLowerCase() === vault.token.toLowerCase() &&
+    attestation.quoteAsset.toLowerCase() === vault.quoteAsset.toLowerCase();
   const txBusy = isWriting || isConfirming;
 
   async function handleStartOAuth(): Promise<void> {

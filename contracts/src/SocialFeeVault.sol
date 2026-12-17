@@ -25,7 +25,7 @@ contract SocialFeeVault is ISocialFeeVault, EIP712, ReentrancyGuard {
 
     /// @notice EIP-712 typehash for first-time X-handle claim and wallet-binding attestations.
     bytes32 public constant CLAIM_TYPEHASH = keccak256(
-        "ClaimAttestation(bytes32 handleHash,uint256 xUserId,address recipient,uint256 nonce,uint256 deadline)"
+        "ClaimAttestation(address token,bytes32 handleHash,uint256 xUserId,address quoteAsset,address recipient,uint256 nonce,uint256 deadline)"
     );
 
     /// @notice Immutable deployer authorized to bind `launchHook` exactly once.
@@ -204,10 +204,10 @@ contract SocialFeeVault is ISocialFeeVault, EIP712, ReentrancyGuard {
 
         uint256 received;
         if (quoteAsset == address(0)) {
-            if (msg.value != amount) revert PourErrors.ZeroAmount();
+            if (msg.value != amount) revert PourErrors.ValueMismatch();
             received = amount;
         } else {
-            if (msg.value != 0) revert PourErrors.ZeroAmount();
+            if (msg.value != 0) revert PourErrors.ValueMismatch();
             uint256 balBefore = IERC20(quoteAsset).balanceOf(address(this));
             IERC20(quoteAsset).safeTransferFrom(msg.sender, address(this), amount);
             received = IERC20(quoteAsset).balanceOf(address(this)) - balBefore;
@@ -244,7 +244,7 @@ contract SocialFeeVault is ISocialFeeVault, EIP712, ReentrancyGuard {
         if (boundWallet[handleHash] != address(0)) revert PourErrors.HandleAlreadyBound();
         address attestor = oauthAttestor;
         if (attestor == address(0)) revert PourErrors.Unauthorized();
-        if (recipient == address(0)) revert PourErrors.ZeroAddress();
+        if (token == address(0) || recipient == address(0)) revert PourErrors.ZeroAddress();
         if (handleHash == bytes32(0) || xUserId == 0) revert PourErrors.ZeroAmount();
         // Attestation expiry window is minutes long and safe against minor block timestamp drift.
         // forge-lint: disable-next-line(block-timestamp)
@@ -253,7 +253,8 @@ contract SocialFeeVault is ISocialFeeVault, EIP712, ReentrancyGuard {
         if (deadline > block.timestamp + MAX_CLAIM_DEADLINE_WINDOW) revert PourErrors.DeadlineTooFar();
 
         uint256 nonce = nonces[handleHash];
-        bytes32 structHash = keccak256(abi.encode(CLAIM_TYPEHASH, handleHash, xUserId, recipient, nonce, deadline));
+        bytes32 structHash =
+            keccak256(abi.encode(CLAIM_TYPEHASH, token, handleHash, xUserId, quoteAsset, recipient, nonce, deadline));
         bytes32 digest = _hashTypedDataV4(structHash);
         (address signer, ECDSA.RecoverError err,) = ECDSA.tryRecoverCalldata(digest, sig);
         if (err != ECDSA.RecoverError.NoError || signer != attestor) revert PourErrors.InvalidSignature();

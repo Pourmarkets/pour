@@ -1,6 +1,7 @@
-import { ELYSIUM_ADDRESSES, sanitizeErrorMessage } from '@pour/shared';
+import { ELYSIUM_ADDRESSES } from '@pour/shared';
 import { type Address, type Hex, getAddress, zeroAddress } from 'viem';
 import { type QuoteAssetClipConfig, applySlippageBps } from './dividendLoop.js';
+import { formatKeeperError } from './errors.js';
 
 export interface PourBuybackOnChainState {
   readonly configLocked: boolean;
@@ -74,7 +75,7 @@ export async function runBuybackLoop(options: BuybackLoopOptions): Promise<reado
         kind: 'burn_pour',
         asset: zeroAddress,
         status: 'failed',
-        error: sanitizeErrorMessage(error),
+        error: formatKeeperError(error),
       },
     ];
   }
@@ -164,7 +165,7 @@ export async function runBuybackLoop(options: BuybackLoopOptions): Promise<reado
         kind: 'convert_erc20',
         asset,
         status: 'failed',
-        error: sanitizeErrorMessage(error),
+        error: formatKeeperError(error),
       });
     }
   }

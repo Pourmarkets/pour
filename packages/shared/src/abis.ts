@@ -100,6 +100,7 @@ export const LAUNCH_HOOK_ABI = [
   {"type":"function","name":"setDevBuyBypass","inputs":[{"name":"poolId","type":"bytes32"},{"name":"active","type":"bool"}],"outputs":[],"stateMutability":"nonpayable"},
   {"type":"function","name":"setKeeper","inputs":[{"name":"newKeeper","type":"address"}],"outputs":[],"stateMutability":"nonpayable"},
   {"type":"function","name":"setLaunchFactoryOnce","inputs":[{"name":"factory","type":"address"}],"outputs":[],"stateMutability":"nonpayable"},
+  {"type":"function","name":"setZapRouterOnce","inputs":[{"name":"router","type":"address"}],"outputs":[],"stateMutability":"nonpayable"},
   {"type":"function","name":"socialFeeVault","inputs":[],"outputs":[{"name":"","type":"address"}],"stateMutability":"view"},
   {"type":"function","name":"teamClaimable","inputs":[{"name":"recipient","type":"address"},{"name":"asset","type":"address"}],"outputs":[{"name":"","type":"uint256"}],"stateMutability":"view"},
   {"type":"function","name":"tokenBuybackPending","inputs":[{"name":"token","type":"address"},{"name":"quoteAsset","type":"address"}],"outputs":[{"name":"","type":"uint256"}],"stateMutability":"view"},
@@ -107,6 +108,7 @@ export const LAUNCH_HOOK_ABI = [
   {"type":"function","name":"totalTokenBurned","inputs":[{"name":"token","type":"address"}],"outputs":[{"name":"","type":"uint256"}],"stateMutability":"view"},
   {"type":"function","name":"transferGovernance","inputs":[{"name":"newGovernance","type":"address"}],"outputs":[],"stateMutability":"nonpayable"},
   {"type":"function","name":"treasury","inputs":[],"outputs":[{"name":"","type":"address"}],"stateMutability":"view"},
+  {"type":"function","name":"zapRouter","inputs":[],"outputs":[{"name":"","type":"address"}],"stateMutability":"view"},
   {"type":"event","name":"ArenaPotFlushed","inputs":[{"name":"epoch","type":"uint256","indexed":true},{"name":"amount","type":"uint256","indexed":false}],"anonymous":false},
   {"type":"event","name":"DevBuyBypassUpdated","inputs":[{"name":"poolId","type":"bytes32","indexed":true},{"name":"active","type":"bool","indexed":false}],"anonymous":false},
   {"type":"event","name":"GovernanceTransferStarted","inputs":[{"name":"currentGovernance","type":"address","indexed":true},{"name":"pendingGovernance","type":"address","indexed":true}],"anonymous":false},
@@ -125,6 +127,7 @@ export const LAUNCH_HOOK_ABI = [
   {"type":"event","name":"TeamFeesClaimed","inputs":[{"name":"recipient","type":"address","indexed":true},{"name":"asset","type":"address","indexed":true},{"name":"amount","type":"uint256","indexed":false}],"anonymous":false},
   {"type":"event","name":"TokenBuybackAccrued","inputs":[{"name":"token","type":"address","indexed":true},{"name":"quoteAsset","type":"address","indexed":true},{"name":"sender","type":"address","indexed":true},{"name":"amount","type":"uint256","indexed":false}],"anonymous":false},
   {"type":"event","name":"TokenBuybackBurned","inputs":[{"name":"token","type":"address","indexed":true},{"name":"quoteAsset","type":"address","indexed":true},{"name":"quoteSpent","type":"uint256","indexed":false},{"name":"tokenBurned","type":"uint256","indexed":false}],"anonymous":false},
+  {"type":"event","name":"ZapRouterSet","inputs":[{"name":"zapRouter","type":"address","indexed":true}],"anonymous":false},
 ] as const;
 
 export const ZAP_ROUTER_ABI = [
@@ -222,6 +225,7 @@ export const HARD_ASSET_DIVIDEND_VAULT_ABI = [
   {"type":"event","name":"GovernanceTransferred","inputs":[{"name":"previousGovernance","type":"address","indexed":true},{"name":"newGovernance","type":"address","indexed":true}],"anonymous":false},
   {"type":"event","name":"KeeperUpdated","inputs":[{"name":"previousKeeper","type":"address","indexed":true},{"name":"newKeeper","type":"address","indexed":true}],"anonymous":false},
   {"type":"event","name":"QuoteAccrued","inputs":[{"name":"token","type":"address","indexed":true},{"name":"quoteAsset","type":"address","indexed":true},{"name":"amount","type":"uint256","indexed":false},{"name":"pendingQuote","type":"uint256","indexed":false}],"anonymous":false},
+  {"type":"event","name":"SolvencyCapApplied","inputs":[{"name":"token","type":"address","indexed":true},{"name":"account","type":"address","indexed":true},{"name":"requested","type":"uint256","indexed":false},{"name":"capped","type":"uint256","indexed":false}],"anonymous":false},
   {"type":"event","name":"TokenRegistered","inputs":[{"name":"token","type":"address","indexed":true},{"name":"quoteAsset","type":"address","indexed":true},{"name":"rewardAsset","type":"address","indexed":true}],"anonymous":false},
 ] as const;
 
@@ -487,6 +491,7 @@ export const POUR_ERRORS_ABI = [
   {"type":"error","name":"EpochAlreadyFinalized","inputs":[]},
   {"type":"error","name":"EpochNotEnded","inputs":[]},
   {"type":"error","name":"ExceedsMaxClip","inputs":[]},
+  {"type":"error","name":"ExceedsPending","inputs":[]},
   {"type":"error","name":"ExpiryNotReached","inputs":[]},
   {"type":"error","name":"FeeLocked","inputs":[]},
   {"type":"error","name":"HandleAlreadyBound","inputs":[]},
@@ -509,6 +514,7 @@ export const POUR_ERRORS_ABI = [
   {"type":"error","name":"SignatureExpired","inputs":[]},
   {"type":"error","name":"SlippageExceeded","inputs":[]},
   {"type":"error","name":"Unauthorized","inputs":[]},
+  {"type":"error","name":"ValueMismatch","inputs":[]},
   {"type":"error","name":"ZeroAddress","inputs":[]},
   {"type":"error","name":"ZeroAmount","inputs":[]},
   {"type":"error","name":"ZeroEligibleSupply","inputs":[]},

@@ -22,6 +22,7 @@ import { KeeperRunner, type KeeperTargetsProvider } from './runner.js';
 
 export * from './config.js';
 export * from './alerts.js';
+export * from './errors.js';
 export * from './dividendLoop.js';
 export * from './fillerLoop.js';
 export * from './hookLoop.js';

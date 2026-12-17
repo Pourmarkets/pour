@@ -499,9 +499,9 @@ contract LaunchFactory is IUnlockCallback, EIP712, ReentrancyGuard {
         }
 
         if (p.quoteAsset == address(0)) {
-            if (msg.value != p.devBuyQuote) revert PourErrors.ZeroAmount();
+            if (msg.value != p.devBuyQuote) revert PourErrors.ValueMismatch();
         } else {
-            if (msg.value != 0) revert PourErrors.ZeroAmount();
+            if (msg.value != 0) revert PourErrors.ValueMismatch();
         }
 
         if (p.devBuyQuote == 0 && p.minDevTokensOut > 0) revert PourErrors.SlippageExceeded();

@@ -158,7 +158,13 @@ describe('createApiClient REST error handling (zero fixture fallback)', () => {
 
     await expect(api.startSocialOAuth(VALID_RECIPIENT)).rejects.toBeInstanceOf(ApiClientError);
     await expect(
-      api.requestClaimAttestation({ state: 'a'.repeat(32), code: 'oauth-code', recipient: VALID_RECIPIENT }),
+      api.requestClaimAttestation({
+        state: 'a'.repeat(32),
+        code: 'oauth-code',
+        recipient: VALID_RECIPIENT,
+        token: PREVIEW_TOKENS[0]!.address as `0x${string}`,
+        quoteAsset: '0x0000000000000000000000000000000000000000',
+      }),
     ).rejects.toMatchObject({ status: 503, code: 'API_UNAVAILABLE' });
     await expect(api.reserveVanitySalt(VALID_CREATOR)).rejects.toMatchObject({
       status: 503,

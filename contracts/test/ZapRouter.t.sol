@@ -309,6 +309,7 @@ contract ZapRouterTest is Test {
         factory.setZapRouterOnce(address(zapRouter));
 
         hook.setLaunchFactoryOnce(address(factory));
+        hook.setZapRouterOnce(address(zapRouter));
         referralVault.setHookOnce(address(hook));
         socialFeeVault.setHookOnce(address(hook));
         dividendVault.setFactoryAndHookOnce(address(factory), address(hook));
@@ -914,5 +915,24 @@ contract ZapRouterTest is Test {
             }
         }
         assertTrue(foundSellLog);
+    }
+
+    function test_smart_contract_wallet_earns_arena_credit_and_not_eoa_origin() public {
+        (bytes32 salt,) = _mineClientSalt(creator, 501);
+        (address token, PoolKey memory key,) = _launchPool(address(0), "Smart Wallet Arena", "SWAR", salt);
+
+        SmartWalletCaller wallet = new SmartWalletCaller();
+        uint256 epoch = dailyArena.currentEpoch();
+
+        // EOA trader invokes SmartWalletCaller to buy through ZapRouter with a valid referrer.
+        vm.prank(trader, trader);
+        uint256 memeOut = wallet.buy{value: 5 ether}(zapRouter, key, 1, referrer, 0, block.timestamp + 60);
+        assertGt(memeOut, 0);
+
+        // DailyArena attributes buyer volume and unique-buyer count to the smart wallet, never tx.origin (trader).
+        assertEq(dailyArena.epochBuyerVolume(epoch, token, address(wallet)), 5 ether);
+        assertEq(dailyArena.epochBuyerVolume(epoch, token, trader), 0);
+        assertEq(dailyArena.epochTokenUniqueBuyers(epoch, token), 1);
+        assertEq(dailyArena.epochRefUniqueUsers(epoch, referrer), 1);
     }
 }

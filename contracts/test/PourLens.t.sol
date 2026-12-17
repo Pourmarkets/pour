@@ -275,6 +275,7 @@ contract PourLensTest is Test {
 
         factory.setZapRouterOnce(address(zapRouter));
         hook.setLaunchFactoryOnce(address(factory));
+        hook.setZapRouterOnce(address(swapRouter));
         referralVault.setHookOnce(address(hook));
         socialFeeVault.setHookOnce(address(hook));
         dividendVault.setFactoryAndHookOnce(address(factory), address(hook));
@@ -391,7 +392,7 @@ contract PourLensTest is Test {
         PourLens.TokenOverview memory ov = lens.getTokenOverview(token);
         require(ov.exists && PoolId.unwrap(pid) == ov.poolId, "MISSING_POOL");
 
-        bytes memory hookData = ref == address(0) ? bytes("") : abi.encode(ref);
+        bytes memory hookData = abi.encode(ref, buyer);
         vm.prank(buyer, buyer);
         swapRouter.swap{value: amountIn}(
             ov.poolKey,
@@ -886,7 +887,16 @@ contract PourLensTest is Test {
         uint256 xUserId = 123_456_789;
         uint256 deadline = vm.getBlockTimestamp() + 120;
         bytes32 structHash = keccak256(
-            abi.encode(socialFeeVault.CLAIM_TYPEHASH(), handleA, xUserId, payoutWallet, uint256(0), deadline)
+            abi.encode(
+                socialFeeVault.CLAIM_TYPEHASH(),
+                tokenA,
+                handleA,
+                xUserId,
+                address(0),
+                payoutWallet,
+                uint256(0),
+                deadline
+            )
         );
         bytes32 digest = keccak256(abi.encodePacked("\x19\x01", socialFeeVault.domainSeparator(), structHash));
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(attestorPk, digest);

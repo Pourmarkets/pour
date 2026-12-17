@@ -57,10 +57,10 @@ contract ReferralVault is IReferralVault, ReentrancyGuard {
 
         uint256 received;
         if (asset == address(0)) {
-            if (msg.value != amount) revert PourErrors.ZeroAmount();
+            if (msg.value != amount) revert PourErrors.ValueMismatch();
             received = amount;
         } else {
-            if (msg.value != 0) revert PourErrors.ZeroAmount();
+            if (msg.value != 0) revert PourErrors.ValueMismatch();
             uint256 balBefore = IERC20(asset).balanceOf(address(this));
             IERC20(asset).safeTransferFrom(msg.sender, address(this), amount);
             received = IERC20(asset).balanceOf(address(this)) - balBefore;

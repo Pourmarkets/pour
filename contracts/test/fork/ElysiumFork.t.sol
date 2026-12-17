@@ -52,6 +52,22 @@ interface IMontraProtocolDirectory {
     function isKnownHook(address hook) external view returns (bool);
 }
 
+/// @notice Minimal smart-contract wallet used on the fork to verify M3 arena attribution uses msg.sender, not tx.origin.
+contract ForkSmartWallet {
+    receive() external payable {}
+
+    function buy(
+        ZapRouter router,
+        PoolKey calldata key,
+        uint256 minOut,
+        address referrer,
+        uint24 v3FeeTier,
+        uint256 deadline
+    ) external payable returns (uint256) {
+        return router.buyExactHype{value: msg.value}(key, minOut, referrer, v3FeeTier, deadline);
+    }
+}
+
 /// @title ElysiumForkTest
 /// @notice Live Elysium (`99901`) mainnet fork verification of canonical infrastructure, tokens, and full POUR stack.
 /// @dev Skips cleanly when `ELYSIUM_RPC_URL` is unset so offline CI stays green without network access.
@@ -108,10 +124,11 @@ contract ElysiumForkTest is Test {
     address internal constant EQQQQ = 0x6c4a8a4712c8dEB7d14b97A35c6e96d2e83aE1b7;
 
     uint256 internal constant FORK_DEPLOYER_PK = 0xF02C01;
+    uint256 internal constant FORK_ATTESTOR_PK = 0xF02C02;
     address internal governance = vm.addr(FORK_DEPLOYER_PK);
     address internal keeper = makeAddr("forkKeeper");
     address internal treasury = makeAddr("forkTreasury");
-    address internal oauthAttestor = makeAddr("forkOauthAttestor");
+    address internal oauthAttestor = vm.addr(FORK_ATTESTOR_PK);
     address internal creator = makeAddr("forkCreator");
     address internal trader = makeAddr("forkTrader");
     address internal referrer = makeAddr("forkReferrer");
@@ -1251,6 +1268,117 @@ contract ElysiumForkTest is Test {
         }
 
         assertEq(enabledCount, 2, "expected only HYPE and USDC enabled as direct quotes");
+    }
+
+    function test_smartWalletArenaAttributionAndTokenBoundSocialAttestationOnLiveElysiumFork() public {
+        ForkStack memory s = _deployForkStack();
+        vm.deal(creator, 10 ether);
+        vm.deal(trader, 20 ether);
+
+        bytes32 handleHash = keccak256("fork_social_handle");
+
+        // Launch two X-handle social tokens (tokenA and tokenB) sharing the same handleHash.
+        (bytes32 saltA,) = _mineClientSalt(address(s.memeImpl), address(s.factory), creator, 770_000);
+        vm.prank(creator);
+        (address tokenA, bytes32 rawPoolIdA) = s.factory
+            .launch(
+                LaunchParams({
+                    name: "Fork Social A",
+                    symbol: "FSA",
+                    quoteAsset: address(0),
+                    totalFeeBps: 200,
+                    antiSniperEnabled: false,
+                    vaultMode: VaultMode.X_HANDLE_SOCIAL,
+                    dividendRewardAsset: address(0),
+                    xHandleHash: handleHash,
+                    teamSplits: new SplitRecipient[](0),
+                    ctoOriginAddress: address(0),
+                    userSalt: saltA,
+                    saltSig: "",
+                    saltDeadline: 0,
+                    devBuyQuote: 0,
+                    minDevTokensOut: 0
+                })
+            );
+
+        (bytes32 saltB,) = _mineClientSalt(address(s.memeImpl), address(s.factory), creator, uint256(saltA) + 1);
+        vm.prank(creator);
+        (address tokenB, bytes32 rawPoolIdB) = s.factory
+            .launch(
+                LaunchParams({
+                    name: "Fork Social B",
+                    symbol: "FSB",
+                    quoteAsset: address(0),
+                    totalFeeBps: 200,
+                    antiSniperEnabled: false,
+                    vaultMode: VaultMode.X_HANDLE_SOCIAL,
+                    dividendRewardAsset: address(0),
+                    xHandleHash: handleHash,
+                    teamSplits: new SplitRecipient[](0),
+                    ctoOriginAddress: address(0),
+                    userSalt: saltB,
+                    saltSig: "",
+                    saltDeadline: 0,
+                    devBuyQuote: 0,
+                    minDevTokensOut: 0
+                })
+            );
+
+        PoolId poolIdA = PoolId.wrap(rawPoolIdA);
+        (Currency a0, Currency a1, uint24 af, int24 ats, IHooks ah) = s.hook.poolKeys(poolIdA);
+        PoolKey memory keyA = PoolKey({currency0: a0, currency1: a1, fee: af, tickSpacing: ats, hooks: ah});
+
+        PoolId poolIdB = PoolId.wrap(rawPoolIdB);
+        (Currency b0, Currency b1, uint24 bf, int24 bts, IHooks bh) = s.hook.poolKeys(poolIdB);
+        PoolKey memory keyB = PoolKey({currency0: b0, currency1: b1, fee: bf, tickSpacing: bts, hooks: bh});
+
+        // Buy tokenA through a smart contract wallet sent by EOA trader: arena credits the wallet, not tx.origin.
+        ForkSmartWallet wallet = new ForkSmartWallet();
+        uint256 epoch = s.dailyArena.currentEpoch();
+        vm.prank(trader, trader);
+        assertGt(wallet.buy{value: 4 ether}(s.zapRouter, keyA, 1, referrer, 0, block.timestamp + 60), 0);
+        assertEq(s.dailyArena.epochBuyerVolume(epoch, tokenA, address(wallet)), 4 ether);
+        assertEq(s.dailyArena.epochBuyerVolume(epoch, tokenA, trader), 0);
+        assertEq(s.dailyArena.epochTokenUniqueBuyers(epoch, tokenA), 1);
+
+        // Also accrue social fees on tokenB.
+        vm.prank(trader, trader);
+        assertGt(s.zapRouter.buyExactHype{value: 2 ether}(keyB, 1, address(0), 0, block.timestamp + 60), 0);
+        if (s.hook.pendingPoolCreatorFees(poolIdA) > 0) s.hook.flushPoolCreatorFees(poolIdA);
+        if (s.hook.pendingPoolCreatorFees(poolIdB) > 0) s.hook.flushPoolCreatorFees(poolIdB);
+
+        uint256 feeA = s.socialFeeVault.unclaimed(tokenA, handleHash, address(0));
+        uint256 feeB = s.socialFeeVault.unclaimed(tokenB, handleHash, address(0));
+        assertGt(feeA, 0, "tokenA social fee zero");
+        assertGt(feeB, 0, "tokenB social fee zero");
+
+        // Sign EIP-712 claim attestation bound to tokenA + HYPE; replaying it on tokenB must revert InvalidSignature.
+        address recipient = makeAddr("forkSocialRecipient");
+        uint256 xUserId = 424_242;
+        uint256 deadline = block.timestamp + 120;
+        bytes32 structHash = keccak256(
+            abi.encode(
+                s.socialFeeVault.CLAIM_TYPEHASH(),
+                tokenA,
+                handleHash,
+                xUserId,
+                address(0),
+                recipient,
+                uint256(0),
+                deadline
+            )
+        );
+        bytes32 digest = keccak256(abi.encodePacked("\x19\x01", s.socialFeeVault.domainSeparator(), structHash));
+        (uint8 v, bytes32 r, bytes32 sv) = vm.sign(FORK_ATTESTOR_PK, digest);
+        bytes memory sigA = abi.encodePacked(r, sv, v);
+
+        vm.expectRevert(PourErrors.InvalidSignature.selector);
+        s.socialFeeVault.claimWithAttestation(tokenB, handleHash, xUserId, address(0), recipient, deadline, sigA);
+
+        uint256 recipientBefore = recipient.balance;
+        s.socialFeeVault.claimWithAttestation(tokenA, handleHash, xUserId, address(0), recipient, deadline, sigA);
+        assertEq(recipient.balance - recipientBefore, feeA, "tokenA claim payout mismatch");
+        assertEq(s.socialFeeVault.unclaimed(tokenB, handleHash, address(0)), feeB, "tokenB must remain unclaimed");
     }
 
     function _deployForkStack() internal returns (ForkStack memory s) {

@@ -189,6 +189,9 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
     /// @notice Emitted whenever a holder claims accrued hard-asset dividends.
     event DividendClaimed(address indexed token, address indexed account, address indexed rewardAsset, uint256 amount);
 
+    /// @notice Emitted when the per-token solvency budget caps a holder claim below its accumulator-computed amount.
+    event SolvencyCapApplied(address indexed token, address indexed account, uint256 requested, uint256 capped);
+
     modifier onlyGovernance() {
         if (msg.sender != governance) revert PourErrors.Unauthorized();
         _;
@@ -321,10 +324,10 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
         uint256 received;
         address quoteAsset = state.quoteAsset;
         if (quoteAsset == address(0)) {
-            if (msg.value != amount) revert PourErrors.ZeroAmount();
+            if (msg.value != amount) revert PourErrors.ValueMismatch();
             received = amount;
         } else {
-            if (msg.value != 0) revert PourErrors.ZeroAmount();
+            if (msg.value != 0) revert PourErrors.ValueMismatch();
             uint256 balBefore = IERC20(quoteAsset).balanceOf(address(this));
             IERC20(quoteAsset).safeTransferFrom(msg.sender, address(this), amount);
             received = IERC20(quoteAsset).balanceOf(address(this)) - balBefore;
@@ -594,6 +597,9 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
 
         uint256 remainingBudget = state.totalConverted - state.totalClaimed;
         if (owed > remainingBudget) {
+            // Emitted under `nonReentrant` prior to `_transferOut` in CEI order.
+            // forge-lint: disable-next-line(reentrancy-events)
+            emit SolvencyCapApplied(token, account, owed, remainingBudget);
             owed = remainingBudget;
         }
         if (owed == 0) return 0;
@@ -923,17 +929,20 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
         }
     }
 
-    /// @dev Synchronizes elapsed linear stream emissions into `state.accRewardPerShare`.
+    /// @dev Synchronizes elapsed linear stream emissions into `state.accRewardPerShare`, preserving sub-wei
+    ///      accumulator rounding dust inside `stream.remainingScaled` so it rolls into subsequent ticks and streams.
     function _syncPoolReward(address token, TokenDividendState storage state) internal returns (uint256 acc) {
         RewardStream storage stream = rewardStreams[token];
         (uint256 streamedScaled, uint256 deltaAcc, uint40 applicableTime) = _pendingPoolDelta(token, state);
         if (applicableTime > stream.lastUpdateTime) {
-            stream.lastUpdateTime = applicableTime;
-            if (streamedScaled > 0) {
-                stream.remainingScaled -= streamedScaled;
-                if (deltaAcc > 0) {
-                    state.accRewardPerShare += deltaAcc;
-                }
+            if (deltaAcc > 0) {
+                uint256 consumedScaled =
+                    FullMath.mulDivRoundingUp(deltaAcc, state.eligibleSupply, ACC_PRECISION / RATE_PRECISION);
+                stream.lastUpdateTime = applicableTime;
+                stream.remainingScaled -= consumedScaled;
+                state.accRewardPerShare += deltaAcc;
+            } else if (streamedScaled == 0 || applicableTime == stream.periodFinish) {
+                stream.lastUpdateTime = applicableTime;
             }
         }
         acc = state.accRewardPerShare;

@@ -45,6 +45,7 @@ library LaunchHookFeeRouter {
         IDailyArena dailyArena;
         IPourBuybackVault pourBuybackVault;
         address treasury;
+        address zapRouter;
     }
 
     /// @notice Swap fee capture parameters passed from `LaunchHook.beforeSwap` / `afterSwap`.
@@ -98,8 +99,7 @@ library LaunchHookFeeRouter {
     ) external {
         address quoteAsset = cfg.quoteAsset;
         bool isNativeHype = (quoteAsset == address(0));
-        // solhint-disable-next-line avoid-tx-origin
-        address referrer = LaunchHookMath.decodeReferrer(hookData, p.sender, tx.origin);
+        (address referrer, address payer) = LaunchHookMath.decodeSwapParties(hookData, p.sender, targets.zapRouter);
         // 24-hour day-one CTO boost window tolerates minor validator timestamp drift.
         // forge-lint: disable-next-line(block-timestamp)
         bool isCtoDayOne = cfg.isCto && block.timestamp < uint256(cfg.launchedAt) + CTO_BOOST_DURATION;
@@ -107,9 +107,8 @@ library LaunchHookFeeRouter {
 
         if (p.totalFee == 0) {
             if (isNativeHype) {
-                // solhint-disable-next-line avoid-tx-origin
                 targets.dailyArena.recordHypeSwap{value: 0}(
-                    cfg.token, tx.origin, referrer, buyQuoteVolume, 0, 0, isCtoDayOne
+                    cfg.token, payer, referrer, buyQuoteVolume, 0, 0, isCtoDayOne
                 );
             }
             return;
@@ -128,9 +127,8 @@ library LaunchHookFeeRouter {
                 _creditReferral(targets.referralVault, referrer, quoteAsset, s.actualRefCut);
             }
             if (isNativeHype) {
-                // solhint-disable-next-line avoid-tx-origin
                 targets.dailyArena.recordHypeSwap{value: s.arenaTotal}(
-                    cfg.token, tx.origin, referrer, buyQuoteVolume, s.protocolFee, s.arenaTotal, isCtoDayOne
+                    cfg.token, payer, referrer, buyQuoteVolume, s.protocolFee, s.arenaTotal, isCtoDayOne
                 );
             }
             if (s.pourCut > 0) {
@@ -161,9 +159,8 @@ library LaunchHookFeeRouter {
 
         if (isNativeHype) {
             // Record buyer, volume, referrer, and protocol fee synchronously in the exact swap UTC epoch.
-            // solhint-disable-next-line avoid-tx-origin
             targets.dailyArena.recordHypeSwap{value: 0}(
-                cfg.token, tx.origin, referrer, buyQuoteVolume, s.protocolFee, 0, isCtoDayOne
+                cfg.token, payer, referrer, buyQuoteVolume, s.protocolFee, 0, isCtoDayOne
             );
             if (s.arenaTotal > 0) {
                 pendingArenaPot[block.timestamp / 1 days] += s.arenaTotal;
@@ -228,11 +225,11 @@ library LaunchHookFeeRouter {
 
         uint256 credited;
         if (quoteAsset == address(0)) {
-            if (msg.value != amount) revert PourErrors.ZeroAmount();
+            if (msg.value != amount) revert PourErrors.ValueMismatch();
             tokenBuybackPending[token][address(0)] += amount;
             credited = amount;
         } else {
-            if (msg.value != 0) revert PourErrors.ZeroAmount();
+            if (msg.value != 0) revert PourErrors.ValueMismatch();
             uint256 balBefore = IERC20(quoteAsset).balanceOf(address(this));
             IERC20(quoteAsset).safeTransferFrom(msg.sender, address(this), amount);
             credited = IERC20(quoteAsset).balanceOf(address(this)) - balBefore;

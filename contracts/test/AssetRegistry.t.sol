@@ -507,4 +507,16 @@ contract AssetRegistryTest is Test {
         assertFalse(cleared.hasHop2);
         assertEq(cleared.maxClipQuote, 0);
     }
+
+    function test_acceptGovernance_revertsUnauthorizedWhenNoPendingGovernance() public {
+        assertEq(registry.pendingGovernance(), address(0));
+
+        vm.prank(STRANGER);
+        vm.expectRevert(PourErrors.Unauthorized.selector);
+        registry.acceptGovernance();
+
+        vm.prank(address(0));
+        vm.expectRevert(PourErrors.Unauthorized.selector);
+        registry.acceptGovernance();
+    }
 }

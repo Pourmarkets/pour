@@ -28,6 +28,9 @@ describe('X handle normalization & EIP-712 typed data parity', () => {
   const socialVault = '0x4444444444444444444444444444444444444444';
   const launchFactory = '0x5555555555555555555555555555555555555555';
   const recipient = '0x6666666666666666666666666666666666666666';
+  const tokenA = '0x777777777777777777777777777777777777901d';
+  const tokenB = '0x888888888888888888888888888888888888901d';
+  const nativeHype = '0x0000000000000000000000000000000000000000';
 
   it('normalizes valid X handles and rejects invalid formats', () => {
     expect(normalizeXHandle('  @Pour_Creator_A  ')).toBe('pour_creator_a');
@@ -55,8 +58,10 @@ describe('X handle normalization & EIP-712 typed data parity', () => {
     const typedData = buildClaimAttestationTypedData({
       chainId: 99_901,
       verifyingContract: socialVault,
+      token: tokenA,
       handleHash,
       xUserId,
+      quoteAsset: nativeHype,
       recipient,
       nonce,
       deadline,
@@ -68,6 +73,20 @@ describe('X handle normalization & EIP-712 typed data parity', () => {
 
     expect(recovered).toBe(signer.address);
     expect(verified).toBe(true);
+
+    // Signature minted for tokenA must fail verification for tokenB
+    const otherTokenTypedData = buildClaimAttestationTypedData({
+      chainId: 99_901,
+      verifyingContract: socialVault,
+      token: tokenB,
+      handleHash,
+      xUserId,
+      quoteAsset: nativeHype,
+      recipient,
+      nonce,
+      deadline,
+    });
+    expect(await verifyTypedData({ ...otherTokenTypedData, address: signer.address, signature })).toBe(false);
 
     // Cross-verify raw EIP-712 digest against SocialFeeVault.sol EIP712("POUR SocialFeeVault", "1")
     const eip712DomainTypehash = keccak256(
@@ -95,13 +114,15 @@ describe('X handle normalization & EIP-712 typed data parity', () => {
       encodeAbiParameters(
         [
           { type: 'bytes32' },
+          { type: 'address' },
           { type: 'bytes32' },
           { type: 'uint256' },
+          { type: 'address' },
           { type: 'address' },
           { type: 'uint256' },
           { type: 'uint256' },
         ],
-        [CLAIM_TYPEHASH, handleHash, xUserId, recipient, nonce, deadline],
+        [CLAIM_TYPEHASH, tokenA, handleHash, xUserId, nativeHype, recipient, nonce, deadline],
       ),
     );
     const solidityDigest = keccak256(concat(['0x1901', domainSeparator, structHash]));
@@ -168,8 +189,10 @@ describe('X handle normalization & EIP-712 typed data parity', () => {
       buildClaimAttestationTypedData({
         chainId: 99_901,
         verifyingContract: socialVault,
+        token: tokenA,
         handleHash,
         xUserId: tooLarge,
+        quoteAsset: nativeHype,
         recipient,
         nonce: 0n,
         deadline: 1_700_000_300n,
@@ -180,10 +203,26 @@ describe('X handle normalization & EIP-712 typed data parity', () => {
       buildClaimAttestationTypedData({
         chainId: 99_901,
         verifyingContract: socialVault,
+        token: tokenA,
         handleHash,
         xUserId: 1n,
+        quoteAsset: nativeHype,
         recipient,
         nonce: tooLarge,
+        deadline: 1_700_000_300n,
+      }),
+    ).toThrow(RangeError);
+
+    expect(() =>
+      buildClaimAttestationTypedData({
+        chainId: 99_901,
+        verifyingContract: socialVault,
+        token: nativeHype,
+        handleHash,
+        xUserId: 1n,
+        quoteAsset: nativeHype,
+        recipient,
+        nonce: 0n,
         deadline: 1_700_000_300n,
       }),
     ).toThrow(RangeError);

@@ -211,14 +211,16 @@ contract SocialFeeVaultTest is Test {
 
     function _signClaim(
         uint256 signerPk,
+        address token,
         bytes32 handleHash,
         uint256 xUserId,
+        address quoteAsset,
         address recipient,
         uint256 nonce,
         uint256 deadline
     ) internal view returns (bytes memory) {
         bytes32 structHash = keccak256(
-            abi.encode(vault.CLAIM_TYPEHASH(), handleHash, xUserId, recipient, nonce, deadline)
+            abi.encode(vault.CLAIM_TYPEHASH(), token, handleHash, xUserId, quoteAsset, recipient, nonce, deadline)
         );
         bytes32 digest = keccak256(abi.encodePacked("\x19\x01", vault.domainSeparator(), structHash));
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(signerPk, digest);
@@ -274,11 +276,11 @@ contract SocialFeeVaultTest is Test {
         vm.expectRevert(PourErrors.ZeroAmount.selector);
         mockHook.creditNative{value: 0}(vault, TOKEN_A, HANDLE_A, 0);
 
-        vm.expectRevert(PourErrors.ZeroAmount.selector);
+        vm.expectRevert(PourErrors.ValueMismatch.selector);
         mockHook.creditNative{value: 0.5 ether}(vault, TOKEN_A, HANDLE_A, 1 ether);
 
         vm.prank(address(mockHook));
-        vm.expectRevert(PourErrors.ZeroAmount.selector);
+        vm.expectRevert(PourErrors.ValueMismatch.selector);
         vault.credit{value: 1 wei}(TOKEN_A, HANDLE_A, address(usdc), 100e6);
 
         // Credit native HYPE and ERC-20 USDC; firstAccruedAt records initial timestamp only.
@@ -293,7 +295,10 @@ contract SocialFeeVaultTest is Test {
 
         // Input guards on claimWithAttestation.
         uint256 deadline = START_TS + 1 days + 300;
-        bytes memory sig = _signClaim(ATTESTOR_PK, HANDLE_A, X_USER_ID_A, ALICE, 0, deadline);
+        bytes memory sig = _signClaim(ATTESTOR_PK, TOKEN_A, HANDLE_A, X_USER_ID_A, NATIVE_HYPE, ALICE, 0, deadline);
+
+        vm.expectRevert(PourErrors.ZeroAddress.selector);
+        vault.claimWithAttestation(address(0), HANDLE_A, X_USER_ID_A, NATIVE_HYPE, ALICE, deadline, sig);
 
         vm.expectRevert(PourErrors.ZeroAddress.selector);
         vault.claimWithAttestation(TOKEN_A, HANDLE_A, X_USER_ID_A, NATIVE_HYPE, address(0), deadline, sig);
@@ -332,24 +337,28 @@ contract SocialFeeVaultTest is Test {
 
         // Expired deadline reverts SignatureExpired.
         uint256 expiredDeadline = block.timestamp - 1;
-        bytes memory expiredSig = _signClaim(ATTESTOR_PK, HANDLE_A, X_USER_ID_A, ALICE, 0, expiredDeadline);
+        bytes memory expiredSig =
+            _signClaim(ATTESTOR_PK, TOKEN_A, HANDLE_A, X_USER_ID_A, NATIVE_HYPE, ALICE, 0, expiredDeadline);
         vm.expectRevert(PourErrors.SignatureExpired.selector);
         vault.claimWithAttestation(TOKEN_A, HANDLE_A, X_USER_ID_A, NATIVE_HYPE, ALICE, expiredDeadline, expiredSig);
 
         // Deadline beyond MAX_CLAIM_DEADLINE_WINDOW (300s) reverts DeadlineTooFar.
         uint256 farDeadline = block.timestamp + vault.MAX_CLAIM_DEADLINE_WINDOW() + 1;
-        bytes memory farSig = _signClaim(ATTESTOR_PK, HANDLE_A, X_USER_ID_A, ALICE, 0, farDeadline);
+        bytes memory farSig =
+            _signClaim(ATTESTOR_PK, TOKEN_A, HANDLE_A, X_USER_ID_A, NATIVE_HYPE, ALICE, 0, farDeadline);
         vm.expectRevert(PourErrors.DeadlineTooFar.selector);
         vault.claimWithAttestation(TOKEN_A, HANDLE_A, X_USER_ID_A, NATIVE_HYPE, ALICE, farDeadline, farSig);
 
         // Valid window but wrong signer reverts InvalidSignature.
         uint256 okDeadline = block.timestamp + vault.MAX_CLAIM_DEADLINE_WINDOW();
-        bytes memory wrongSignerSig = _signClaim(WRONG_PK, HANDLE_A, X_USER_ID_A, ALICE, 0, okDeadline);
+        bytes memory wrongSignerSig =
+            _signClaim(WRONG_PK, TOKEN_A, HANDLE_A, X_USER_ID_A, NATIVE_HYPE, ALICE, 0, okDeadline);
         vm.expectRevert(PourErrors.InvalidSignature.selector);
         vault.claimWithAttestation(TOKEN_A, HANDLE_A, X_USER_ID_A, NATIVE_HYPE, ALICE, okDeadline, wrongSignerSig);
 
         // Tampered recipient or xUserId reverts InvalidSignature.
-        bytes memory aliceSig = _signClaim(ATTESTOR_PK, HANDLE_A, X_USER_ID_A, ALICE, 0, okDeadline);
+        bytes memory aliceSig =
+            _signClaim(ATTESTOR_PK, TOKEN_A, HANDLE_A, X_USER_ID_A, NATIVE_HYPE, ALICE, 0, okDeadline);
         vm.expectRevert(PourErrors.InvalidSignature.selector);
         vault.claimWithAttestation(TOKEN_A, HANDLE_A, X_USER_ID_A, NATIVE_HYPE, ATTACKER, okDeadline, aliceSig);
 
@@ -367,7 +376,8 @@ contract SocialFeeVaultTest is Test {
 
         // Exact boundary deadline (block.timestamp == deadline) succeeds.
         uint256 exactDeadline = block.timestamp;
-        bytes memory exactSig = _signClaim(ATTESTOR_PK, HANDLE_A, X_USER_ID_A, ALICE, 0, exactDeadline);
+        bytes memory exactSig =
+            _signClaim(ATTESTOR_PK, TOKEN_A, HANDLE_A, X_USER_ID_A, NATIVE_HYPE, ALICE, 0, exactDeadline);
         vault.claimWithAttestation(TOKEN_A, HANDLE_A, X_USER_ID_A, NATIVE_HYPE, ALICE, exactDeadline, exactSig);
         assertEq(vault.boundWallet(HANDLE_A), ALICE);
     }
@@ -387,7 +397,7 @@ contract SocialFeeVaultTest is Test {
         // Initial credit and binding to ALICE.
         mockHook.creditNative{value: 1 ether}(vault, TOKEN_A, HANDLE_A, 1 ether);
         uint256 deadline = block.timestamp + 120;
-        bytes memory firstSig = _signClaim(ATTESTOR_PK, HANDLE_A, X_USER_ID_A, ALICE, 0, deadline);
+        bytes memory firstSig = _signClaim(ATTESTOR_PK, TOKEN_A, HANDLE_A, X_USER_ID_A, NATIVE_HYPE, ALICE, 0, deadline);
         vault.claimWithAttestation(TOKEN_A, HANDLE_A, X_USER_ID_A, NATIVE_HYPE, ALICE, deadline, firstSig);
 
         // Subsequent credits arrive across multiple tokens/assets.
@@ -396,7 +406,8 @@ contract SocialFeeVaultTest is Test {
 
         // Even a compromised attestor signing a brand-new valid attestation at nonce 1 cannot hijack the handle.
         uint256 hijackDeadline = block.timestamp + 120;
-        bytes memory hijackSig = _signClaim(ATTESTOR_PK, HANDLE_A, X_USER_ID_A, ATTACKER, 1, hijackDeadline);
+        bytes memory hijackSig =
+            _signClaim(ATTESTOR_PK, TOKEN_A, HANDLE_A, X_USER_ID_A, NATIVE_HYPE, ATTACKER, 1, hijackDeadline);
         vm.prank(ATTACKER);
         vm.expectRevert(PourErrors.HandleAlreadyBound.selector);
         vault.claimWithAttestation(TOKEN_A, HANDLE_A, X_USER_ID_A, NATIVE_HYPE, ATTACKER, hijackDeadline, hijackSig);
@@ -490,7 +501,8 @@ contract SocialFeeVaultTest is Test {
         // New attestor is not yet active before timelock expiry.
         mockHook.creditNative{value: 1 ether}(vault, TOKEN_A, HANDLE_A, 1 ether);
         uint256 preDeadline = expectedReadyAt - 1 + 60;
-        bytes memory prematureNewSig = _signClaim(NEW_ATTESTOR_PK, HANDLE_A, X_USER_ID_A, ALICE, 0, preDeadline);
+        bytes memory prematureNewSig =
+            _signClaim(NEW_ATTESTOR_PK, TOKEN_A, HANDLE_A, X_USER_ID_A, NATIVE_HYPE, ALICE, 0, preDeadline);
         vm.expectRevert(PourErrors.InvalidSignature.selector);
         vault.claimWithAttestation(TOKEN_A, HANDLE_A, X_USER_ID_A, NATIVE_HYPE, ALICE, preDeadline, prematureNewSig);
 
@@ -537,11 +549,13 @@ contract SocialFeeVaultTest is Test {
 
         // Old attestor is immediately invalidated; new attestor can now authorize claims.
         uint256 postDeadline = expectedReadyAt + 60;
-        bytes memory oldSig = _signClaim(ATTESTOR_PK, HANDLE_A, X_USER_ID_A, ALICE, 0, postDeadline);
+        bytes memory oldSig =
+            _signClaim(ATTESTOR_PK, TOKEN_A, HANDLE_A, X_USER_ID_A, NATIVE_HYPE, ALICE, 0, postDeadline);
         vm.expectRevert(PourErrors.InvalidSignature.selector);
         vault.claimWithAttestation(TOKEN_A, HANDLE_A, X_USER_ID_A, NATIVE_HYPE, ALICE, postDeadline, oldSig);
 
-        bytes memory validNewSig = _signClaim(NEW_ATTESTOR_PK, HANDLE_A, X_USER_ID_A, ALICE, 0, postDeadline);
+        bytes memory validNewSig =
+            _signClaim(NEW_ATTESTOR_PK, TOKEN_A, HANDLE_A, X_USER_ID_A, NATIVE_HYPE, ALICE, 0, postDeadline);
         vault.claimWithAttestation(TOKEN_A, HANDLE_A, X_USER_ID_A, NATIVE_HYPE, ALICE, postDeadline, validNewSig);
         assertEq(vault.boundWallet(HANDLE_A), ALICE);
     }
@@ -559,7 +573,7 @@ contract SocialFeeVaultTest is Test {
         // HANDLE_B accrues fees, binds to ALICE, then accrues more fees.
         mockHook.creditNative{value: 1 ether}(vault, TOKEN_A, HANDLE_B, 1 ether);
         uint256 deadline = START_TS + 60;
-        bytes memory sigB = _signClaim(ATTESTOR_PK, HANDLE_B, X_USER_ID_B, ALICE, 0, deadline);
+        bytes memory sigB = _signClaim(ATTESTOR_PK, TOKEN_A, HANDLE_B, X_USER_ID_B, NATIVE_HYPE, ALICE, 0, deadline);
         vault.claimWithAttestation(TOKEN_A, HANDLE_B, X_USER_ID_B, NATIVE_HYPE, ALICE, deadline, sigB);
         mockHook.creditNative{value: 4 ether}(vault, TOKEN_A, HANDLE_B, 4 ether);
 
@@ -627,7 +641,8 @@ contract SocialFeeVaultTest is Test {
         mockHook.creditNative{value: 5 ether}(vault, TOKEN_A, HANDLE_B, 5 ether);
 
         uint256 deadline = block.timestamp + 120;
-        bytes memory sig = _signClaim(ATTESTOR_PK, HANDLE_A, X_USER_ID_A, address(attacker), 0, deadline);
+        bytes memory sig =
+            _signClaim(ATTESTOR_PK, TOKEN_A, HANDLE_A, X_USER_ID_A, NATIVE_HYPE, address(attacker), 0, deadline);
 
         attacker.attackFirstClaim(TOKEN_A, HANDLE_A, X_USER_ID_A, deadline, sig);
 
@@ -654,7 +669,8 @@ contract SocialFeeVaultTest is Test {
 
         // Verify a rejecting native receiver reverts NativeTransferFailed and preserves accounting.
         RejectingSocialReceiver rejector = new RejectingSocialReceiver();
-        bytes memory sigReject = _signClaim(ATTESTOR_PK, HANDLE_B, X_USER_ID_B, address(rejector), 0, deadline);
+        bytes memory sigReject =
+            _signClaim(ATTESTOR_PK, TOKEN_A, HANDLE_B, X_USER_ID_B, NATIVE_HYPE, address(rejector), 0, deadline);
         vm.expectRevert(PourErrors.NativeTransferFailed.selector);
         vault.claimWithAttestation(TOKEN_A, HANDLE_B, X_USER_ID_B, NATIVE_HYPE, address(rejector), deadline, sigReject);
 
@@ -676,7 +692,7 @@ contract SocialFeeVaultTest is Test {
 
         // Handle owner can still bind their wallet via claimWithAttestation even when unclaimed == 0.
         uint256 deadline = block.timestamp + 120;
-        bytes memory sig = _signClaim(ATTESTOR_PK, HANDLE_A, X_USER_ID_A, ALICE, 0, deadline);
+        bytes memory sig = _signClaim(ATTESTOR_PK, TOKEN_A, HANDLE_A, X_USER_ID_A, NATIVE_HYPE, ALICE, 0, deadline);
         uint256 aliceBefore = ALICE.balance;
 
         vm.expectEmit(true, true, true, false);
@@ -719,7 +735,7 @@ contract SocialFeeVaultTest is Test {
         mockHook.creditNative{value: 2 ether}(vault, TOKEN_A, HANDLE_B, 2 ether);
 
         uint256 deadline1 = block.timestamp + 120;
-        bytes memory sigA = _signClaim(ATTESTOR_PK, HANDLE_A, X_USER_ID_A, ALICE, 0, deadline1);
+        bytes memory sigA = _signClaim(ATTESTOR_PK, TOKEN_A, HANDLE_A, X_USER_ID_A, NATIVE_HYPE, ALICE, 0, deadline1);
         vault.claimWithAttestation(TOKEN_A, HANDLE_A, X_USER_ID_A, NATIVE_HYPE, ALICE, deadline1, sigA);
         assertEq(vault.boundWallet(HANDLE_A), ALICE);
 
@@ -740,7 +756,8 @@ contract SocialFeeVaultTest is Test {
 
         // Attested claims for unbound handles fail cleanly while revoked.
         uint256 deadline2 = block.timestamp + 120;
-        bytes memory sigB = _signClaim(ATTESTOR_PK, HANDLE_B, X_USER_ID_B, ALICE_COLD, 0, deadline2);
+        bytes memory sigB =
+            _signClaim(ATTESTOR_PK, TOKEN_A, HANDLE_B, X_USER_ID_B, NATIVE_HYPE, ALICE_COLD, 0, deadline2);
         vm.expectRevert(PourErrors.Unauthorized.selector);
         vault.claimWithAttestation(TOKEN_A, HANDLE_B, X_USER_ID_B, NATIVE_HYPE, ALICE_COLD, deadline2, sigB);
         assertEq(vault.boundWallet(HANDLE_B), address(0));
@@ -768,7 +785,8 @@ contract SocialFeeVaultTest is Test {
 
         // New attestor can now attest unbound handles again.
         uint256 deadline3 = tAfterTimelock + 120;
-        bytes memory sigBNew = _signClaim(NEW_ATTESTOR_PK, HANDLE_B, X_USER_ID_B, ALICE_COLD, 0, deadline3);
+        bytes memory sigBNew =
+            _signClaim(NEW_ATTESTOR_PK, TOKEN_A, HANDLE_B, X_USER_ID_B, NATIVE_HYPE, ALICE_COLD, 0, deadline3);
         uint256 coldBefore = ALICE_COLD.balance;
         vault.claimWithAttestation(TOKEN_A, HANDLE_B, X_USER_ID_B, NATIVE_HYPE, ALICE_COLD, deadline3, sigBNew);
         assertEq(vault.boundWallet(HANDLE_B), ALICE_COLD);
@@ -815,7 +833,7 @@ contract SocialFeeVaultTest is Test {
         uint256 tMid = tTranche2 + 30 days;
         vm.warp(tMid);
         uint256 deadlineB = tMid + 120;
-        bytes memory sigB = _signClaim(ATTESTOR_PK, HANDLE_B, X_USER_ID_B, ALICE, 0, deadlineB);
+        bytes memory sigB = _signClaim(ATTESTOR_PK, TOKEN_A, HANDLE_B, X_USER_ID_B, NATIVE_HYPE, ALICE, 0, deadlineB);
         uint256 aliceBefore = ALICE.balance;
         vault.claimWithAttestation(TOKEN_A, HANDLE_B, X_USER_ID_B, NATIVE_HYPE, ALICE, deadlineB, sigB);
         assertEq(vault.boundWallet(HANDLE_B), ALICE);
@@ -844,5 +862,39 @@ contract SocialFeeVaultTest is Test {
         vm.prank(ALICE);
         vault.claimBound(TOKEN_A, HANDLE_B, NATIVE_HYPE);
         assertEq(ALICE.balance - aliceBefore2, 0.5 ether);
+    }
+
+    function test_attestation_is_bound_to_token_and_quote_asset() public {
+        _wireHook();
+
+        mockHook.creditNative{value: 1 ether}(vault, TOKEN_A, HANDLE_A, 1 ether);
+        mockHook.creditNative{value: 2 ether}(vault, TOKEN_B, HANDLE_A, 2 ether);
+        mockHook.creditERC20(vault, TOKEN_A, HANDLE_A, address(usdc), 500e6);
+
+        uint256 deadline = block.timestamp + 120;
+        bytes memory sigTokenAHype =
+            _signClaim(ATTESTOR_PK, TOKEN_A, HANDLE_A, X_USER_ID_A, NATIVE_HYPE, ALICE, 0, deadline);
+
+        // Signature minted for TOKEN_A / NATIVE_HYPE cannot be replayed against TOKEN_B.
+        vm.expectRevert(PourErrors.InvalidSignature.selector);
+        vault.claimWithAttestation(TOKEN_B, HANDLE_A, X_USER_ID_A, NATIVE_HYPE, ALICE, deadline, sigTokenAHype);
+
+        // Signature minted for TOKEN_A / NATIVE_HYPE cannot be replayed against USDC on TOKEN_A.
+        vm.expectRevert(PourErrors.InvalidSignature.selector);
+        vault.claimWithAttestation(TOKEN_A, HANDLE_A, X_USER_ID_A, address(usdc), ALICE, deadline, sigTokenAHype);
+
+        // Handle remains unbound and all vaults untouched after cross-token / cross-quote attempts.
+        assertEq(vault.boundWallet(HANDLE_A), address(0));
+        assertEq(vault.unclaimed(TOKEN_A, HANDLE_A, NATIVE_HYPE), 1 ether);
+        assertEq(vault.unclaimed(TOKEN_B, HANDLE_A, NATIVE_HYPE), 2 ether);
+        assertEq(vault.unclaimed(TOKEN_A, HANDLE_A, address(usdc)), 500e6);
+
+        // Matching (TOKEN_A, NATIVE_HYPE) succeeds and claims only TOKEN_A's native HYPE.
+        uint256 aliceBefore = ALICE.balance;
+        vault.claimWithAttestation(TOKEN_A, HANDLE_A, X_USER_ID_A, NATIVE_HYPE, ALICE, deadline, sigTokenAHype);
+        assertEq(ALICE.balance - aliceBefore, 1 ether);
+        assertEq(vault.boundWallet(HANDLE_A), ALICE);
+        assertEq(vault.unclaimed(TOKEN_B, HANDLE_A, NATIVE_HYPE), 2 ether);
+        assertEq(vault.unclaimed(TOKEN_A, HANDLE_A, address(usdc)), 500e6);
     }
 }

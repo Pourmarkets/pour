@@ -52,7 +52,7 @@ describe('Solidity <-> TypeScript cryptographic & constant parity', () => {
 
     const typeMatch = src.match(/CLAIM_TYPEHASH\s*=\s*keccak256\(\s*"([^"]+)"\s*\)/);
     expect(typeMatch?.[1]).toBe(
-      'ClaimAttestation(bytes32 handleHash,uint256 xUserId,address recipient,uint256 nonce,uint256 deadline)',
+      'ClaimAttestation(address token,bytes32 handleHash,uint256 xUserId,address quoteAsset,address recipient,uint256 nonce,uint256 deadline)',
     );
     expect(keccak256(toBytes(typeMatch![1]!))).toBe(CLAIM_TYPEHASH);
 
@@ -61,8 +61,10 @@ describe('Solidity <-> TypeScript cryptographic & constant parity', () => {
       buildClaimAttestationTypedData({
         chainId: 99901,
         verifyingContract: getAddress('0x1111111111111111111111111111111111111111'),
+        token: getAddress('0x333333333333333333333333333333333333901d'),
         handleHash: keccak256(toBytes('pour')),
         xUserId: 123456n,
+        quoteAsset: getAddress('0x0000000000000000000000000000000000000000'),
         recipient: getAddress('0x2222222222222222222222222222222222222222'),
         nonce: 0n,
         deadline: 1_700_000_285n,

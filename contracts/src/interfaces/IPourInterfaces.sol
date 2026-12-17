@@ -295,8 +295,14 @@ interface ILaunchHook {
     /// @notice One-time wiring setter authorizing the canonical `LaunchFactory`.
     function setLaunchFactoryOnce(address factory) external;
 
+    /// @notice One-time wiring setter authorizing the canonical `ZapRouter` to forward payer addresses in `hookData`.
+    function setZapRouterOnce(address router) external;
+
     /// @notice Returns the canonical `LaunchFactory` bound to this hook.
     function launchFactory() external view returns (address);
+
+    /// @notice Returns the canonical `ZapRouter` bound to this hook.
+    function zapRouter() external view returns (address);
 
     /// @notice Returns true if `poolId` was registered through `launchFactory`.
     function poolAuthorized(PoolId poolId) external view returns (bool);

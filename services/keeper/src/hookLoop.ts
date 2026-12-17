@@ -1,6 +1,6 @@
-import { sanitizeErrorMessage } from '@pour/shared';
 import { type Address, type Hex, getAddress } from 'viem';
 import { type QuoteAssetClipConfig, applySlippageBps } from './dividendLoop.js';
+import { formatKeeperError } from './errors.js';
 
 export interface ReferralBucketTarget {
   readonly referrer: Address;
@@ -89,7 +89,7 @@ export async function runHookLoop(options: HookLoopOptions): Promise<readonly Ho
         kind: 'flush_protocol',
         target: asset,
         status: 'failed',
-        reason: sanitizeErrorMessage(error),
+        reason: formatKeeperError(error),
       });
     }
   }
@@ -114,7 +114,7 @@ export async function runHookLoop(options: HookLoopOptions): Promise<readonly Ho
         kind: 'flush_arena',
         target,
         status: 'failed',
-        reason: sanitizeErrorMessage(error),
+        reason: formatKeeperError(error),
       });
     }
   }
@@ -139,7 +139,7 @@ export async function runHookLoop(options: HookLoopOptions): Promise<readonly Ho
         kind: 'flush_creator',
         target,
         status: 'failed',
-        reason: sanitizeErrorMessage(error),
+        reason: formatKeeperError(error),
       });
     }
   }
@@ -166,7 +166,7 @@ export async function runHookLoop(options: HookLoopOptions): Promise<readonly Ho
         kind: 'flush_referral',
         target,
         status: 'failed',
-        reason: sanitizeErrorMessage(error),
+        reason: formatKeeperError(error),
       });
     }
   }
@@ -231,7 +231,7 @@ export async function runHookLoop(options: HookLoopOptions): Promise<readonly Ho
         kind: 'token_buyback',
         target: token,
         status: 'failed',
-        reason: sanitizeErrorMessage(error),
+        reason: formatKeeperError(error),
       });
     }
   }

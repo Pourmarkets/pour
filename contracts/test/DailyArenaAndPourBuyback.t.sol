@@ -163,6 +163,7 @@ contract MockLaunchHook is ILaunchHook {
     uint256 public buybackCalls;
 
     address public override launchFactory;
+    address public override zapRouter;
     mapping(PoolId poolId => bool) public override poolAuthorized;
     mapping(address token => PoolId) public override tokenToPoolId;
     mapping(PoolId poolId => PoolConfig) private _configs;
@@ -244,6 +245,10 @@ contract MockLaunchHook is ILaunchHook {
 
     function setLaunchFactoryOnce(address factory_) external override {
         launchFactory = factory_;
+    }
+
+    function setZapRouterOnce(address router_) external override {
+        zapRouter = router_;
     }
 
     function executePourBuybackBurn(bytes32 poolId, address pourToken, uint256 minPourOut)
@@ -1081,5 +1086,69 @@ contract DailyArenaAndPourBuybackTest is Test {
         // One epoch past the 365-day lookahead reverts ChallengeWindowClosed.
         vm.expectRevert(PourErrors.ChallengeWindowClosed.selector);
         arena.fundPot{value: 1 ether}(maxAllowed + 1);
+    }
+
+    function test_finalizeEpoch_enforcesTotalClaimablePrizesSolvencyCheck() public {
+        uint256 epoch = arena.currentEpoch();
+        address token = makeAddr("solvencyToken");
+        address ref = makeAddr("solvencyRef");
+
+        for (uint256 i = 0; i < 15; ++i) {
+            address buyer = makeAddr(string.concat("solvBuyer", vm.toString(i)));
+            vm.prank(address(mockHook));
+            arena.recordHypeSwap{value: 1 ether}(token, buyer, ref, 1 ether, 10 ether, 1 ether, false);
+        }
+
+        uint256 challengeStart = (epoch + 1) * arena.EPOCH_DURATION();
+        vm.warp(challengeStart);
+        arena.proposeTokenWinner(epoch, token);
+        arena.proposeTopReferrer(epoch, ref);
+
+        vm.warp(challengeStart + arena.CHALLENGE_WINDOW());
+
+        // Simulate an underfunded contract balance below `totalClaimablePrizes + buybackAmount`: must revert.
+        uint256 snapshotId = vm.snapshotState();
+        vm.deal(address(arena), 1 ether);
+        vm.expectRevert(PourErrors.InsufficientLiquidity.selector);
+        arena.finalizeEpoch(epoch);
+        vm.revertToState(snapshotId);
+
+        // With full balance, finalization succeeds and remaining balance strictly covers totalClaimablePrizes.
+        arena.finalizeEpoch(epoch);
+        assertGe(address(arena).balance, arena.totalClaimablePrizes());
+        assertGt(arena.totalClaimablePrizes(), 0);
+    }
+
+    function test_valueMismatch_and_exceedsPending_errors_used_accurately() public {
+        address token = makeAddr("errToken");
+
+        // DailyArena.recordHypeSwap msg.value mismatch reverts ValueMismatch.
+        vm.prank(address(mockHook));
+        vm.expectRevert(PourErrors.ValueMismatch.selector);
+        arena.recordHypeSwap{value: 0.5 ether}(token, address(0x1234), address(0), 1 ether, 0.1 ether, 1 ether, false);
+
+        // PourBuybackVault.accrueFee msg.value mismatch reverts ValueMismatch.
+        vm.expectRevert(PourErrors.ValueMismatch.selector);
+        vault.accrueFee{value: 0.5 ether}(address(0), 1 ether);
+
+        vm.expectRevert(PourErrors.ValueMismatch.selector);
+        vault.accrueFee{value: 1 wei}(address(usdc), 100e6);
+
+        // PourBuybackVault.executeBuybackBurn clip > pendingHype reverts ExceedsPending.
+        uint256 tStart = vm.getBlockTimestamp();
+        vm.startPrank(governance);
+        vault.proposeBuybackRouter(address(buybackRouter));
+        vault.proposePourPool(address(pourToken), pourPoolId);
+        vm.stopPrank();
+        vm.warp(tStart + vault.CONFIG_TIMELOCK());
+        vm.startPrank(governance);
+        vault.executeBuybackRouter();
+        vault.executePourPool();
+        vm.stopPrank();
+
+        vault.accrueFee{value: 1 ether}(address(0), 1 ether);
+        vm.prank(keeper);
+        vm.expectRevert(PourErrors.ExceedsPending.selector);
+        vault.executeBuybackBurn(2 ether, 1, vm.getBlockTimestamp() + 60);
     }
 }

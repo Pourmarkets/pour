@@ -118,24 +118,50 @@ library LaunchHookMath {
         }
     }
 
-    /// @dev Safely decodes an optional 32-byte ABI-encoded referrer from `hookData` and strips self-referrals.
-    function decodeReferrer(bytes calldata hookData, address sender, address origin)
+    /// @dev Safely decodes `(referrer, payer)` from `hookData` using only authenticated sender/calldata context.
+    ///      When `sender == authorizedRouter` and `hookData.length == 64`, reads `(referrer, payer)` encoded by
+    ///      `ZapRouter` so smart wallets and ERC-4337 accounts earn Daily Arena credit; otherwise uses `sender` as
+    ///      `payer` and accepts an optional 32-byte `referrer`. Always strips self-referrals against both `payer` and `sender`.
+    function decodeSwapParties(bytes calldata hookData, address sender, address authorizedRouter)
         internal
         pure
-        returns (address referrer)
+        returns (address referrer, address payer)
     {
-        if (hookData.length == 32) {
-            uint256 word;
+        if (authorizedRouter != address(0) && sender == authorizedRouter && hookData.length == 64) {
+            uint256 w0;
+            uint256 w1;
             assembly ("memory-safe") {
-                word := calldataload(hookData.offset)
+                w0 := calldataload(hookData.offset)
+                w1 := calldataload(add(hookData.offset, 32))
             }
-            if ((word >> 160) == 0) {
+            if ((w0 >> 160) == 0) {
                 // Upper 96 bits were verified zero on the line above, so `uint160` cast is lossless.
                 // forge-lint: disable-next-line(unsafe-typecast)
-                referrer = address(uint160(word));
+                referrer = address(uint160(w0));
+            }
+            if ((w1 >> 160) == 0) {
+                // Upper 96 bits were verified zero on the line above, so `uint160` cast is lossless.
+                // forge-lint: disable-next-line(unsafe-typecast)
+                payer = address(uint160(w1));
+            } else {
+                payer = sender;
+            }
+        } else {
+            payer = sender;
+            if (hookData.length == 32) {
+                uint256 word;
+                assembly ("memory-safe") {
+                    word := calldataload(hookData.offset)
+                }
+                if ((word >> 160) == 0) {
+                    // Upper 96 bits were verified zero on the line above, so `uint160` cast is lossless.
+                    // forge-lint: disable-next-line(unsafe-typecast)
+                    referrer = address(uint160(word));
+                }
             }
         }
-        if (referrer == origin || referrer == sender) {
+
+        if (referrer == payer || referrer == sender) {
             referrer = address(0);
         }
     }

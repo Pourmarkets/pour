@@ -259,11 +259,11 @@ contract HardAssetFiller is IHardAssetFiller, ReentrancyGuard {
         emit Filled(quoteAsset, rewardAsset, quoteIn, rewardOut);
 
         if (quoteAsset == address(0)) {
-            if (msg.value != quoteIn) revert PourErrors.ZeroAmount();
+            if (msg.value != quoteIn) revert PourErrors.ValueMismatch();
             (bool ok,) = treasury.call{value: quoteIn}("");
             if (!ok) revert PourErrors.NativeTransferFailed();
         } else {
-            if (msg.value != 0) revert PourErrors.ZeroAmount();
+            if (msg.value != 0) revert PourErrors.ValueMismatch();
             IERC20(quoteAsset).safeTransferFrom(msg.sender, treasury, quoteIn);
         }
 

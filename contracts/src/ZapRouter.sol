@@ -123,7 +123,7 @@ contract ZapRouter is IUnlockCallback, IPourBuybackRouter, ReentrancyGuard {
         // forge-lint: disable-next-line(unused-return)
         (address token, address quoteAsset,,,,,,, bool tokenIsCurrency0,,,) = launchHook.poolConfigs(poolId);
         address effectiveReferrer = _normalizeReferrer(referrer);
-        bytes memory hookData = effectiveReferrer == address(0) ? bytes("") : abi.encode(effectiveReferrer);
+        bytes memory hookData = abi.encode(effectiveReferrer, msg.sender);
 
         if (quoteAsset == address(0)) {
             memeOut = _executeV4Swap(key, !tokenIsCurrency0, msg.value, address(0), token, msg.sender, hookData);
@@ -181,7 +181,7 @@ contract ZapRouter is IUnlockCallback, IPourBuybackRouter, ReentrancyGuard {
         }
 
         address effectiveReferrer = _normalizeReferrer(referrer);
-        bytes memory hookData = effectiveReferrer == address(0) ? bytes("") : abi.encode(effectiveReferrer);
+        bytes memory hookData = abi.encode(effectiveReferrer, msg.sender);
 
         if (quoteAsset == address(0)) {
             uint256 nativeBefore = address(this).balance;
@@ -243,7 +243,9 @@ contract ZapRouter is IUnlockCallback, IPourBuybackRouter, ReentrancyGuard {
             PoolKey({currency0: currency0, currency1: currency1, fee: fee, tickSpacing: tickSpacing, hooks: hooks});
 
         uint256 deadBefore = IERC20(pourToken).balanceOf(DEAD_ADDRESS);
-        _executeV4Swap(key, !tokenIsCurrency0, msg.value, address(0), pourToken, DEAD_ADDRESS, "");
+        _executeV4Swap(
+            key, !tokenIsCurrency0, msg.value, address(0), pourToken, DEAD_ADDRESS, abi.encode(address(0), address(0))
+        );
         pourOut = IERC20(pourToken).balanceOf(DEAD_ADDRESS) - deadBefore;
         if (pourOut < minPourOut) revert PourErrors.SlippageExceeded();
 
@@ -470,11 +472,9 @@ contract ZapRouter is IUnlockCallback, IPourBuybackRouter, ReentrancyGuard {
         nativeOut = address(this).balance - nativeBefore;
     }
 
-    /// @dev Strips self-referrals from EOAs, smart-contract wallets, or this router before hook forwarding and logging.
+    /// @dev Strips self-referrals from the caller or this router before hook forwarding and logging.
     function _normalizeReferrer(address referrer) internal view returns (address) {
-        // Temporary EOA self-referral check superseded by router-encoded payer address in the next contract pass.
-        // forge-lint: disable-next-line(tx-origin)
-        if (referrer == msg.sender || referrer == tx.origin || referrer == address(this)) {
+        if (referrer == msg.sender || referrer == address(this)) {
             return address(0);
         }
         return referrer;

@@ -1,5 +1,6 @@
-import { CHALLENGE_WINDOW, EPOCH_DURATION, sanitizeErrorMessage } from '@pour/shared';
+import { CHALLENGE_WINDOW, EPOCH_DURATION } from '@pour/shared';
 import { type Address, type Hex, getAddress, zeroAddress } from 'viem';
+import { formatKeeperError } from './errors.js';
 
 export interface ArenaEpochOnChainState {
   readonly epoch: bigint;
@@ -189,7 +190,7 @@ export async function runArenaLoop(options: ArenaLoopOptions): Promise<readonly 
       reports.push({
         epoch,
         action: 'failed',
-        error: sanitizeErrorMessage(error),
+        error: formatKeeperError(error),
       });
     }
   }

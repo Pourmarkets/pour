@@ -17,6 +17,12 @@ library PourErrors {
     /// @notice Thrown when a required numeric amount is zero.
     error ZeroAmount();
 
+    /// @notice Thrown when a requested clip or debit exceeds the accrued pending balance.
+    error ExceedsPending();
+
+    /// @notice Thrown when `msg.value` does not match the required native `HYPE` payment (or is non-zero for ERC-20).
+    error ValueMismatch();
+
     /// @notice Thrown when a one-time initializer or wiring setter has already been executed.
     error AlreadyInitialized();
 

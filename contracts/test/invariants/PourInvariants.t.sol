@@ -569,6 +569,7 @@ contract PourInvariantsTest is StdInvariant, Test {
 
         factory.setZapRouterOnce(address(zapRouter));
         hook.setLaunchFactoryOnce(address(factory));
+        hook.setZapRouterOnce(address(zapRouter));
         referralVault.setHookOnce(address(hook));
         socialFeeVault.setHookOnce(address(hook));
         dividendVault.setFactoryAndHookOnce(address(factory), address(hook));

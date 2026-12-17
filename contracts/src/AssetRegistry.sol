@@ -87,7 +87,7 @@ contract AssetRegistry is IAssetRegistry {
     /// @notice Completes a pending two-step governance transfer.
     function acceptGovernance() external {
         address newGovernance = pendingGovernance;
-        if (msg.sender != newGovernance) revert PourErrors.Unauthorized();
+        if (newGovernance == address(0) || msg.sender != newGovernance) revert PourErrors.Unauthorized();
         address previousGovernance = governance;
         governance = newGovernance;
         delete pendingGovernance;

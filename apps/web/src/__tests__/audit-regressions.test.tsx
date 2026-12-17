@@ -1065,6 +1065,9 @@ describe('Whole-branch audit regressions', () => {
             await waitFor(() => {
               expect(fetchSpy).toHaveBeenCalledTimes(1);
             });
+            const reqBody = JSON.parse(String(fetchSpy.mock.calls[0]?.[1]?.body ?? '{}')) as Record<string, unknown>;
+            expect(reqBody.token).toBe(getAddress(vault.token));
+            expect(reqBody.quoteAsset).toBe(getAddress(vault.quoteAsset));
 
             // Re-render parent with fresh oauthCallback/onClearCallback identities while single-use exchange is in flight
             fireEvent.click(screen.getByRole('button', { name: /Trigger Parent Render/i }));
@@ -1072,6 +1075,8 @@ describe('Whole-branch audit regressions', () => {
             resolveFetch(
               new Response(
                 JSON.stringify({
+                  token: vault.token,
+                  quoteAsset: vault.quoteAsset,
                   handle: 'sample_creator',
                   handleHash,
                   xUserId: '123456789',
@@ -1084,8 +1089,10 @@ describe('Whole-branch audit regressions', () => {
                     types: {},
                     primaryType: 'ClaimAttestation',
                     message: {
+                      token: vault.token,
                       handleHash,
                       xUserId: '123456789',
+                      quoteAsset: vault.quoteAsset,
                       recipient,
                       nonce: '0',
                       deadline: String(Math.floor(Date.now() / 1000) + 600),
