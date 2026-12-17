@@ -34,6 +34,7 @@ import {
 import { WalletModal } from '@/components/layout/WalletModal';
 import { AssetBadge, resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { CopyAddress } from '@/components/ui/CopyAddress';
+import { FreshnessPill } from '@/components/ui/FreshnessPill';
 import { TokenAvatar } from '@/components/ui/TokenAvatar';
 import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
@@ -252,7 +253,17 @@ export function PortfolioView() {
       <div className="space-y-8">
         <header className="pour-ph">
           <div>
-            <h1>Portfolio</h1>
+            <div className="flex flex-wrap items-center gap-3">
+              <h1>Portfolio</h1>
+              {statsQuery.data?.data ? (
+                <FreshnessPill
+                  state={statsQuery.data.data.freshnessState}
+                  indexedBlock={statsQuery.data.data.indexedBlock}
+                />
+              ) : statsQuery.isError ? (
+                <FreshnessPill state="stale" />
+              ) : null}
+            </div>
             <p className="mt-2">
               Track your Elysium holdings, hard-asset dividends, referral earnings, and Daily Arena
               prizes in one place.
@@ -283,8 +294,8 @@ export function PortfolioView() {
                 Connect your wallet to view balances
               </h2>
               <p className="mx-auto mt-2 max-w-md text-sm text-[var(--ink2)]">
-                Claim hard-asset dividends, withdraw instant 25% referral kickbacks, and manage your
-                launched pools directly on Kinetiq Elysium.
+                Claim hard-asset dividends, withdraw referral rewards (0.10% of every trade), and
+                manage your launched pools directly on Kinetiq Elysium.
               </p>
               <div className="mt-6 flex flex-wrap justify-center gap-3">
                 <button
@@ -312,10 +323,12 @@ export function PortfolioView() {
               </div>
               <div className="pour-card p-5">
                 <Gift className="h-4 w-4 text-[var(--m1)]" aria-hidden="true" />
-                <h3 className="mt-3 text-sm font-semibold text-[var(--ink)]">Instant 25% Referrals</h3>
+                <h3 className="mt-3 text-sm font-semibold text-[var(--ink)]">
+                  Referrals (0.10% of volume)
+                </h3>
                 <p className="mt-1 text-xs leading-relaxed text-[var(--ink2)]">
-                  Share any pourmarkets.xyz link with your wallet address and earn 25% of protocol
-                  fees in the exact same block.
+                  Share any pourmarkets.xyz link with your wallet address and earn 0.10% of every
+                  trade (25% of the protocol fee), credited as the trade settles.
                 </p>
               </div>
               <div className="pour-card p-5">
@@ -352,7 +365,7 @@ export function PortfolioView() {
               </div>
 
               <div className="pour-stat flex flex-col justify-between border-[1.5px] border-[var(--line)]">
-                <span>Your Referral Link (25% Fee)</span>
+                <span>Your Referral Link (0.10% of volume)</span>
                 <div className="mt-2 flex items-center justify-between gap-2">
                   <span className="truncate font-mono text-xs text-[var(--ink)]">
                     {referralLink ?? 'pourmarkets.xyz'}

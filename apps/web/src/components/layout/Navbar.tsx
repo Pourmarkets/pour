@@ -24,12 +24,11 @@ const NAV_ITEMS: readonly NavItem[] = [
   { href: '/markets', label: 'Markets' },
   { href: '/launch', label: 'Launch' },
   { href: '/arena', label: 'Arena' },
-  { href: '/#fees', label: 'Fees' },
+  { href: '/fees', label: 'Fees' },
   { href: '/docs', label: 'Docs' },
 ];
 
 function isRouteActive(pathname: string, href: string): boolean {
-  if (href.startsWith('/#')) return false;
   return pathname === href || pathname.startsWith(`${href}/`);
 }
 

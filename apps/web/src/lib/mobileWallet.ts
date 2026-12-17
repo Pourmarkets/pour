@@ -107,7 +107,7 @@ export function getMobileWalletDeepLinks(currentUrl: string): readonly MobileWal
 
   const normalizedUrl = parsed.toString();
   const encodedUrl = encodeURIComponent(normalizedUrl);
-  const hostAndPath = `${parsed.host}${parsed.pathname}${parsed.search}${parsed.hash}`;
+  const hostAndPath = `${parsed.host}${parsed.pathname}${parsed.search}`;
 
   return [
     {

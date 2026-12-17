@@ -58,7 +58,7 @@ export function useReferral(options: UseReferralOptions = {}): UseReferralResult
       if (params.has('ref')) {
         params.delete('ref');
         const nextSearch = params.toString();
-        const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+        const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}`;
         window.history.replaceState({}, '', nextUrl);
       }
     }

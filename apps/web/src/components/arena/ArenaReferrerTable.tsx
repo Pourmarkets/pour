@@ -313,7 +313,7 @@ export function ArenaReferrerTable({
                     ? `Switch wallet to ${webConfig.chain.name} (${webConfig.chainId}).`
                     : claimableWei > 0n
                       ? 'Ready to claim directly to your wallet.'
-                      : 'Share ?ref= links to earn instant 25% fees + top-5 arena prizes.'}
+                      : 'Share ?ref= links to earn 0.10% of every trade (25% of the protocol fee) + top-5 arena prizes.'}
             </p>
           </div>
 

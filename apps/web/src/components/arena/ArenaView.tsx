@@ -264,6 +264,8 @@ export function ArenaView() {
         status={status}
         isPreview={false}
         livePrice={livePrice}
+        freshnessState={statsQuery.data?.data.freshnessState ?? (statsQuery.isError ? 'stale' : undefined)}
+        indexedBlock={statsQuery.data?.data.indexedBlock}
       />
       <ArenaTokenTable arena={arena} status={status} />
       <ArenaReferrerTable

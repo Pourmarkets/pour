@@ -12,8 +12,17 @@ import PortfolioPage from '@/app/portfolio/page';
 import { Providers } from '@/components/Providers';
 import { DOC_GROUPS, DocsView } from '@/components/docs/DocsView';
 
+const navMock = vi.hoisted(() => ({
+  push: vi.fn(),
+  replace: vi.fn(),
+}));
+
 vi.mock('next/navigation', () => ({
   usePathname: () => '/docs',
+  useRouter: () => ({
+    push: navMock.push,
+    replace: navMock.replace,
+  }),
   useSearchParams: () => new URLSearchParams(),
 }));
 
@@ -62,49 +71,58 @@ function withConfiguredContracts(fn: () => void): void {
   }
 }
 
-describe('DocsView (/docs) — 22 sections in 7 groups, search, links, and dynamic contracts', () => {
-  it('renders all 7 groups, 22 anchored sections, internal links (/launch, /markets, /claim), and reference contracts fallback', () => {
-    const { container } = render(<DocsPage />);
+describe('DocsView (/docs) — 22 section routes in 7 groups, search, links, and dynamic contracts', () => {
+  it('renders all 7 groups, 22 section links without hashes, internal links (/launch, /markets, /claim), and reference contracts fallback', () => {
+    const { container, rerender } = render(<DocsPage />);
 
     expect(DOC_GROUPS).toHaveLength(7);
     const allItems = DOC_GROUPS.flatMap((g) => g.items);
     expect(allItems).toHaveLength(22);
 
     expect(screen.getByRole('heading', { name: 'How Pour works' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'What Pour is' })).toBeInTheDocument();
     for (const item of allItems) {
-      expect(container.querySelector(`section#${item.id}`)).not.toBeNull();
+      expect(screen.getByRole('link', { name: item.label })).toHaveAttribute(
+        'href',
+        `/docs/${item.slug}`,
+      );
     }
 
-    // Internal links to /launch, /markets, and /claim
+    // Internal links to /launch, /markets, and /claim across sections
+    rerender(<DocsView activeSlug="quick-start" />);
     expect(screen.getByRole('link', { name: 'Launch' })).toHaveAttribute('href', '/launch');
     expect(screen.getByRole('link', { name: 'Markets' })).toHaveAttribute('href', '/markets');
-    expect(screen.getByRole('link', { name: 'the Claim page' })).toHaveAttribute('href', '/claim');
     expect(screen.getByRole('link', { name: 'Launch a token' })).toHaveAttribute('href', '/launch');
 
+    rerender(<DocsView activeSlug="x-vault" />);
+    expect(screen.getByRole('link', { name: 'the Claim page' })).toHaveAttribute('href', '/claim');
+    expect(
+      screen.getByText(/After a sweep, the 60-day timer resets so any new fees start their own 60-day claim window/i),
+    ).toBeInTheDocument();
+
     // Reference fallback copy when deployed addresses aren't configured
+    rerender(<DocsView activeSlug="contracts" />);
     expect(
       screen.getByText(/Pour's contract addresses will be listed here after mainnet deployment/i),
     ).toBeInTheDocument();
     expect(screen.getByText('Network: Elysium mainnet, chain ID 99901.')).toBeInTheDocument();
-    expect(
-      screen.getByText(/After a sweep, the 60-day timer resets so any new fees start their own 60-day claim window/i),
-    ).toBeInTheDocument();
     expect(container.innerHTML).not.toContain('data:');
   });
 
-  it('filters sidebar links by link label and section body text, hides empty groups, jumps on Enter, and shows empty state', () => {
-    render(<DocsView />);
+  it('filters sidebar links by link label and section keywords, hides empty groups, navigates on Enter without hashes, and shows empty state', () => {
+    navMock.push.mockReset();
+    render(<DocsView activeSlug="what" />);
     const search = screen.getByPlaceholderText('Search the docs');
 
-    // Search by body text ("wash trading" appears in #d-arena)
+    // Search by body text ("wash trading" appears in Daily Arena)
     fireEvent.change(search, { target: { value: 'wash trading' } });
-    expect(screen.getByRole('link', { name: 'Daily Arena' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Daily Arena' })).toHaveAttribute('href', '/docs/arena');
     expect(screen.queryByRole('link', { name: 'What Pour is' })).not.toBeInTheDocument();
     expect(screen.queryByText('Start here')).not.toBeInTheDocument();
 
-    // Press Enter jumps to first match (#d-arena)
+    // Press Enter navigates to first match (/docs/arena) without hash
     fireEvent.keyDown(search, { key: 'Enter' });
-    expect(window.location.hash).toBe('#d-arena');
+    expect(navMock.push).toHaveBeenCalledWith('/docs/arena');
 
     // Non-matching query displays exact empty message
     fireEvent.change(search, { target: { value: 'zzzz-unmatched-term' } });
@@ -113,7 +131,7 @@ describe('DocsView (/docs) — 22 sections in 7 groups, search, links, and dynam
 
   it('lists deployed Pour contracts with explorer links when configured in webConfig', () => {
     withConfiguredContracts(() => {
-      render(<DocsView />);
+      render(<DocsView activeSlug="contracts" />);
       const table = screen.getByTestId('docs-deployed-contracts');
       expect(table).toHaveTextContent('LaunchFactory');
       expect(table).toHaveTextContent('0x1111…0001');

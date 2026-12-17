@@ -19,6 +19,7 @@ import type { TokenDividendItem, TokenSummary } from '@/lib/schemas';
 
 vi.mock('next/navigation', () => ({
   usePathname: () => '/token/0x111100000000000000000000000000000000901d',
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
   useSearchParams: () => new URLSearchParams(),
 }));
 
@@ -196,7 +197,7 @@ describe('H12 — Honest filler-only dividend limits and live rate transparency'
   });
 
   it('lists only UETH, XAUt0, and Tier-3 equities in DocsView Known limits and excludes V4-routed assets', () => {
-    render(<DocsView />);
+    render(<DocsView activeSlug="limits" />);
     const limitsItem = screen.getByTestId('docs-filler-only-limits');
     const assetsSpan = screen.getByTestId('docs-filler-only-assets');
     const expectedList = getFillerOnlyDividendAssets()

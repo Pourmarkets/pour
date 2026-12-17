@@ -613,7 +613,10 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
           <div className="flex items-center justify-between gap-2 rounded-[14px] border border-[var(--m1)]/35 bg-[color-mix(in_srgb,var(--m1)_12%,var(--paper))] px-3 py-2 text-[11px] font-semibold text-[var(--ink)]">
             <span className="inline-flex items-center gap-1.5">
               <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--m1)]" aria-hidden="true" />
-              <span>25% Instant {quoteMeta.symbol} referral active</span>
+              <span>
+                Referral active · 0.10% of every trade (25% of the protocol fee) in{' '}
+                {quoteMeta.symbol}
+              </span>
             </span>
             <span className="font-mono">{shortenAddress(effectiveReferrer)}</span>
           </div>

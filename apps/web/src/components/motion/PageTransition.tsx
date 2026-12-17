@@ -23,8 +23,8 @@ const PageTransitionContext = createContext<PageTransitionContextValue>({
   isTransitioning: false,
 });
 
-const COVER_DURATION_MS = 560;
-const LEAVE_DURATION_MS = 650;
+const COVER_DURATION_MS = 160;
+const LEAVE_DURATION_MS = 190;
 
 function isReducedMotionPreferred(): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
@@ -37,13 +37,12 @@ export interface PageTransitionProviderProps {
   readonly children: ReactNode;
 }
 
-/** Runs the molten-gold wave wipe across internal route transitions (skipped under prefers-reduced-motion). */
+/** Runs a fast molten-gold wave wipe over immediate route transitions (skipped under prefers-reduced-motion). */
 export function PageTransitionProvider({ children }: PageTransitionProviderProps) {
   const router = useRouter();
   const pathname = usePathname() ?? '/';
   const [phase, setPhase] = useState<WipePhase>('idle');
   const timersRef = useRef<number[]>([]);
-  const activeRef = useRef(false);
 
   const clearTimers = useCallback((): void => {
     for (const id of timersRef.current) {
@@ -63,18 +62,15 @@ export function PageTransitionProvider({ children }: PageTransitionProviderProps
         return;
       }
 
-      if (activeRef.current) return;
-      activeRef.current = true;
       clearTimers();
+      router.push(href);
       setPhase('cover');
 
       const coverTimer = window.setTimeout(() => {
-        router.push(href);
         setPhase('leave');
 
         const leaveTimer = window.setTimeout(() => {
           setPhase('idle');
-          activeRef.current = false;
         }, LEAVE_DURATION_MS);
         timersRef.current.push(leaveTimer);
       }, COVER_DURATION_MS);
@@ -121,7 +117,7 @@ export function PageTransitionProvider({ children }: PageTransitionProviderProps
       }
 
       event.preventDefault();
-      navigate(`${parsed.pathname}${parsed.search}${parsed.hash}`);
+      navigate(`${parsed.pathname}${parsed.search}`);
     };
 
     document.addEventListener('click', handleInternalLinkClick, true);

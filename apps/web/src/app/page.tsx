@@ -7,6 +7,8 @@ import { PouringNowSection } from '@/components/home/PouringNowSection';
 import { StepsSection } from '@/components/home/StepsSection';
 import { getWebConfig } from '@/lib/config';
 
+export const revalidate = 30;
+
 export const metadata: Metadata = {
   title: 'POUR · Memes with something real inside',
   description:

@@ -33,11 +33,15 @@ import {
 const navigationMock = vi.hoisted(() => ({
   pathname: '/launch',
   search: '',
+  notFound: vi.fn(() => {
+    throw new Error('NEXT_NOT_FOUND');
+  }),
 }));
 
 vi.mock('next/navigation', () => ({
   usePathname: () => navigationMock.pathname,
   useSearchParams: () => new URLSearchParams(navigationMock.search),
+  notFound: () => navigationMock.notFound(),
 }));
 
 const wagmiMock = vi.hoisted(() => ({
@@ -426,7 +430,7 @@ describe('ZapTradePanel', () => {
     renderWithProviders(<ZapTradePanel token={usdcToken} />);
 
     // Active ?ref= kickback badge
-    expect(screen.getByText(/25% Instant USDC/i)).toBeInTheDocument();
+    expect(screen.getByText(/0\.10% of every trade \(25% of the protocol fee\) in USDC/i)).toBeInTheDocument();
 
     // Buy tab active with HYPE presets
     const buyTab = screen.getByRole('tab', { name: /Buy/i });
@@ -514,7 +518,7 @@ describe('ReferralShareBox', () => {
 
     expect(screen.getByText('1.5 HYPE')).toBeInTheDocument();
     const copyBtn = screen.getByRole('button', {
-      name: /Copy Referral Link · Earn 25% Instant HYPE/i,
+      name: /Copy Referral Link \(0\.10% of volume\)/i,
     });
     fireEvent.click(copyBtn);
 
@@ -555,20 +559,22 @@ describe('TradeAndDividendFeed', () => {
 });
 
 describe('Token Detail Trading Terminal (/token/[address])', () => {
-  it('renders invalid-address and not-found fallbacks cleanly with back-to-explore links', async () => {
+  it('calls notFound() on invalid or zero addresses and renders not-found fallback on unknown launches', async () => {
     const restoreApi = installFixtureApiMock();
     try {
-      const invalidUi = await TokenDetailPage({
-        params: Promise.resolve({ address: 'invalid-token-address' }),
-      });
-      const { rerender } = renderWithProviders(invalidUi);
-      expect(screen.getByText(/Invalid Token Address/i)).toBeInTheDocument();
-      expect(screen.getByRole('link', { name: /All markets/i })).toHaveAttribute('href', '/markets');
+      navigationMock.notFound.mockClear();
+      await expect(
+        TokenDetailPage({ params: Promise.resolve({ address: 'invalid-token-address' }) }),
+      ).rejects.toThrow('NEXT_NOT_FOUND');
+      await expect(
+        TokenDetailPage({ params: Promise.resolve({ address: zeroAddress }) }),
+      ).rejects.toThrow('NEXT_NOT_FOUND');
+      expect(navigationMock.notFound).toHaveBeenCalledTimes(2);
 
       const unknownUi = await TokenDetailPage({
         params: Promise.resolve({ address: '0x9999000000000000000000000000000000009999' }),
       });
-      rerender(<Providers>{unknownUi}</Providers>);
+      renderWithProviders(unknownUi);
       await waitFor(() => {
         expect(screen.getByText(/Token Not Found/i)).toBeInTheDocument();
       });
@@ -598,7 +604,7 @@ describe('Token Detail Trading Terminal (/token/[address])', () => {
       expect(screen.getByText('@kinetiq_ai')).toBeInTheDocument();
       expect(screen.getByRole('heading', { name: /What's inside/i })).toBeInTheDocument();
       expect(
-        screen.getByRole('button', { name: /Copy Referral Link · Earn 25% Instant HYPE/i }),
+        screen.getByRole('button', { name: /Copy Referral Link \(0\.10% of volume\)/i }),
       ).toBeInTheDocument();
       expect(screen.getAllByTestId('ohlcv-candle').length).toBeGreaterThan(0);
       expect(screen.getByRole('tab', { name: /Recent Swaps/i })).toBeInTheDocument();

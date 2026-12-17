@@ -99,7 +99,7 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
     params.delete('code');
     params.delete('state');
     const cleanSearch = params.toString();
-    const nextUrl = `${window.location.pathname}${cleanSearch ? `?${cleanSearch}` : ''}${window.location.hash}`;
+    const nextUrl = `${window.location.pathname}${cleanSearch ? `?${cleanSearch}` : ''}`;
     window.history.replaceState({}, '', nextUrl);
 
     const restored = readPendingVaultFromStorage(state);

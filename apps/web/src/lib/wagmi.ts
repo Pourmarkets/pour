@@ -14,11 +14,11 @@ export function createWagmiConfig(webConfig: WebConfig = getWebConfig()) {
     connectors: [
       injected({
         target: 'metaMask',
-        shimDisconnect: false,
+        shimDisconnect: true,
         unstable_shimAsyncInject: 2_000,
       }),
       injected({
-        shimDisconnect: false,
+        shimDisconnect: true,
         unstable_shimAsyncInject: 2_000,
       }),
     ],

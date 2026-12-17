@@ -15,6 +15,7 @@ const navigationMock = vi.hoisted(() => ({
 
 vi.mock('next/navigation', () => ({
   usePathname: () => navigationMock.pathname,
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
 }));
 
 const wagmiMock = vi.hoisted(() => ({
@@ -272,7 +273,7 @@ describe('Portfolio Page (/portfolio)', () => {
 });
 
 describe('Docs Page (/docs)', () => {
-  it('renders verbatim 22-section documentation with sticky sidebar, fee split bar, and zero data: URIs', () => {
+  it('renders route-based 22-section documentation with sticky sidebar, first section, and zero data: URIs', () => {
     const html = renderToString(<DocsPage />);
     expect(html).toContain('How Pour works');
     expect(html).toContain('The six fee modes');
@@ -281,9 +282,10 @@ describe('Docs Page (/docs)', () => {
     render(<DocsPage />);
     expect(screen.getByRole('heading', { name: /How Pour works/i })).toBeInTheDocument();
     expect(screen.getByRole('navigation', { name: /Documentation navigation/i })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: /The six fee modes/i })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: /Daily Arena/i })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: /Community takeover from Montra/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /What Pour is/i })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /The six fee modes/i })).toHaveAttribute('href', '/docs/modes');
+    expect(screen.getByRole('link', { name: /Daily Arena/i })).toHaveAttribute('href', '/docs/arena');
+    expect(screen.getByRole('link', { name: /Community takeover from Montra/i })).toHaveAttribute('href', '/docs/cto');
     expect(screen.getByRole('link', { name: /Launch a token/i })).toHaveAttribute('href', '/launch');
   });
 });

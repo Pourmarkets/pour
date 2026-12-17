@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Providers } from '@/components/Providers';
@@ -196,7 +198,7 @@ describe('WordReveal', () => {
 });
 
 describe('PageTransitionProvider', () => {
-  it('runs the 560ms gold cover wipe, pushes the route, and clears after 650ms leave', () => {
+  it('calls router.push immediately on click and finishes the gold wipe in under 400ms', () => {
     vi.useFakeTimers();
 
     const { container } = render(
@@ -209,21 +211,41 @@ describe('PageTransitionProvider', () => {
     expect(wipe).toHaveAttribute('data-wipe-phase', 'idle');
 
     fireEvent.click(screen.getByRole('link', { name: 'Arena' }));
+    expect(navMock.push).toHaveBeenCalledTimes(1);
+    expect(navMock.push).toHaveBeenCalledWith('/arena');
     expect(wipe).toHaveAttribute('data-wipe-phase', 'cover');
     expect(wipe).toHaveClass('cover');
-    expect(navMock.push).not.toHaveBeenCalled();
 
     act(() => {
-      vi.advanceTimersByTime(560);
+      vi.advanceTimersByTime(160);
     });
-    expect(navMock.push).toHaveBeenCalledWith('/arena');
     expect(wipe).toHaveAttribute('data-wipe-phase', 'leave');
     expect(wipe).toHaveClass('leave');
 
     act(() => {
-      vi.advanceTimersByTime(650);
+      vi.advanceTimersByTime(220);
     });
     expect(wipe).toHaveAttribute('data-wipe-phase', 'idle');
+  });
+
+  it('keeps CSS wipe duration under 400ms and hero headline reveal within 800ms', () => {
+    const css = fs.readFileSync(path.resolve(__dirname, '../app/globals.css'), 'utf8');
+    const coverMatch = css.match(/\.pour-wipe\.cover\s*\{[^}]*transition:\s*transform\s+([0-9.]+)s/);
+    const leaveMatch = css.match(/\.pour-wipe\.leave\s*\{[^}]*transition:\s*transform\s+([0-9.]+)s/);
+    expect(coverMatch).not.toBeNull();
+    expect(leaveMatch).not.toBeNull();
+    const totalWipeMs = (Number(coverMatch![1]) + Number(leaveMatch![1])) * 1000;
+    expect(totalWipeMs).toBeLessThan(400);
+
+    const heroRule = css.match(/\.pour-hero-l\s*\{[^}]*\}/);
+    expect(heroRule).not.toBeNull();
+    const durMatch = heroRule![0].match(/animation:\s*pour-drop\s+([0-9.]+)s/);
+    const delayMatch = heroRule![0].match(/calc\(var\(--i,\s*0\)\s*\*\s*([0-9.]+)ms\s*\+\s*([0-9.]+)ms\)/);
+    expect(durMatch).not.toBeNull();
+    expect(delayMatch).not.toBeNull();
+    // 29 letters (indices 0..28) in "Memes with something real inside."
+    const maxEndMs = Number(durMatch![1]) * 1000 + 28 * Number(delayMatch![1]) + Number(delayMatch![2]);
+    expect(maxEndMs).toBeLessThanOrEqual(800);
   });
 
   it('skips the wipe transition when prefers-reduced-motion is enabled', () => {
@@ -270,34 +292,31 @@ describe('SmoothScroll', () => {
     expect(lenisMock.instances).toHaveLength(0);
   });
 
-  it('scrolls hash links with -10 offset on regular pages and -84 offset on /docs', () => {
-    navMock.pathname = '/';
-    const { rerender } = render(
-      <SmoothScroll>
-        <a href="#fees">Fees</a>
-        <section id="fees">Fee split</section>
-      </SmoothScroll>,
-    );
+  it('resets scroll to top on pathname change without writing URL hashes', () => {
+    const scrollToSpy = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    const replaceStateSpy = vi.spyOn(window.history, 'replaceState');
+    try {
+      navMock.pathname = '/';
+      const { rerender } = render(
+        <SmoothScroll>
+          <div>Home</div>
+        </SmoothScroll>,
+      );
 
-    fireEvent.click(screen.getByRole('link', { name: 'Fees' }));
-    expect(lenisMock.instances[0]?.scrollTo).toHaveBeenCalledWith(
-      document.getElementById('fees'),
-      expect.objectContaining({ offset: -10 }),
-    );
+      navMock.pathname = '/fees';
+      rerender(
+        <SmoothScroll>
+          <div>Fees</div>
+        </SmoothScroll>,
+      );
 
-    navMock.pathname = '/docs';
-    rerender(
-      <SmoothScroll>
-        <a href="#fees">Fees</a>
-        <section id="fees">Fee split</section>
-      </SmoothScroll>,
-    );
-
-    fireEvent.click(screen.getByRole('link', { name: 'Fees' }));
-    expect(lenisMock.instances[0]?.scrollTo).toHaveBeenLastCalledWith(
-      document.getElementById('fees'),
-      expect.objectContaining({ offset: -84 }),
-    );
+      expect(lenisMock.instances[0]?.scrollTo).toHaveBeenCalledWith(0, { immediate: true });
+      expect(scrollToSpy).toHaveBeenCalledWith(0, 0);
+      expect(replaceStateSpy).not.toHaveBeenCalled();
+    } finally {
+      scrollToSpy.mockRestore();
+      replaceStateSpy.mockRestore();
+    }
   });
 });
 

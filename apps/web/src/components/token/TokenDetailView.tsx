@@ -16,6 +16,7 @@ import { XBeneficiaryCard } from '@/components/token/XBeneficiaryCard';
 import { ZapTradePanel } from '@/components/token/ZapTradePanel';
 import { AssetBadge, resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { CopyAddress } from '@/components/ui/CopyAddress';
+import { FreshnessPill } from '@/components/ui/FreshnessPill';
 import { TokenAvatar } from '@/components/ui/TokenAvatar';
 import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
@@ -410,6 +411,11 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {stats ? (
+            <FreshnessPill state={stats.freshnessState} indexedBlock={stats.indexedBlock} />
+          ) : statsQuery.isError ? (
+            <FreshnessPill state="stale" />
+          ) : null}
           <span className="pour-badge">
             <i style={{ background: badgeSummary.dotColor }} aria-hidden="true" />
             <span>{badgeSummary.text}</span>
