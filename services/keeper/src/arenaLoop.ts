@@ -41,7 +41,8 @@ export interface ArenaLoopOptions {
   readonly now?: () => number;
   readonly retryOptions?: ArenaRetryOptions;
   readonly logger?: ArenaLoopLogger;
-  readonly onAlert?: (message: string) => void | Promise<void>;
+  readonly onAlert?: (message: string, key?: string) => void | Promise<void>;
+  readonly onResolveAlert?: (key: string, message?: string) => void | Promise<void>;
 }
 
 export interface ArenaActionReport {
@@ -254,12 +255,13 @@ export async function runArenaLoop(options: ArenaLoopOptions): Promise<readonly 
 
       const hasTokenWinner = getAddress(state.leadingToken) !== zeroAddress;
       const hasAnyReferrer = state.topReferrers.some((addr) => getAddress(addr) !== zeroAddress);
+      const missedWindowKey = `arena-missed:${epoch.toString()}`;
       if (!hasTokenWinner && !hasAnyReferrer) {
         const alertMessage = `[keeper][arena] MISSED CHALLENGE WINDOW for epoch ${epoch.toString()}: pot=${formatEther(totalPot)} HYPE has no proposed token winner or referrers and will roll over to the next epoch.`;
         logger.warn(alertMessage);
         if (!options.dryRun && options.onAlert) {
           try {
-            await options.onAlert(alertMessage);
+            await options.onAlert(alertMessage, missedWindowKey);
           } catch {
             // Ops alert failures must never block epoch finalization
           }
@@ -278,6 +280,16 @@ export async function runArenaLoop(options: ArenaLoopOptions): Promise<readonly 
         maxDelayMs,
         shouldRetry: shouldRetryArenaSettlement,
       });
+      if (options.onResolveAlert) {
+        try {
+          await options.onResolveAlert(
+            missedWindowKey,
+            `epoch ${epoch.toString()} finalized in tx ${txHash}`,
+          );
+        } catch {
+          // Ignore alert resolution errors
+        }
+      }
       reports.push({ epoch, action: 'finalized', txHash });
     } catch (error: unknown) {
       reports.push({

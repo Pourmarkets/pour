@@ -128,7 +128,66 @@ describe('LowGasAlerter (< 0.25 HYPE Telegram ops alerts)', () => {
       fetchImpl: fetchMock as unknown as typeof fetch,
       logger: { warn: warnMock },
     });
-    expect(await tgAlerter.sendOpsAlert('[keeper][arena] MISSED CHALLENGE WINDOW')).toBe(true);
+    expect(await tgAlerter.sendOpsAlert('[keeper][arena] MISSED CHALLENGE WINDOW', 'arena-missed:1')).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('rate-limits 1,000 repeated alerts per key to 1 per 15 min with exact held-back count, enforces global cap per minute, and sends a single resolved message', async () => {
+    let now = 10_000_000;
+    const sentBodies: string[] = [];
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+      const payload = JSON.parse(String(init?.body ?? '{}')) as { text?: string };
+      sentBodies.push(payload.text ?? '');
+      return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    });
+
+    const alerter = new LowGasAlerter({
+      chainId: 99901,
+      opsCooldownMs: 15 * 60_000,
+      maxAlertsPerMinute: 4,
+      telegramBotToken: 'bot-token',
+      telegramChatId: '-100123',
+      nowMs: () => now,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      logger: { warn: vi.fn() },
+    });
+
+    // Fire the exact same alert 1,000 times inside one 15-minute window
+    let delivered = 0;
+    for (let i = 0; i < 1_000; i += 1) {
+      now += 500; // 500s total (< 900s = 15 min)
+      const ok = await alerter.sendOpsAlert('arena window missed', 'arena-missed:20440');
+      if (ok) delivered += 1;
+    }
+    expect(delivered).toBe(1);
+    expect(sentBodies).toHaveLength(1);
+    expect(sentBodies[0]).toContain('arena window missed');
+    expect(sentBodies[0]).not.toContain('times in the last');
+
+    // Advance past the 15-minute cooldown and fire once more -> reports exact 999 held-back count
+    now += 15 * 60_000;
+    expect(await alerter.sendOpsAlert('arena window missed', 'arena-missed:20440')).toBe(true);
+    expect(sentBodies).toHaveLength(2);
+    expect(sentBodies[1]).toContain('arena window missed (999 times in the last 15 min)');
+
+    // Condition clears -> sends exactly one RESOLVED message; repeated resolves are no-ops
+    now += 10_000;
+    expect(await alerter.resolveOpsAlert('arena-missed:20440', 'epoch 20440 finalized')).toBe(true);
+    expect(await alerter.resolveOpsAlert('arena-missed:20440', 'epoch 20440 finalized')).toBe(false);
+    expect(sentBodies).toHaveLength(3);
+    expect(sentBodies[2]).toContain('RESOLVED [arena-missed:20440]: epoch 20440 finalized');
+
+    // Global per-minute cap (maxAlertsPerMinute = 4): we already sent 2 messages inside the last 60s
+    // (window summary at t and resolved at t+10s), so only 2 more distinct keys can send within this minute
+    now += 1_000;
+    expect(await alerter.sendOpsAlert('distinct alert A', 'key:a')).toBe(true);
+    expect(await alerter.sendOpsAlert('distinct alert B', 'key:b')).toBe(true);
+    expect(await alerter.sendOpsAlert('distinct alert C', 'key:c')).toBe(false);
+    expect(sentBodies).toHaveLength(5);
+
+    // After 60 seconds elapse, global window resets and another distinct key can deliver
+    now += 61_000;
+    expect(await alerter.sendOpsAlert('distinct alert D', 'key:d')).toBe(true);
+    expect(sentBodies).toHaveLength(6);
   });
 });
