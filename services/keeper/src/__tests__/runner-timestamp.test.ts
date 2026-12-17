@@ -65,8 +65,8 @@ describe('KeeperRunner chain timestamp resolution', () => {
 
     const runner = new KeeperRunner({
       keeperAddress: null,
-      getKeeperBalance: async () => 10n ** 18n,
-      getChainTimestamp: async () => warpedTs,
+      getKeeperBalance: () => Promise.resolve(10n ** 18n),
+      getChainTimestamp: () => Promise.resolve(warpedTs),
       now: () => 1_700_000_000,
       lowGasAlerter: new LowGasAlerter({
         chainId: 99901,
@@ -77,7 +77,7 @@ describe('KeeperRunner chain timestamp resolution', () => {
         dryRun: true,
       }),
       targetsProvider: {
-        async getTargets(ts: number) {
+        getTargets(ts: number) { return new Promise((resolve) => { resolve((() => {
           seenTargetsTs.push(ts);
           return {
             quoteAssets: [],
@@ -90,7 +90,7 @@ describe('KeeperRunner chain timestamp resolution', () => {
             arenaCandidateTokens: [],
             arenaCandidateReferrers: [],
           };
-        },
+        })()); }); },
       },
       ...gateways,
       loopIntervalMs: 10_000,
@@ -113,10 +113,8 @@ describe('KeeperRunner chain timestamp resolution', () => {
 
     const runner = new KeeperRunner({
       keeperAddress: null,
-      getKeeperBalance: async () => 10n ** 18n,
-      getChainTimestamp: async () => {
-        throw new Error('rpc timeout');
-      },
+      getKeeperBalance: () => Promise.resolve(10n ** 18n),
+      getChainTimestamp: () => Promise.reject(new Error('rpc timeout')),
       now: () => localTs,
       lowGasAlerter: new LowGasAlerter({
         chainId: 99901,
@@ -127,7 +125,7 @@ describe('KeeperRunner chain timestamp resolution', () => {
         dryRun: true,
       }),
       targetsProvider: {
-        async getTargets(ts: number) {
+        getTargets(ts: number) { return new Promise((resolve) => { resolve((() => {
           seenTargetsTs.push(ts);
           return {
             quoteAssets: [],
@@ -140,7 +138,7 @@ describe('KeeperRunner chain timestamp resolution', () => {
             arenaCandidateTokens: [],
             arenaCandidateReferrers: [],
           };
-        },
+        })()); }); },
       },
       ...gateways,
       loopIntervalMs: 10_000,

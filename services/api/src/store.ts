@@ -1661,19 +1661,20 @@ export class InMemoryApiRepository implements PourApiRepository {
     this.tokensMap.set(address, row);
   }
 
-  async healthCheck(): Promise<HealthStatus> {
+  healthCheck(): Promise<HealthStatus> {
     if (this.dbDown) {
-      return { ok: false, db: 'down', freshnessState: 'stale', indexedBlock: 0 };
+      return Promise.resolve({ ok: false, db: 'down', freshnessState: 'stale', indexedBlock: 0 });
     }
-    return {
+    return Promise.resolve({
       ok: true,
       db: 'up',
       freshnessState: this.freshnessState,
       indexedBlock: this.indexedBlock,
-    };
+    });
   }
 
-  async getCanonicalStats(): Promise<CanonicalStats> {
+  getCanonicalStats(): Promise<CanonicalStats> {
+    return Promise.resolve().then(() => {
     const chainNow = this.ctx.now ? this.ctx.now() : (this.stateUpdatedAt ?? Math.floor(Date.now() / 1000));
     const activeEpoch = Math.floor(chainNow / Number(EPOCH_DURATION));
     const epochSeed = this.arenaEpochs.get(activeEpoch);
@@ -1709,9 +1710,11 @@ export class InMemoryApiRepository implements PourApiRepository {
       freshnessState: this.freshnessState,
       indexedBlock: this.indexedBlock,
     };
+    });
   }
 
-  async listTokens(query: TokenListQuery): Promise<CursorPageResult<TokenSummary>> {
+  listTokens(query: TokenListQuery): Promise<CursorPageResult<TokenSummary>> {
+    return Promise.resolve().then(() => {
     const filterAddresses = resolveFilterAddresses(query.filter, this.ctx);
     const filterSet: ReadonlySet<string> | null = filterAddresses ? new Set<string>(filterAddresses) : null;
     if (filterSet && filterSet.size === 0) {
@@ -1770,9 +1773,11 @@ export class InMemoryApiRepository implements PourApiRepository {
       hasMore,
       limit: query.limit,
     };
+    });
   }
 
-  async getTokenDetail(address: Address): Promise<TokenDetailResult | null> {
+  getTokenDetail(address: Address): Promise<TokenDetailResult | null> {
+    return Promise.resolve().then(() => {
     const normalized = getAddress(address);
     const row = this.tokensMap.get(normalized);
     if (!row) return null;
@@ -1790,9 +1795,11 @@ export class InMemoryApiRepository implements PourApiRepository {
       recentSwaps,
       recentConversions,
     };
+    });
   }
 
-  async getTokenCandles(address: Address, query: TokenCandlesQuery): Promise<TokenCandlesResult | null> {
+  getTokenCandles(address: Address, query: TokenCandlesQuery): Promise<TokenCandlesResult | null> {
+    return Promise.resolve().then(() => {
     const normalized = getAddress(address);
     const row = this.tokensMap.get(normalized);
     if (!row) return null;
@@ -1808,43 +1815,44 @@ export class InMemoryApiRepository implements PourApiRepository {
       token: mapTokenSummary(row, this.imagesByToken.get(normalized)?.sha256),
       candles,
     };
+    });
   }
 
-  async getTokenImageAuthMeta(address: Address): Promise<TokenImageAuthMeta | null> {
+  getTokenImageAuthMeta(address: Address): Promise<TokenImageAuthMeta | null> {
     const normalized = getAddress(address);
     const row = this.tokensMap.get(normalized);
-    if (!row) return null;
+    if (!row) return Promise.resolve(null);
     const img = this.imagesByToken.get(normalized);
-    return {
+    return Promise.resolve({
       creator: getAddress(row.creator),
       lastImageUpdatedAt: img ? img.updatedAt : null,
-    };
+    });
   }
 
-  async getTokenImage(address: Address): Promise<StoredTokenImage | null> {
-    return this.imagesByToken.get(getAddress(address)) ?? null;
+  getTokenImage(address: Address): Promise<StoredTokenImage | null> {
+    return Promise.resolve(this.imagesByToken.get(getAddress(address)) ?? null);
   }
 
-  async putTokenImage(address: Address, image: StoredTokenImage): Promise<boolean> {
+  putTokenImage(address: Address, image: StoredTokenImage): Promise<boolean> {
     const normalized = getAddress(address);
     const existing = this.imagesByToken.get(normalized);
     if (existing && existing.updatedAt >= image.updatedAt) {
-      return false;
+      return Promise.resolve(false);
     }
     this.imagesByToken.set(normalized, image);
     const row = this.tokensMap.get(normalized);
     if (row) {
       row.hasImage = true;
     }
-    return true;
+    return Promise.resolve(true);
   }
 
-  async getArenaLeaderboard(epoch?: number): Promise<ArenaLeaderboard> {
+  getArenaLeaderboard(epoch?: number): Promise<ArenaLeaderboard> {
     const chainNow = this.ctx.now ? this.ctx.now() : (this.stateUpdatedAt ?? Math.floor(Date.now() / 1000));
     const targetEpoch = epoch ?? Math.floor(chainNow / Number(EPOCH_DURATION));
     const seed = this.arenaEpochs.get(targetEpoch);
 
-    return assembleArenaLeaderboard({
+    return Promise.resolve(assembleArenaLeaderboard({
       epoch: targetEpoch,
       epochRow: seed
         ? {
@@ -1860,10 +1868,11 @@ export class InMemoryApiRepository implements PourApiRepository {
       tokenRows: seed?.tokens ?? [],
       referrerRows: seed?.referrers ?? [],
       ctx: this.ctx,
-    });
+    }));
   }
 
-  async listUnclaimedXVaults(query: UnclaimedXVaultsQuery): Promise<CursorPageResult<UnclaimedXVault>> {
+  listUnclaimedXVaults(query: UnclaimedXVaultsQuery): Promise<CursorPageResult<UnclaimedXVault>> {
+    return Promise.resolve().then(() => {
     const nowSeconds = this.nowSeconds();
     const qLower = query.q?.trim().replace(/^@+/, '').toLowerCase() ?? '';
     const decodedCursor = query.cursor !== undefined ? decodeSocialCursor(query.cursor, query.sort) : null;
@@ -1922,13 +1931,14 @@ export class InMemoryApiRepository implements PourApiRepository {
       hasMore,
       limit: query.limit,
     };
+    });
   }
 
   private isPredictedAddressLaunched(predictedAddress: Address): boolean {
     return this.tokensMap.has(getAddress(predictedAddress));
   }
 
-  async getReservedSaltForCreator(creator: Address, nowSeconds: number): Promise<ReservedSaltRecord | null> {
+  getReservedSaltForCreator(creator: Address, nowSeconds: number): Promise<ReservedSaltRecord | null> {
     const normalized = getAddress(creator);
     let best: ReservedSaltRecord | null = null;
     for (const row of this.salts.values()) {
@@ -1949,10 +1959,10 @@ export class InMemoryApiRepository implements PourApiRepository {
         }
       }
     }
-    return best;
+    return Promise.resolve(best);
   }
 
-  async claimAvailableSalt(
+  claimAvailableSalt(
     creator: Address,
     nowSeconds: number,
     expiresAt: number,
@@ -1969,7 +1979,7 @@ export class InMemoryApiRepository implements PourApiRepository {
       .sort((a, b) => (a.createdAt !== b.createdAt ? a.createdAt - b.createdAt : compareHexAsc(a.userSalt, b.userSalt)));
 
     const first = candidates[0];
-    if (!first) return null;
+    if (!first) return Promise.resolve(null);
 
     const updated: ReservedSaltRecord = {
       ...first,
@@ -1978,10 +1988,10 @@ export class InMemoryApiRepository implements PourApiRepository {
       reservationExpiresAt: expiresAt,
     };
     this.salts.set(updated.userSalt.toLowerCase(), updated);
-    return updated;
+    return Promise.resolve(updated);
   }
 
-  async upsertReservedSalt(record: ReservedSaltRecord): Promise<void> {
+  upsertReservedSalt(record: ReservedSaltRecord): Promise<void> {
     const normalized: ReservedSaltRecord = {
       userSalt: record.userSalt.toLowerCase() as Hex,
       predictedAddress: getAddress(record.predictedAddress),
@@ -1992,9 +2002,10 @@ export class InMemoryApiRepository implements PourApiRepository {
       createdAt: record.createdAt,
     };
     this.salts.set(normalized.userSalt, normalized);
+    return Promise.resolve();
   }
 
-  async markSaltConsumed(userSalt: Hex, consumedTxHash: Hex): Promise<void> {
+  markSaltConsumed(userSalt: Hex, consumedTxHash: Hex): Promise<void> {
     const key = userSalt.toLowerCase();
     const existing = this.salts.get(key);
     if (existing) {
@@ -2003,13 +2014,15 @@ export class InMemoryApiRepository implements PourApiRepository {
         consumedTxHash: consumedTxHash.toLowerCase() as Hex,
       });
     }
+    return Promise.resolve();
   }
 
-  async deleteSalt(userSalt: Hex): Promise<void> {
+  deleteSalt(userSalt: Hex): Promise<void> {
     this.salts.delete(userSalt.toLowerCase());
+    return Promise.resolve();
   }
 
-  async getSaltPoolStats(nowSeconds: number): Promise<SaltPoolStats> {
+  getSaltPoolStats(nowSeconds: number): Promise<SaltPoolStats> {
     const reclaimCutoff = nowSeconds - SALT_RECLAIM_BUFFER_SECONDS;
     let available = 0;
     let reserved = 0;
@@ -2023,10 +2036,10 @@ export class InMemoryApiRepository implements PourApiRepository {
         available += 1;
       }
     }
-    return { available, reserved, consumed, suffix: '901d' };
+    return Promise.resolve({ available, reserved, consumed, suffix: '901d' });
   }
 
-  async getFillerFillStats(windowStartTimestamp: number): Promise<ReadonlyMap<Address, FillerFillStats>> {
+  getFillerFillStats(windowStartTimestamp: number): Promise<ReadonlyMap<Address, FillerFillStats>> {
     const stats = new Map<Address, { count: number; totalRewardOut: bigint }>();
     for (const fill of this.fillerFills) {
       if (fill.blockTimestamp < windowStartTimestamp) continue;
@@ -2037,10 +2050,10 @@ export class InMemoryApiRepository implements PourApiRepository {
         totalRewardOut: prev.totalRewardOut + fill.rewardOut,
       });
     }
-    return stats;
+    return Promise.resolve(stats);
   }
 
-  async listRecentDividendConversions(limit: number = 25): Promise<readonly RecentDividendConversion[]> {
+  listRecentDividendConversions(limit: number = 25): Promise<readonly RecentDividendConversion[]> {
     const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
     const items: RecentDividendConversion[] = [];
     for (const [token, list] of this.conversionsByToken.entries()) {
@@ -2055,23 +2068,27 @@ export class InMemoryApiRepository implements PourApiRepository {
         });
       }
     }
-    return items
-      .sort((a, b) => b.blockNumber - a.blockNumber || b.id.localeCompare(a.id))
-      .slice(0, safeLimit);
+    return Promise.resolve(
+      items
+        .sort((a, b) => b.blockNumber - a.blockNumber || b.id.localeCompare(a.id))
+        .slice(0, safeLimit),
+    );
   }
 
-  async listRecentClaims(query: ClaimsQuery = {}): Promise<readonly ClaimEventItem[]> {
+  listRecentClaims(query: ClaimsQuery = {}): Promise<readonly ClaimEventItem[]> {
     const safeLimit = Math.max(1, Math.min(100, Math.floor(query.limit ?? 30)));
     const targetAccount = query.account ? getAddress(query.account).toLowerCase() : null;
     const targetToken = query.token ? getAddress(query.token).toLowerCase() : null;
-    return [...this.claimEvents]
-      .filter((item) => {
-        if (targetAccount && item.account.toLowerCase() !== targetAccount) return false;
-        if (targetToken && item.token?.toLowerCase() !== targetToken) return false;
-        return true;
-      })
-      .sort((a, b) => b.blockNumber - a.blockNumber || b.id.localeCompare(a.id))
-      .slice(0, safeLimit);
+    return Promise.resolve(
+      [...this.claimEvents]
+        .filter((item) => {
+          if (targetAccount && item.account.toLowerCase() !== targetAccount) return false;
+          if (targetToken && item.token?.toLowerCase() !== targetToken) return false;
+          return true;
+        })
+        .sort((a, b) => b.blockNumber - a.blockNumber || b.id.localeCompare(a.id))
+        .slice(0, safeLimit),
+    );
   }
 }
 

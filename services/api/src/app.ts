@@ -210,8 +210,9 @@ export function buildApiApp(deps: BuildApiAppDeps): BuiltApiApp {
     return payload;
   });
 
-  app.addHook('onClose', async () => {
+  app.addHook('onClose', () => {
     wsHub.closeAll();
+    return Promise.resolve();
   });
 
   app.after(() => {

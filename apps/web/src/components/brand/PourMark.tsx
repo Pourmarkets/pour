@@ -55,6 +55,7 @@ export function PourMark({
 
   if (expression !== 'default') {
     return (
+      /* eslint-disable-next-line @next/next/no-img-element -- static unoptimized mascot SVG */
       <img
         src={EXPRESSION_SRC[expression]}
         alt={decorative ? '' : title}
@@ -68,12 +69,13 @@ export function PourMark({
   }
 
   return (
-    <span
+      <span
       role={decorative ? undefined : 'img'}
       aria-label={decorative ? undefined : title}
       aria-hidden={decorative ? true : undefined}
       className={`inline-flex shrink-0 items-center justify-center select-none ${className}`.trim()}
     >
+      {/* eslint-disable-next-line @next/next/no-img-element -- static unoptimized brand SVG */}
       <img
         src="/brand/pour-mark-molten.svg"
         alt=""
@@ -83,6 +85,7 @@ export function PourMark({
         draggable={false}
         className="block shrink-0 dark:hidden"
       />
+      {/* eslint-disable-next-line @next/next/no-img-element -- static unoptimized brand SVG */}
       <img
         src="/brand/pour-mark-molten-dark.svg"
         alt=""

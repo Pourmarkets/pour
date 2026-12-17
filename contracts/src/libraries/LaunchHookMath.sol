@@ -58,6 +58,8 @@ library LaunchHookMath {
 
         uint256 remaining = decayEnd - currentTimestamp;
         uint256 excessBps = ((uint256(SNIPER_START_FEE_BPS - baseFee)) * remaining) / SNIPER_DECAY_DURATION;
+        // `excessBps <= SNIPER_START_FEE_BPS - baseFee <= 9900`, so `uint16` cannot truncate.
+        // forge-lint: disable-next-line(unsafe-typecast)
         return baseFee + uint16(excessBps);
     }
 
@@ -128,6 +130,8 @@ library LaunchHookMath {
                 word := calldataload(hookData.offset)
             }
             if ((word >> 160) == 0) {
+                // Upper 96 bits were verified zero on the line above, so `uint160` cast is lossless.
+                // forge-lint: disable-next-line(unsafe-typecast)
                 referrer = address(uint160(word));
             }
         }

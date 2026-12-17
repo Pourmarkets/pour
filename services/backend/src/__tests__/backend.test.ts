@@ -14,9 +14,9 @@ function createFakeDb(order: string[]): IndexerDbHandle {
   return {
     db: {} as IndexerDbHandle['db'],
     sql: {} as IndexerDbHandle['sql'],
-    async close() {
+    close() { return new Promise((resolve) => { resolve((() => {
       order.push('db');
-    },
+    })()); }); },
   };
 }
 
@@ -71,35 +71,38 @@ describe('startBackendService', () => {
     const sharedDb = createFakeDb(shutdownOrder);
     const sharedClient = {
       chain: { id: 99901 },
-      getChainId: vi.fn(async () => 99901),
+      getChainId: vi.fn(() => Promise.resolve(99901)),
     } as unknown as PublicClient;
 
     const createDb = vi.fn(() => sharedDb);
     const rpcCache = createSharedRpcClientCache(() => sharedClient);
-    const startApi = vi.fn(async (_env, opts) => {
+    const startApi = vi.fn((_env, opts) => {
       expect(opts.dbHandle).toBe(sharedDb);
       expect(opts.publicClient).toBe(sharedClient);
-      return {
-        shutdown: async () => {
+      return Promise.resolve({
+        shutdown: () => {
           shutdownOrder.push('api');
+          return Promise.resolve();
         },
-      } as unknown as ApiServiceHandle;
+      } as unknown as ApiServiceHandle);
     });
-    const startIndexer = vi.fn(async (_env, opts) => {
+    const startIndexer = vi.fn((_env, opts) => {
       expect(opts.dbHandle).toBe(sharedDb);
       expect(opts.publicClient).toBe(sharedClient);
-      return {
-        shutdown: async () => {
+      return Promise.resolve({
+        shutdown: () => {
           shutdownOrder.push('indexer');
+          return Promise.resolve();
         },
-      } as unknown as IndexerServiceHandle;
+      } as unknown as IndexerServiceHandle);
     });
     const startKeeper = vi.fn((_env, opts) => {
       expect(opts.dbHandle).toBe(sharedDb);
       expect(opts.publicClient).toBe(sharedClient);
       return {
-        shutdown: async () => {
+        shutdown: () => {
           shutdownOrder.push('keeper');
+          return Promise.resolve();
         },
       } as unknown as KeeperServiceHandle;
     });
@@ -127,11 +130,12 @@ describe('startBackendService', () => {
 
   it('respects individual toggles (api-only mode skips indexer and keeper)', async () => {
     const shutdownOrder: string[] = [];
-    const startApi = vi.fn(async () => ({
-      shutdown: async () => {
+    const startApi = vi.fn(() => Promise.resolve(({
+      shutdown: () => {
         shutdownOrder.push('api');
+        return Promise.resolve();
       },
-    }) as unknown as ApiServiceHandle);
+    }) as unknown as ApiServiceHandle));
     const startIndexer = vi.fn();
     const startKeeper = vi.fn();
 
@@ -145,7 +149,7 @@ describe('startBackendService', () => {
       {
         createDb: () => createFakeDb(shutdownOrder),
         rpcCache: createSharedRpcClientCache(
-          () => ({ getChainId: vi.fn(async () => 99901) }) as unknown as PublicClient,
+          () => ({ getChainId: vi.fn(() => Promise.resolve(99901)) }) as unknown as PublicClient,
         ),
         startApi,
         startIndexer,
@@ -166,16 +170,18 @@ describe('startBackendService', () => {
 
   it('tears down already-started services and closes shared DB when a later component fails during startup', async () => {
     const shutdownOrder: string[] = [];
-    const startApi = vi.fn(async () => ({
-      shutdown: async () => {
+    const startApi = vi.fn(() => Promise.resolve(({
+      shutdown: () => {
         shutdownOrder.push('api');
+        return Promise.resolve();
       },
-    }) as unknown as ApiServiceHandle);
-    const startIndexer = vi.fn(async () => ({
-      shutdown: async () => {
+    }) as unknown as ApiServiceHandle));
+    const startIndexer = vi.fn(() => Promise.resolve(({
+      shutdown: () => {
         shutdownOrder.push('indexer');
+        return Promise.resolve();
       },
-    }) as unknown as IndexerServiceHandle);
+    }) as unknown as IndexerServiceHandle));
     const startKeeper = vi.fn(() => {
       throw new Error('keeper boom');
     });
@@ -184,7 +190,7 @@ describe('startBackendService', () => {
       startBackendService(baseEnv, {
         createDb: () => createFakeDb(shutdownOrder),
         rpcCache: createSharedRpcClientCache(
-          () => ({ getChainId: vi.fn(async () => 99901) }) as unknown as PublicClient,
+          () => ({ getChainId: vi.fn(() => Promise.resolve(99901)) }) as unknown as PublicClient,
         ),
         startApi,
         startIndexer,
@@ -203,7 +209,7 @@ describe('startBackendService', () => {
       startBackendService(baseEnv, {
         createDb: () => createFakeDb(shutdownOrder),
         rpcCache: createSharedRpcClientCache(
-          () => ({ getChainId: vi.fn(async () => 1) }) as unknown as PublicClient,
+          () => ({ getChainId: vi.fn(() => Promise.resolve(1)) }) as unknown as PublicClient,
         ),
         startApi,
       }),

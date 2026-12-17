@@ -16,7 +16,7 @@ describe('runArenaLoop', () => {
 
   it('proposes strictly higher token winner and eligible top referrers inside the 15m challenge window', async () => {
     const gw: ArenaLoopGateway = {
-      getEpochState: vi.fn(async () => ({
+      getEpochState: vi.fn(() => Promise.resolve({
         epoch,
         finalized: false,
         potHype: parseEther('100'),
@@ -25,12 +25,12 @@ describe('runArenaLoop', () => {
         topReferrers: [REF_1, zeroAddress, zeroAddress, zeroAddress, zeroAddress],
         pendingHookArenaPot: parseEther('5'),
       })),
-      getTokenScore: vi.fn(async (_ep, tok) => (tok === TOK_B ? parseEther('80') : parseEther('50'))),
-      getReferrerScore: vi.fn(async (_ep, ref) => (ref === REF_1 ? parseEther('40') : parseEther('25'))),
-      sendFlushArenaPot: vi.fn(async () => TX_HASH),
-      sendProposeTokenWinner: vi.fn(async () => TX_HASH),
-      sendProposeTopReferrer: vi.fn(async () => TX_HASH),
-      sendFinalizeEpoch: vi.fn(async () => TX_HASH),
+      getTokenScore: vi.fn((_ep, tok) => Promise.resolve(tok === TOK_B ? parseEther('80') : parseEther('50'))),
+      getReferrerScore: vi.fn((_ep, ref) => Promise.resolve(ref === REF_1 ? parseEther('40') : parseEther('25'))),
+      sendFlushArenaPot: vi.fn(() => Promise.resolve(TX_HASH)),
+      sendProposeTokenWinner: vi.fn(() => Promise.resolve(TX_HASH)),
+      sendProposeTopReferrer: vi.fn(() => Promise.resolve(TX_HASH)),
+      sendFinalizeEpoch: vi.fn(() => Promise.resolve(TX_HASH)),
     };
 
     const reports = await runArenaLoop({
@@ -51,7 +51,7 @@ describe('runArenaLoop', () => {
 
   it('flushes pending pot and calls finalizeEpoch once challenge window closes', async () => {
     const gw: ArenaLoopGateway = {
-      getEpochState: vi.fn(async () => ({
+      getEpochState: vi.fn(() => Promise.resolve({
         epoch,
         finalized: false,
         potHype: parseEther('100'),
@@ -60,12 +60,12 @@ describe('runArenaLoop', () => {
         topReferrers: [REF_1, REF_2, zeroAddress, zeroAddress, zeroAddress],
         pendingHookArenaPot: 0n,
       })),
-      getTokenScore: vi.fn(async () => 0n),
-      getReferrerScore: vi.fn(async () => 0n),
-      sendFlushArenaPot: vi.fn(async () => TX_HASH),
-      sendProposeTokenWinner: vi.fn(async () => TX_HASH),
-      sendProposeTopReferrer: vi.fn(async () => TX_HASH),
-      sendFinalizeEpoch: vi.fn(async () => TX_HASH),
+      getTokenScore: vi.fn(() => Promise.resolve(0n)),
+      getReferrerScore: vi.fn(() => Promise.resolve(0n)),
+      sendFlushArenaPot: vi.fn(() => Promise.resolve(TX_HASH)),
+      sendProposeTokenWinner: vi.fn(() => Promise.resolve(TX_HASH)),
+      sendProposeTopReferrer: vi.fn(() => Promise.resolve(TX_HASH)),
+      sendFinalizeEpoch: vi.fn(() => Promise.resolve(TX_HASH)),
     };
 
     const reports = await runArenaLoop({
@@ -84,7 +84,7 @@ describe('runArenaLoop', () => {
 
   it('skips active epochs and already finalized epochs cleanly', async () => {
     const gw: ArenaLoopGateway = {
-      getEpochState: vi.fn(async () => ({
+      getEpochState: vi.fn(() => Promise.resolve({
         epoch,
         finalized: true,
         potHype: parseEther('100'),
@@ -93,12 +93,12 @@ describe('runArenaLoop', () => {
         topReferrers: [zeroAddress, zeroAddress, zeroAddress, zeroAddress, zeroAddress],
         pendingHookArenaPot: 0n,
       })),
-      getTokenScore: vi.fn(async () => 0n),
-      getReferrerScore: vi.fn(async () => 0n),
-      sendFlushArenaPot: vi.fn(async () => TX_HASH),
-      sendProposeTokenWinner: vi.fn(async () => TX_HASH),
-      sendProposeTopReferrer: vi.fn(async () => TX_HASH),
-      sendFinalizeEpoch: vi.fn(async () => TX_HASH),
+      getTokenScore: vi.fn(() => Promise.resolve(0n)),
+      getReferrerScore: vi.fn(() => Promise.resolve(0n)),
+      sendFlushArenaPot: vi.fn(() => Promise.resolve(TX_HASH)),
+      sendProposeTokenWinner: vi.fn(() => Promise.resolve(TX_HASH)),
+      sendProposeTopReferrer: vi.fn(() => Promise.resolve(TX_HASH)),
+      sendFinalizeEpoch: vi.fn(() => Promise.resolve(TX_HASH)),
     };
 
     const active = await runArenaLoop({

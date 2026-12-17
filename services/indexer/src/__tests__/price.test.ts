@@ -55,11 +55,11 @@ describe('WHYPE/USDC V3 pool live price service', () => {
     const liqData = encodeAbiParameters([{ type: 'uint128' }], [9_510_731_107_615_880n]);
     const zeroLiqData = encodeAbiParameters([{ type: 'uint128' }], [0n]);
 
-    const call = vi.fn(async ({ to, data }: { to: `0x${string}`; data: `0x${string}` }) => {
+    const call = vi.fn(({ to, data }: { to: `0x${string}`; data: `0x${string}` }) => {
       expect(getAddress(to)).toBe(ELYSIUM_V3_WHYPE_USDC_500);
-      if (data.startsWith('0x3850c7bd')) return { data: slot0Data };
-      if (data.startsWith('0x1a686502')) return { data: liqData };
-      return { data: '0x' as const };
+      if (data.startsWith('0x3850c7bd')) return Promise.resolve({ data: slot0Data });
+      if (data.startsWith('0x1a686502')) return Promise.resolve({ data: liqData });
+      return Promise.resolve({ data: '0x' as const });
     });
 
     const quote = await readLiveHypeUsdPrice({ call }, { nowSeconds: () => 1_797_420_000 });
@@ -69,14 +69,14 @@ describe('WHYPE/USDC V3 pool live price service', () => {
     expect(quote?.liquidity).toBe(9_510_731_107_615_880n);
 
     // Zero liquidity pool -> null (unknown)
-    const emptyCall = vi.fn(async ({ data }: { data: `0x${string}` }) =>
-      data.startsWith('0x3850c7bd') ? { data: slot0Data } : { data: zeroLiqData },
+    const emptyCall = vi.fn(({ data }: { data: `0x${string}` }) =>
+      Promise.resolve(data.startsWith('0x3850c7bd') ? { data: slot0Data } : { data: zeroLiqData }),
     );
     await expect(readLiveHypeUsdPrice({ call: emptyCall })).resolves.toBeNull();
 
     // Unreachable RPC -> null (never falls back to 25)
-    const failingCall = vi.fn(async () => {
-      throw new Error('RPC timeout');
+    const failingCall = vi.fn(() => {
+      return Promise.reject(new Error('RPC timeout'));
     });
     await expect(readLiveHypeUsdPrice({ call: failingCall })).resolves.toBeNull();
   });

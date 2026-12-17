@@ -157,7 +157,7 @@ contract AssetRegistry is IAssetRegistry {
             }
 
             bytes32 hop1Id = _validateV4Pool(route.hop1);
-            bytes32 hop2Id;
+            bytes32 hop2Id = bytes32(0);
 
             if (!route.hasHop2) {
                 if (!_isEmptyPoolKey(route.hop2)) revert PourErrors.InvalidRoute();
@@ -233,10 +233,14 @@ contract AssetRegistry is IAssetRegistry {
 
     /// @dev Validates and persists a single asset configuration.
     function _setAssetConfig(address asset, AssetConfig calldata cfg) internal {
+        // Batch config updates must revert atomically if any entry violates safety caps.
+        // forge-lint: disable-next-line(require-revert-in-loop)
         if (cfg.maxImpactBps == 0 || cfg.maxImpactBps > MAX_IMPACT_BPS) revert PourErrors.InvalidImpactCap();
         if (cfg.minConvertAmount == 0 || cfg.maxClipQuote < cfg.minConvertAmount) {
+            // forge-lint: disable-next-line(require-revert-in-loop)
             revert PourErrors.InvalidClipConfig();
         }
+        // forge-lint: disable-next-line(require-revert-in-loop)
         if (cfg.directQuoteEnabled && cfg.lpRangeTicks <= 0) revert PourErrors.InvalidClipConfig();
 
         _configs[asset] = cfg;

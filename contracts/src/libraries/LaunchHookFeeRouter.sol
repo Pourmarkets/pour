@@ -100,6 +100,8 @@ library LaunchHookFeeRouter {
         bool isNativeHype = (quoteAsset == address(0));
         // solhint-disable-next-line avoid-tx-origin
         address referrer = LaunchHookMath.decodeReferrer(hookData, p.sender, tx.origin);
+        // 24-hour day-one CTO boost window tolerates minor validator timestamp drift.
+        // forge-lint: disable-next-line(block-timestamp)
         bool isCtoDayOne = cfg.isCto && block.timestamp < uint256(cfg.launchedAt) + CTO_BOOST_DURATION;
         uint256 buyQuoteVolume = p.isBuyingMeme ? p.grossQuoteVolume : 0;
 
@@ -148,6 +150,8 @@ library LaunchHookFeeRouter {
                 );
             }
 
+            // Invoked strictly inside `PoolManager` lock; swap fee routing event follows vault settlement.
+            // forge-lint: disable-next-line(reentrancy-events)
             emit SwapFeeRouted(p.poolId, quoteAsset, p.totalFee, s.protocolFee, s.sniperExcess, s.creatorFee, referrer);
             return;
         }
@@ -178,6 +182,8 @@ library LaunchHookFeeRouter {
             pendingPoolCreatorFees[p.poolId] += s.creatorFee;
         }
 
+        // Invoked strictly inside `PoolManager` lock; deferred fee accounting is committed before emitting.
+        // forge-lint: disable-next-line(reentrancy-events)
         emit SwapFeeDeferred(p.poolId, quoteAsset, p.totalFee, referrer);
     }
 
@@ -234,6 +240,8 @@ library LaunchHookFeeRouter {
             tokenBuybackPending[token][quoteAsset] += credited;
         }
 
+        // Called under `LaunchHook.accrueTokenBuyback` `nonReentrant`; balance delta must be measured first.
+        // forge-lint: disable-next-line(reentrancy-events)
         emit TokenBuybackAccrued(token, quoteAsset, msg.sender, credited);
     }
 
@@ -245,6 +253,8 @@ library LaunchHookFeeRouter {
         if (amount == 0) revert PourErrors.NothingToClaim();
 
         teamClaimable[msg.sender][asset] = 0;
+        // Called under `LaunchHook.claimTeamFees` `nonReentrant`; state zeroed before transfer (CEI).
+        // forge-lint: disable-next-line(reentrancy-events)
         emit TeamFeesClaimed(msg.sender, asset, amount);
 
         if (asset == address(0)) {
@@ -284,7 +294,7 @@ library LaunchHookFeeRouter {
         } else if (mode == uint8(VaultMode.TEAM_CTO_SPLIT)) {
             SplitRecipient[] storage splits = teamSplits[poolId];
             uint256 len = splits.length;
-            uint256 distributed;
+            uint256 distributed = 0;
             for (uint256 i; i < len; ++i) {
                 uint256 share = (creatorFee * splits[i].bps) / BPS_DENOMINATOR;
                 if (share > 0) {

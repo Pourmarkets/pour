@@ -11,7 +11,7 @@ const TX_HASH = `0x${'ee'.repeat(32)}` as Hex;
 
 function makeBuybackGateway(overrides: Partial<BuybackLoopGateway> = {}): BuybackLoopGateway {
   return {
-    getVaultState: vi.fn(async () => ({
+    getVaultState: vi.fn(() => Promise.resolve({
       configLocked: true,
       pourToken: POUR_TOKEN,
       pourPoolId: POOL_ID,
@@ -21,17 +21,17 @@ function makeBuybackGateway(overrides: Partial<BuybackLoopGateway> = {}): Buybac
       lastBurnAt: 1_700_000_000,
       whype: ELYSIUM_ADDRESSES.WHYPE,
     })),
-    getPendingErc20State: vi.fn(async () => ({ pending: parseEther('3'), lastConvertAt: 1_700_000_000 })),
-    getQuoteAssetConfig: vi.fn(async () => ({
+    getPendingErc20State: vi.fn(() => Promise.resolve({ pending: parseEther('3'), lastConvertAt: 1_700_000_000 })),
+    getQuoteAssetConfig: vi.fn(() => Promise.resolve({
       minConvertAmount: parseEther('1'),
       maxClipQuote: parseEther('2'),
       cooldownSeconds: 300,
       maxImpactBps: 300,
     })),
-    quoteErc20ToHypeOut: vi.fn(async () => parseEther('10')),
-    quoteHypeToPourOut: vi.fn(async () => parseEther('50000')),
-    sendConvertErc20ToHype: vi.fn(async () => TX_HASH),
-    sendExecuteBuybackBurn: vi.fn(async () => TX_HASH),
+    quoteErc20ToHypeOut: vi.fn(() => Promise.resolve(parseEther('10'))),
+    quoteHypeToPourOut: vi.fn(() => Promise.resolve(parseEther('50000'))),
+    sendConvertErc20ToHype: vi.fn(() => Promise.resolve(TX_HASH)),
+    sendExecuteBuybackBurn: vi.fn(() => Promise.resolve(TX_HASH)),
     ...overrides,
   };
 }
@@ -72,7 +72,7 @@ describe('runBuybackLoop & KeeperRunner', () => {
 
     // Pre-TGE unlocked vault skips $POUR burn cleanly
     const preTgeGw = makeBuybackGateway({
-      getVaultState: vi.fn(async () => ({
+      getVaultState: vi.fn(() => Promise.resolve({
         configLocked: false,
         pourToken: zeroAddress,
         pourPoolId: `0x${'00'.repeat(32)}` as Hex,
@@ -101,7 +101,7 @@ describe('runBuybackLoop & KeeperRunner', () => {
     let targetCalls = 0;
     const runner = new KeeperRunner({
       keeperAddress: getAddress('0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266'),
-      getKeeperBalance: vi.fn(async () => parseEther('0.20')),
+      getKeeperBalance: vi.fn(() => Promise.resolve(parseEther('0.20'))),
       lowGasAlerter: new LowGasAlerter({ chainId: 99901, dryRun: true }),
       targetsProvider: {
         async getTargets() {
@@ -124,8 +124,8 @@ describe('runBuybackLoop & KeeperRunner', () => {
       dividendGateway: {} as never,
       arenaGateway: {} as never,
       buybackGateway: makeBuybackGateway({
-        getVaultState: vi.fn(async () => {
-          throw new Error('rpc timeout');
+        getVaultState: vi.fn(() => {
+          return Promise.reject(new Error('rpc timeout'));
         }),
       }),
       loopIntervalMs: 60_000,

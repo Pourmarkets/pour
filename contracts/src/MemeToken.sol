@@ -29,6 +29,8 @@ contract MemeToken is ERC20, IMemeToken {
     }
 
     /// @inheritdoc IMemeToken
+    // `dividendVault_` is intentionally optional (`address(0)` disables dividend hooks for non-dividend modes).
+    // forge-lint: disable-next-line(missing-zero-check)
     function initialize(string calldata name_, string calldata symbol_, address initialHolder, address dividendVault_)
         external
         override

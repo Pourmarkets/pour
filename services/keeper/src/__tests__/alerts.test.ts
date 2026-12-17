@@ -7,7 +7,7 @@ const KEEPER = getAddress('0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266');
 describe('LowGasAlerter (< 0.25 HYPE Telegram ops alerts)', () => {
   it('sends alert below 0.25 HYPE, suppresses spam during cooldown, and sends single recovery alert', async () => {
     let now = 1_000_000;
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    const fetchMock = vi.fn(() => Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 })));
 
     const alerter = new LowGasAlerter({
       chainId: 99901,
@@ -57,12 +57,12 @@ describe('LowGasAlerter (< 0.25 HYPE Telegram ops alerts)', () => {
 
   it('retries transient HTTP 500, never throws on Telegram outage, and skips in dryRun', async () => {
     let calls = 0;
-    const flakyFetch = vi.fn(async () => {
+    const flakyFetch = vi.fn(() => { return new Promise((resolve) => { resolve((() => {
       calls += 1;
       return calls === 1
         ? new Response('server error', { status: 500 })
         : new Response(JSON.stringify({ ok: true }), { status: 200 });
-    });
+    })()); }); });
 
     const alerter = new LowGasAlerter({
       chainId: 99901,
@@ -78,8 +78,8 @@ describe('LowGasAlerter (< 0.25 HYPE Telegram ops alerts)', () => {
       chainId: 99901,
       telegramBotToken: 'bot-token',
       telegramChatId: '-100123',
-      fetchImpl: vi.fn(async () => {
-        throw new Error('network down');
+      fetchImpl: vi.fn(() => {
+        return Promise.reject(new Error('network down'));
       }) as unknown as typeof fetch,
     });
     const failed = await deadAlerter.checkBalance(KEEPER, parseEther('0.05'));

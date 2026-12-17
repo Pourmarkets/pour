@@ -137,12 +137,12 @@ describe('Solidity-parity PoolKey & quoting helpers', () => {
     const derived = derivePoolKey({ tokenAddress: lowToken, quoteAsset: zeroAddress, launchHook });
 
     const mockBuyClient = {
-      call: vi.fn(async (req: { value?: bigint }) => {
+      call: vi.fn((req: { value?: bigint }) => {
         const out =
           req.value === parseEther('10')
             ? 191_216_581n * 10n ** 18n
             : 231_834n * 10n ** 18n;
-        return { data: encodeAbiParameters([{ type: 'uint256' }], [out]) };
+        return Promise.resolve({ data: encodeAbiParameters([{ type: 'uint256' }], [out]) });
       }),
     };
     const buyQuote = await simulateZapBuy({
@@ -165,7 +165,7 @@ describe('Solidity-parity PoolKey & quoting helpers', () => {
     expect(sellOverride[0]?.stateDiff).toHaveLength(2);
 
     const mockSellClient = {
-      call: vi.fn(async () => ({
+      call: vi.fn(() => Promise.resolve({
         data: encodeAbiParameters([{ type: 'uint256' }], [parseEther('0.45')]),
       })),
     };

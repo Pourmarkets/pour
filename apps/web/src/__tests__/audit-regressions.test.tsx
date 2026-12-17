@@ -529,10 +529,10 @@ describe('Whole-branch audit regressions', () => {
           });
 
           let allowanceValue = 0n;
-          const allowanceRefetch = vi.fn(async () => {
+          const allowanceRefetch = vi.fn(() => { return new Promise((resolve) => { resolve((() => {
             allowanceValue = parseUnits('100', 6);
             return { data: allowanceValue };
-          });
+          })()); }); });
 
           wagmiMock.readContractHandler = ({ functionName }) => {
             if (functionName === 'memeTokenImpl') {
@@ -571,7 +571,7 @@ describe('Whole-branch audit regressions', () => {
           ]);
           const pngFile = new File([validPng], 'token.png', { type: 'image/png' });
           Object.defineProperty(pngFile, 'arrayBuffer', {
-            value: async () => validPng.buffer,
+            value: () => Promise.resolve(validPng.buffer),
           });
           const fileInput = document.getElementById('launch-token-icon') as HTMLInputElement;
           fireEvent.change(fileInput, {
@@ -772,13 +772,13 @@ describe('Whole-branch audit regressions', () => {
         wagmiMock.writeContractAsync.mockResolvedValue(`0x${'ee'.repeat(32)}`);
 
         let simulatedOut = parseEther('1237.5');
-        wagmiMock.publicClientCall.mockImplementation(async (req: { value?: bigint }) => {
+        wagmiMock.publicClientCall.mockImplementation((req: { value?: bigint }) => { return new Promise((resolve) => { resolve((() => {
           const out =
             req.value === parseEther('1')
               ? simulatedOut
               : simulatedOut / 1_000n;
           return { data: encodeAbiParameters([{ type: 'uint256' }], [out]) };
-        });
+        })()); }); });
 
         renderWithProviders(<ZapTradePanel token={sniperToken} />);
 
@@ -919,10 +919,10 @@ describe('Whole-branch audit regressions', () => {
         });
 
         let currentAllowance = 0n;
-        const allowanceRefetch = vi.fn(async () => {
+        const allowanceRefetch = vi.fn(() => { return new Promise((resolve) => { resolve((() => {
           currentAllowance = parseEther('1000');
           return { data: currentAllowance };
-        });
+        })()); }); });
 
         wagmiMock.readContractHandler = ({ functionName }) => {
           if (functionName === 'balanceOf') return { data: parseEther('5000') };
@@ -967,7 +967,7 @@ describe('Whole-branch audit regressions', () => {
         };
 
         // 5 HYPE delivers 80M vs 100M linear spot => 20.00% impact (> 5% warning triggers)
-        wagmiMock.publicClientCall.mockImplementation(async (req: { value?: bigint }) => {
+        wagmiMock.publicClientCall.mockImplementation((req: { value?: bigint }) => { return new Promise((resolve) => { resolve((() => {
           const out =
             req.value === parseEther('5')
               ? parseEther('80000000')
@@ -975,7 +975,7 @@ describe('Whole-branch audit regressions', () => {
                 ? parseEther('100000')
                 : parseEther('9900000');
           return { data: encodeAbiParameters([{ type: 'uint256' }], [out]) };
-        });
+        })()); }); });
 
         renderWithProviders(<ZapTradePanel token={lowLiqToken} />);
 
@@ -988,7 +988,7 @@ describe('Whole-branch audit regressions', () => {
     });
 
     it('blocks ZapTradePanel with "This pair has no Elysium market" when an existing pool pair asset has no live V4/V3 route', async () => {
-      await withConfiguredEnv(async () => {
+      await withConfiguredEnv(() => { return new Promise((resolve) => { resolve((() => {
         wagmiMock.isConnected = true;
         wagmiMock.address = getAddress('0x8888000000000000000000000000000000000001');
         // All 4 route checks return zero/uninitialized
@@ -1012,7 +1012,7 @@ describe('Whole-branch audit regressions', () => {
         const buyBtn = screen.getByRole('button', { name: /^Buy \$SLVRX$/i });
         expect(buyBtn).toBeDisabled();
         expect(wagmiMock.writeContractAsync).not.toHaveBeenCalled();
-      });
+      })()); }); });
     });
   });
 
@@ -1112,7 +1112,7 @@ describe('Whole-branch audit regressions', () => {
 
   describe('[M1] XBeneficiaryCard formats quoteAsset decimals and symbol', () => {
     it('formats escrowed unclaimedWei with exact quote decimals and symbol (USDC 6 dec, EQSPCX 8 dec)', async () => {
-      await withConfiguredEnv(async () => {
+      await withConfiguredEnv(() => { return new Promise((resolve) => { resolve((() => {
         const usdcToken = {
           ...PREVIEW_TOKENS[1]!, // vaultMode 1
           quoteAsset: ELYSIUM_ADDRESSES.USDC,
@@ -1171,7 +1171,7 @@ describe('Whole-branch audit regressions', () => {
           </Providers>,
         );
         expect(screen.getByText(/Escrowed: 1\.5 EQSPCX/i)).toBeInTheDocument();
-      });
+      })()); }); });
     });
   });
 
@@ -1275,7 +1275,7 @@ describe('Whole-branch audit regressions', () => {
       const liveRegistry = getAddress('0x9999000000000000000000000000000000000099');
 
       await withConfiguredEnv(
-        async () => {
+        () => { return new Promise((resolve) => { resolve((() => {
           // 1. While montraRegistry is loading, MUST NOT return eligible even if ctoUsed=false
           wagmiMock.readContractHandler = ({ functionName }) => {
             if (functionName === 'montraRegistry') return { data: undefined, isLoading: true };
@@ -1330,7 +1330,7 @@ describe('Whole-branch audit regressions', () => {
           expect(
             screen.getByText(/Eligible for Verified Montra CTO · 1\.2x Day-1 Arena Ranking Boost/i),
           ).toBeInTheDocument();
-        },
+        })()); }); },
         { NEXT_PUBLIC_MONTRA_REGISTRY_ADDRESS: undefined },
       );
     });
@@ -1364,7 +1364,7 @@ describe('Whole-branch audit regressions', () => {
       });
     });
 
-    it('passes challenge status from ArenaView into ArenaReferrerTable', async () => {
+    it('passes challenge status from ArenaView into ArenaReferrerTable', () => { return new Promise((resolve) => { resolve((() => {
       vi.useFakeTimers();
       const baseEpoch = 20431;
       const arena = getPreviewArenaLeaderboard(baseEpoch);
@@ -1387,7 +1387,7 @@ describe('Whole-branch audit regressions', () => {
       expect(
         screen.getAllByRole('button', { name: /Propose Top Referrer/i }).length,
       ).toBeGreaterThan(0);
-    });
+    })()); }); });
   });
 
   describe('[Part B] Editorial 404 NotFound page', () => {

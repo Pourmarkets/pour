@@ -46,6 +46,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
+    "lint": "eslint src --max-warnings 0",
     "test": "vitest run",
     "db:push": "drizzle-kit push --force",
     "dev": "node --watch --experimental-strip-types src/index.ts",

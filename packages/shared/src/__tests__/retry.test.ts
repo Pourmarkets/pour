@@ -53,7 +53,7 @@ describe('bounded concurrency limiter & 429/5xx exponential retry', () => {
   it('retries 429 and 5xx errors with exponential backoff until success', async () => {
     let attempts = 0;
     const result = await withRetry(
-      async () => {
+      () => { return new Promise((resolve) => { resolve((() => {
         attempts += 1;
         if (attempts === 1) {
           throw new HttpStatusError(429, 'Too Many Requests');
@@ -62,7 +62,7 @@ describe('bounded concurrency limiter & 429/5xx exponential retry', () => {
           throw new HttpStatusError(503, 'Service Unavailable');
         }
         return 'ok';
-      },
+      })()); }); },
       { maxAttempts: 4, baseDelayMs: 5, maxDelayMs: 20 },
     );
 
@@ -74,10 +74,10 @@ describe('bounded concurrency limiter & 429/5xx exponential retry', () => {
     let attempts = 0;
     await expect(
       withRetry(
-        async () => {
+        () => { return new Promise((resolve) => { resolve((() => {
           attempts += 1;
           throw new HttpStatusError(400, 'Bad Request');
-        },
+        })()); }); },
         { maxAttempts: 4, baseDelayMs: 5, maxDelayMs: 20 },
       ),
     ).rejects.toThrow('Bad Request');
@@ -92,10 +92,10 @@ describe('bounded concurrency limiter & 429/5xx exponential retry', () => {
     let attempts = 0;
     await expect(
       withRetry(
-        async () => {
+        () => { return new Promise((resolve) => { resolve((() => {
           attempts += 1;
           throw new HttpStatusError(500, `fail-${attempts}`);
-        },
+        })()); }); },
         { maxAttempts: 3, baseDelayMs: 2, maxDelayMs: 5 },
       ),
     ).rejects.toThrow('fail-3');
@@ -106,13 +106,13 @@ describe('bounded concurrency limiter & 429/5xx exponential retry', () => {
   it('recurses into viem-style nested error.cause for HTTP 500 retry and HTTP 400 fail-fast', async () => {
     let attempts = 0;
     const retried = await withRetry(
-      async () => {
+      () => { return new Promise((resolve) => { resolve((() => {
         attempts += 1;
         if (attempts === 1) {
           throw new Error('RpcRequestError', { cause: new HttpStatusError(500, 'Upstream 500') });
         }
         return 'recovered';
-      },
+      })()); }); },
       { maxAttempts: 3, baseDelayMs: 2, maxDelayMs: 5 },
     );
     expect(retried).toBe('recovered');
@@ -121,12 +121,12 @@ describe('bounded concurrency limiter & 429/5xx exponential retry', () => {
     let failFastAttempts = 0;
     await expect(
       withRetry(
-        async () => {
+        () => { return new Promise((resolve) => { resolve((() => {
           failFastAttempts += 1;
           throw new Error('ContractFunctionExecutionError', {
             cause: new Error('RpcRequestError', { cause: new HttpStatusError(400, 'Invalid params') }),
           });
-        },
+        })()); }); },
         { maxAttempts: 4, baseDelayMs: 2, maxDelayMs: 5 },
       ),
     ).rejects.toThrow('ContractFunctionExecutionError');
@@ -145,9 +145,9 @@ describe('bounded concurrency limiter & 429/5xx exponential retry', () => {
   });
 
   it('rejects NaN and Infinity delay bounds in withRetry', async () => {
-    await expect(withRetry(async () => 'x', { baseDelayMs: Number.NaN })).rejects.toThrow(RangeError);
+    await expect(withRetry(() => Promise.resolve('x'), { baseDelayMs: Number.NaN })).rejects.toThrow(RangeError);
     await expect(
-      withRetry(async () => 'x', { maxDelayMs: Number.POSITIVE_INFINITY }),
+      withRetry(() => Promise.resolve('x'), { maxDelayMs: Number.POSITIVE_INFINITY }),
     ).rejects.toThrow(RangeError);
   });
 

@@ -278,6 +278,8 @@ contract PourLens {
         }
         uint256 remaining = decayEnd - timestamp;
         uint256 excessBps = ((uint256(SNIPER_START_FEE_BPS - baseFeeBps)) * remaining) / SNIPER_DECAY_DURATION;
+        // `excessBps <= SNIPER_START_FEE_BPS - baseFeeBps <= 9900`, so `uint16` cannot truncate.
+        // forge-lint: disable-next-line(unsafe-typecast)
         return baseFeeBps + uint16(excessBps);
     }
 
@@ -290,8 +292,11 @@ contract PourLens {
             return viewData;
         }
 
+        // Read-only periphery view batched across callers by `getTokensOverview`.
+        // forge-lint: disable-next-line(calls-loop)
         PoolId pid = launchHook.tokenToPoolId(token);
         bytes32 rawPid = PoolId.unwrap(pid);
+        // forge-lint: disable-next-line(calls-loop)
         if (rawPid == bytes32(0) || !launchHook.poolAuthorized(pid)) {
             return viewData;
         }
@@ -307,17 +312,25 @@ contract PourLens {
         viewData.sqrtPriceX96 = sqrtPriceX96;
         viewData.tick = tick;
         viewData.liquidity = StateLibrary.getLiquidity(poolManager, pid);
+        // Read-only lens state reads; invoked inside batched periphery view loops.
+        // forge-lint: disable-next-line(calls-loop)
         viewData.effectiveBuyFeeBps = launchHook.devBuyBypass(pid)
             ? cfg.totalFeeBps
             : computeEffectiveBuyFeeBps(cfg.totalFeeBps, cfg.launchedAt, cfg.antiSniperEnabled, block.timestamp);
         viewData.totalSupply = _safeTotalSupply(token);
         viewData.deadBalance = _safeBalanceOf(token, DEAD_ADDRESS);
+        // forge-lint: disable-next-line(calls-loop)
         viewData.totalTokenBurned = launchHook.totalTokenBurned(token);
+        // forge-lint: disable-next-line(calls-loop)
         viewData.tokenBuybackPending = launchHook.tokenBuybackPending(token, cfg.quoteAsset);
+        // forge-lint: disable-next-line(calls-loop)
         viewData.lastTokenBuybackAt = launchHook.lastTokenBuybackAt(token);
+        // forge-lint: disable-next-line(calls-loop)
         viewData.pendingPoolCreatorFees = launchHook.pendingPoolCreatorFees(pid);
+        // forge-lint: disable-next-line(calls-loop)
         viewData.ctoOriginAddress = launchFactory.tokenCtoOrigin(token);
         viewData.dividend = _readDividendView(token);
+        // forge-lint: disable-next-line(calls-loop)
         viewData.teamSplits = launchHook.getTeamSplits(pid);
     }
 
@@ -348,12 +361,16 @@ contract PourLens {
         AccountTokenPosition[] memory positions = new AccountTokenPosition[](tokenLen);
         for (uint256 i; i < tokenLen; ++i) {
             address token = tokens[i];
+            // Read-only batched lens query; only `rewardAsset` and `registered` are needed per position.
+            // forge-lint: disable-next-line(calls-loop, unused-return)
             (, address rewardAsset,,,,,,,, bool registered) = dividendVault.tokenStates(token);
             positions[i] = AccountTokenPosition({
                 token: token,
                 balance: _safeBalanceOf(token, account),
+                // forge-lint: disable-next-line(calls-loop)
                 pendingDividend: dividendVault.pendingReward(token, account),
                 dividendRewardAsset: registered ? rewardAsset : address(0),
+                // forge-lint: disable-next-line(calls-loop)
                 dividendExcluded: dividendVault.isExcluded(token, account)
             });
         }
@@ -365,8 +382,12 @@ contract PourLens {
             address asset = quoteAssets[i];
             claims[i] = AccountAssetClaims({
                 asset: asset,
+                // Read-only batched lens queries for account portfolio claims.
+                // forge-lint: disable-next-line(calls-loop)
                 referralClaimable: referralVault.claimable(account, asset),
+                // forge-lint: disable-next-line(calls-loop)
                 pendingDeferredReferral: launchHook.pendingReferralFees(account, asset),
+                // forge-lint: disable-next-line(calls-loop)
                 teamClaimable: launchHook.teamClaimable(account, asset)
             });
         }
@@ -401,7 +422,10 @@ contract PourLens {
         snapshot.epochPot = dailyArena.epochPot(epoch);
         snapshot.pendingHookArenaPot = launchHook.pendingArenaPot(epoch);
         snapshot.finalized = finalized;
+        // Read-only UI snapshot mirroring DailyArena epoch and challenge window timestamps.
+        // forge-lint: disable-next-line(block-timestamp)
         snapshot.challengeWindowOpen = block.timestamp >= epochEnd && block.timestamp < challengeWindowEnd;
+        // forge-lint: disable-next-line(block-timestamp)
         snapshot.canFinalize = !finalized && block.timestamp >= challengeWindowEnd;
         snapshot.leadingToken = dailyArena.leadingToken(epoch);
         snapshot.leadingTokenScore = dailyArena.leadingTokenScore(epoch);
@@ -411,6 +435,8 @@ contract PourLens {
         for (uint256 i; i < 5; ++i) {
             address ref = board[i];
             if (ref != address(0)) {
+                // Read-only batched lens query across the 5 leaderboard slots.
+                // forge-lint: disable-next-line(calls-loop)
                 snapshot.topReferrerScores[i] = dailyArena.referrerScore(epoch, ref);
             }
         }
@@ -419,11 +445,16 @@ contract PourLens {
         ArenaTokenMetric[] memory tokenMetrics = new ArenaTokenMetric[](tokenLen);
         for (uint256 i; i < tokenLen; ++i) {
             address token = candidateTokens[i];
+            // Read-only batched lens queries for arena token candidates.
+            // forge-lint: disable-next-line(calls-loop)
             uint256 score = dailyArena.tokenScore(epoch, token);
             tokenMetrics[i] = ArenaTokenMetric({
                 token: token,
+                // forge-lint: disable-next-line(calls-loop)
                 fees: dailyArena.epochTokenFees(epoch, token),
+                // forge-lint: disable-next-line(calls-loop)
                 uniqueBuyers: dailyArena.epochTokenUniqueBuyers(epoch, token),
+                // forge-lint: disable-next-line(calls-loop)
                 ctoBoost: dailyArena.epochTokenCtoBoost(epoch, token),
                 score: score,
                 eligible: score > 0
@@ -435,10 +466,14 @@ contract PourLens {
         ArenaReferrerMetric[] memory refMetrics = new ArenaReferrerMetric[](refLen);
         for (uint256 i; i < refLen; ++i) {
             address ref = candidateReferrers[i];
+            // Read-only batched lens queries for arena referrer candidates.
+            // forge-lint: disable-next-line(calls-loop)
             uint256 score = dailyArena.referrerScore(epoch, ref);
             refMetrics[i] = ArenaReferrerMetric({
                 referrer: ref,
+                // forge-lint: disable-next-line(calls-loop)
                 fees: dailyArena.epochRefFees(epoch, ref),
+                // forge-lint: disable-next-line(calls-loop)
                 uniqueUsers: dailyArena.epochRefUniqueUsers(epoch, ref),
                 score: score,
                 eligible: score > 0
@@ -456,8 +491,12 @@ contract PourLens {
         view
         returns (XVaultOverview memory overview)
     {
+        // Read-only batched lens queries invoked by `getXVaultsOverview`.
+        // forge-lint: disable-next-line(calls-loop)
         address bound = socialFeeVault.boundWallet(handleHash);
+        // forge-lint: disable-next-line(calls-loop)
         uint256 firstAt = socialFeeVault.firstAccruedAt(token, handleHash);
+        // forge-lint: disable-next-line(calls-loop)
         uint256 expiresAt = firstAt == 0 ? 0 : firstAt + socialFeeVault.UNCLAIMED_EXPIRY();
 
         overview = XVaultOverview({
@@ -465,11 +504,16 @@ contract PourLens {
             handleHash: handleHash,
             quoteAsset: quoteAsset,
             boundWallet: bound,
+            // forge-lint: disable-next-line(calls-loop)
             boundXUserId: socialFeeVault.boundXUserId(handleHash),
+            // forge-lint: disable-next-line(calls-loop)
             nonce: socialFeeVault.nonces(handleHash),
+            // forge-lint: disable-next-line(calls-loop)
             unclaimed: socialFeeVault.unclaimed(token, handleHash, quoteAsset),
             firstAccruedAt: firstAt,
             expiresAt: expiresAt,
+            // Read-only expiry flag mirroring SocialFeeVault's 60-day expiry window.
+            // forge-lint: disable-next-line(block-timestamp)
             isExpired: bound == address(0) && expiresAt != 0 && block.timestamp >= expiresAt
         });
     }
@@ -524,12 +568,19 @@ contract PourLens {
             address asset = quoteAssets[i];
             balances[i] = ProtocolQuoteBalance({
                 asset: asset,
+                // Read-only batched protocol telemetry queries across quote assets.
+                // forge-lint: disable-next-line(calls-loop)
                 pendingHookPourFees: launchHook.pendingPourFees(asset),
+                // forge-lint: disable-next-line(calls-loop)
                 pendingHookTreasuryFees: launchHook.pendingTreasuryFees(asset),
                 pourPendingErc20: asset == address(0)
+                    // forge-lint: disable-next-line(calls-loop)
                     ? pourBuybackVault.pendingHype()
+                    // forge-lint: disable-next-line(calls-loop)
                     : pourBuybackVault.pendingErc20(asset),
+                // forge-lint: disable-next-line(calls-loop)
                 referralTotalUnclaimed: referralVault.totalUnclaimed(asset),
+                // forge-lint: disable-next-line(calls-loop)
                 treasuryClaimable: launchHook.teamClaimable(treasuryAddr, asset)
             });
         }
@@ -542,6 +593,8 @@ contract PourLens {
         uint256 len = assets.length;
         configs = new AssetConfig[](len);
         for (uint256 i; i < len; ++i) {
+            // Read-only batched lens query across configured assets.
+            // forge-lint: disable-next-line(calls-loop)
             configs[i] = assetRegistry.getAssetConfig(assets[i]);
         }
     }
@@ -561,6 +614,8 @@ contract PourLens {
             VaultMode vaultMode,
             address dividendRewardAsset,
             bytes32 xHandleHash
+            // Read-only helper invoked inside `getTokensOverview` batch loop.
+            // forge-lint: disable-next-line(calls-loop)
         ) = launchHook.poolConfigs(pid);
 
         cfg = PoolConfig({
@@ -581,6 +636,8 @@ contract PourLens {
 
     /// @dev Reads `PoolKey` for `pid` from `launchHook`.
     function _readPoolKey(PoolId pid) internal view returns (PoolKey memory key) {
+        // Read-only helper invoked inside `getTokensOverview` batch loop.
+        // forge-lint: disable-next-line(calls-loop)
         (Currency currency0, Currency currency1, uint24 fee, int24 tickSpacing, IHooks hooks) = launchHook.poolKeys(pid);
         key = PoolKey({currency0: currency0, currency1: currency1, fee: fee, tickSpacing: tickSpacing, hooks: hooks});
     }
@@ -598,16 +655,24 @@ contract PourLens {
             uint40 lastConvertAt,
             uint40 firstPendingSince,
             bool registered
+            // Read-only helper invoked inside `getTokensOverview` batch loop.
+            // forge-lint: disable-next-line(calls-loop)
         ) = dividendVault.tokenStates(token);
 
         bool emergencyReady = registered && eligibleSupply > 0 && firstPendingSince != 0
+            // Read-only emergency readiness check mirroring vault 24h stall window.
+            // forge-lint: disable-next-line(calls-loop, block-timestamp)
             && block.timestamp >= uint256(firstPendingSince) + dividendVault.EMERGENCY_STALL_WINDOW();
 
         if (emergencyReady) {
+            // Read-only batched lens reads for emergency route validation.
+            // forge-lint: disable-next-line(calls-loop)
             AssetConfig memory quoteCfg = assetRegistry.getAssetConfig(quoteAsset);
+            // forge-lint: disable-next-line(calls-loop)
             AssetConfig memory rewardCfg = assetRegistry.getAssetConfig(rewardAsset);
             PairRoute memory route;
             if (quoteAsset != rewardAsset) {
+                // forge-lint: disable-next-line(calls-loop)
                 route = assetRegistry.getPairRoute(quoteAsset, rewardAsset);
             }
             uint128 effectiveMaxClip = route.maxClipQuote != 0 && route.maxClipQuote < quoteCfg.maxClipQuote
@@ -616,18 +681,27 @@ contract PourLens {
             bool clipValid = quoteCfg.minConvertAmount > 0 && effectiveMaxClip >= quoteCfg.minConvertAmount
                 && pendingQuote >= quoteCfg.minConvertAmount;
             bool cooldownElapsed =
+            // Read-only cooldown check mirroring vault conversion cooldown.
+            // forge-lint: disable-next-line(block-timestamp)
                 lastConvertAt == 0 || block.timestamp >= uint256(lastConvertAt) + uint256(rewardCfg.cooldownSeconds);
             bool routeValid = true;
             if (quoteAsset != rewardAsset) {
                 if (route.venue == RouteVenue.V3) {
                     routeValid = route.twapPool != address(0) && route.v3FeeTier != 0;
                 } else if (route.venue == RouteVenue.V4) {
+                    // forge-lint: disable-next-line(calls-loop)
                     address fillerAddr = address(dividendVault.filler());
                     if (rewardAsset == address(0) || fillerAddr == address(0)) {
                         routeValid = false;
                     } else {
-                        (uint256 rateE18, uint40 updatedAt, uint32 maxAge,) =
-                            dividendVault.filler().rates(quoteAsset, rewardAsset);
+                        (
+                            uint256 rateE18,
+                            uint40 updatedAt,
+                            uint32 maxAge,
+                            // Read-only rate freshness check; spread field is unused for readiness boolean.
+                            // forge-lint: disable-next-line(calls-loop, unused-return)
+                        ) = dividendVault.filler().rates(quoteAsset, rewardAsset);
+                        // forge-lint: disable-next-line(block-timestamp)
                         routeValid = rateE18 > 0 && block.timestamp <= uint256(updatedAt) + uint256(maxAge)
                             && _safeBalanceOf(rewardAsset, fillerAddr) > 0;
                     }
@@ -656,6 +730,8 @@ contract PourLens {
     /// @dev Safely reads `IERC20.totalSupply()`, returning `0` if `token` has no bytecode, reverts, or returns `< 32` bytes.
     function _safeTotalSupply(address token) internal view returns (uint256) {
         if (token == address(0) || token.code.length == 0) return 0;
+        // Read-only staticcall used inside batched periphery view helpers.
+        // forge-lint: disable-next-line(calls-loop)
         (bool ok, bytes memory ret) = token.staticcall(abi.encodeCall(IERC20.totalSupply, ()));
         if (!ok || ret.length < 32) return 0;
         return abi.decode(ret, (uint256));
@@ -664,6 +740,8 @@ contract PourLens {
     /// @dev Safely reads `IERC20.balanceOf(account)`, returning `0` if `token` has no bytecode, reverts, or returns `< 32` bytes.
     function _safeBalanceOf(address token, address account) internal view returns (uint256) {
         if (token == address(0) || token.code.length == 0) return 0;
+        // Read-only staticcall used inside batched periphery view helpers.
+        // forge-lint: disable-next-line(calls-loop)
         (bool ok, bytes memory ret) = token.staticcall(abi.encodeCall(IERC20.balanceOf, (account)));
         if (!ok || ret.length < 32) return 0;
         return abi.decode(ret, (uint256));

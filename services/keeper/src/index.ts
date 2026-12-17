@@ -72,9 +72,9 @@ export async function startKeeperService(
   const targetsProvider: KeeperTargetsProvider = dbHandle
     ? new PostgresKeeperTargetsProvider(dbHandle.db)
     : {
-        async getTargets(nowSeconds: number) {
+        getTargets(nowSeconds: number) {
           const currentEpoch = BigInt(Math.floor(nowSeconds / Number(EPOCH_DURATION)));
-          return {
+          return Promise.resolve({
             quoteAssets: [
               zeroAddress,
               ELYSIUM_ADDRESSES.WHYPE,
@@ -95,7 +95,7 @@ export async function startKeeperService(
             buybackCandidates: [],
             arenaCandidateTokens: [],
             arenaCandidateReferrers: [],
-          };
+          });
         },
       };
 

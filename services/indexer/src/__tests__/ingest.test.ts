@@ -172,10 +172,10 @@ describe('ElysiumIndexer (108ms adaptive ingester & reorg rollback)', () => {
     const queriedRanges: Array<[bigint, bigint]> = [];
 
     const rpc: IndexerRpcClient = {
-      async getBlockNumber() {
-        return 2000n;
+      getBlockNumber() {
+        return Promise.resolve(2000n);
       },
-      async getLogs({ fromBlock, toBlock }) {
+      getLogs({ fromBlock, toBlock }) { return new Promise((resolve) => { resolve((() => {
         queriedRanges.push([fromBlock, toBlock]);
         const span = toBlock - fromBlock + 1n;
         if (fromBlock === 100n && span > 125n) {
@@ -183,14 +183,14 @@ describe('ElysiumIndexer (108ms adaptive ingester & reorg rollback)', () => {
           throw err;
         }
         return [];
-      },
-      async getBlock({ blockNumber }) {
-        return {
+      })()); }); },
+      getBlock({ blockNumber }) {
+        return Promise.resolve({
           number: blockNumber,
           hash: hashFor(`canon-${blockNumber}`),
           parentHash: hashFor(`canon-${blockNumber - 1n}`),
           timestamp: 1_700_000_000 + Number(blockNumber - 100n),
-        };
+        });
       },
     };
 
@@ -241,16 +241,16 @@ describe('ElysiumIndexer (108ms adaptive ingester & reorg rollback)', () => {
     let maxConcurrentFetches = 0;
 
     const rpc: IndexerRpcClient = {
-      async getBlockNumber() {
-        return 599n;
+      getBlockNumber() {
+        return Promise.resolve(599n);
       },
-      async getLogs() {
-        return [
+      getLogs() {
+        return Promise.resolve([
           encodePoolRegisteredLog(100n, tx1, 0),
           encodeTokenLaunchedLog(100n, tx1, 1),
           encodePoolSwapLog(120n, tx2, 0, q96, -1_000_000_000_000_000_000n, 1_000_000_000_000_000_000n),
           encodePoolSwapLog(550n, tx3, 0, q96 * 2n, -1_000_000_000_000_000_000n, 500_000_000_000_000_000n),
-        ];
+        ]);
       },
       async getBlock({ blockNumber }) {
         activeFetches += 1;
@@ -319,16 +319,16 @@ describe('ElysiumIndexer (108ms adaptive ingester & reorg rollback)', () => {
 
     const q96 = 1n << 96n;
     const rpc: IndexerRpcClient = {
-      async getBlockNumber() {
-        return currentHead;
+      getBlockNumber() {
+        return Promise.resolve(currentHead);
       },
-      async getBlock({ blockNumber }) {
+      getBlock({ blockNumber }) { return new Promise((resolve) => { resolve((() => {
         const table = reorged ? forkB : forkA;
         const header = table[Number(blockNumber)];
         if (!header) throw new Error(`Missing mock block ${blockNumber}`);
         return header;
-      },
-      async getLogs({ fromBlock, toBlock }) {
+      })()); }); },
+      getLogs({ fromBlock, toBlock }) { return new Promise((resolve) => { resolve((() => {
         const allLogs: RawRpcLog[] = !reorged
           ? [
               encodePoolRegisteredLog(100n, hashFor('tx-100'), 0),
@@ -343,7 +343,7 @@ describe('ElysiumIndexer (108ms adaptive ingester & reorg rollback)', () => {
               encodeHypeSwapRecordedLog(103n, hashFor('txB-103'), 0, epoch, MIN_BUYER_THRESHOLD, 250n, 80n),
             ];
         return allLogs.filter((l) => l.blockNumber >= fromBlock && l.blockNumber <= toBlock);
-      },
+      })()); }); },
     };
 
     const indexer = new ElysiumIndexer({ config, rpc, store });
@@ -380,19 +380,19 @@ describe('ElysiumIndexer (108ms adaptive ingester & reorg rollback)', () => {
     const store = new InMemoryIndexerStore();
 
     const rpc: IndexerRpcClient = {
-      async getBlockNumber() {
-        return 1_000n;
+      getBlockNumber() {
+        return Promise.resolve(1_000n);
       },
-      async getLogs() {
-        return [];
+      getLogs() {
+        return Promise.resolve([]);
       },
-      async getBlock({ blockNumber }) {
-        return {
+      getBlock({ blockNumber }) {
+        return Promise.resolve({
           number: blockNumber,
           hash: hashFor(`h-${blockNumber}`),
           parentHash: hashFor(`h-${blockNumber - 1n}`),
           timestamp: 1_700_000_000 + Number(blockNumber),
-        };
+        });
       },
     };
 
@@ -419,10 +419,10 @@ describe('ElysiumIndexer (108ms adaptive ingester & reorg rollback)', () => {
     // Case 1: Same-height tip reorg at block 101 (head remains 101, hash flips from A-101 to B-101)
     let tipFork: 'A' | 'B' = 'A';
     const rpcSameHeight: IndexerRpcClient = {
-      async getBlockNumber() {
-        return 101n;
+      getBlockNumber() {
+        return Promise.resolve(101n);
       },
-      async getBlock({ blockNumber }) {
+      getBlock({ blockNumber }) { return new Promise((resolve) => { resolve((() => {
         const prefix = blockNumber === 101n ? tipFork : 'A';
         return {
           number: blockNumber,
@@ -430,13 +430,13 @@ describe('ElysiumIndexer (108ms adaptive ingester & reorg rollback)', () => {
           parentHash: hashFor(`A-${blockNumber - 1n}`),
           timestamp: baseTs + Number(blockNumber),
         };
-      },
-      async getLogs({ fromBlock, toBlock }) {
+      })()); }); },
+      getLogs({ fromBlock, toBlock }) { return new Promise((resolve) => { resolve((() => {
         if (tipFork === 'B' && fromBlock <= 101n && toBlock >= 101n) {
           return [encodeSocialCreditLog(101n, hashFor('txB-tip'), 0, 777n)];
         }
         return [];
-      },
+      })()); }); },
     };
 
     const indexer = new ElysiumIndexer({ config, rpc: rpcSameHeight, store });
@@ -453,10 +453,10 @@ describe('ElysiumIndexer (108ms adaptive ingester & reorg rollback)', () => {
     // Case 2: Missing storedPrev row falls back to state.lastIndexedHash
     store.blocks.delete(101n);
     const rpcMissingPrev: IndexerRpcClient = {
-      async getBlockNumber() {
-        return 102n;
+      getBlockNumber() {
+        return Promise.resolve(102n);
       },
-      async getBlock({ blockNumber }) {
+      getBlock({ blockNumber }) { return new Promise((resolve) => { resolve((() => {
         if (blockNumber >= 101n) {
           return {
             number: blockNumber,
@@ -471,9 +471,9 @@ describe('ElysiumIndexer (108ms adaptive ingester & reorg rollback)', () => {
           parentHash: hashFor(`A-${blockNumber - 1n}`),
           timestamp: baseTs + Number(blockNumber),
         };
-      },
-      async getLogs() {
-        return [];
+      })()); }); },
+      getLogs() {
+        return Promise.resolve([]);
       },
     };
     const indexerMissingPrev = new ElysiumIndexer({ config, rpc: rpcMissingPrev, store });
@@ -485,10 +485,10 @@ describe('ElysiumIndexer (108ms adaptive ingester & reorg rollback)', () => {
     const store3 = new InMemoryIndexerStore();
     let getLogsAttempts = 0;
     const rpcLogMismatch: IndexerRpcClient = {
-      async getBlockNumber() {
-        return 100n;
+      getBlockNumber() {
+        return Promise.resolve(100n);
       },
-      async getLogs() {
+      getLogs() { return new Promise((resolve) => { resolve((() => {
         getLogsAttempts += 1;
         return [
           {
@@ -496,14 +496,14 @@ describe('ElysiumIndexer (108ms adaptive ingester & reorg rollback)', () => {
             blockHash: getLogsAttempts === 1 ? hashFor('stale-100') : hashFor('canon-100'),
           },
         ];
-      },
-      async getBlock({ blockNumber }) {
-        return {
+      })()); }); },
+      getBlock({ blockNumber }) {
+        return Promise.resolve({
           number: blockNumber,
           hash: hashFor('canon-100'),
           parentHash: hashFor('canon-99'),
           timestamp: baseTs,
-        };
+        });
       },
     };
     const indexerLogMismatch = new ElysiumIndexer({ config, rpc: rpcLogMismatch, store: store3 });
@@ -518,23 +518,23 @@ describe('ElysiumIndexer (108ms adaptive ingester & reorg rollback)', () => {
     const queriedSpans: Array<[bigint, bigint]> = [];
 
     const rpcShortHead: IndexerRpcClient = {
-      async getBlockNumber() {
-        return 109n; // Only 10 blocks ahead despite batchSize=500
+      getBlockNumber() {
+        return Promise.resolve(109n); // Only 10 blocks ahead despite batchSize=500
       },
-      async getLogs({ fromBlock, toBlock }) {
+      getLogs({ fromBlock, toBlock }) { return new Promise((resolve) => { resolve((() => {
         queriedSpans.push([fromBlock, toBlock]);
         if (toBlock - fromBlock + 1n > 5n) {
           throw Object.assign(new Error('query returned more than 10000 results'), { code: -32005 });
         }
         return [];
-      },
-      async getBlock({ blockNumber }) {
-        return {
+      })()); }); },
+      getBlock({ blockNumber }) {
+        return Promise.resolve({
           number: blockNumber,
           hash: hashFor(`h-${blockNumber}`),
           parentHash: hashFor(`h-${blockNumber - 1n}`),
           timestamp: 1_700_000_000 + Number(blockNumber),
-        };
+        });
       },
     };
 
@@ -555,19 +555,19 @@ describe('ElysiumIndexer (108ms adaptive ingester & reorg rollback)', () => {
 
     // Single-block -32005 must NOT loop indefinitely; throws cleanly with block context
     const rpcSingleFail: IndexerRpcClient = {
-      async getBlockNumber() {
-        return 100n;
+      getBlockNumber() {
+        return Promise.resolve(100n);
       },
-      async getLogs() {
-        throw Object.assign(new Error('query returned more than 10000 results'), { code: -32005 });
+      getLogs() {
+        return Promise.reject(Object.assign(new Error('query returned more than 10000 results'), { code: -32005 }));
       },
-      async getBlock({ blockNumber }) {
-        return {
+      getBlock({ blockNumber }) {
+        return Promise.resolve({
           number: blockNumber,
           hash: hashFor(`h-${blockNumber}`),
           parentHash: hashFor(`h-${blockNumber - 1n}`),
           timestamp: 1_700_000_000,
-        };
+        });
       },
     };
     const indexerSingleFail = new ElysiumIndexer({
@@ -585,22 +585,22 @@ describe('ElysiumIndexer (108ms adaptive ingester & reorg rollback)', () => {
     const errors: unknown[] = [];
 
     const rpc: IndexerRpcClient = {
-      async getBlockNumber() {
+      getBlockNumber() { return new Promise((resolve) => { resolve((() => {
         if (shouldFail) {
           throw new Error('upstream unavailable');
         }
         return 99n;
+      })()); }); },
+      getLogs() {
+        return Promise.resolve([]);
       },
-      async getLogs() {
-        return [];
-      },
-      async getBlock({ blockNumber }) {
-        return {
+      getBlock({ blockNumber }) {
+        return Promise.resolve({
           number: blockNumber,
           hash: hashFor(`h-${blockNumber}`),
           parentHash: hashFor(`h-${blockNumber - 1n}`),
           timestamp: 1_700_000_000,
-        };
+        });
       },
     };
 

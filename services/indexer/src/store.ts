@@ -1527,25 +1527,26 @@ export class InMemoryIndexerStore implements IndexerStore {
     }
   }
 
-  async getState(): Promise<IndexerStateSnapshot | null> {
-    return this.state ? { ...this.state } : null;
+  getState(): Promise<IndexerStateSnapshot | null> {
+    return Promise.resolve(this.state ? { ...this.state } : null);
   }
 
-  async getBlock(blockNumber: bigint): Promise<IndexedBlockRecord | null> {
-    return this.blocks.get(blockNumber) ?? null;
+  getBlock(blockNumber: bigint): Promise<IndexedBlockRecord | null> {
+    return Promise.resolve(this.blocks.get(blockNumber) ?? null);
   }
 
-  async getEarliestBlockNumber(): Promise<bigint | null> {
+  getEarliestBlockNumber(): Promise<bigint | null> {
     let min: bigint | null = null;
     for (const blockNum of this.blocks.keys()) {
       if (min === null || blockNum < min) {
         min = blockNum;
       }
     }
-    return min;
+    return Promise.resolve(min);
   }
 
-  async applyBatch(batch: IndexerBatchInput): Promise<void> {
+  applyBatch(batch: IndexerBatchInput): Promise<void> {
+    return Promise.resolve().then(() => {
     for (const block of batch.blocks) {
       this.blocks.set(block.blockNumber, {
         ...block,
@@ -1678,9 +1679,11 @@ export class InMemoryIndexerStore implements IndexerStore {
       hypeUsdAsOf: batch.hypeUsdAsOf !== undefined ? batch.hypeUsdAsOf : (prevState?.hypeUsdAsOf ?? null),
       updatedAt: headTimestamp,
     };
+    });
   }
 
-  async rollbackFromBlock(fromBlock: bigint): Promise<void> {
+  rollbackFromBlock(fromBlock: bigint): Promise<void> {
+    return Promise.resolve().then(() => {
     this.lastVolumeDecayAt = 0;
     const deletedEvents: DecodedPourEvent[] = [];
     for (const [id, entry] of this.events.entries()) {
@@ -1902,16 +1905,17 @@ export class InMemoryIndexerStore implements IndexerStore {
         };
       }
     }
+    });
   }
 
-  async updateSyncStatus(status: SyncStatusUpdate): Promise<void> {
+  updateSyncStatus(status: SyncStatusUpdate): Promise<void> {
     for (const [blockNum, block] of this.blocks.entries()) {
       if (!block.finalized && blockNum <= status.finalizedBlock) {
         this.blocks.set(blockNum, { ...block, finalized: true });
       }
     }
     if (!this.state) {
-      return;
+      return Promise.resolve();
     }
     this.decayQuietVolumesIfDue(status.updatedAt);
     this.state = {
@@ -1924,6 +1928,7 @@ export class InMemoryIndexerStore implements IndexerStore {
       hypeUsdAsOf: status.hypeUsdAsOf !== undefined ? status.hypeUsdAsOf : (this.state.hypeUsdAsOf ?? null),
       updatedAt: status.updatedAt,
     };
+    return Promise.resolve();
   }
 }
 

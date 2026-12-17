@@ -9,23 +9,23 @@ const TX_HASH = `0x${'cc'.repeat(32)}` as Hex;
 
 function makeHookGateway(overrides: Partial<HookLoopGateway> = {}): HookLoopGateway {
   return {
-    getPendingProtocolFees: vi.fn(async () => ({ pour: parseEther('0.2'), treasury: parseEther('0.1') })),
-    getPendingArenaPot: vi.fn(async () => parseEther('0.5')),
-    getPendingPoolCreatorFees: vi.fn(async () => parseEther('0.3')),
-    getPendingReferralFees: vi.fn(async () => parseEther('0.0001')), // below 0.001 threshold -> skipped
-    getTokenBuybackState: vi.fn(async () => ({ pending: parseEther('15'), lastBuybackAt: 1_700_000_000 })),
-    getQuoteAssetConfig: vi.fn(async () => ({
+    getPendingProtocolFees: vi.fn(() => Promise.resolve({ pour: parseEther('0.2'), treasury: parseEther('0.1') })),
+    getPendingArenaPot: vi.fn(() => Promise.resolve(parseEther('0.5'))),
+    getPendingPoolCreatorFees: vi.fn(() => Promise.resolve(parseEther('0.3'))),
+    getPendingReferralFees: vi.fn(() => Promise.resolve(parseEther('0.0001'))), // below 0.001 threshold -> skipped
+    getTokenBuybackState: vi.fn(() => Promise.resolve({ pending: parseEther('15'), lastBuybackAt: 1_700_000_000 })),
+    getQuoteAssetConfig: vi.fn(() => Promise.resolve({
       minConvertAmount: parseEther('1'),
       maxClipQuote: parseEther('10'),
       cooldownSeconds: 300,
       maxImpactBps: 300,
     })),
-    quoteTokenBuybackOut: vi.fn(async () => parseEther('100000')),
-    sendFlushProtocolFees: vi.fn(async () => TX_HASH),
-    sendFlushArenaPot: vi.fn(async () => TX_HASH),
-    sendFlushPoolCreatorFees: vi.fn(async () => TX_HASH),
-    sendFlushReferralFees: vi.fn(async () => TX_HASH),
-    sendExecuteTokenBuybackBurn: vi.fn(async () => TX_HASH),
+    quoteTokenBuybackOut: vi.fn(() => Promise.resolve(parseEther('100000'))),
+    sendFlushProtocolFees: vi.fn(() => Promise.resolve(TX_HASH)),
+    sendFlushArenaPot: vi.fn(() => Promise.resolve(TX_HASH)),
+    sendFlushPoolCreatorFees: vi.fn(() => Promise.resolve(TX_HASH)),
+    sendFlushReferralFees: vi.fn(() => Promise.resolve(TX_HASH)),
+    sendExecuteTokenBuybackBurn: vi.fn(() => Promise.resolve(TX_HASH)),
     ...overrides,
   };
 }
@@ -65,7 +65,7 @@ describe('runHookLoop', () => {
 
   it('never executes token buyback when minTokenOut=0 or cooldown is active', async () => {
     const now = 1_700_000_500;
-    const gwZero = makeHookGateway({ quoteTokenBuybackOut: vi.fn(async () => 0n) });
+    const gwZero = makeHookGateway({ quoteTokenBuybackOut: vi.fn(() => Promise.resolve(0n)) });
     const resZero = await runHookLoop({
       gateway: gwZero,
       quoteAssets: [],
@@ -83,7 +83,7 @@ describe('runHookLoop', () => {
     expect(gwZero.sendExecuteTokenBuybackBurn).not.toHaveBeenCalled();
 
     const gwCool = makeHookGateway({
-      getTokenBuybackState: vi.fn(async () => ({ pending: parseEther('15'), lastBuybackAt: now - 60 })),
+      getTokenBuybackState: vi.fn(() => Promise.resolve({ pending: parseEther('15'), lastBuybackAt: now - 60 })),
     });
     const resCool = await runHookLoop({
       gateway: gwCool,

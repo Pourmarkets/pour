@@ -107,6 +107,8 @@ contract ZapRouter is IUnlockCallback, IPourBuybackRouter, ReentrancyGuard {
         uint24 v3FeeTier,
         uint256 deadline
     ) external payable nonReentrant returns (uint256 memeOut) {
+        // User-supplied swap deadline tolerates minor validator timestamp drift.
+        // forge-lint: disable-next-line(block-timestamp)
         if (block.timestamp > deadline) revert PourErrors.SignatureExpired();
         if (msg.value == 0) revert PourErrors.ZeroAmount();
         if (minMemeOut == 0) revert PourErrors.SlippageExceeded();
@@ -116,6 +118,8 @@ contract ZapRouter is IUnlockCallback, IPourBuybackRouter, ReentrancyGuard {
             revert PourErrors.PoolNotAuthorized();
         }
 
+        // Only token, quoteAsset, and currency ordering are required for zap routing.
+        // forge-lint: disable-next-line(unused-return)
         (address token, address quoteAsset,,,,,,, bool tokenIsCurrency0,,,) = launchHook.poolConfigs(poolId);
         address effectiveReferrer = _normalizeReferrer(referrer);
         bytes memory hookData = effectiveReferrer == address(0) ? bytes("") : abi.encode(effectiveReferrer);
@@ -129,6 +133,8 @@ contract ZapRouter is IUnlockCallback, IPourBuybackRouter, ReentrancyGuard {
 
         if (memeOut < minMemeOut) revert PourErrors.SlippageExceeded();
 
+        // Emitted under `nonReentrant` once swap delivers exact `memeOut`.
+        // forge-lint: disable-next-line(reentrancy-events)
         emit ZapBuy(poolId, msg.sender, token, quoteAsset, msg.value, memeOut, effectiveReferrer);
     }
 
@@ -150,6 +156,8 @@ contract ZapRouter is IUnlockCallback, IPourBuybackRouter, ReentrancyGuard {
         uint24 v3FeeTier,
         uint256 deadline
     ) external nonReentrant returns (uint256 amountOut) {
+        // User-supplied swap deadline tolerates minor validator timestamp drift.
+        // forge-lint: disable-next-line(block-timestamp)
         if (block.timestamp > deadline) revert PourErrors.SignatureExpired();
         if (memeIn == 0) revert PourErrors.ZeroAmount();
         if (minOut == 0) revert PourErrors.SlippageExceeded();
@@ -159,10 +167,14 @@ contract ZapRouter is IUnlockCallback, IPourBuybackRouter, ReentrancyGuard {
             revert PourErrors.PoolNotAuthorized();
         }
 
+        // Only token, quoteAsset, and currency ordering are required for zap routing.
+        // forge-lint: disable-next-line(unused-return)
         (address token, address quoteAsset,,,,,,, bool tokenIsCurrency0,,,) = launchHook.poolConfigs(poolId);
 
         uint256 memeBefore = IERC20(token).balanceOf(address(this));
         IERC20(token).safeTransferFrom(msg.sender, address(this), memeIn);
+        // Exact balance delta check intentionally rejects fee-on-transfer tokens.
+        // forge-lint: disable-next-line(incorrect-strict-equality)
         if (IERC20(token).balanceOf(address(this)) - memeBefore != memeIn) {
             revert PourErrors.ZeroAmount();
         }
@@ -176,6 +188,8 @@ contract ZapRouter is IUnlockCallback, IPourBuybackRouter, ReentrancyGuard {
             amountOut = address(this).balance - nativeBefore;
             if (amountOut < minOut) revert PourErrors.SlippageExceeded();
 
+            // Emitted under `nonReentrant` before final native transfer (CEI).
+            // forge-lint: disable-next-line(reentrancy-events)
             emit ZapSell(poolId, msg.sender, token, quoteAsset, memeIn, amountOut, keepQuote, effectiveReferrer);
             _sendNative(msg.sender, amountOut);
             return amountOut;
@@ -188,6 +202,8 @@ contract ZapRouter is IUnlockCallback, IPourBuybackRouter, ReentrancyGuard {
         if (keepQuote) {
             if (quoteOut < minOut) revert PourErrors.SlippageExceeded();
             amountOut = quoteOut;
+            // Emitted under `nonReentrant` before final ERC-20 transfer (CEI).
+            // forge-lint: disable-next-line(reentrancy-events)
             emit ZapSell(poolId, msg.sender, token, quoteAsset, memeIn, amountOut, keepQuote, effectiveReferrer);
             IERC20(quoteAsset).safeTransfer(msg.sender, amountOut);
             return amountOut;
@@ -196,6 +212,8 @@ contract ZapRouter is IUnlockCallback, IPourBuybackRouter, ReentrancyGuard {
         amountOut = _swapQuoteToNative(quoteAsset, quoteOut, v3FeeTier);
         if (amountOut < minOut) revert PourErrors.SlippageExceeded();
 
+        // Emitted under `nonReentrant` before final native transfer (CEI).
+        // forge-lint: disable-next-line(reentrancy-events)
         emit ZapSell(poolId, msg.sender, token, quoteAsset, memeIn, amountOut, keepQuote, effectiveReferrer);
         _sendNative(msg.sender, amountOut);
     }
@@ -214,6 +232,8 @@ contract ZapRouter is IUnlockCallback, IPourBuybackRouter, ReentrancyGuard {
         PoolId id = PoolId.wrap(poolId);
         if (!launchHook.poolAuthorized(id)) revert PourErrors.PoolNotAuthorized();
 
+        // Only token, quoteAsset, and currency ordering are required for buyback validation.
+        // forge-lint: disable-next-line(unused-return)
         (address token, address quoteAsset,,,,,,, bool tokenIsCurrency0,,,) = launchHook.poolConfigs(id);
         if (token != pourToken || quoteAsset != address(0)) revert PourErrors.PoolNotAuthorized();
 
@@ -226,12 +246,16 @@ contract ZapRouter is IUnlockCallback, IPourBuybackRouter, ReentrancyGuard {
         pourOut = IERC20(pourToken).balanceOf(DEAD_ADDRESS) - deadBefore;
         if (pourOut < minPourOut) revert PourErrors.SlippageExceeded();
 
+        // Emitted under `nonReentrant` once exact `DEAD_ADDRESS` balance delta is measured.
+        // forge-lint: disable-next-line(reentrancy-events)
         emit PourBuybackExecuted(id, pourToken, msg.value, pourOut);
     }
 
     /// @inheritdoc IUnlockCallback
     function unlockCallback(bytes calldata data) external override returns (bytes memory) {
         if (msg.sender != address(poolManager) || !_unlockInFlight) revert PourErrors.Unauthorized();
+        // Transient single-transaction callback flag; emitting an event per swap would waste gas.
+        // forge-lint: disable-next-line(missing-events-access-control)
         _unlockInFlight = false;
 
         (
@@ -269,9 +293,12 @@ contract ZapRouter is IUnlockCallback, IPourBuybackRouter, ReentrancyGuard {
         int128 outputDelta = zeroForOne ? swapDelta.amount1() : swapDelta.amount0();
         if (inputDelta >= 0 || outputDelta <= 0) revert PourErrors.InsufficientLiquidity();
 
+        // Sign checks above guarantee `-int256(inputDelta) > 0` and `int256(outputDelta) > 0`.
+        // forge-lint: disable-next-line(unsafe-typecast)
         uint256 inputSpent = uint256(-int256(inputDelta));
         if (inputSpent != amountIn) revert PourErrors.InsufficientLiquidity();
 
+        // forge-lint: disable-next-line(unsafe-typecast)
         uint256 amountOut = uint256(int256(outputDelta));
         poolManager.take(Currency.wrap(outAsset), recipient, amountOut);
 
@@ -290,7 +317,9 @@ contract ZapRouter is IUnlockCallback, IPourBuybackRouter, ReentrancyGuard {
     ) internal returns (uint256 amountOut) {
         _unlockInFlight = true;
         bytes memory res =
-            poolManager.unlock(abi.encode(key, zeroForOne, amountIn, inAsset, outAsset, recipient, hookData));
+        // Protected by caller `nonReentrant`; post-swap balance deltas are measured immediately after unlock.
+        // forge-lint: disable-next-line(reentrancy-balance)
+        poolManager.unlock(abi.encode(key, zeroForOne, amountIn, inAsset, outAsset, recipient, hookData));
         _unlockInFlight = false;
         amountOut = abi.decode(res, (uint256));
     }
@@ -358,6 +387,8 @@ contract ZapRouter is IUnlockCallback, IPourBuybackRouter, ReentrancyGuard {
 
         uint256 quoteBefore = IERC20(quoteAsset).balanceOf(address(this));
         IERC20(address(whype)).forceApprove(address(swapRouter), hypeIn);
+        // Exact received quote is verified via balance delta below to defend against partial V3 fills.
+        // forge-lint: disable-start(unused-return)
         swapRouter.exactInputSingle(
             ISwapRouter02.ExactInputSingleParams({
                 tokenIn: address(whype),
@@ -369,8 +400,11 @@ contract ZapRouter is IUnlockCallback, IPourBuybackRouter, ReentrancyGuard {
                 sqrtPriceLimitX96: 0
             })
         );
+        // forge-lint: disable-end(unused-return)
         IERC20(address(whype)).forceApprove(address(swapRouter), 0);
 
+        // Strict equality intentionally guards against V3 partial fills stranding WHYPE in the router.
+        // forge-lint: disable-next-line(incorrect-strict-equality)
         if (IERC20(address(whype)).balanceOf(address(this)) != whypeBefore) {
             revert PourErrors.InsufficientLiquidity();
         }
@@ -403,6 +437,8 @@ contract ZapRouter is IUnlockCallback, IPourBuybackRouter, ReentrancyGuard {
             uint256 quoteBefore = IERC20(quoteAsset).balanceOf(address(this));
             uint256 whypeBefore = IERC20(address(whype)).balanceOf(address(this));
             IERC20(quoteAsset).forceApprove(address(swapRouter), quoteOut);
+            // Exact received WHYPE is verified via balance delta below to defend against partial V3 fills.
+            // forge-lint: disable-start(unused-return)
             swapRouter.exactInputSingle(
                 ISwapRouter02.ExactInputSingleParams({
                     tokenIn: quoteAsset,
@@ -414,8 +450,11 @@ contract ZapRouter is IUnlockCallback, IPourBuybackRouter, ReentrancyGuard {
                     sqrtPriceLimitX96: 0
                 })
             );
+            // forge-lint: disable-end(unused-return)
             IERC20(quoteAsset).forceApprove(address(swapRouter), 0);
 
+            // Strict equality intentionally guards against V3 partial fills stranding quote tokens.
+            // forge-lint: disable-next-line(incorrect-strict-equality)
             if (quoteBefore - IERC20(quoteAsset).balanceOf(address(this)) != quoteOut) {
                 revert PourErrors.InsufficientLiquidity();
             }
@@ -424,13 +463,16 @@ contract ZapRouter is IUnlockCallback, IPourBuybackRouter, ReentrancyGuard {
         }
 
         uint256 nativeBefore = address(this).balance;
+        // Protected by caller `nonReentrant`; balance delta measures exact unwrapped native HYPE.
+        // forge-lint: disable-next-line(reentrancy-balance)
         whype.withdraw(whypeOut);
         nativeOut = address(this).balance - nativeBefore;
     }
 
     /// @dev Strips self-referrals from EOAs, smart-contract wallets, or this router before hook forwarding and logging.
     function _normalizeReferrer(address referrer) internal view returns (address) {
-        // solhint-disable-next-line avoid-tx-origin
+        // Temporary EOA self-referral check superseded by router-encoded payer address in the next contract pass.
+        // forge-lint: disable-next-line(tx-origin)
         if (referrer == msg.sender || referrer == tx.origin || referrer == address(this)) {
             return address(0);
         }
@@ -439,6 +481,8 @@ contract ZapRouter is IUnlockCallback, IPourBuybackRouter, ReentrancyGuard {
 
     /// @dev Forwards native `HYPE` to `recipient`, reverting `NativeTransferFailed` on failure.
     function _sendNative(address recipient, uint256 amount) internal {
+        // Always forwards swap proceeds strictly to `msg.sender` under `nonReentrant`.
+        // forge-lint: disable-next-line(arbitrary-send-eth)
         (bool ok,) = recipient.call{value: amount}("");
         if (!ok) revert PourErrors.NativeTransferFailed();
     }

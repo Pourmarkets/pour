@@ -93,6 +93,7 @@ export function TokenAvatar({
 
   if (showImage) {
     return (
+      /* eslint-disable-next-line @next/next/no-img-element -- dynamic token artwork with onError fallback */
       <img
         src={resolvedSrc}
         alt={altText}

@@ -30,6 +30,9 @@ jobs:
       - name: Check Solidity formatting
         run: forge fmt --check
 
+      - name: Lint Solidity contracts (zero warnings)
+        run: forge lint --deny warnings
+
       - name: Build contracts and inspect bytecode sizes
         run: forge build --sizes
 

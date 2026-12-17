@@ -83,14 +83,14 @@ function createSocialTestHarness(initialNow: number = 1_700_000_000) {
   const oauthStateStore = new OAuthStateStore({ now });
   const xOAuthClient = {
     exchangeCode: vi.fn(
-      async (_params: { code: string; codeVerifier: string; redirectUri: string }) => ({
+      (_params: { code: string; codeVerifier: string; redirectUri: string }) => Promise.resolve({
         handle: '@Pour_Kol',
         xUserId: '144291883101',
       }),
     ),
   };
   const socialNonceReader = {
-    getNonce: vi.fn(async () => 7n),
+    getNonce: vi.fn(() => Promise.resolve(7n)),
   };
 
   const { app } = buildApiApp({
@@ -321,7 +321,7 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
 
   it('retries transient 5xx in createXOAuthClient and stops immediately on 401', async () => {
     let attempts = 0;
-    const okFetch = vi.fn(async (url: string | URL | Request) => {
+    const okFetch = vi.fn((url: string | URL | Request) => { return new Promise((resolve) => { resolve((() => {
       const urlStr = String(url);
       if (urlStr.includes('/token')) {
         attempts += 1;
@@ -331,7 +331,7 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
         return new Response(JSON.stringify({ access_token: 'tok-xyz' }), { status: 200 });
       }
       return new Response(JSON.stringify({ data: { id: '42', username: 'PourUser' } }), { status: 200 });
-    });
+    })()); }); });
 
     const client = createXOAuthClient({
       clientId: 'cid',
@@ -346,7 +346,7 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
     expect(identity).toEqual({ handle: 'pouruser', xUserId: '42' });
     expect(attempts).toBe(2);
 
-    const failFetch = vi.fn(async () => new Response('unauthorized', { status: 401 }));
+    const failFetch = vi.fn(() => Promise.resolve(new Response('unauthorized', { status: 401 })));
     const failingClient = createXOAuthClient({
       clientId: 'cid',
       clientSecret: 'csec',
@@ -400,7 +400,7 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
 
   it('fires best-effort non-blocking OAuth token revocation after /2/users/me and ignores revoke errors', async () => {
     const calledUrls: string[] = [];
-    const fetchMock = vi.fn(async (url: string | URL | Request) => {
+    const fetchMock = vi.fn((url: string | URL | Request) => { return new Promise((resolve) => { resolve((() => {
       const urlStr = String(url);
       calledUrls.push(urlStr);
       if (urlStr.includes('/oauth2/token')) {
@@ -413,7 +413,7 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
         throw new Error('revoke endpoint timeout');
       }
       return new Response('not found', { status: 404 });
-    });
+    })()); }); });
 
     const client = createXOAuthClient({
       clientId: 'cid',

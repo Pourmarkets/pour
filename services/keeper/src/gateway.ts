@@ -64,17 +64,17 @@ export interface KeeperQuoteProvider {
 /** Conservative fail-closed quote provider returning 0n until an external or on-chain quoter is plugged in. */
 export function createZeroQuoteProvider(): KeeperQuoteProvider {
   return {
-    async quoteDexSwap(): Promise<bigint> {
-      return 0n;
+    quoteDexSwap(): Promise<bigint> {
+      return Promise.resolve(0n);
     },
-    async quoteTokenBuybackOut(): Promise<bigint> {
-      return 0n;
+    quoteTokenBuybackOut(): Promise<bigint> {
+      return Promise.resolve(0n);
     },
-    async quoteErc20ToHypeOut(): Promise<bigint> {
-      return 0n;
+    quoteErc20ToHypeOut(): Promise<bigint> {
+      return Promise.resolve(0n);
     },
-    async quoteHypeToPourOut(): Promise<bigint> {
-      return 0n;
+    quoteHypeToPourOut(): Promise<bigint> {
+      return Promise.resolve(0n);
     },
   };
 }

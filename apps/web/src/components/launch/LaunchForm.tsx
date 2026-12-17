@@ -1340,6 +1340,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                 <label className="pour-drop flex-1" htmlFor="launch-token-icon">
                   <span className="pour-drop-pv">
                     {preparedIcon?.previewUrl ? (
+                      /* eslint-disable-next-line @next/next/no-img-element -- local FileReader blob preview */
                       <img src={preparedIcon.previewUrl} alt={trimmedName || 'Token picture'} />
                     ) : (
                       avatarLetter
@@ -1710,6 +1711,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
               <div className="pour-tok">
                 <span className="pour-av" style={{ background: '#F0A81C', color: '#12100E' }}>
                   {preparedIcon?.previewUrl ? (
+                    /* eslint-disable-next-line @next/next/no-img-element -- local FileReader blob preview */
                     <img src={preparedIcon.previewUrl} alt={trimmedName || 'Token preview'} />
                   ) : (
                     avatarLetter

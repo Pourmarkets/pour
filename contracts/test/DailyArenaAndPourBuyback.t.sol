@@ -762,7 +762,7 @@ contract DailyArenaAndPourBuybackTest is Test {
 
     function test_pour_buyback_converts_erc20_fees_and_burns_to_dead_address() public {
         // Lock POUR buyback router & pool after 48h timelock.
-        uint256 tStart = block.timestamp;
+        uint256 tStart = vm.getBlockTimestamp();
         vm.startPrank(governance);
         vault.proposeBuybackRouter(address(buybackRouter));
         vault.proposePourPool(address(pourToken), pourPoolId);
@@ -1016,7 +1016,7 @@ contract DailyArenaAndPourBuybackTest is Test {
         usdc.approve(address(vault), 4000e6);
         vault.accrueFee(address(usdc), 4000e6);
 
-        uint256 t0 = block.timestamp;
+        uint256 t0 = vm.getBlockTimestamp();
         swapRouter.setNextAmountOut(10 ether, true);
         vm.prank(keeper);
         vault.convertErc20ToHype(address(usdc), 2000e6, 9 ether, t0 + 100);

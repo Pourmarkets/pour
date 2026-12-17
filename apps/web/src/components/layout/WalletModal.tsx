@@ -430,6 +430,7 @@ export function WalletModal({ open, onClose, backdropClassName = 'z-[90]' }: Wal
                     className="pour-wl-row"
                   >
                     {isSafeIconUrl(connector.icon) ? (
+                      /* eslint-disable-next-line @next/next/no-img-element -- EIP-6963 wallet data URI icon */
                       <img
                         src={connector.icon}
                         alt=""

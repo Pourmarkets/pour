@@ -315,7 +315,7 @@ describe('Stats, Daily Arena, Health, Version, and CORS routes', () => {
     const { app } = buildApiApp({
       config,
       repo,
-      rpcHealthCheck: async () => (rpcOk ? { ok: true, blockNumber: '12345' } : { ok: false }),
+      rpcHealthCheck: () => Promise.resolve(rpcOk ? { ok: true, blockNumber: '12345' } : { ok: false }),
     });
 
     const okRes = await app.inject({ method: 'GET', url: '/healthz' });

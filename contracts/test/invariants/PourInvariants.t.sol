@@ -284,7 +284,7 @@ contract PourHandler is Test {
         if (eligibleSupply == 0 || pendingQuote < quoteCfg.minConvertAmount) return;
 
         uint256 nextAllowed = uint256(lastConvertAt) + uint256(rewardCfg.cooldownSeconds);
-        if (lastConvertAt != 0 && block.timestamp < nextAllowed) {
+        if (lastConvertAt != 0 && vm.getBlockTimestamp() < nextAllowed) {
             vm.warp(nextAllowed);
         }
 
@@ -294,7 +294,7 @@ contract PourHandler is Test {
 
         uint256 clip = pendingQuote > quoteCfg.maxClipQuote ? quoteCfg.maxClipQuote : pendingQuote;
         vm.prank(keeper);
-        dividendVault.convertAndDistribute(memeToken, clip, 1, block.timestamp + 60);
+        dividendVault.convertAndDistribute(memeToken, clip, 1, vm.getBlockTimestamp() + 60);
 
         unchecked {
             ++ghostConversions;

@@ -35,7 +35,7 @@ describe('GET /v1/filler/status', () => {
     };
 
     const fillerOnChainReader: FillerOnChainReader = {
-      async readAssetSnapshot(rewardAsset: Address): Promise<FillerAssetOnChainSnapshot> {
+      readAssetSnapshot(rewardAsset: Address): Promise<FillerAssetOnChainSnapshot> { return new Promise((resolve) => { resolve((() => {
         const addr = getAddress(rewardAsset);
         const bal = balances[addr] ?? 0n;
         return {
@@ -49,7 +49,7 @@ describe('GET /v1/filler/status', () => {
               ? { rewardPerQuoteE18: 2_231_552_418_887_323n, updatedAt: now - 120, maxAge: 3_600, spreadBps: 50 }
               : { rewardPerQuoteE18: 0n, updatedAt: 0, maxAge: 0, spreadBps: 0 },
         };
-      },
+      })()); }); },
     };
 
     const { app } = buildApiApp({
