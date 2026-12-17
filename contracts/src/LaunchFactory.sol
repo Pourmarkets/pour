@@ -398,7 +398,7 @@ contract LaunchFactory is IUnlockCallback, EIP712, ReentrancyGuard {
         // Pre-settle exact input so `PoolManager` holds physical balance for immediate `LaunchHook` fee routing.
         if (quoteAsset == address(0)) {
             poolManager.sync(CurrencyLibrary.ADDRESS_ZERO);
-            poolManager.settle{value: quoteIn}();
+            if (poolManager.settle{value: quoteIn}() != quoteIn) revert PourErrors.InsufficientLiquidity();
         } else {
             Currency quoteCurrency = Currency.wrap(quoteAsset);
             poolManager.sync(quoteCurrency);

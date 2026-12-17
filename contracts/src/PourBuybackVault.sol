@@ -458,10 +458,10 @@ contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
 
         address hook = launchHook;
         if (hook == address(0)) revert PourErrors.ZeroAddress();
-        ILaunchHook(hook).executePourBuybackBurn{value: clipAmount}(poolId, token, minPourOut);
+        uint256 reportedBurned = ILaunchHook(hook).executePourBuybackBurn{value: clipAmount}(poolId, token, minPourOut);
 
         uint256 burned = IERC20(token).balanceOf(DEAD_ADDRESS) - deadBefore;
-        if (burned < minPourOut) revert PourErrors.SlippageExceeded();
+        if (burned < minPourOut || reportedBurned < minPourOut) revert PourErrors.SlippageExceeded();
 
         totalPourBurned += burned;
         // Emitted under `nonReentrant` once exact `DEAD_ADDRESS` burn delta is measured.

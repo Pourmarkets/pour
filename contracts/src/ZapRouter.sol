@@ -233,7 +233,7 @@ contract ZapRouter is IUnlockCallback, ReentrancyGuard {
         // Pre-settle exact input so `PoolManager` holds physical balance for immediate `LaunchHook` fee routing.
         if (inAsset == address(0)) {
             poolManager.sync(CurrencyLibrary.ADDRESS_ZERO);
-            poolManager.settle{value: amountIn}();
+            if (poolManager.settle{value: amountIn}() != amountIn) revert PourErrors.InsufficientLiquidity();
         } else {
             Currency inCurrency = Currency.wrap(inAsset);
             poolManager.sync(inCurrency);

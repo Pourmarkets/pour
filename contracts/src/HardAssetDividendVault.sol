@@ -529,7 +529,7 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
 
         if (quoteAsset == address(0)) {
             poolManager.sync(CurrencyLibrary.ADDRESS_ZERO);
-            poolManager.settle{value: amountIn}();
+            if (poolManager.settle{value: amountIn}() != amountIn) revert PourErrors.InsufficientLiquidity();
         } else {
             Currency inCurrency = Currency.wrap(quoteAsset);
             poolManager.sync(inCurrency);
@@ -673,18 +673,17 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
 
         uint256 balanceBefore = IERC20(rewardAsset).balanceOf(address(this));
 
+        uint256 reportedOut;
         if (quoteAsset == address(0)) {
-            filler.fillQuoteToAsset{value: clipAmount}(address(0), rewardAsset, clipAmount, minRewardOut);
+            reportedOut = filler.fillQuoteToAsset{value: clipAmount}(address(0), rewardAsset, clipAmount, minRewardOut);
         } else {
             IERC20(quoteAsset).forceApprove(address(filler), clipAmount);
-            // Exact received reward is measured via balance delta below to defend against non-standard tokens.
-            // forge-lint: disable-next-line(unused-return)
-            filler.fillQuoteToAsset(quoteAsset, rewardAsset, clipAmount, minRewardOut);
+            reportedOut = filler.fillQuoteToAsset(quoteAsset, rewardAsset, clipAmount, minRewardOut);
             IERC20(quoteAsset).forceApprove(address(filler), 0);
         }
 
         received = IERC20(rewardAsset).balanceOf(address(this)) - balanceBefore;
-        if (received < minRewardOut) revert PourErrors.SlippageExceeded();
+        if (received < minRewardOut || reportedOut < minRewardOut) revert PourErrors.SlippageExceeded();
     }
 
     /// @dev Executes an emergency fallback fill for a V4-routed asset when `filler` holds stock and a fresh rate.
