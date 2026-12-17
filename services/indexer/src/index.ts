@@ -29,7 +29,7 @@ export interface StartIndexerServiceOptions {
   readonly skipChainIdCheck?: boolean;
 }
 
-/** Boots the Drizzle-backed 108ms Elysium indexer service with deterministic shutdown. */
+/** Boots the Drizzle-backed Elysium (~100 ms blocks) indexer service with deterministic shutdown. */
 export async function startIndexerService(
   env: NodeJS.ProcessEnv = process.env,
   options: StartIndexerServiceOptions = {},

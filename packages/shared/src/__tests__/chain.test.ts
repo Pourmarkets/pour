@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { getAddress, zeroAddress } from 'viem';
 import {
   DEAD_ADDRESS,
-  ELYSIUM_108MS_DEFAULTS,
+  ELYSIUM_INDEXER_DEFAULTS,
   ELYSIUM_ADDRESSES,
   ELYSIUM_MAINNET,
   ELYSIUM_TESTNET,
@@ -98,9 +98,9 @@ describe('Elysium chain configuration & canonical addresses', () => {
     }
   });
 
-  it('defines calibrated 108ms Elysium indexing and freshness thresholds', () => {
-    expect(ELYSIUM_108MS_DEFAULTS).toEqual({
-      blockTimeMs: 108,
+  it('defines calibrated ~100 ms blocks Elysium indexing and freshness thresholds', () => {
+    expect(ELYSIUM_INDEXER_DEFAULTS).toEqual({
+      blockTimeMs: 100,
       batchSize: 500n,
       maxLogsPerQuery: 10_000,
       pollIntervalMs: 1_500,
@@ -116,19 +116,17 @@ describe('Elysium chain configuration & canonical addresses', () => {
 
   it('verifies eth_chainId at service startup and rejects mismatches or unreachable RPCs', async () => {
     await expect(
-      assertRpcChainId({ getChainId: async () => 99_901 }, 99_901, 'api'),
+      assertRpcChainId({ getChainId: () => Promise.resolve(99_901) }, 99_901, 'api'),
     ).resolves.toBe(99_901);
 
     await expect(
-      assertRpcChainId({ getChainId: async () => 1 }, 99_901, 'indexer'),
+      assertRpcChainId({ getChainId: () => Promise.resolve(1) }, 99_901, 'indexer'),
     ).rejects.toThrow(/chainId mismatch.*expected 99901.*received 1/i);
 
     await expect(
       assertRpcChainId(
         {
-          getChainId: async () => {
-            throw new Error('ECONNREFUSED');
-          },
+          getChainId: () => Promise.reject(new Error('ECONNREFUSED')),
         },
         99_901,
         'keeper',

@@ -46,7 +46,7 @@ describe('Multicall3 batched state reader', () => {
     const targetsUsed: Address[] = [];
 
     const client: MulticallClient = {
-      async call({ to, data }) {
+      call({ to, data }) { return new Promise((resolve) => { resolve((() => {
         targetsUsed.push(getAddress(to));
         const decoded = decodeFunctionData({ abi: MULTICALL3_ABI, data });
         if (decoded.functionName !== 'aggregate3') {
@@ -114,7 +114,7 @@ describe('Multicall3 batched state reader', () => {
             result: returnData,
           }),
         };
-      },
+      })()); }); },
     };
 
     const result = await batchReadPoolStates(client, HOOK, poolIds);
@@ -178,7 +178,7 @@ describe('Multicall3 batched state reader', () => {
   it('batches token metadata, dividend/social vaults, and DailyArena snapshots cleanly', async () => {
     const handleHash = keccak256(toBytes('alice'));
     const client: MulticallClient = {
-      async call({ data }) {
+      call({ data }) { return new Promise((resolve) => { resolve((() => {
         const decoded = decodeFunctionData({ abi: MULTICALL3_ABI, data });
         if (decoded.functionName !== 'aggregate3') {
           throw new Error(`Unexpected functionName: ${decoded.functionName}`);
@@ -328,7 +328,7 @@ describe('Multicall3 batched state reader', () => {
             result: results,
           }),
         };
-      },
+      })()); }); },
     };
 
     const meta = await batchReadTokenMetadata(client, [TOKEN_A]);

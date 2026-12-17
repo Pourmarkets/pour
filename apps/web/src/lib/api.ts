@@ -87,6 +87,8 @@ export interface ClaimAttestationInput {
   readonly state: string;
   readonly code: string;
   readonly recipient: Address | string;
+  readonly token: Address | string;
+  readonly quoteAsset: Address | string;
 }
 
 export interface UploadTokenImageInput {
@@ -335,6 +337,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
       const liveUrl = requireLiveBaseUrl();
       const res = await fetchFn(buildUrl(liveUrl, '/v1/social/oauth/start'), {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ recipient: normalized }),
         signal: AbortSignal.timeout(WRITE_TIMEOUT_MS),
@@ -346,15 +349,23 @@ export function createApiClient(options: ApiClientOptions = {}) {
     },
 
     async requestClaimAttestation(payload: ClaimAttestationInput): Promise<ClaimAttestationResponse> {
-      const normalized = normalizeNonZeroAddress(payload.recipient, 'recipient');
+      const normalizedRecipient = normalizeNonZeroAddress(payload.recipient, 'recipient');
+      const normalizedToken = normalizeNonZeroAddress(payload.token, 'token');
+      if (!isAddress(payload.quoteAsset)) {
+        throw new ApiClientError(400, 'INVALID_ADDRESS', 'Invalid EVM quoteAsset address');
+      }
+      const normalizedQuoteAsset = getAddress(payload.quoteAsset);
       const liveUrl = requireLiveBaseUrl();
       const res = await fetchFn(buildUrl(liveUrl, '/v1/social/claim-attestation'), {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           state: payload.state,
           code: payload.code,
-          recipient: normalized,
+          recipient: normalizedRecipient,
+          token: normalizedToken,
+          quoteAsset: normalizedQuoteAsset,
         }),
         signal: AbortSignal.timeout(WRITE_TIMEOUT_MS),
       });

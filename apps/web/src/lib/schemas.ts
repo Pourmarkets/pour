@@ -105,6 +105,8 @@ export const OAuthStartResponseSchema = z.object({
 });
 
 export const ClaimAttestationResponseSchema = z.object({
+  token: AddressSchema,
+  quoteAsset: AddressSchema,
   handle: z.string().min(1),
   handleHash: Bytes32Schema,
   xUserId: UintStringSchema,
@@ -117,8 +119,10 @@ export const ClaimAttestationResponseSchema = z.object({
     types: z.record(z.unknown()),
     primaryType: z.literal('ClaimAttestation'),
     message: z.object({
+      token: AddressSchema,
       handleHash: Bytes32Schema,
       xUserId: UintStringSchema,
+      quoteAsset: AddressSchema,
       recipient: AddressSchema,
       nonce: UintStringSchema,
       deadline: UintStringSchema,

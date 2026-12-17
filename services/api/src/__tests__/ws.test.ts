@@ -133,7 +133,7 @@ describe('WsHub unit protocol, caps & cleanup', () => {
   });
 
   it('enforces per-IP connection cap, global token:* channel cap, and negative-cached tokenExists check', async () => {
-    const tokenExists = vi.fn(async (addr: string) => addr.toLowerCase().endsWith('0001901d'));
+    const tokenExists = vi.fn((addr: string) => Promise.resolve(addr.toLowerCase().endsWith('0001901d')));
     const hub = createWsHub({
       maxClientsPerIp: 2,
       maxTokenChannels: 1,

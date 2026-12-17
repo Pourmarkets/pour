@@ -2,6 +2,10 @@ import { withRetry } from '@pour/shared';
 import { type Address, formatEther } from 'viem';
 import { DEFAULT_LOW_GAS_ALERT_COOLDOWN_MS, DEFAULT_LOW_GAS_THRESHOLD_WEI } from './config.js';
 
+export interface AlerterLogger {
+  warn(message: string): void;
+}
+
 export interface LowGasAlerterOptions {
   readonly chainId: number;
   readonly thresholdWei?: bigint;
@@ -11,6 +15,7 @@ export interface LowGasAlerterOptions {
   readonly dryRun?: boolean;
   readonly nowMs?: () => number;
   readonly fetchImpl?: typeof fetch;
+  readonly logger?: AlerterLogger;
 }
 
 export interface GasCheckResult {
@@ -43,8 +48,10 @@ export class LowGasAlerter {
   private readonly dryRun: boolean;
   private readonly nowMs: () => number;
   private readonly fetchImpl: typeof fetch;
+  private readonly logger: AlerterLogger;
 
   private lastAlertSentAtMs: number | null = null;
+  private lastLogWarnAtMs: number | null = null;
   private lastAttemptFailedAtMs: number | null = null;
   private inLowGasState = false;
   private readonly failureBackoffMs = 60_000;
@@ -58,6 +65,16 @@ export class LowGasAlerter {
     this.dryRun = options.dryRun ?? false;
     this.nowMs = options.nowMs ?? (() => Date.now());
     this.fetchImpl = options.fetchImpl ?? fetch;
+    this.logger = options.logger ?? console;
+  }
+
+  /** Logs a clear operational alert and dispatches it to Telegram when configured. */
+  async sendOpsAlert(message: string): Promise<boolean> {
+    this.logger.warn(message);
+    if (this.dryRun || !this.telegramBotToken || !this.telegramChatId) {
+      return false;
+    }
+    return this.postTelegram(`[POUR Keeper Ops] ${message}`);
   }
 
   private async postTelegram(text: string): Promise<boolean> {
@@ -101,6 +118,7 @@ export class LowGasAlerter {
       if (this.inLowGasState) {
         this.inLowGasState = false;
         this.lastAlertSentAtMs = null;
+        this.lastLogWarnAtMs = null;
         this.lastAttemptFailedAtMs = null;
         if (!this.dryRun && this.telegramBotToken && this.telegramChatId) {
           const ok = await this.postTelegram(
@@ -127,6 +145,13 @@ export class LowGasAlerter {
     }
 
     this.inLowGasState = true;
+
+    if (this.lastLogWarnAtMs === null || now - this.lastLogWarnAtMs >= this.cooldownMs) {
+      this.lastLogWarnAtMs = now;
+      this.logger.warn(
+        `[keeper][gas] LOW BALANCE WARNING on chain ${this.chainId}: ${keeperAddress} balance is ${balanceHype} HYPE (below ${thresholdHype} HYPE threshold).`,
+      );
+    }
 
     if (this.dryRun) {
       return {

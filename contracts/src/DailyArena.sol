@@ -203,7 +203,7 @@ contract DailyArena is IDailyArena, ReentrancyGuard {
         address hook = launchHook;
         if (hook == address(0) || msg.sender != hook) revert PourErrors.Unauthorized();
         if (token == address(0)) revert PourErrors.ZeroAddress();
-        if (msg.value != potContributionHype) revert PourErrors.ZeroAmount();
+        if (msg.value != potContributionHype) revert PourErrors.ValueMismatch();
 
         uint256 epoch = block.timestamp / EPOCH_DURATION;
 
@@ -319,6 +319,8 @@ contract DailyArena is IDailyArena, ReentrancyGuard {
 
         address[5] storage board = topReferrers[epoch];
         for (uint256 i; i < TOP_REFERRER_SLOTS; ++i) {
+            // Duplicate candidate rejection is bounded to 5 fixed leaderboard slots.
+            // forge-lint: disable-next-line(require-revert-in-loop)
             if (board[i] == referrer) revert PourErrors.ScoreNotHigher();
         }
 
@@ -345,7 +347,10 @@ contract DailyArena is IDailyArena, ReentrancyGuard {
     /// @param epoch UTC epoch identifier past `(epoch + 1) * EPOCH_DURATION + CHALLENGE_WINDOW`.
     function finalizeEpoch(uint256 epoch) external nonReentrant {
         uint256 epochEnd = (epoch + 1) * EPOCH_DURATION;
+        // 24h epoch and 15m challenge window are coarse enough that block timestamp jitter is negligible.
+        // forge-lint: disable-next-line(block-timestamp)
         if (block.timestamp < epochEnd) revert PourErrors.EpochNotEnded();
+        // forge-lint: disable-next-line(block-timestamp)
         if (block.timestamp < epochEnd + CHALLENGE_WINDOW) revert PourErrors.ChallengeWindowActive();
         if (epochFinalized[epoch]) revert PourErrors.EpochAlreadyFinalized();
 
@@ -353,7 +358,7 @@ contract DailyArena is IDailyArena, ReentrancyGuard {
 
         uint256 pot = epochPot[epoch];
         address winner = leadingToken[epoch];
-        uint256 buybackAmount;
+        uint256 buybackAmount = 0;
 
         if (winner != address(0) && pot > 0) {
             uint256 maxBuyback = (pot * WINNER_POT_BPS) / BPS_DENOMINATOR;
@@ -362,16 +367,16 @@ contract DailyArena is IDailyArena, ReentrancyGuard {
             buybackAmount = Math.min(maxBuyback, washCap);
         }
 
-        uint256 refTotalAwarded;
+        uint256 refTotalAwarded = 0;
         if (pot > 0) {
-            uint256 refPool = (pot * REFERRER_POT_BPS) / BPS_DENOMINATOR;
             address[5] storage board = topReferrers[epoch];
 
             for (uint256 i; i < TOP_REFERRER_SLOTS; ++i) {
                 address ref = board[i];
                 if (ref == address(0)) break;
 
-                uint256 slotShare = (refPool * referrerWeightBps(i)) / BPS_DENOMINATOR;
+                uint256 slotShare =
+                    (pot * REFERRER_POT_BPS * referrerWeightBps(i)) / (BPS_DENOMINATOR * BPS_DENOMINATOR);
                 uint256 refCap = (epochRefFees[epoch][ref] * REF_ANTI_WASH_CAP_BPS) / BPS_DENOMINATOR;
                 uint256 award = Math.min(slotShare, refCap);
                 if (award > 0) {
@@ -384,6 +389,9 @@ contract DailyArena is IDailyArena, ReentrancyGuard {
 
         uint256 spent = buybackAmount + refTotalAwarded;
         uint256 surplus = pot - spent;
+        if (address(this).balance < totalClaimablePrizes + buybackAmount) {
+            revert PourErrors.InsufficientLiquidity();
+        }
         if (surplus > 0) {
             // Always roll into the live unfinalized epoch (`>= epoch + 1`) to block post-window pot stuffing.
             uint256 rolloverEpoch = currentEpoch();
@@ -395,6 +403,8 @@ contract DailyArena is IDailyArena, ReentrancyGuard {
         if (buybackAmount > 0) {
             address hook = launchHook;
             if (hook == address(0)) revert PourErrors.ZeroAddress();
+            // Sends buyback HYPE strictly to the governance-bound LaunchHook contract.
+            // forge-lint: disable-next-line(arbitrary-send-eth)
             ILaunchHook(hook).accrueTokenBuyback{value: buybackAmount}(winner, address(0), buybackAmount);
         }
     }
@@ -416,7 +426,10 @@ contract DailyArena is IDailyArena, ReentrancyGuard {
     /// @dev Reverts unless `block.timestamp` lies inside `[epochEnd, epochEnd + CHALLENGE_WINDOW)`.
     function _requireChallengeWindowOpen(uint256 epoch) internal view {
         uint256 epochEnd = (epoch + 1) * EPOCH_DURATION;
+        // 15-minute challenge window tolerates minor validator timestamp drift.
+        // forge-lint: disable-next-line(block-timestamp)
         if (block.timestamp < epochEnd) revert PourErrors.EpochNotEnded();
+        // forge-lint: disable-next-line(block-timestamp)
         if (block.timestamp >= epochEnd + CHALLENGE_WINDOW) revert PourErrors.ChallengeWindowClosed();
     }
 }

@@ -945,12 +945,12 @@ contract LaunchHookTest is Test {
 
     function test_valid_referrer_hookdata_credits_instant_10bps_and_blocks_self_referral() public {
         SplitRecipient[] memory noSplits = new SplitRecipient[](0);
-        (, PoolKey memory key) =
+        (address token, PoolKey memory key) =
             _launchNativePool(bytes32("ref-check"), 200, false, VaultMode.BUYBACK_BURN, bytes32(0), noSplits);
 
         uint256 epoch = dailyArena.currentEpoch();
 
-        // Valid referrer gets instant 10 bps = 0.01 HYPE.
+        // Direct swap from an unauthorized router: 32-byte hookData credits referrer and attributes arena payer to swap sender.
         vm.prank(trader, trader);
         swapRouter.swap{value: 10 ether}(
             key,
@@ -962,23 +962,23 @@ contract LaunchHookTest is Test {
         _flushAllPending(key.toId(), address(0), referrer, epoch);
         assertEq(referralVault.claimable(referrer, address(0)), 0.01 ether);
         assertEq(dailyArena.epochRefFees(epoch, referrer), 0.04 ether);
+        assertEq(dailyArena.epochBuyerVolume(epoch, token, address(swapRouter)), 10 ether);
 
-        // Self-referral (matching tx.origin == trader) is silently blocked -> 0 credited to trader, split to arena+pour.
-        uint256 arenaBefore = dailyArena.epochPot(epoch);
-        uint256 pourBefore = pourBuybackVault.pendingHype();
+        // Unauthorized router cannot spoof payer in 64-byte hookData; payer remains swap sender.
+        address spoofedPayer = makeAddr("spoofedPayer");
         vm.prank(trader, trader);
         swapRouter.swap{value: 10 ether}(
             key,
             IPoolManager.SwapParams({
                 zeroForOne: true, amountSpecified: -10 ether, sqrtPriceLimitX96: TickMath.MIN_SQRT_PRICE + 1
             }),
-            abi.encode(trader)
+            abi.encode(referrer, spoofedPayer)
         );
-        assertEq(referralVault.claimable(trader, address(0)), 0);
-        assertEq(dailyArena.epochPot(epoch) - arenaBefore, 0.011 ether);
-        assertEq(pourBuybackVault.pendingHype() - pourBefore, 0.019 ether);
+        assertEq(dailyArena.epochBuyerVolume(epoch, token, spoofedPayer), 0);
+        assertTrue(dailyArena.epochBuyerCounted(epoch, token, address(swapRouter)));
+        assertEq(dailyArena.epochTokenUniqueBuyers(epoch, token), 1);
 
-        // Self-referral matching swap sender (router) is also blocked.
+        // Self-referral matching swap sender (router) is blocked.
         vm.prank(trader, trader);
         swapRouter.swap{value: 10 ether}(
             key,
@@ -988,6 +988,38 @@ contract LaunchHookTest is Test {
             abi.encode(address(swapRouter))
         );
         assertEq(referralVault.claimable(address(swapRouter), address(0)), 0);
+
+        // setZapRouterOnce is deployer-only, non-zero, and single-use.
+        vm.prank(trader);
+        vm.expectRevert(PourErrors.Unauthorized.selector);
+        hook.setZapRouterOnce(address(swapRouter));
+
+        vm.expectRevert(PourErrors.ZeroAddress.selector);
+        hook.setZapRouterOnce(address(0));
+
+        hook.setZapRouterOnce(address(swapRouter));
+        assertEq(hook.zapRouter(), address(swapRouter));
+
+        vm.expectRevert(PourErrors.ConfigLocked.selector);
+        hook.setZapRouterOnce(address(swapRouter));
+
+        // Authorized router passing 64-byte (referrer, payer) blocks self-referral against payer and credits payer in arena.
+        address smartWallet = makeAddr("smartWallet");
+        uint256 arenaBefore = dailyArena.epochPot(epoch);
+        uint256 pourBefore = pourBuybackVault.pendingHype();
+        vm.prank(trader, trader);
+        swapRouter.swap{value: 10 ether}(
+            key,
+            IPoolManager.SwapParams({
+                zeroForOne: true, amountSpecified: -10 ether, sqrtPriceLimitX96: TickMath.MIN_SQRT_PRICE + 1
+            }),
+            abi.encode(smartWallet, smartWallet)
+        );
+        assertEq(referralVault.claimable(smartWallet, address(0)), 0);
+        assertEq(dailyArena.epochPot(epoch) - arenaBefore, 0.011 ether);
+        assertEq(pourBuybackVault.pendingHype() - pourBefore, 0.019 ether);
+        assertEq(dailyArena.epochBuyerVolume(epoch, token, smartWallet), 10 ether);
+        assertEq(dailyArena.epochBuyerVolume(epoch, token, trader), 0);
     }
 
     function test_anti_sniper_99pct_linear_decay_routes_excess_100pct_to_protocol_never_dev() public {
@@ -1307,6 +1339,12 @@ contract LaunchHookTest is Test {
         hook.executeTokenBuybackBurn(tokenD, 5 ether, 1, nowTs + 360);
         assertGt(hook.totalTokenBurned(tokenD), burned1);
         assertEq(hook.tokenBuybackPending(tokenD, address(0)), 5.32 ether);
+
+        // Clip above pending (6 ether > 5.32 ether) but within maxClipQuote (10 ether) reverts ExceedsPending.
+        vm.warp(nowTs + 600);
+        vm.prank(keeper);
+        vm.expectRevert(PourErrors.ExceedsPending.selector);
+        hook.executeTokenBuybackBurn(tokenD, 6 ether, 1, nowTs + 660);
 
         // Also verify ERC-20 quoted token buyback burn directly to DEAD_ADDRESS.
         MockQuoteERC20 usdc = new MockQuoteERC20("USD Coin", "USDC", 18);

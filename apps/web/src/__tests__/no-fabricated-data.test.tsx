@@ -133,7 +133,7 @@ describe('Zero fabricated data guard (C1)', () => {
     process.env.NEXT_PUBLIC_APP_LIVE = 'true';
     process.env.NEXT_PUBLIC_API_URL = 'https://api.pourmarkets.test';
 
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => { return new Promise((resolve) => { resolve((() => {
       const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
       if (url.pathname === '/v1/tokens') {
         return new Response(
@@ -176,7 +176,7 @@ describe('Zero fabricated data guard (C1)', () => {
         );
       }
       return new Response('{}', { status: 404 });
-    });
+    })()); }); });
 
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
@@ -283,7 +283,7 @@ describe('Zero fabricated data guard (C1)', () => {
     };
 
     const mockFetchForStats = (hypeUsdPrice: string | null, hypeUsdAsOf: number | null) =>
-      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      vi.spyOn(globalThis, 'fetch').mockImplementation((input) => { return new Promise((resolve) => { resolve((() => {
         const url = new URL(
           typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
         );
@@ -312,7 +312,7 @@ describe('Zero fabricated data guard (C1)', () => {
           );
         }
         return new Response('{}', { status: 404 });
-      });
+      })()); }); });
 
     // 1. Fresh price -> displays live HYPE/USD + age and formatted token market cap
     mockFetchForStats('61.65', nowSec - 12);

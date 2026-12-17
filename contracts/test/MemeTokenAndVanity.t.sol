@@ -2,6 +2,7 @@
 pragma solidity 0.8.28;
 
 import {Test} from "forge-std/Test.sol";
+import {Clones} from "@openzeppelin/contracts/proxy/Clones.sol";
 import {Errors} from "@openzeppelin/contracts/utils/Errors.sol";
 import {MemeToken} from "../src/MemeToken.sol";
 import {IDividendHook} from "../src/interfaces/IPourInterfaces.sol";
@@ -18,7 +19,8 @@ contract VanityCloneHarness {
     }
 
     function deployClone(address implementation, bytes32 salt) external returns (address) {
-        return VanityCloneLib.deployClone(implementation, salt);
+        if (implementation == address(0)) revert PourErrors.ZeroAddress();
+        return Clones.cloneDeterministic(implementation, salt);
     }
 
     function deployVanityClone(address implementation, bytes32 salt, uint256 suffix, uint256 mask)

@@ -108,8 +108,8 @@ describe('Block-driven chain refresh and dividend/claim WS topics (M2)', () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
-    const onChainFetch = vi.fn(async () => 'onchain-ok');
-    const indexerFetch = vi.fn(async () => 'indexer-ok');
+    const onChainFetch = vi.fn(() => Promise.resolve('onchain-ok'));
+    const indexerFetch = vi.fn(() => Promise.resolve('indexer-ok'));
 
     function Harness() {
       useBlockChainRefresh();

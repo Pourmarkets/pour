@@ -5,6 +5,10 @@ import {
   HARD_ASSET_CATALOG,
   POOL_MANAGER_ABI,
   ZAP_ROUTER_ABI,
+  computeV4PoolLiquiditySlot,
+  computeV4PoolStateSlot,
+  decodeV4Liquidity,
+  decodeV4SqrtPriceX96,
 } from '@pour/shared';
 import {
   type Address,
@@ -24,10 +28,6 @@ import { formatCompactUsd, formatUsd } from '@/lib/format';
 
 export const POOL_TICK_SPACING = 200;
 export const POOL_SWAP_FEE = 0;
-
-const POOLS_MAPPING_SLOT = 6n;
-const MASK_160 = (1n << 160n) - 1n;
-const MASK_128 = (1n << 128n) - 1n;
 
 export const UNISWAP_V3_POOL_INIT_CODE_HASH =
   '0xe34f199b19b2b4f47f68442619d555527d244f78a3297ea89325f843f87b8b54' as const;
@@ -328,7 +328,7 @@ export function computeHooklessV4HypePoolSlots(
     hooks: zeroAddress,
   });
   const stateSlot = computeV4PoolStateSlot(poolId);
-  const liquiditySlot = toHex(BigInt(stateSlot) + 3n, { size: 32 });
+  const liquiditySlot = computeV4PoolLiquiditySlot(poolId);
   return { stateSlot, liquiditySlot };
 }
 
@@ -420,7 +420,7 @@ export function evaluatePairRouteMulticallResults(
     v4LiqRes.result.startsWith('0x')
   ) {
     const v4SqrtPrice = decodeV4SqrtPriceX96(v4Slot0Res.result as Hex);
-    const v4Liq = BigInt(v4LiqRes.result) & MASK_128;
+    const v4Liq = decodeV4Liquidity(v4LiqRes.result as Hex);
     if (v4SqrtPrice > 0n && v4Liq > 0n) {
       return true;
     }
@@ -440,21 +440,6 @@ export function evaluatePairRouteMulticallResults(
   }
 
   return false;
-}
-
-/** Computes the Uniswap V4 `PoolManager._pools[poolId].slot0` storage slot for `extsload`. */
-export function computeV4PoolStateSlot(poolId: Hex): Hex {
-  return keccak256(
-    encodeAbiParameters(
-      [{ type: 'bytes32' }, { type: 'uint256' }],
-      [poolId, POOLS_MAPPING_SLOT],
-    ),
-  );
-}
-
-/** Extracts `sqrtPriceX96` (lower 160 bits) from a packed Uniswap V4 `slot0` storage word. */
-export function decodeV4SqrtPriceX96(slot0Word: Hex): bigint {
-  return BigInt(slot0Word) & MASK_160;
 }
 
 /** Builds a `MemeToken` storage override granting `seller` both balance and `ZapRouter` allowance for sell simulation. */

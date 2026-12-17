@@ -268,6 +268,7 @@ contract LaunchFactoryTest is Test {
         factory.setZapRouterOnce(address(zapRouter));
 
         hook.setLaunchFactoryOnce(address(factory));
+        hook.setZapRouterOnce(address(zapRouter));
         referralVault.setHookOnce(address(hook));
         socialFeeVault.setHookOnce(address(hook));
         dividendVault.setFactoryAndHookOnce(address(factory), address(hook));
@@ -1093,14 +1094,14 @@ contract LaunchFactoryTest is Test {
         // Native msg.value mismatch (non-zero ETH on 0 devBuyQuote).
         p = _baseHypeParams(salt);
         vm.prank(creator);
-        vm.expectRevert(PourErrors.ZeroAmount.selector);
+        vm.expectRevert(PourErrors.ValueMismatch.selector);
         factory.launch{value: 1 ether}(p);
 
         // Non-zero msg.value on ERC-20 quote launch.
         p = _baseHypeParams(salt);
         p.quoteAsset = address(midQuote);
         vm.prank(creator);
-        vm.expectRevert(PourErrors.ZeroAmount.selector);
+        vm.expectRevert(PourErrors.ValueMismatch.selector);
         factory.launch{value: 1 ether}(p);
 
         // Unmined vanity suffix rejected cheaply before deploy.

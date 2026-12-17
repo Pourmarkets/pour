@@ -1022,7 +1022,7 @@ describe('LaunchForm redesign — registry filtering, preview card, validation, 
     ).toBe(false);
 
     // 2. Unset filler address -> Pay holders in shows checking + Retry, zero reward radios, non-HYPE pair disabled, Launch disabled
-    await withConfiguredContracts(async () => {
+    await withConfiguredContracts(() => { return new Promise((resolve) => { resolve((() => {
       const registryAddr = getAddress('0x2222000000000000000000000000000000000001');
       const implAddr = getAddress('0x3333000000000000000000000000000000000001');
       wagmiMock.isConnected = true;
@@ -1077,7 +1077,7 @@ describe('LaunchForm redesign — registry filtering, preview card, validation, 
         document.querySelector<HTMLInputElement>('input[name="pair"][value="USDC"]')?.disabled,
       ).toBe(true);
       expect(screen.getByRole('button', { name: 'Launch for gas only' })).toBeDisabled();
-    });
+    })()); }); });
   });
 
   it('enforces uppercase alphanumeric ticker, wallet CTA states, inline missing-fields error, pending, success state, and cache prepend', async () => {

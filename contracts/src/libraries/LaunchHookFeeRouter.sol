@@ -45,6 +45,7 @@ library LaunchHookFeeRouter {
         IDailyArena dailyArena;
         IPourBuybackVault pourBuybackVault;
         address treasury;
+        address zapRouter;
     }
 
     /// @notice Swap fee capture parameters passed from `LaunchHook.beforeSwap` / `afterSwap`.
@@ -98,16 +99,16 @@ library LaunchHookFeeRouter {
     ) external {
         address quoteAsset = cfg.quoteAsset;
         bool isNativeHype = (quoteAsset == address(0));
-        // solhint-disable-next-line avoid-tx-origin
-        address referrer = LaunchHookMath.decodeReferrer(hookData, p.sender, tx.origin);
+        (address referrer, address payer) = LaunchHookMath.decodeSwapParties(hookData, p.sender, targets.zapRouter);
+        // 24-hour day-one CTO boost window tolerates minor validator timestamp drift.
+        // forge-lint: disable-next-line(block-timestamp)
         bool isCtoDayOne = cfg.isCto && block.timestamp < uint256(cfg.launchedAt) + CTO_BOOST_DURATION;
         uint256 buyQuoteVolume = p.isBuyingMeme ? p.grossQuoteVolume : 0;
 
         if (p.totalFee == 0) {
             if (isNativeHype) {
-                // solhint-disable-next-line avoid-tx-origin
                 targets.dailyArena.recordHypeSwap{value: 0}(
-                    cfg.token, tx.origin, referrer, buyQuoteVolume, 0, 0, isCtoDayOne
+                    cfg.token, payer, referrer, buyQuoteVolume, 0, 0, isCtoDayOne
                 );
             }
             return;
@@ -126,9 +127,8 @@ library LaunchHookFeeRouter {
                 _creditReferral(targets.referralVault, referrer, quoteAsset, s.actualRefCut);
             }
             if (isNativeHype) {
-                // solhint-disable-next-line avoid-tx-origin
                 targets.dailyArena.recordHypeSwap{value: s.arenaTotal}(
-                    cfg.token, tx.origin, referrer, buyQuoteVolume, s.protocolFee, s.arenaTotal, isCtoDayOne
+                    cfg.token, payer, referrer, buyQuoteVolume, s.protocolFee, s.arenaTotal, isCtoDayOne
                 );
             }
             if (s.pourCut > 0) {
@@ -148,6 +148,8 @@ library LaunchHookFeeRouter {
                 );
             }
 
+            // Invoked strictly inside `PoolManager` lock; swap fee routing event follows vault settlement.
+            // forge-lint: disable-next-line(reentrancy-events)
             emit SwapFeeRouted(p.poolId, quoteAsset, p.totalFee, s.protocolFee, s.sniperExcess, s.creatorFee, referrer);
             return;
         }
@@ -157,9 +159,8 @@ library LaunchHookFeeRouter {
 
         if (isNativeHype) {
             // Record buyer, volume, referrer, and protocol fee synchronously in the exact swap UTC epoch.
-            // solhint-disable-next-line avoid-tx-origin
             targets.dailyArena.recordHypeSwap{value: 0}(
-                cfg.token, tx.origin, referrer, buyQuoteVolume, s.protocolFee, 0, isCtoDayOne
+                cfg.token, payer, referrer, buyQuoteVolume, s.protocolFee, 0, isCtoDayOne
             );
             if (s.arenaTotal > 0) {
                 pendingArenaPot[block.timestamp / 1 days] += s.arenaTotal;
@@ -178,6 +179,8 @@ library LaunchHookFeeRouter {
             pendingPoolCreatorFees[p.poolId] += s.creatorFee;
         }
 
+        // Invoked strictly inside `PoolManager` lock; deferred fee accounting is committed before emitting.
+        // forge-lint: disable-next-line(reentrancy-events)
         emit SwapFeeDeferred(p.poolId, quoteAsset, p.totalFee, referrer);
     }
 
@@ -222,11 +225,11 @@ library LaunchHookFeeRouter {
 
         uint256 credited;
         if (quoteAsset == address(0)) {
-            if (msg.value != amount) revert PourErrors.ZeroAmount();
+            if (msg.value != amount) revert PourErrors.ValueMismatch();
             tokenBuybackPending[token][address(0)] += amount;
             credited = amount;
         } else {
-            if (msg.value != 0) revert PourErrors.ZeroAmount();
+            if (msg.value != 0) revert PourErrors.ValueMismatch();
             uint256 balBefore = IERC20(quoteAsset).balanceOf(address(this));
             IERC20(quoteAsset).safeTransferFrom(msg.sender, address(this), amount);
             credited = IERC20(quoteAsset).balanceOf(address(this)) - balBefore;
@@ -234,6 +237,8 @@ library LaunchHookFeeRouter {
             tokenBuybackPending[token][quoteAsset] += credited;
         }
 
+        // Called under `LaunchHook.accrueTokenBuyback` `nonReentrant`; balance delta must be measured first.
+        // forge-lint: disable-next-line(reentrancy-events)
         emit TokenBuybackAccrued(token, quoteAsset, msg.sender, credited);
     }
 
@@ -245,6 +250,8 @@ library LaunchHookFeeRouter {
         if (amount == 0) revert PourErrors.NothingToClaim();
 
         teamClaimable[msg.sender][asset] = 0;
+        // Called under `LaunchHook.claimTeamFees` `nonReentrant`; state zeroed before transfer (CEI).
+        // forge-lint: disable-next-line(reentrancy-events)
         emit TeamFeesClaimed(msg.sender, asset, amount);
 
         if (asset == address(0)) {
@@ -284,7 +291,7 @@ library LaunchHookFeeRouter {
         } else if (mode == uint8(VaultMode.TEAM_CTO_SPLIT)) {
             SplitRecipient[] storage splits = teamSplits[poolId];
             uint256 len = splits.length;
-            uint256 distributed;
+            uint256 distributed = 0;
             for (uint256 i; i < len; ++i) {
                 uint256 share = (creatorFee * splits[i].bps) / BPS_DENOMINATOR;
                 if (share > 0) {

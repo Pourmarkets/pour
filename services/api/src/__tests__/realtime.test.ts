@@ -140,18 +140,18 @@ describe('createRealtimeBroadcaster', () => {
     ];
 
     const repo = {
-      getCanonicalStats: vi.fn(async () => stats),
-      listTokens: vi.fn(async () => ({ items: tokens, nextCursor: null, hasMore: false, limit: 10 })),
-      getArenaLeaderboard: vi.fn(async () => arena),
+      getCanonicalStats: vi.fn(() => Promise.resolve(stats)),
+      listTokens: vi.fn(() => Promise.resolve({ items: tokens, nextCursor: null, hasMore: false, limit: 10 })),
+      getArenaLeaderboard: vi.fn(() => Promise.resolve(arena)),
       getTokenDetail: vi.fn(
-        async (): Promise<TokenDetailResult> => ({
+        (): Promise<TokenDetailResult> => Promise.resolve({
           token: tokens[0]!,
           recentSwaps: swaps,
           recentConversions: [],
         }),
       ),
-      listRecentDividendConversions: vi.fn(async () => dividends),
-      listRecentClaims: vi.fn(async () => claims),
+      listRecentDividendConversions: vi.fn(() => Promise.resolve(dividends)),
+      listRecentClaims: vi.fn(() => Promise.resolve(claims)),
     } as unknown as PourApiRepository;
 
     const broadcastStats = vi.fn();
@@ -234,14 +234,14 @@ describe('createRealtimeBroadcaster', () => {
 
   it('negative-caches nonexistent token channels so realtime polling does not repeatedly query Postgres', async () => {
     let block = 100;
-    const getTokenDetail = vi.fn(async () => null);
+    const getTokenDetail = vi.fn(() => Promise.resolve(null));
     const repo = {
-      getCanonicalStats: vi.fn(async () => makeStats({ indexedBlock: block })),
-      listTokens: vi.fn(async () => ({ items: [], nextCursor: null, hasMore: false, limit: 10 })),
-      getArenaLeaderboard: vi.fn(async () => makeArena(20432, '0')),
+      getCanonicalStats: vi.fn(() => Promise.resolve(makeStats({ indexedBlock: block }))),
+      listTokens: vi.fn(() => Promise.resolve({ items: [], nextCursor: null, hasMore: false, limit: 10 })),
+      getArenaLeaderboard: vi.fn(() => Promise.resolve(makeArena(20432, '0'))),
       getTokenDetail,
-      listRecentDividendConversions: vi.fn(async () => []),
-      listRecentClaims: vi.fn(async () => []),
+      listRecentDividendConversions: vi.fn(() => Promise.resolve([])),
+      listRecentClaims: vi.fn(() => Promise.resolve([])),
     } as unknown as PourApiRepository;
 
     const wsHub = {

@@ -471,8 +471,8 @@ export const V4_DIVIDEND_ROUTED_ADDRESS_SET: ReadonlySet<string> = new Set(
   V4_DIVIDEND_POOLS.map((pool) => pool.address.toLowerCase()),
 );
 
-export const ELYSIUM_108MS_DEFAULTS = {
-  blockTimeMs: 108,
+export const ELYSIUM_INDEXER_DEFAULTS = {
+  blockTimeMs: 100,
   batchSize: 500n,
   maxLogsPerQuery: 10_000,
   pollIntervalMs: 1_500,

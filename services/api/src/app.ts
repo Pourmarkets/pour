@@ -96,6 +96,7 @@ export function buildApiApp(deps: BuildApiAppDeps): BuiltApiApp {
           }
           callback(null, allowedOrigins.has(origin));
         },
+    credentials: true,
     methods: ['GET', 'POST', 'PUT', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'x-pour-signature', 'x-pour-timestamp'],
     maxAge: 86_400,
@@ -210,8 +211,9 @@ export function buildApiApp(deps: BuildApiAppDeps): BuiltApiApp {
     return payload;
   });
 
-  app.addHook('onClose', async () => {
+  app.addHook('onClose', () => {
     wsHub.closeAll();
+    return Promise.resolve();
   });
 
   app.after(() => {

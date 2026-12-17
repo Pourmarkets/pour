@@ -303,7 +303,7 @@ describe('CopyAddress', () => {
 });
 
 describe('TopLiveStrip', () => {
-  it('renders live Buyback Pot ticker with hydration-safe --:--:-- on SSR when stats are loaded, and renders nothing without stats', async () => {
+  it('renders live Buyback Pot ticker with hydration-safe --:--:-- on SSR when stats are loaded, and renders nothing without stats', () => { return new Promise((resolve) => { resolve((() => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-10T23:59:45Z'));
 
@@ -356,7 +356,7 @@ describe('TopLiveStrip', () => {
     } finally {
       vi.useRealTimers();
     }
-  });
+  })()); }); });
 });
 
 describe('WalletModal', () => {

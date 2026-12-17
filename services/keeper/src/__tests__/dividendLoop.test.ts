@@ -32,17 +32,17 @@ function makeGateway(
   overrides: Partial<DividendLoopGateway> = {},
 ): DividendLoopGateway {
   return {
-    getTokenState: vi.fn(async (token) => stateMap[token] ?? null),
-    getQuoteAssetConfig: vi.fn(async () => ({
+    getTokenState: vi.fn((token) => Promise.resolve(stateMap[token] ?? null)),
+    getQuoteAssetConfig: vi.fn(() => Promise.resolve({
       minConvertAmount: parseEther('1'),
       maxClipQuote: parseEther('10'),
       cooldownSeconds: 300,
       maxImpactBps: 300,
     })),
-    getFillerQuoteState: vi.fn(async () => null),
-    quoteDexSwap: vi.fn(async () => parseEther('50')),
-    sendConvertAndDistribute: vi.fn(async () => TX_HASH),
-    sendEmergencyConvertWithTwap: vi.fn(async () => TX_HASH),
+    getFillerQuoteState: vi.fn(() => Promise.resolve(null)),
+    quoteDexSwap: vi.fn(() => Promise.resolve(parseEther('50'))),
+    sendConvertAndDistribute: vi.fn(() => Promise.resolve(TX_HASH)),
+    sendEmergencyConvertWithTwap: vi.fn(() => Promise.resolve(TX_HASH)),
     ...overrides,
   };
 }
@@ -85,8 +85,8 @@ describe('runDividendLoop', () => {
     const gw = makeGateway(
       { [TOK_A]: baseState({ pendingQuote: parseEther('25') }) },
       {
-        getFillerQuoteState: vi.fn(async () => fillerState),
-        quoteDexSwap: vi.fn(async () => 0n),
+        getFillerQuoteState: vi.fn(() => Promise.resolve(fillerState)),
+        quoteDexSwap: vi.fn(() => Promise.resolve(0n)),
       },
     );
 
@@ -114,8 +114,8 @@ describe('runDividendLoop', () => {
     const gw = makeGateway(
       { [TOK_A]: baseState({ firstPendingSince: 1_700_000_000 }) },
       {
-        quoteDexSwap: vi.fn(async () => 0n),
-        getFillerQuoteState: vi.fn(async () => null),
+        quoteDexSwap: vi.fn(() => Promise.resolve(0n)),
+        getFillerQuoteState: vi.fn(() => Promise.resolve(null)),
       },
     );
 
@@ -175,17 +175,17 @@ describe('runDividendLoop', () => {
     const gw = makeGateway(
       { [TOK_A]: baseState({ pendingQuote: parseEther('40') }) },
       {
-        getQuoteAssetConfig: vi.fn(async () => ({
+        getQuoteAssetConfig: vi.fn(() => Promise.resolve({
           minConvertAmount: parseEther('1'),
           maxClipQuote: parseEther('50'),
           cooldownSeconds: 300,
           maxImpactBps: 300,
         })),
-        getPairRoute: vi.fn(async () => ({
+        getPairRoute: vi.fn(() => Promise.resolve({
           venue: 2,
           maxClipQuote: parseEther('8'),
         })),
-        quoteDexSwap: vi.fn(async ({ clipAmount }) => clipAmount * 2n),
+        quoteDexSwap: vi.fn(({ clipAmount }) => Promise.resolve(clipAmount * 2n)),
       },
     );
 
@@ -227,9 +227,9 @@ describe('runDividendLoop', () => {
     const gw = makeGateway(
       { [TOK_A]: baseState({ pendingQuote: parseEther('5') }) },
       {
-        getPairRoute: vi.fn(async () => ({ venue: 2, maxClipQuote: parseEther('8') })),
-        quoteDexSwap: vi.fn(async () => 0n),
-        getFillerQuoteState: vi.fn(async () => fillerState),
+        getPairRoute: vi.fn(() => Promise.resolve({ venue: 2, maxClipQuote: parseEther('8') })),
+        quoteDexSwap: vi.fn(() => Promise.resolve(0n)),
+        getFillerQuoteState: vi.fn(() => Promise.resolve(fillerState)),
       },
     );
 
@@ -262,9 +262,9 @@ describe('runDividendLoop', () => {
     const gw = makeGateway(
       { [TOK_A]: baseState({ pendingQuote: parseEther('5') }) },
       {
-        getPairRoute: vi.fn(async () => ({ venue: 0, maxClipQuote: 0n })),
-        quoteDexSwap: vi.fn(async () => parseEther('50')),
-        getFillerQuoteState: vi.fn(async () => fillerState),
+        getPairRoute: vi.fn(() => Promise.resolve({ venue: 0, maxClipQuote: 0n })),
+        quoteDexSwap: vi.fn(() => Promise.resolve(parseEther('50'))),
+        getFillerQuoteState: vi.fn(() => Promise.resolve(fillerState)),
       },
     );
 

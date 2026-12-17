@@ -159,8 +159,8 @@ describe('0x...901d vanity salt reservation & stats routes', () => {
       repo,
       now,
       usedSaltChecker: {
-        async isSaltUsed(salt) {
-          return usedOnChain.has(salt.toLowerCase());
+        isSaltUsed(salt) {
+          return Promise.resolve(usedOnChain.has(salt.toLowerCase()));
         },
       },
     });

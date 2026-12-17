@@ -14,7 +14,9 @@ import {
   LAUNCH_HOOK_ABI,
   POOL_MANAGER_ABI,
   POUR_BUYBACK_VAULT_ABI,
+  computeV4PoolStateSlot,
   createConcurrencyLimiter,
+  decodeV4SqrtPriceX96,
   withRetry,
 } from '@pour/shared';
 import { and, desc, eq, gt, gte, isNotNull } from 'drizzle-orm';
@@ -43,7 +45,7 @@ import type {
 } from './dividendLoop.js';
 import type { FillerLoopGateway, FillerRecentFillsStats } from './fillerLoop.js';
 import type { HookLoopGateway, ReferralBucketTarget, TokenBuybackCandidate } from './hookLoop.js';
-import { computeV4PoolStateSlot, createOnChainQuoteProvider, decodeV4SqrtPriceX96 } from './quoter.js';
+import { createOnChainQuoteProvider } from './quoter.js';
 import type { KeeperTargetsProvider, KeeperTargetsSnapshot } from './runner.js';
 
 export interface KeeperQuoteProvider {
@@ -64,17 +66,17 @@ export interface KeeperQuoteProvider {
 /** Conservative fail-closed quote provider returning 0n until an external or on-chain quoter is plugged in. */
 export function createZeroQuoteProvider(): KeeperQuoteProvider {
   return {
-    async quoteDexSwap(): Promise<bigint> {
-      return 0n;
+    quoteDexSwap(): Promise<bigint> {
+      return Promise.resolve(0n);
     },
-    async quoteTokenBuybackOut(): Promise<bigint> {
-      return 0n;
+    quoteTokenBuybackOut(): Promise<bigint> {
+      return Promise.resolve(0n);
     },
-    async quoteErc20ToHypeOut(): Promise<bigint> {
-      return 0n;
+    quoteErc20ToHypeOut(): Promise<bigint> {
+      return Promise.resolve(0n);
     },
-    async quoteHypeToPourOut(): Promise<bigint> {
-      return 0n;
+    quoteHypeToPourOut(): Promise<bigint> {
+      return Promise.resolve(0n);
     },
   };
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ELYSIUM_108MS_DEFAULTS, ELYSIUM_ADDRESSES } from '@pour/shared';
+import { ELYSIUM_INDEXER_DEFAULTS, ELYSIUM_ADDRESSES } from '@pour/shared';
 import { zeroAddress } from 'viem';
 import { loadIndexerConfig } from '../config.js';
 
@@ -21,15 +21,15 @@ function createValidEnv(overrides: Record<string, string | undefined> = {}): Nod
 }
 
 describe('loadIndexerConfig', () => {
-  it('applies canonical Elysium 108ms defaults from @pour/shared', () => {
+  it('applies canonical Elysium ~100 ms blocks defaults from @pour/shared', () => {
     const config = loadIndexerConfig(createValidEnv());
 
     expect(config.chainId).toBe(99901);
-    expect(config.batchSize).toBe(ELYSIUM_108MS_DEFAULTS.batchSize);
-    expect(config.pollIntervalMs).toBe(ELYSIUM_108MS_DEFAULTS.pollIntervalMs);
-    expect(config.reorgDepth).toBe(ELYSIUM_108MS_DEFAULTS.reorgDepth);
-    expect(config.confirmations).toBe(ELYSIUM_108MS_DEFAULTS.confirmations);
-    expect(config.freshness).toEqual(ELYSIUM_108MS_DEFAULTS.freshness);
+    expect(config.batchSize).toBe(ELYSIUM_INDEXER_DEFAULTS.batchSize);
+    expect(config.pollIntervalMs).toBe(ELYSIUM_INDEXER_DEFAULTS.pollIntervalMs);
+    expect(config.reorgDepth).toBe(ELYSIUM_INDEXER_DEFAULTS.reorgDepth);
+    expect(config.confirmations).toBe(ELYSIUM_INDEXER_DEFAULTS.confirmations);
+    expect(config.freshness).toEqual(ELYSIUM_INDEXER_DEFAULTS.freshness);
     expect(config.contracts.poolManager).toBe(ELYSIUM_ADDRESSES.PoolManager);
     expect(config.startBlock).toBe(0n);
   });

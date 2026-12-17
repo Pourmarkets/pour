@@ -26,6 +26,8 @@ out/
 # Local ops & private notes
 scripts/ops/
 .agents/
+.agent/
+.design/
 AGENTS.md
 
 # OS & editor files

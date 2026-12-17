@@ -1377,4 +1377,103 @@ contract HardAssetDividendVaultTest is Test {
         assertEq(pendingQuote, 480e18);
         assertEq(fot.balanceOf(address(vault)), 480e18);
     }
+
+    function test_many_small_streams_stay_solvent_and_keep_dust_below_one_wei_per_holder_per_stream() public {
+        MemeToken token = _deployAndRegisterToken("Dust Proof", "DUST", address(0), address(usdc));
+        address[4] memory holders = [alice, bob, makeAddr("charlie"), makeAddr("dave")];
+        uint256[4] memory allocs = [
+            uint256(333_333_333 ether),
+            uint256(277_777_777 ether),
+            uint256(211_111_111 ether),
+            uint256(177_777_779 ether)
+        ];
+
+        vm.startPrank(poolManager);
+        for (uint256 i; i < holders.length; ++i) {
+            token.transfer(holders[i], allocs[i]);
+        }
+        vm.stopPrank();
+
+        uint256 streamCount = 30;
+        uint256 totalSent = 0;
+        for (uint256 s = 0; s < streamCount; ++s) {
+            // Prime tiny reward amounts (7..37 wei of 6-dec USDC) across uneven balances to maximize rounding stress.
+            uint256 rewardOut = 7 + s;
+            totalSent += rewardOut;
+
+            _accrueNative(address(token), 1 ether);
+            router.setNextAmountOut(rewardOut, true);
+            vm.prank(keeper);
+            vault.convertAndDistribute(address(token), 1 ether, rewardOut, vm.getBlockTimestamp() + 60);
+
+            // Advance 1/3 stream, do an intermittent transfer on every 3rd stream, then finish the stream.
+            skip(vault.REWARD_STREAM_DURATION() / 3);
+            if (s % 3 == 0) {
+                vm.prank(holders[0]);
+                token.transfer(holders[1], 1000 ether);
+            }
+            skip(vault.REWARD_STREAM_DURATION());
+        }
+
+        uint256 totalClaimedByHolders = 0;
+        for (uint256 i; i < holders.length; ++i) {
+            uint256 owed = vault.pendingReward(address(token), holders[i]);
+            if (owed > 0) {
+                vm.prank(holders[i]);
+                vault.claim(address(token));
+                totalClaimedByHolders += owed;
+            }
+        }
+
+        (,,,,, uint256 totalConverted, uint256 totalClaimed,,,) = vault.tokenStates(address(token));
+        assertEq(totalConverted, totalSent);
+        assertEq(totalClaimed, totalClaimedByHolders);
+        assertLe(totalClaimed, totalConverted);
+        assertGe(usdc.balanceOf(address(vault)), totalConverted - totalClaimed);
+
+        uint256 dust = totalConverted - totalClaimed;
+        // Residual dust must remain strictly below 1 wei per holder per stream.
+        assertLt(dust, holders.length * streamCount);
+    }
+
+    function test_solvency_cap_emits_event_when_remaining_budget_binds() public {
+        MemeToken token = _deployAndRegisterToken("Cap Event", "CAPE", address(0), address(wNVDAx));
+        vm.prank(poolManager);
+        token.transfer(alice, 100_000_000 ether);
+
+        _accrueNative(address(token), 2 ether);
+        router.setNextAmountOut(100 ether, true);
+        vm.prank(keeper);
+        vault.convertAndDistribute(address(token), 2 ether, 100 ether, vm.getBlockTimestamp() + 60);
+        skip(vault.REWARD_STREAM_DURATION());
+
+        // Artificially raise `accruedRewards[token][alice]` above `totalConverted - totalClaimed` to verify the
+        // solvency-cap event never fires silently if invariant pressure ever binds.
+        // Slot of `accruedRewards` mapping: locate via storage write or verify exact slot by testing `vm.record`.
+        uint256 budget = 100 ether;
+        uint256 inflated = 150 ether;
+        // Locate `accruedRewards[token][alice]` slot deterministically via Solidity storage layout (mapping at slot 10? Discover via `vm.accesses`).
+        vm.record();
+        vault.accruedRewards(address(token), alice);
+        (bytes32[] memory reads,) = vm.accesses(address(vault));
+        vm.store(address(vault), reads[0], bytes32(inflated));
+
+        vm.expectEmit(true, true, false, true);
+        emit HardAssetDividendVault.SolvencyCapApplied(address(token), alice, inflated + budget, budget);
+        vm.prank(alice);
+        vault.claim(address(token));
+        assertEq(wNVDAx.balanceOf(alice), budget);
+    }
+
+    function test_accrueQuote_reverts_valueMismatch_on_wrong_msg_value() public {
+        MemeToken nativeToken = _deployAndRegisterToken("Native Val", "NVAL", address(0), address(wNVDAx));
+        vm.prank(launchHook);
+        vm.expectRevert(PourErrors.ValueMismatch.selector);
+        vault.accrueQuote{value: 0.5 ether}(address(nativeToken), 1 ether);
+
+        MemeToken ercToken = _deployAndRegisterToken("ERC Val", "EVAL", address(usdc), address(wNVDAx));
+        vm.prank(launchHook);
+        vm.expectRevert(PourErrors.ValueMismatch.selector);
+        vault.accrueQuote{value: 1 wei}(address(ercToken), 100e6);
+    }
 }

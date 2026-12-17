@@ -158,7 +158,13 @@ describe('createApiClient REST error handling (zero fixture fallback)', () => {
 
     await expect(api.startSocialOAuth(VALID_RECIPIENT)).rejects.toBeInstanceOf(ApiClientError);
     await expect(
-      api.requestClaimAttestation({ state: 'a'.repeat(32), code: 'oauth-code', recipient: VALID_RECIPIENT }),
+      api.requestClaimAttestation({
+        state: 'a'.repeat(32),
+        code: 'oauth-code',
+        recipient: VALID_RECIPIENT,
+        token: PREVIEW_TOKENS[0]!.address as `0x${string}`,
+        quoteAsset: '0x0000000000000000000000000000000000000000',
+      }),
     ).rejects.toMatchObject({ status: 503, code: 'API_UNAVAILABLE' });
     await expect(api.reserveVanitySalt(VALID_CREATOR)).rejects.toMatchObject({
       status: 503,
@@ -178,7 +184,7 @@ describe('createApiClient REST error handling (zero fixture fallback)', () => {
     const liveStats = getPreviewStats();
     const tokenAddr = PREVIEW_TOKENS[0]!.address as `0x${string}`;
 
-    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    const fetchMock = vi.fn((input: string | URL | Request, init?: RequestInit) => { return new Promise((resolve) => { resolve((() => {
       const url = String(input);
       if (url.endsWith('/v1/stats')) {
         return new Response(JSON.stringify(liveStats), { status: 200 });
@@ -213,7 +219,7 @@ describe('createApiClient REST error handling (zero fixture fallback)', () => {
         );
       }
       throw new TypeError('network down');
-    });
+    })()); }); });
 
     const api = createApiClient({
       apiUrl: 'https://api.pourmarkets.xyz',
@@ -262,7 +268,7 @@ describe('createApiClient REST error handling (zero fixture fallback)', () => {
     // Invalid JSON from live 200 endpoint throws structured ApiClientError
     const badJsonApi = createApiClient({
       apiUrl: 'https://api.pourmarkets.xyz',
-      fetchImpl: vi.fn(async () => new Response('<html>bad</html>', { status: 200 })) as unknown as typeof fetch,
+      fetchImpl: vi.fn(() => Promise.resolve(new Response('<html>bad</html>', { status: 200 }))) as unknown as typeof fetch,
     });
     await expect(badJsonApi.fetchStats()).rejects.toMatchObject({
       status: 502,

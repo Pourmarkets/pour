@@ -22,6 +22,7 @@ import { KeeperRunner, type KeeperTargetsProvider } from './runner.js';
 
 export * from './config.js';
 export * from './alerts.js';
+export * from './errors.js';
 export * from './dividendLoop.js';
 export * from './fillerLoop.js';
 export * from './hookLoop.js';
@@ -72,9 +73,9 @@ export async function startKeeperService(
   const targetsProvider: KeeperTargetsProvider = dbHandle
     ? new PostgresKeeperTargetsProvider(dbHandle.db)
     : {
-        async getTargets(nowSeconds: number) {
+        getTargets(nowSeconds: number) {
           const currentEpoch = BigInt(Math.floor(nowSeconds / Number(EPOCH_DURATION)));
-          return {
+          return Promise.resolve({
             quoteAssets: [
               zeroAddress,
               ELYSIUM_ADDRESSES.WHYPE,
@@ -95,7 +96,7 @@ export async function startKeeperService(
             buybackCandidates: [],
             arenaCandidateTokens: [],
             arenaCandidateReferrers: [],
-          };
+          });
         },
       };
 

@@ -25,6 +25,7 @@ export function PourLogo({
   return (
     <span className={`inline-flex items-center gap-2.5 select-none ${className}`.trim()}>
       <span role="img" aria-label="POUR" className="inline-flex shrink-0 items-center">
+        {/* eslint-disable-next-line @next/next/no-img-element -- static unoptimized brand SVG */}
         <img
           src="/brand/pour-lockup-light.svg"
           alt=""
@@ -34,6 +35,7 @@ export function PourLogo({
           draggable={false}
           className="block shrink-0 dark:hidden"
         />
+        {/* eslint-disable-next-line @next/next/no-img-element -- static unoptimized brand SVG */}
         <img
           src="/brand/pour-lockup-dark.svg"
           alt=""

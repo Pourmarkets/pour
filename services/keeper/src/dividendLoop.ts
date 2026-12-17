@@ -1,5 +1,6 @@
-import { BPS_DENOMINATOR, sanitizeErrorMessage } from '@pour/shared';
+import { BPS_DENOMINATOR } from '@pour/shared';
 import { type Address, type Hex, getAddress, zeroAddress } from 'viem';
+import { formatKeeperError } from './errors.js';
 
 export const EMERGENCY_STALL_WINDOW_SECONDS = 86_400; // 24h matching HardAssetDividendVault.EMERGENCY_STALL_WINDOW
 const RATE_PRECISION = 10n ** 18n;
@@ -274,7 +275,7 @@ export async function runDividendLoop(options: DividendLoopOptions): Promise<rea
       reports.push({
         token,
         action: 'failed',
-        error: sanitizeErrorMessage(error),
+        error: formatKeeperError(error),
       });
     }
   }

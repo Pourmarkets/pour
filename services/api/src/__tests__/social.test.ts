@@ -83,14 +83,14 @@ function createSocialTestHarness(initialNow: number = 1_700_000_000) {
   const oauthStateStore = new OAuthStateStore({ now });
   const xOAuthClient = {
     exchangeCode: vi.fn(
-      async (_params: { code: string; codeVerifier: string; redirectUri: string }) => ({
+      (_params: { code: string; codeVerifier: string; redirectUri: string }) => Promise.resolve({
         handle: '@Pour_Kol',
         xUserId: '144291883101',
       }),
     ),
   };
   const socialNonceReader = {
-    getNonce: vi.fn(async () => 7n),
+    getNonce: vi.fn(() => Promise.resolve(7n)),
   };
 
   const { app } = buildApiApp({
@@ -165,14 +165,19 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
     const claimRes = await app.inject({
       method: 'POST',
       url: '/v1/social/claim-attestation',
+      headers: { cookie: `${OAUTH_STATE_COOKIE_NAME}=${startBody.state}` },
       payload: {
         state: startBody.state,
         code: 'oauth-auth-code-123',
         recipient: RECIPIENT,
+        token: TOKEN_A,
+        quoteAsset: zeroAddress,
       },
     });
     expect(claimRes.statusCode).toBe(200);
     const claimBody = claimRes.json<{
+      token: Address;
+      quoteAsset: Address;
       handle: string;
       handleHash: Hex;
       xUserId: string;
@@ -188,6 +193,8 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
     const computedChallenge = createHash('sha256').update(callArgs!.codeVerifier).digest('base64url');
     expect(computedChallenge).toBe(challenge);
 
+    expect(claimBody.token).toBe(TOKEN_A);
+    expect(claimBody.quoteAsset).toBe(zeroAddress);
     expect(claimBody.handle).toBe('pour_kol');
     expect(claimBody.handleHash).toBe(hashXHandle('pour_kol'));
     expect(claimBody.xUserId).toBe('144291883101');
@@ -198,8 +205,10 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
     const typedData = buildClaimAttestationTypedData({
       chainId: 99901,
       verifyingContract: SOCIAL_VAULT,
+      token: claimBody.token,
       handleHash: claimBody.handleHash,
       xUserId: BigInt(claimBody.xUserId),
+      quoteAsset: claimBody.quoteAsset,
       recipient: claimBody.recipient,
       nonce: BigInt(claimBody.nonce),
       deadline: BigInt(claimBody.deadline),
@@ -212,17 +221,55 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
     });
     expect(verified).toBe(true);
 
+    // Signature bound to TOKEN_A must not verify for TOKEN_B
+    const crossTokenTypedData = buildClaimAttestationTypedData({
+      chainId: 99901,
+      verifyingContract: SOCIAL_VAULT,
+      token: TOKEN_B,
+      handleHash: claimBody.handleHash,
+      xUserId: BigInt(claimBody.xUserId),
+      quoteAsset: claimBody.quoteAsset,
+      recipient: claimBody.recipient,
+      nonce: BigInt(claimBody.nonce),
+      deadline: BigInt(claimBody.deadline),
+    });
+    expect(
+      await verifyTypedData({
+        ...crossTokenTypedData,
+        address: ATTESTOR_ACCOUNT.address,
+        signature: claimBody.signature,
+      }),
+    ).toBe(false);
+
     // Single-use state replay MUST fail
     const replayRes = await app.inject({
       method: 'POST',
       url: '/v1/social/claim-attestation',
+      headers: { cookie: `${OAUTH_STATE_COOKIE_NAME}=${startBody.state}` },
       payload: {
         state: startBody.state,
         code: 'oauth-auth-code-123',
         recipient: RECIPIENT,
+        token: TOKEN_A,
+        quoteAsset: zeroAddress,
       },
     });
     expect(replayRes.statusCode).toBe(401);
+
+    // Zero token address rejected with 400
+    const zeroTokRes = await app.inject({
+      method: 'POST',
+      url: '/v1/social/claim-attestation',
+      headers: { cookie: `${OAUTH_STATE_COOKIE_NAME}=${startBody.state}` },
+      payload: {
+        state: startBody.state,
+        code: 'oauth-auth-code-123',
+        recipient: RECIPIENT,
+        token: zeroAddress,
+        quoteAsset: zeroAddress,
+      },
+    });
+    expect(zeroTokRes.statusCode).toBe(400);
     await app.close();
   });
 
@@ -241,14 +288,16 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
     const csrfRes = await app.inject({
       method: 'POST',
       url: '/v1/social/claim-attestation',
-      payload: { state: state1, code: 'code', recipient: ATTACKER },
+      headers: { cookie: `${OAUTH_STATE_COOKIE_NAME}=${state1}` },
+      payload: { state: state1, code: 'code', recipient: ATTACKER, token: TOKEN_A, quoteAsset: zeroAddress },
     });
     expect(csrfRes.statusCode).toBe(403);
 
     const postBurn = await app.inject({
       method: 'POST',
       url: '/v1/social/claim-attestation',
-      payload: { state: state1, code: 'code', recipient: RECIPIENT },
+      headers: { cookie: `${OAUTH_STATE_COOKIE_NAME}=${state1}` },
+      payload: { state: state1, code: 'code', recipient: RECIPIENT, token: TOKEN_A, quoteAsset: zeroAddress },
     });
     expect(postBurn.statusCode).toBe(401);
 
@@ -263,7 +312,8 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
     const expiredRes = await app.inject({
       method: 'POST',
       url: '/v1/social/claim-attestation',
-      payload: { state: state2, code: 'code', recipient: RECIPIENT },
+      headers: { cookie: `${OAUTH_STATE_COOKIE_NAME}=${state2}` },
+      payload: { state: state2, code: 'code', recipient: RECIPIENT, token: TOKEN_A, quoteAsset: zeroAddress },
     });
     expect(expiredRes.statusCode).toBe(401);
 
@@ -298,7 +348,8 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
     const overflowRes = await app.inject({
       method: 'POST',
       url: '/v1/social/claim-attestation',
-      payload: { state: state1, code: 'c1', recipient: RECIPIENT },
+      headers: { cookie: `${OAUTH_STATE_COOKIE_NAME}=${state1}` },
+      payload: { state: state1, code: 'c1', recipient: RECIPIENT, token: TOKEN_A, quoteAsset: zeroAddress },
     });
     expect(overflowRes.statusCode).toBe(502);
 
@@ -312,7 +363,8 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
     const rpcErrRes = await app.inject({
       method: 'POST',
       url: '/v1/social/claim-attestation',
-      payload: { state: state2, code: 'c2', recipient: RECIPIENT },
+      headers: { cookie: `${OAUTH_STATE_COOKIE_NAME}=${state2}` },
+      payload: { state: state2, code: 'c2', recipient: RECIPIENT, token: TOKEN_A, quoteAsset: zeroAddress },
     });
     expect(rpcErrRes.statusCode).toBe(503);
 
@@ -321,7 +373,7 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
 
   it('retries transient 5xx in createXOAuthClient and stops immediately on 401', async () => {
     let attempts = 0;
-    const okFetch = vi.fn(async (url: string | URL | Request) => {
+    const okFetch = vi.fn((url: string | URL | Request) => { return new Promise((resolve) => { resolve((() => {
       const urlStr = String(url);
       if (urlStr.includes('/token')) {
         attempts += 1;
@@ -331,7 +383,7 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
         return new Response(JSON.stringify({ access_token: 'tok-xyz' }), { status: 200 });
       }
       return new Response(JSON.stringify({ data: { id: '42', username: 'PourUser' } }), { status: 200 });
-    });
+    })()); }); });
 
     const client = createXOAuthClient({
       clientId: 'cid',
@@ -346,7 +398,7 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
     expect(identity).toEqual({ handle: 'pouruser', xUserId: '42' });
     expect(attempts).toBe(2);
 
-    const failFetch = vi.fn(async () => new Response('unauthorized', { status: 401 }));
+    const failFetch = vi.fn(() => Promise.resolve(new Response('unauthorized', { status: 401 })));
     const failingClient = createXOAuthClient({
       clientId: 'cid',
       clientSecret: 'csec',
@@ -376,12 +428,31 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
     expect(setCookie).toContain('SameSite=Lax');
     expect(setCookie).toContain('Path=/');
 
+    // Missing cookie header is rejected with 403 (audit M14)
+    const missingCookieRes = await app.inject({
+      method: 'POST',
+      url: '/v1/social/claim-attestation',
+      payload: { state, code: 'oauth-auth-code', recipient: RECIPIENT, token: TOKEN_A, quoteAsset: zeroAddress },
+    });
+    expect(missingCookieRes.statusCode).toBe(403);
+    expect(missingCookieRes.json<{ error: { code: string } }>().error.code).toBe('OAUTH_STATE_COOKIE_MISSING');
+
+    // Cookie header without the OAuth state cookie is also rejected with 403
+    const unrelatedCookieRes = await app.inject({
+      method: 'POST',
+      url: '/v1/social/claim-attestation',
+      headers: { cookie: 'other_cookie=1' },
+      payload: { state, code: 'oauth-auth-code', recipient: RECIPIENT, token: TOKEN_A, quoteAsset: zeroAddress },
+    });
+    expect(unrelatedCookieRes.statusCode).toBe(403);
+    expect(unrelatedCookieRes.json<{ error: { code: string } }>().error.code).toBe('OAUTH_STATE_COOKIE_MISSING');
+
     // Mismatched cookie is rejected with 403
     const mismatchRes = await app.inject({
       method: 'POST',
       url: '/v1/social/claim-attestation',
       headers: { cookie: `${OAUTH_STATE_COOKIE_NAME}=wrong-state-value` },
-      payload: { state, code: 'oauth-auth-code', recipient: RECIPIENT },
+      payload: { state, code: 'oauth-auth-code', recipient: RECIPIENT, token: TOKEN_A, quoteAsset: zeroAddress },
     });
     expect(mismatchRes.statusCode).toBe(403);
     expect(mismatchRes.json<{ error: { code: string } }>().error.code).toBe('OAUTH_STATE_COOKIE_MISMATCH');
@@ -391,7 +462,7 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
       method: 'POST',
       url: '/v1/social/claim-attestation',
       headers: { cookie: `${OAUTH_STATE_COOKIE_NAME}=${state}` },
-      payload: { state, code: 'oauth-auth-code', recipient: RECIPIENT },
+      payload: { state, code: 'oauth-auth-code', recipient: RECIPIENT, token: TOKEN_A, quoteAsset: zeroAddress },
     });
     expect(matchedRes.statusCode).toBe(200);
     expect(String(matchedRes.headers['set-cookie'] ?? '')).toContain('Max-Age=0');
@@ -400,7 +471,7 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
 
   it('fires best-effort non-blocking OAuth token revocation after /2/users/me and ignores revoke errors', async () => {
     const calledUrls: string[] = [];
-    const fetchMock = vi.fn(async (url: string | URL | Request) => {
+    const fetchMock = vi.fn((url: string | URL | Request) => { return new Promise((resolve) => { resolve((() => {
       const urlStr = String(url);
       calledUrls.push(urlStr);
       if (urlStr.includes('/oauth2/token')) {
@@ -413,7 +484,7 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
         throw new Error('revoke endpoint timeout');
       }
       return new Response('not found', { status: 404 });
-    });
+    })()); }); });
 
     const client = createXOAuthClient({
       clientId: 'cid',

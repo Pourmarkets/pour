@@ -80,17 +80,10 @@ contract DeployPourTest is Test {
         vm.etch(script.ELYSIUM_POOL_MANAGER(), address(mockPm).code);
         vm.etch(script.ELYSIUM_SWAP_ROUTER_02(), hex"00");
         vm.etch(script.ELYSIUM_WHYPE(), hex"00");
-        // Explicitly set dependency env vars so parallel script tests cannot pollute process env.
-        vm.setEnv("POUR_POOL_MANAGER", vm.toString(script.ELYSIUM_POOL_MANAGER()));
-        vm.setEnv("POUR_SWAP_ROUTER_02", vm.toString(script.ELYSIUM_SWAP_ROUTER_02()));
-        vm.setEnv("POUR_WHYPE", vm.toString(script.ELYSIUM_WHYPE()));
 
         MockMontraLens mockLens = new MockMontraLens();
         MockMontraDirectory mockDir = new MockMontraDirectory(address(mockLens));
         vm.etch(script.ELYSIUM_MONTRA_DIRECTORY(), address(mockDir).code);
-        // Re-deploy mockDir directly with constructor immutable preserved by pointing POUR_MONTRA_DIRECTORY to mockDir.
-        vm.setEnv("POUR_MONTRA_DIRECTORY", vm.toString(address(mockDir)));
-        vm.setEnv("POUR_MONTRA_REGISTRY", vm.toString(address(0)));
 
         uint256 deployerPk = 0xA11CE;
         address deployer = vm.addr(deployerPk);
@@ -98,15 +91,25 @@ contract DeployPourTest is Test {
         address keeper = makeAddr("plainKeeperEoa");
         vm.deal(deployer, 10 ether);
 
-        vm.setEnv("DEPLOYER_PRIVATE_KEY", vm.toString(deployerPk));
-        vm.setEnv("POUR_GOVERNANCE", vm.toString(deployer));
-        vm.setEnv("POUR_TREASURY", vm.toString(treasury));
-        vm.setEnv("POUR_KEEPER", vm.toString(keeper));
-        vm.setEnv("POUR_OAUTH_ATTESTOR", vm.toString(keeper));
-        vm.setEnv("POUR_SALT_SIGNER", vm.toString(keeper));
+        DeployPour.DeployInput memory input = DeployPour.DeployInput({
+            deployerPk: deployerPk,
+            governance: deployer,
+            treasury: treasury,
+            keeper: keeper,
+            oauthAttestor: keeper,
+            saltSigner: keeper,
+            poolManager: script.ELYSIUM_POOL_MANAGER(),
+            swapRouter02: script.ELYSIUM_SWAP_ROUTER_02(),
+            whype: script.ELYSIUM_WHYPE(),
+            montraRegistry: address(0),
+            montraDirectory: address(mockDir),
+            pourBuybackMaxClipHype: 0,
+            pourBuybackCooldownSeconds: 0,
+            requireSafe: false
+        });
 
-        // 1. With POUR_REQUIRE_SAFE unset (default false), three plain EOAs deploy cleanly and apply full governance setup.
-        DeployPour.DeployedAddresses memory d = script.run();
+        // 1. With requireSafe=false (default), three plain EOAs deploy cleanly and apply full governance setup.
+        DeployPour.DeployedAddresses memory d = script.runWithInput(input);
 
         assertEq(AssetRegistry(d.assetRegistry).governance(), deployer);
         address[] memory configured = AssetRegistry(d.assetRegistry).configuredAssets();
@@ -197,23 +200,20 @@ contract DeployPourTest is Test {
             assertGt(maxUsdc, minUsdc, "USDC max bound invalid");
         }
 
-        // 2. With POUR_REQUIRE_SAFE=true, plain EOA governance/treasury must revert Unauthorized.
-        vm.setEnv("POUR_REQUIRE_SAFE", "true");
+        // 2. With requireSafe=true, plain EOA governance/treasury must revert Unauthorized.
+        input.requireSafe = true;
         vm.expectRevert(PourErrors.Unauthorized.selector);
-        script.run();
+        script.runWithInput(input);
         vm.stopBroadcast();
 
-        // 3. With POUR_REQUIRE_SAFE=true and 2-of-3 Safe multisigs, deploy still succeeds.
+        // 3. With requireSafe=true and 2-of-3 Safe multisigs, deploy still succeeds.
         MockSafe2of3 govSafe = new MockSafe2of3(makeAddr("g1"), makeAddr("g2"), makeAddr("g3"));
         MockSafe2of3 treasSafe = new MockSafe2of3(makeAddr("t1"), makeAddr("t2"), makeAddr("t3"));
-        vm.setEnv("POUR_GOVERNANCE", vm.toString(address(govSafe)));
-        vm.setEnv("POUR_TREASURY", vm.toString(address(treasSafe)));
+        input.governance = address(govSafe);
+        input.treasury = address(treasSafe);
 
-        DeployPour.DeployedAddresses memory safeDeploy = script.run();
+        DeployPour.DeployedAddresses memory safeDeploy = script.runWithInput(input);
         assertEq(AssetRegistry(safeDeploy.assetRegistry).governance(), address(govSafe));
         assertEq(HardAssetFiller(safeDeploy.hardAssetFiller).treasury(), address(treasSafe));
-
-        // Reset flag to default false.
-        vm.setEnv("POUR_REQUIRE_SAFE", "false");
     }
 }

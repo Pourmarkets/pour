@@ -169,6 +169,7 @@ export const MarketTokenRow = memo(function MarketTokenRow({
       <span className="pour-tok">
         <span className="pour-av" style={{ background: avatarBg }}>
           {safeImg && !imgFailed ? (
+            /* eslint-disable-next-line @next/next/no-img-element -- dynamic token artwork with fallback */
             <img
               src={safeImg}
               alt=""

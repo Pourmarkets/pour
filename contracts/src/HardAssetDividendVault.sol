@@ -189,6 +189,9 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
     /// @notice Emitted whenever a holder claims accrued hard-asset dividends.
     event DividendClaimed(address indexed token, address indexed account, address indexed rewardAsset, uint256 amount);
 
+    /// @notice Emitted when the per-token solvency budget caps a holder claim below its accumulator-computed amount.
+    event SolvencyCapApplied(address indexed token, address indexed account, uint256 requested, uint256 capped);
+
     modifier onlyGovernance() {
         if (msg.sender != governance) revert PourErrors.Unauthorized();
         _;
@@ -321,10 +324,10 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
         uint256 received;
         address quoteAsset = state.quoteAsset;
         if (quoteAsset == address(0)) {
-            if (msg.value != amount) revert PourErrors.ZeroAmount();
+            if (msg.value != amount) revert PourErrors.ValueMismatch();
             received = amount;
         } else {
-            if (msg.value != 0) revert PourErrors.ZeroAmount();
+            if (msg.value != 0) revert PourErrors.ValueMismatch();
             uint256 balBefore = IERC20(quoteAsset).balanceOf(address(this));
             IERC20(quoteAsset).safeTransferFrom(msg.sender, address(this), amount);
             received = IERC20(quoteAsset).balanceOf(address(this)) - balBefore;
@@ -336,6 +339,8 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
 
         AssetConfig memory quoteCfg = assetRegistry.getAssetConfig(quoteAsset);
         if (state.firstPendingSince == 0 && quoteCfg.minConvertAmount > 0 && newPending >= quoteCfg.minConvertAmount) {
+            // uint40 unix timestamp will not overflow for >34,000 years.
+            // forge-lint: disable-next-line(unsafe-typecast)
             state.firstPendingSince = uint40(block.timestamp);
         }
 
@@ -393,6 +398,8 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
         nonReentrant
     {
         if (msg.sender != keeper) revert PourErrors.Unauthorized();
+        // Keeper deadline and cooldown checks tolerate minor validator timestamp drift.
+        // forge-lint: disable-next-line(block-timestamp)
         if (block.timestamp > deadline) revert PourErrors.SignatureExpired();
 
         TokenDividendState storage state = tokenStates[token];
@@ -411,6 +418,8 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
 
         if (
             state.lastConvertAt != 0
+                // Conversion cooldown is measured in minutes and tolerates minor timestamp drift.
+                // forge-lint: disable-next-line(block-timestamp)
                 && block.timestamp < uint256(state.lastConvertAt) + uint256(rewardCfg.cooldownSeconds)
         ) {
             revert PourErrors.CooldownActive();
@@ -446,6 +455,8 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
         if (state.eligibleSupply == 0) revert PourErrors.ZeroEligibleSupply();
 
         uint40 pendingSince = state.firstPendingSince;
+        // 24-hour emergency stall window is unaffected by minor validator timestamp drift.
+        // forge-lint: disable-next-line(block-timestamp)
         if (pendingSince == 0 || block.timestamp < uint256(pendingSince) + EMERGENCY_STALL_WINDOW) {
             revert PourErrors.EmergencyNotReady();
         }
@@ -465,6 +476,8 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
         }
         if (
             state.lastConvertAt != 0
+                // Conversion cooldown is measured in minutes and tolerates minor timestamp drift.
+                // forge-lint: disable-next-line(block-timestamp)
                 && block.timestamp < uint256(state.lastConvertAt) + uint256(rewardCfg.cooldownSeconds)
         ) {
             revert PourErrors.CooldownActive();
@@ -501,6 +514,8 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
     /// @inheritdoc IUnlockCallback
     function unlockCallback(bytes calldata data) external override returns (bytes memory) {
         if (msg.sender != address(poolManager) || !_unlockInFlight) revert PourErrors.Unauthorized();
+        // Transient single-transaction callback flag; emitting an event per swap would waste gas.
+        // forge-lint: disable-next-line(missing-events-access-control)
         _unlockInFlight = false;
 
         (address quoteAsset, address rewardAsset, PairRoute memory route, uint256 amountIn) =
@@ -556,7 +571,7 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
     /// @param tokens Ordered list of registered `MemeToken` addresses.
     function claimBatch(address[] calldata tokens) external nonReentrant {
         uint256 len = tokens.length;
-        bool claimedAny;
+        bool claimedAny = false;
 
         for (uint256 i; i < len; ++i) {
             uint256 owed = _claimSingle(tokens[i], msg.sender);
@@ -582,6 +597,9 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
 
         uint256 remainingBudget = state.totalConverted - state.totalClaimed;
         if (owed > remainingBudget) {
+            // Emitted under `nonReentrant` prior to `_transferOut` in CEI order.
+            // forge-lint: disable-next-line(reentrancy-events)
+            emit SolvencyCapApplied(token, account, owed, remainingBudget);
             owed = remainingBudget;
         }
         if (owed == 0) return 0;
@@ -593,6 +611,8 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
         state.totalClaimed += owed;
 
         address rewardAsset = state.rewardAsset;
+        // Emitted under `nonReentrant` after state updates and before `_transferOut` (CEI).
+        // forge-lint: disable-next-line(reentrancy-events)
         emit DividendClaimed(token, account, rewardAsset, owed);
 
         _transferOut(rewardAsset, account, owed);
@@ -633,10 +653,13 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
     ) internal {
         uint256 remainingPending = state.pendingQuote - clipAmount;
         state.pendingQuote = remainingPending;
+        // uint40 unix timestamp will not overflow for >34,000 years.
+        // forge-lint: disable-next-line(unsafe-typecast)
         state.lastConvertAt = uint40(block.timestamp);
         if (remainingPending < minConvertAmount) {
             state.firstPendingSince = 0;
         } else if (refreshStallClock) {
+            // forge-lint: disable-next-line(unsafe-typecast)
             state.firstPendingSince = uint40(block.timestamp);
         }
     }
@@ -654,6 +677,8 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
             filler.fillQuoteToAsset{value: clipAmount}(address(0), rewardAsset, clipAmount, minRewardOut);
         } else {
             IERC20(quoteAsset).forceApprove(address(filler), clipAmount);
+            // Exact received reward is measured via balance delta below to defend against non-standard tokens.
+            // forge-lint: disable-next-line(unused-return)
             filler.fillQuoteToAsset(quoteAsset, rewardAsset, clipAmount, minRewardOut);
             IERC20(quoteAsset).forceApprove(address(filler), 0);
         }
@@ -669,6 +694,8 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
     {
         if (rewardAsset == address(0)) revert PourErrors.EmergencyFallbackUnavailable();
         (uint256 rateE18, uint40 updatedAt, uint32 maxAge, uint16 spreadBps) = filler.rates(quoteAsset, rewardAsset);
+        // Filler rate staleness window is minutes/hours, unaffected by validator timestamp drift.
+        // forge-lint: disable-next-line(block-timestamp)
         if (rateE18 == 0 || block.timestamp > uint256(updatedAt) + uint256(maxAge) || spreadBps >= BPS_DENOMINATOR) {
             revert PourErrors.EmergencyFallbackUnavailable();
         }
@@ -695,6 +722,8 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
             : IERC20(rewardAsset).balanceOf(address(this));
 
         _unlockInFlight = true;
+        // Protected by `nonReentrant`; post-unlock balance delta verifies exact received reward.
+        // forge-lint: disable-next-line(reentrancy-balance)
         bytes memory res = poolManager.unlock(abi.encode(quoteAsset, rewardAsset, route, clipAmount));
         _unlockInFlight = false;
 
@@ -736,7 +765,10 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
         int128 inputDelta = zeroForOne ? delta.amount0() : delta.amount1();
         int128 outputDelta = zeroForOne ? delta.amount1() : delta.amount0();
         if (inputDelta >= 0 || outputDelta <= 0) revert PourErrors.InsufficientLiquidity();
+        // Sign checks above guarantee `-int256(inputDelta) > 0` and `int256(outputDelta) > 0`.
+        // forge-lint: disable-next-line(unsafe-typecast)
         if (uint256(-int256(inputDelta)) != amountIn) revert PourErrors.InsufficientLiquidity();
+        // forge-lint: disable-next-line(unsafe-typecast)
         amountOut = uint256(int256(outputDelta));
     }
 
@@ -762,6 +794,8 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
         uint256 outBefore = IERC20(tokenOut).balanceOf(address(this));
 
         IERC20(tokenIn).forceApprove(address(swapRouter), clipAmount);
+        // Exact received tokens are measured via balance delta below to defend against partial fills.
+        // forge-lint: disable-start(unused-return)
         swapRouter.exactInputSingle(
             ISwapRouter02.ExactInputSingleParams({
                 tokenIn: tokenIn,
@@ -773,6 +807,7 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
                 sqrtPriceLimitX96: 0
             })
         );
+        // forge-lint: disable-end(unused-return)
         IERC20(tokenIn).forceApprove(address(swapRouter), 0);
 
         // Guard against Uniswap V3 partial fills stranding unconsumed input tokens in the vault.
@@ -788,6 +823,8 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
 
         if (rewardAsset == address(0)) {
             uint256 nativeBefore = address(this).balance;
+            // Protected by `nonReentrant`; balance delta verifies exact unwrapped native HYPE.
+            // forge-lint: disable-next-line(reentrancy-balance)
             whype.withdraw(tokenOutReceived);
             received = address(this).balance - nativeBefore;
             if (received < minRewardOut) revert PourErrors.SlippageExceeded();
@@ -823,6 +860,8 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
         secondsAgos[0] = EMERGENCY_TWAP_SECONDS;
         secondsAgos[1] = 0;
 
+        // Second tuple return (`secondsPerLiquidityCumulativeX128s`) is unused for arithmetic TWAP.
+        // forge-lint: disable-next-line(unused-return)
         (int56[] memory tickCumulatives,) = IUniswapV3PoolMinimal(twapPool).observe(secondsAgos);
         int56 tickCumulativesDelta = tickCumulatives[1] - tickCumulatives[0];
         int56 window = int56(uint56(EMERGENCY_TWAP_SECONDS));
@@ -835,6 +874,8 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
             revert PourErrors.InsufficientLiquidity();
         }
 
+        // `arithmeticMeanTick` was explicitly bounded by `[TickMath.MIN_TICK, TickMath.MAX_TICK]` above.
+        // forge-lint: disable-next-line(unsafe-typecast)
         uint160 sqrtPriceX96 = TickMath.getSqrtPriceAtTick(int24(arithmeticMeanTick));
         uint256 expectedOut;
         if (sqrtPriceX96 <= type(uint128).max) {
@@ -861,6 +902,8 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
     {
         RewardStream storage stream = rewardStreams[token];
         uint40 finish = stream.periodFinish;
+        // 6-hour stream accrual tolerates minor timestamp drift; `block.timestamp < finish <= type(uint40).max`.
+        // forge-lint: disable-next-line(block-timestamp, unsafe-typecast)
         applicableTime = block.timestamp < finish ? uint40(block.timestamp) : finish;
         if (applicableTime <= stream.lastUpdateTime) {
             return (0, 0, applicableTime);
@@ -886,17 +929,20 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
         }
     }
 
-    /// @dev Synchronizes elapsed linear stream emissions into `state.accRewardPerShare`.
+    /// @dev Synchronizes elapsed linear stream emissions into `state.accRewardPerShare`, preserving sub-wei
+    ///      accumulator rounding dust inside `stream.remainingScaled` so it rolls into subsequent ticks and streams.
     function _syncPoolReward(address token, TokenDividendState storage state) internal returns (uint256 acc) {
         RewardStream storage stream = rewardStreams[token];
         (uint256 streamedScaled, uint256 deltaAcc, uint40 applicableTime) = _pendingPoolDelta(token, state);
         if (applicableTime > stream.lastUpdateTime) {
-            stream.lastUpdateTime = applicableTime;
-            if (streamedScaled > 0) {
-                stream.remainingScaled -= streamedScaled;
-                if (deltaAcc > 0) {
-                    state.accRewardPerShare += deltaAcc;
-                }
+            if (deltaAcc > 0) {
+                uint256 consumedScaled =
+                    FullMath.mulDivRoundingUp(deltaAcc, state.eligibleSupply, ACC_PRECISION / RATE_PRECISION);
+                stream.lastUpdateTime = applicableTime;
+                stream.remainingScaled -= consumedScaled;
+                state.accRewardPerShare += deltaAcc;
+            } else if (streamedScaled == 0 || applicableTime == stream.periodFinish) {
+                stream.lastUpdateTime = applicableTime;
             }
         }
         acc = state.accRewardPerShare;
@@ -919,18 +965,26 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
         uint256 newRemainingScaled = stream.remainingScaled + (received * RATE_PRECISION);
         stream.remainingScaled = newRemainingScaled;
         stream.rewardRate = newRemainingScaled / REWARD_STREAM_DURATION;
+        // uint40 unix timestamps will not overflow for >34,000 years.
+        // forge-lint: disable-next-line(unsafe-typecast)
         stream.lastUpdateTime = uint40(block.timestamp);
+        // forge-lint: disable-next-line(unsafe-typecast)
         stream.periodFinish = uint40(block.timestamp + REWARD_STREAM_DURATION);
 
         state.totalConverted += received;
 
+        // Emitted under `nonReentrant` once swap/fill settles exact `received` reward tokens.
+        // forge-lint: disable-next-line(reentrancy-events)
         emit DividendsDistributed(token, state.quoteAsset, state.rewardAsset, clipAmount, received, acc, isEmergency);
     }
 
     /// @dev Transfers `amount` of native `HYPE` (`address(0)`) or an ERC-20 token to `recipient`.
     function _transferOut(address asset, address recipient, uint256 amount) internal {
         if (asset == address(0)) {
+            // Self-claim payout to `msg.sender` under `nonReentrant`; atomic revert protects caller balance.
+            // forge-lint: disable-next-line(calls-loop, arbitrary-send-eth)
             (bool ok,) = recipient.call{value: amount}("");
+            // forge-lint: disable-next-line(require-revert-in-loop)
             if (!ok) revert PourErrors.NativeTransferFailed();
         } else {
             IERC20(asset).safeTransfer(recipient, amount);

@@ -57,10 +57,10 @@ contract ReferralVault is IReferralVault, ReentrancyGuard {
 
         uint256 received;
         if (asset == address(0)) {
-            if (msg.value != amount) revert PourErrors.ZeroAmount();
+            if (msg.value != amount) revert PourErrors.ValueMismatch();
             received = amount;
         } else {
-            if (msg.value != 0) revert PourErrors.ZeroAmount();
+            if (msg.value != 0) revert PourErrors.ValueMismatch();
             uint256 balBefore = IERC20(asset).balanceOf(address(this));
             IERC20(asset).safeTransferFrom(msg.sender, address(this), amount);
             received = IERC20(asset).balanceOf(address(this)) - balBefore;
@@ -87,7 +87,7 @@ contract ReferralVault is IReferralVault, ReentrancyGuard {
     /// @param assets Ordered list of asset addresses (`address(0)` denotes native `HYPE`).
     function claimBatch(address[] calldata assets) external nonReentrant {
         uint256 len = assets.length;
-        bool claimedAny;
+        bool claimedAny = false;
 
         for (uint256 i; i < len; ++i) {
             address asset = assets[i];
@@ -106,10 +106,15 @@ contract ReferralVault is IReferralVault, ReentrancyGuard {
         claimable[referrer][asset] = 0;
         totalUnclaimed[asset] -= amount;
 
+        // Caller is restricted to self-claim (`msg.sender`) under `nonReentrant` and strict CEI.
+        // forge-lint: disable-next-line(reentrancy-events)
         emit ReferralClaimed(referrer, asset, amount);
 
         if (asset == address(0)) {
+            // Self-claim batch payout under `nonReentrant`; atomic revert protects caller balance.
+            // forge-lint: disable-next-line(calls-loop, arbitrary-send-eth)
             (bool ok,) = referrer.call{value: amount}("");
+            // forge-lint: disable-next-line(require-revert-in-loop)
             if (!ok) revert PourErrors.NativeTransferFailed();
         } else {
             IERC20(asset).safeTransfer(referrer, amount);

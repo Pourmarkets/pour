@@ -14,7 +14,9 @@ export const MAX_CLAIM_DEADLINE_WINDOW = 300n;
 const MAX_UINT256 = (1n << 256n) - 1n;
 
 export const CLAIM_TYPEHASH: Hex = keccak256(
-  toBytes('ClaimAttestation(bytes32 handleHash,uint256 xUserId,address recipient,uint256 nonce,uint256 deadline)'),
+  toBytes(
+    'ClaimAttestation(address token,bytes32 handleHash,uint256 xUserId,address quoteAsset,address recipient,uint256 nonce,uint256 deadline)',
+  ),
 );
 
 export const SALT_RESERVATION_TYPEHASH: Hex = keccak256(
@@ -26,8 +28,10 @@ const X_HANDLE_PATTERN = /^[a-z0-9_]{1,15}$/;
 export interface ClaimAttestationParams {
   readonly chainId: number;
   readonly verifyingContract: Address;
+  readonly token: Address;
   readonly handleHash: Hex;
   readonly xUserId: bigint;
+  readonly quoteAsset: Address;
   readonly recipient: Address;
   readonly nonce: bigint;
   readonly deadline: bigint;
@@ -57,14 +61,20 @@ export function hashXHandle(raw: string): Hex {
 
 /** Builds EIP-712 typed data matching `SocialFeeVault.sol` `CLAIM_TYPEHASH` and domain `("POUR SocialFeeVault", "1")`. */
 export function buildClaimAttestationTypedData(params: ClaimAttestationParams) {
-  const { chainId, verifyingContract, handleHash, xUserId, recipient, nonce, deadline } = params;
+  const { chainId, verifyingContract, token, handleHash, xUserId, quoteAsset, recipient, nonce, deadline } = params;
   if (!Number.isInteger(chainId) || chainId <= 0) {
     throw new RangeError('chainId must be a positive integer');
   }
   const normalizedContract = getAddress(verifyingContract);
+  const normalizedToken = getAddress(token);
+  const normalizedQuoteAsset = getAddress(quoteAsset);
   const normalizedRecipient = getAddress(recipient);
-  if (normalizedContract === zeroAddress || normalizedRecipient === zeroAddress) {
-    throw new RangeError('verifyingContract and recipient must be non-zero');
+  if (
+    normalizedContract === zeroAddress ||
+    normalizedToken === zeroAddress ||
+    normalizedRecipient === zeroAddress
+  ) {
+    throw new RangeError('verifyingContract, token, and recipient must be non-zero');
   }
   const normalizedHandleHash = padHex(handleHash, { size: 32 });
   if (normalizedHandleHash === zeroHash) {
@@ -83,8 +93,10 @@ export function buildClaimAttestationTypedData(params: ClaimAttestationParams) {
     },
     types: {
       ClaimAttestation: [
+        { name: 'token', type: 'address' },
         { name: 'handleHash', type: 'bytes32' },
         { name: 'xUserId', type: 'uint256' },
+        { name: 'quoteAsset', type: 'address' },
         { name: 'recipient', type: 'address' },
         { name: 'nonce', type: 'uint256' },
         { name: 'deadline', type: 'uint256' },
@@ -92,8 +104,10 @@ export function buildClaimAttestationTypedData(params: ClaimAttestationParams) {
     },
     primaryType: 'ClaimAttestation',
     message: {
+      token: normalizedToken,
       handleHash: normalizedHandleHash,
       xUserId,
+      quoteAsset: normalizedQuoteAsset,
       recipient: normalizedRecipient,
       nonce,
       deadline,

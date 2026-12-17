@@ -43,6 +43,9 @@ jobs:
       - name: Typecheck TypeScript packages and test suites
         run: pnpm typecheck
 
+      - name: Lint all workspace packages
+        run: pnpm -r lint
+
       - name: Run full Vitest suite (including PGlite Postgres & Solidity parity)
         run: pnpm test
 

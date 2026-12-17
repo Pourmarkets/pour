@@ -1,9 +1,11 @@
 import type { Metadata, Viewport } from 'next';
+import { headers } from 'next/headers';
 import type { ReactNode } from 'react';
 import { Providers } from '@/components/Providers';
 import { AppShell } from '@/components/layout/AppShell';
 import { PageTransitionProvider } from '@/components/motion/PageTransition';
 import { SmoothScroll } from '@/components/motion/SmoothScroll';
+import { CSP_NONCE_HEADER } from '@/lib/csp';
 import { anybody, instrumentSans, jetbrains } from './fonts';
 import './globals.css';
 
@@ -74,7 +76,9 @@ export const metadata: Metadata = {
 const THEME_INIT_SCRIPT =
   "try{var t=localStorage.getItem('pour:theme');var isDark=t==='dark';var root=document.documentElement;root.dataset.theme=isDark?'dark':'light';root.style.colorScheme=isDark?'dark':'light';if(isDark){root.classList.add('dark');}else{root.classList.remove('dark');}var c=isDark?'#17140F':'#ECE1CB';var ms=document.querySelectorAll('meta[name=\"theme-color\"]');for(var i=0;i<ms.length;i++){ms[i].setAttribute('content',c);}}catch(e){}";
 
-export default function RootLayout({ children }: Readonly<{ children: ReactNode }>) {
+export default async function RootLayout({ children }: Readonly<{ children: ReactNode }>) {
+  const nonce = (await headers()).get(CSP_NONCE_HEADER) ?? undefined;
+
   return (
     <html
       lang="en"
@@ -83,7 +87,7 @@ export default function RootLayout({ children }: Readonly<{ children: ReactNode 
       suppressHydrationWarning
     >
       <head>
-        <script>{THEME_INIT_SCRIPT}</script>
+        <script nonce={nonce}>{THEME_INIT_SCRIPT}</script>
       </head>
       <body className="min-h-screen font-sans antialiased selection:bg-amber-300/40">
         <Providers>

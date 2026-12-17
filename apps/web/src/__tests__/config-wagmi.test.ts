@@ -132,11 +132,11 @@ describe('createWagmiConfig', () => {
     const account = '0x111111111111111111111111111111111111901d';
     const provider = {
       isMetaMask: true,
-      request: vi.fn(async ({ method }: { method: string }) => {
+      request: vi.fn(({ method }: { method: string }) => { return new Promise((resolve) => { resolve((() => {
         if (method === 'eth_requestAccounts' || method === 'eth_accounts') return [account];
         if (method === 'eth_chainId') return '0x1863d'; // 99901
         return null;
-      }),
+      })()); }); }),
       on: vi.fn(),
       removeListener: vi.fn(),
     };

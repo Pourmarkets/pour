@@ -135,6 +135,9 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
     /// @notice Canonical `LaunchFactory` authorized to register pools, toggle dev-buy bypass, and lock initial LP.
     address public launchFactory;
 
+    /// @notice Canonical `ZapRouter` authorized to pass the originating payer address in `hookData`.
+    address public zapRouter;
+
     /// @notice Pool configuration keyed by Uniswap V4 `PoolId`.
     mapping(PoolId poolId => PoolConfig) public poolConfigs;
 
@@ -200,6 +203,9 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
 
     /// @notice Emitted once when the canonical `LaunchFactory` is permanently bound.
     event LaunchFactorySet(address indexed factory);
+
+    /// @notice Emitted once when the canonical `ZapRouter` is permanently bound.
+    event ZapRouterSet(address indexed router);
 
     /// @notice Emitted when `launchFactory` registers a newly launched pool configuration.
     event PoolRegistered(
@@ -401,6 +407,16 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
     }
 
     /// @inheritdoc ILaunchHook
+    function setZapRouterOnce(address router) external override {
+        if (msg.sender != deployer) revert PourErrors.Unauthorized();
+        if (zapRouter != address(0)) revert PourErrors.ConfigLocked();
+        if (router == address(0) || router.code.length == 0) revert PourErrors.ZeroAddress();
+
+        zapRouter = router;
+        emit ZapRouterSet(router);
+    }
+
+    /// @inheritdoc ILaunchHook
     function registerPool(PoolKey calldata key, PoolConfig calldata cfg, SplitRecipient[] calldata splits)
         external
         override
@@ -436,9 +452,12 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
             uint256 len = splits.length;
             if (len == 0 || len > MAX_TEAM_SPLITS) revert PourErrors.InvalidSplitBps();
 
-            uint256 sumBps;
+            uint256 sumBps = 0;
             for (uint256 i; i < len; ++i) {
+                // Bounded (`<= MAX_TEAM_SPLITS`) launch validation must revert atomically on bad split entries.
+                // forge-lint: disable-next-line(require-revert-in-loop)
                 if (splits[i].account == address(0)) revert PourErrors.ZeroAddress();
+                // forge-lint: disable-next-line(require-revert-in-loop)
                 if (splits[i].bps == 0) revert PourErrors.InvalidSplitBps();
                 sumBps += splits[i].bps;
                 _teamSplits[poolId].push(splits[i]);
@@ -467,6 +486,8 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         }
 
         PoolConfig memory storedCfg = cfg;
+        // uint40 unix timestamp will not overflow for >34,000 years.
+        // forge-lint: disable-next-line(unsafe-typecast)
         storedCfg.launchedAt = uint40(block.timestamp);
 
         poolAuthorized[poolId] = true;
@@ -491,8 +512,8 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         external
         payable
         override
-        onlyLaunchFactory
         nonReentrant
+        onlyLaunchFactory
         returns (BalanceDelta callerDelta)
     {
         PoolId poolId = key.toId();
@@ -507,9 +528,12 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         );
         callerDelta = abi.decode(result, (BalanceDelta));
 
+        // Emitted under `nonReentrant` once `poolManager.unlock` settles `callerDelta`.
+        // forge-lint: disable-start(reentrancy-events)
         emit InitialLiquidityLocked(
             poolId, tickLower, tickUpper, liquidityDelta, callerDelta.amount0(), callerDelta.amount1()
         );
+        // forge-lint: disable-end(reentrancy-events)
     }
 
     /// @notice Returns the configured team/CTO fee split recipients for `poolId`.
@@ -531,6 +555,8 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         _redeemClaim(quoteAsset, amount);
         _routeCreatorFee(poolId, cfg, uint8(cfg.vaultMode), quoteAsset, amount);
 
+        // Emitted under `nonReentrant` after pending balance is zeroed and claims redeemed.
+        // forge-lint: disable-next-line(reentrancy-events)
         emit PoolCreatorFeesFlushed(poolId, quoteAsset, amount);
     }
 
@@ -554,6 +580,8 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
             _accruePourBuyback(quoteAsset, pourAmt);
         }
 
+        // Emitted under `nonReentrant` after pending balances are zeroed and claims redeemed.
+        // forge-lint: disable-next-line(reentrancy-events)
         emit ProtocolFeesFlushed(quoteAsset, pourAmt, treasuryAmt);
     }
 
@@ -568,6 +596,8 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         _redeemClaim(address(0), amount);
         dailyArena.creditEpochPot{value: amount}(epoch);
 
+        // Emitted under `nonReentrant` after pending balance is zeroed and credited to `dailyArena`.
+        // forge-lint: disable-next-line(reentrancy-events)
         emit ArenaPotFlushed(epoch, amount);
     }
 
@@ -583,6 +613,8 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         _redeemClaim(quoteAsset, amount);
         _creditReferral(referrer, quoteAsset, amount);
 
+        // Emitted under `nonReentrant` after pending balance is zeroed and credited to `referralVault`.
+        // forge-lint: disable-next-line(reentrancy-events)
         emit ReferralFeesFlushed(referrer, quoteAsset, amount);
     }
 
@@ -629,9 +661,11 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
     /// @param deadline Unix timestamp after which execution reverts.
     function executeTokenBuybackBurn(address token, uint256 clipAmount, uint256 minTokenOut, uint256 deadline)
         external
-        onlyKeeper
         nonReentrant
+        onlyKeeper
     {
+        // Keeper deadline and cooldown checks tolerate minor validator timestamp drift.
+        // forge-lint: disable-next-line(block-timestamp)
         if (block.timestamp > deadline) revert PourErrors.SignatureExpired();
 
         PoolId poolId = tokenToPoolId[token];
@@ -642,7 +676,7 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         PoolConfig storage cfg = poolConfigs[poolId];
         address quoteAsset = cfg.quoteAsset;
         uint256 pending = tokenBuybackPending[token][quoteAsset];
-        if (clipAmount > pending) revert PourErrors.ZeroAmount();
+        if (clipAmount > pending) revert PourErrors.ExceedsPending();
 
         AssetConfig memory quoteCfg = assetRegistry.getAssetConfig(quoteAsset);
         if (quoteCfg.maxClipQuote == 0) revert PourErrors.InvalidClipConfig();
@@ -651,12 +685,15 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         uint40 lastAt = lastTokenBuybackAt[token];
         if (
             lastAt != 0 && quoteCfg.cooldownSeconds != 0
+                // forge-lint: disable-next-line(block-timestamp)
                 && block.timestamp < uint256(lastAt) + uint256(quoteCfg.cooldownSeconds)
         ) {
             revert PourErrors.CooldownActive();
         }
 
         tokenBuybackPending[token][quoteAsset] = pending - clipAmount;
+        // uint40 unix timestamp will not overflow for >34,000 years.
+        // forge-lint: disable-next-line(unsafe-typecast)
         lastTokenBuybackAt[token] = uint40(block.timestamp);
 
         (uint256 quoteSpent, uint256 burned) =
@@ -669,6 +706,8 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         if (burned < minTokenOut) revert PourErrors.SlippageExceeded();
 
         totalTokenBurned[token] += burned;
+        // Emitted under `nonReentrant` once exact `DEAD_ADDRESS` burn delta is measured.
+        // forge-lint: disable-next-line(reentrancy-events)
         emit TokenBuybackBurned(token, quoteAsset, quoteSpent, burned);
     }
 
@@ -796,6 +835,8 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         }
 
         uint16 effectiveFeeBps = _effectiveFeeBps(poolId, cfg, isBuyingMeme);
+        // `isExactIn` guarantees `params.amountSpecified < 0`, otherwise `> 0`; both branches are strictly positive.
+        // forge-lint: disable-next-line(unsafe-typecast)
         uint256 specifiedAbs = isExactIn ? uint256(-params.amountSpecified) : uint256(params.amountSpecified);
         (uint256 totalFee, uint256 grossQuoteVolume) =
             LaunchHookMath.computeSwapFee(specifiedAbs, effectiveFeeBps, isExactIn);
@@ -806,6 +847,8 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
             poolId, cfg, quoteCurrency, sender, isBuyingMeme, grossQuoteVolume, totalFee, effectiveFeeBps, hookData
         );
 
+        // `totalFee` is validated via `SafeCast.toInt128(totalFee)` immediately on the return line below.
+        // forge-lint: disable-next-line(unsafe-typecast)
         _expectedPoolQuoteDelta = params.amountSpecified + int256(totalFee);
         _checkPartialFill = true;
 
@@ -848,6 +891,8 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         _checkPartialFill = false;
 
         int128 quoteDelta = quoteIsCurrency0 ? delta.amount0() : delta.amount1();
+        // Both branches are strictly non-negative after sign check on `int128` widened to `int256`.
+        // forge-lint: disable-next-line(unsafe-typecast)
         uint256 absQuote = quoteDelta >= 0 ? uint256(int256(quoteDelta)) : uint256(-int256(quoteDelta));
         uint16 effectiveFeeBps = _effectiveFeeBps(poolId, cfg, isBuyingMeme);
         (uint256 totalFee, uint256 grossQuoteVolume) =
@@ -920,8 +965,10 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         int128 quoteDelta = zeroForOne ? swapDelta.amount0() : swapDelta.amount1();
         int128 tokenDelta = zeroForOne ? swapDelta.amount1() : swapDelta.amount0();
 
-        uint256 quoteSpent;
+        uint256 quoteSpent = 0;
         if (quoteDelta < 0) {
+            // `quoteDelta < 0` verified above, so `-int256(quoteDelta) > 0`.
+            // forge-lint: disable-next-line(unsafe-typecast)
             quoteSpent = uint256(-int256(quoteDelta));
             Currency quoteCurrency = Currency.wrap(quoteAsset);
             if (quoteCurrency.isAddressZero()) {
@@ -930,12 +977,16 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
             } else {
                 poolManager.sync(quoteCurrency);
                 IERC20(quoteAsset).safeTransfer(address(poolManager), quoteSpent);
+                // Return value unused because `PoolManager.unlock` enforces zero net currency delta.
+                // forge-lint: disable-next-line(unused-return)
                 poolManager.settle();
             }
         }
 
-        uint256 tokenOut;
+        uint256 tokenOut = 0;
         if (tokenDelta > 0) {
+            // `tokenDelta > 0` verified above, so `int256(tokenDelta) > 0`.
+            // forge-lint: disable-next-line(unsafe-typecast)
             tokenOut = uint256(int256(tokenDelta));
             poolManager.take(Currency.wrap(token), DEAD_ADDRESS, tokenOut);
         }
@@ -963,6 +1014,8 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
             uint256 nativeSupplied
         ) = abi.decode(payload, (PoolKey, int24, int24, int256, address, uint256));
 
+        // Second tuple element (`feesAccrued`) is always zero during initial liquidity addition.
+        // forge-lint: disable-start(unused-return)
         (BalanceDelta callerDelta,) = poolManager.modifyLiquidity(
             key,
             IPoolManager.ModifyLiquidityParams({
@@ -970,11 +1023,14 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
             }),
             ""
         );
+        // forge-lint: disable-end(unused-return)
 
         uint256 nativeSpent = _settleDeltaFrom(key.currency0, callerDelta.amount0(), payer, nativeSupplied);
         nativeSpent += _settleDeltaFrom(key.currency1, callerDelta.amount1(), payer, nativeSupplied - nativeSpent);
 
         if (nativeSupplied > nativeSpent) {
+            // `payer` is strictly `launchFactory` (enforced by `onlyLaunchFactory` on `addInitialLiquidity`).
+            // forge-lint: disable-next-line(arbitrary-send-eth)
             (bool ok,) = payer.call{value: nativeSupplied - nativeSpent}("");
             if (!ok) revert PourErrors.NativeTransferFailed();
         }
@@ -988,6 +1044,8 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         returns (uint256 nativeUsed)
     {
         if (delta < 0) {
+            // `delta < 0` verified above, so `int256(-delta) > 0`.
+            // forge-lint: disable-next-line(unsafe-typecast)
             uint256 amount = uint256(int256(-delta));
             if (currency.isAddressZero()) {
                 if (nativeAvailable < amount) revert PourErrors.ZeroAmount();
@@ -996,9 +1054,15 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
                 return amount;
             }
             poolManager.sync(currency);
+            // `payer` is strictly `launchFactory` (`onlyLaunchFactory`), which pre-approved `FIXED_SUPPLY`.
+            // forge-lint: disable-next-line(arbitrary-send-erc20)
             IERC20(Currency.unwrap(currency)).safeTransferFrom(payer, address(poolManager), amount);
+            // Return value unused because `PoolManager.unlock` enforces zero net currency delta.
+            // forge-lint: disable-next-line(unused-return)
             poolManager.settle();
         } else if (delta > 0) {
+            // `delta > 0` verified above, so `int256(delta) > 0`.
+            // forge-lint: disable-next-line(unsafe-typecast)
             poolManager.take(currency, payer, uint256(int256(delta)));
         }
     }
@@ -1089,7 +1153,8 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
             dividendVault: dividendVault,
             dailyArena: dailyArena,
             pourBuybackVault: pourBuybackVault,
-            treasury: treasury
+            treasury: treasury,
+            zapRouter: zapRouter
         });
     }
 
@@ -1103,15 +1168,20 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
     ) internal returns (uint256 quoteSpent, uint256 burned) {
         uint256 deadBefore = IERC20(token).balanceOf(DEAD_ADDRESS);
         PoolKey memory key = poolKeys[poolId];
+        // Caller is guarded by `nonReentrant`; any partial-fill refund depends on `quoteSpent`.
+        // forge-lint: disable-start(reentrancy-no-eth)
         bytes memory res = poolManager.unlock(
             abi.encode(CallbackAction.TOKEN_BUYBACK, abi.encode(key, !tokenIsCurrency0, quoteAmount, quoteAsset, token))
         );
+        // forge-lint: disable-end(reentrancy-no-eth)
         (quoteSpent,) = abi.decode(res, (uint256, uint256));
         burned = IERC20(token).balanceOf(DEAD_ADDRESS) - deadBefore;
     }
 
     /// @dev Redeems `amount` of ERC-6909 claims for `quoteAsset` from `PoolManager`.
     function _redeemClaim(address quoteAsset, uint256 amount) internal {
+        // `_handleRedeemClaim` always returns empty bytes; no return payload is expected.
+        // forge-lint: disable-next-line(unused-return)
         poolManager.unlock(abi.encode(CallbackAction.REDEEM_CLAIM, abi.encode(quoteAsset, amount)));
     }
 

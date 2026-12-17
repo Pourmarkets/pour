@@ -660,7 +660,9 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
             <h3>How tokens are ranked</h3>
             <p>
               Score is fees made that day times the square root of real buyers. A token needs at least
-              15 different wallets that each bought 0.25 HYPE or more. Referrers need 5.
+              15 different wallets that each bought 0.25 HYPE or more. Referrers need 5. Smart-contract
+              wallets and ERC-4337 accounts earn Arena buyer volume and unique-buyer credit when
+              trading through Pour&apos;s ZapRouter.
             </p>
             <div className="pour-dnote">
               <b>Wash trading can&apos;t win</b>
@@ -883,6 +885,11 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
               <li>
                 Normal conversions take their minimum price from the keeper, inside batch size and
                 cooldown limits.
+              </li>
+              <li>
+                Dividend math rolls accumulator division remainders forward into the next 6-hour
+                stream, while per-holder floor rounding can leave under 1 wei per holder per
+                settlement in the vault so payouts stay solvent.
               </li>
               <li>
                 Each pool covers about 142.5x its opening price. Past that, there are no tokens left

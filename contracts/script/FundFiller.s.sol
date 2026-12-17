@@ -7,6 +7,8 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
+import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
+import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {HardAssetFiller} from "../src/HardAssetFiller.sol";
 import {PourErrors} from "../src/libraries/PourErrors.sol";
 
@@ -36,8 +38,6 @@ contract FundFiller is Script {
     bytes32 public constant V4_WSPYX_USDC_POOL_ID = 0x2bd3c32637912a6fa1186cf3e15b205da139dbe3dda0f260a4fc0bfa50cb7d43;
     bytes32 public constant V4_WQQQX_USDC_POOL_ID = 0xa5b516e939c386139a3abca4ad8abf18b063d20d4339062825f0a4ec7fe0880b;
 
-    uint256 private constant POOLS_MAPPING_SLOT = 6;
-
     /// @notice Specification for one first-wave main dividend asset.
     struct MainAssetSpec {
         string symbol;
@@ -45,6 +45,16 @@ contract FundFiller is Script {
         address token;
         uint8 decimals;
         bytes32 v4UsdcPoolId;
+    }
+
+    /// @notice Injectable funding inputs allowing deterministic test execution without mutating process env vars.
+    struct FundInput {
+        address filler;
+        address treasury;
+        address poolManager;
+        bool forceSafeOutput;
+        uint256 senderPk;
+        string[7] rawAmounts;
     }
 
     /// @notice Single funding transfer item resolved from environment configuration.
@@ -81,8 +91,6 @@ contract FundFiller is Script {
         if (filler == address(0) || filler.code.length == 0) revert PourErrors.ZeroAddress();
 
         address treasury = vm.envOr("POUR_TREASURY", HardAssetFiller(filler).treasury());
-        if (treasury == address(0)) revert PourErrors.ZeroAddress();
-
         address poolManager = vm.envOr("POUR_POOL_MANAGER", ELYSIUM_POOL_MANAGER);
         bool forceSafeOutput = vm.envOr("FUND_FILLER_PRINT_SAFE_TXS", false);
 
@@ -90,13 +98,39 @@ contract FundFiller is Script {
         if (senderPk == 0) {
             senderPk = vm.envOr("DEPLOYER_PRIVATE_KEY", uint256(0));
         }
-        address sender = senderPk != 0 ? vm.addr(senderPk) : msg.sender;
 
-        items = _collectFundingItems(filler, poolManager);
-        bool directMode = !forceSafeOutput && sender == treasury;
+        MainAssetSpec[7] memory specs = mainAssetSpecs();
+        string[7] memory rawAmounts;
+        for (uint256 i; i < specs.length; ++i) {
+            rawAmounts[i] = vm.envOr(specs[i].envVar, string("0"));
+        }
+
+        return runWithInput(
+            FundInput({
+                filler: filler,
+                treasury: treasury,
+                poolManager: poolManager,
+                forceSafeOutput: forceSafeOutput,
+                senderPk: senderPk,
+                rawAmounts: rawAmounts
+            })
+        );
+    }
+
+    /// @notice Executes filler funding from an explicit configuration struct with zero environment variable reads.
+    function runWithInput(FundInput memory input) public returns (FundingItem[] memory items) {
+        if (input.filler == address(0) || input.filler.code.length == 0) revert PourErrors.ZeroAddress();
+
+        address treasury = input.treasury != address(0) ? input.treasury : HardAssetFiller(input.filler).treasury();
+        if (treasury == address(0)) revert PourErrors.ZeroAddress();
+
+        address sender = input.senderPk != 0 ? vm.addr(input.senderPk) : msg.sender;
+
+        items = _collectFundingItems(input.filler, input.poolManager, input.rawAmounts);
+        bool directMode = !input.forceSafeOutput && sender == treasury;
 
         console2.log("=== POUR HardAssetFiller Funding Plan ===");
-        console2.log("HardAssetFiller:", filler);
+        console2.log("HardAssetFiller:", input.filler);
         console2.log("Treasury:       ", treasury);
         console2.log("Mode:           ", directMode ? "DIRECT_TRANSFER" : "TREASURY_SAFE_TX_OUTPUT");
 
@@ -106,13 +140,13 @@ contract FundFiller is Script {
         }
 
         if (directMode) {
-            if (senderPk != 0) {
-                vm.startBroadcast(senderPk);
+            if (input.senderPk != 0) {
+                vm.startBroadcast(input.senderPk);
             } else {
                 vm.startBroadcast(sender);
             }
             for (uint256 i; i < items.length; ++i) {
-                IERC20(items[i].token).safeTransfer(filler, items[i].rawAmount);
+                IERC20(items[i].token).safeTransfer(input.filler, items[i].rawAmount);
                 _logFundingItem(i + 1, items[i], false);
             }
             vm.stopBroadcast();
@@ -213,7 +247,7 @@ contract FundFiller is Script {
         return FullMath.mulDiv(rawAmount, 1e18, spotHypeRateE18);
     }
 
-    function _collectFundingItems(address filler, address poolManager)
+    function _collectFundingItems(address filler, address poolManager, string[7] memory rawAmounts)
         internal
         view
         returns (FundingItem[] memory items)
@@ -223,7 +257,7 @@ contract FundFiller is Script {
         uint256 count;
 
         for (uint256 i; i < specs.length; ++i) {
-            string memory rawStr = vm.envOr(specs[i].envVar, string("0"));
+            string memory rawStr = rawAmounts[i];
             uint256 rawAmount = parseTokenAmount(rawStr, specs[i].decimals);
             if (rawAmount == 0) continue;
 
@@ -247,9 +281,8 @@ contract FundFiller is Script {
         }
     }
 
-    function _readV4SqrtPriceX96(address poolManager, bytes32 poolId) internal view returns (uint160) {
-        bytes32 stateSlot = keccak256(abi.encode(poolId, POOLS_MAPPING_SLOT));
-        return uint160(uint256(IPoolManager(poolManager).extsload(stateSlot)));
+    function _readV4SqrtPriceX96(address poolManager, bytes32 poolId) internal view returns (uint160 sqrtPriceX96) {
+        (sqrtPriceX96,,,) = StateLibrary.getSlot0(IPoolManager(poolManager), PoolId.wrap(poolId));
     }
 
     function _logFundingItem(uint256 txIndex, FundingItem memory item, bool printSafeCalldata) internal pure {

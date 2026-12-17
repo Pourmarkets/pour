@@ -17,6 +17,12 @@ library PourErrors {
     /// @notice Thrown when a required numeric amount is zero.
     error ZeroAmount();
 
+    /// @notice Thrown when a requested clip or debit exceeds the accrued pending balance.
+    error ExceedsPending();
+
+    /// @notice Thrown when `msg.value` does not match the required native `HYPE` payment (or is non-zero for ERC-20).
+    error ValueMismatch();
+
     /// @notice Thrown when a one-time initializer or wiring setter has already been executed.
     error AlreadyInitialized();
 
@@ -148,9 +154,6 @@ library PourErrors {
 
     /// @notice Thrown when attempting to initialize a pool directly on `PoolManager` bypassing `LaunchFactory`.
     error DirectPoolInitForbidden();
-
-    /// @notice Thrown when a trader sets themselves as their own referrer.
-    error SelfReferralForbidden();
 
     /// @notice Thrown when an emergency TWAP fallback is invoked before the 24-hour threshold.
     error EmergencyNotReady();

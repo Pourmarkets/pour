@@ -76,21 +76,21 @@ describe('loadKeeperConfig', () => {
   });
 
   it('enforces KEEPER_MAX_FEE_PER_GAS_GWEI ceiling before tx submission and runs arenaLoop first in KeeperRunner', async () => {
-    await expect(assertGasPriceWithinCeiling(async () => parseGwei('50'), parseGwei('50'))).resolves.toBe(
+    await expect(assertGasPriceWithinCeiling(() => Promise.resolve(parseGwei('50')), parseGwei('50'))).resolves.toBe(
       parseGwei('50'),
     );
-    await expect(assertGasPriceWithinCeiling(async () => parseGwei('51'), parseGwei('50'))).rejects.toThrow(
+    await expect(assertGasPriceWithinCeiling(() => Promise.resolve(parseGwei('51')), parseGwei('50'))).rejects.toThrow(
       /KEEPER_MAX_FEE_PER_GAS_GWEI/,
     );
 
     const callOrder: string[] = [];
     const runner = new KeeperRunner({
       keeperAddress: null,
-      getKeeperBalance: vi.fn(async () => parseEther('1')),
+      getKeeperBalance: vi.fn(() => Promise.resolve(parseEther('1'))),
       lowGasAlerter: new LowGasAlerter({ chainId: 99901, dryRun: true }),
       targetsProvider: {
-        async getTargets() {
-          return {
+        getTargets() {
+          return Promise.resolve({
             quoteAssets: [zeroAddress],
             erc20QuoteAssets: [],
             arenaEpochs: [1n],
@@ -100,13 +100,13 @@ describe('loadKeeperConfig', () => {
             buybackCandidates: [],
             arenaCandidateTokens: [],
             arenaCandidateReferrers: [],
-          };
+          });
         },
       },
       arenaGateway: {
-        getEpochState: vi.fn(async () => {
+        getEpochState: vi.fn(() => {
           callOrder.push('arena');
-          return {
+          return Promise.resolve({
             epoch: 1n,
             finalized: true,
             potHype: 0n,
@@ -114,26 +114,26 @@ describe('loadKeeperConfig', () => {
             leadingTokenScore: 0n,
             topReferrers: [],
             pendingHookArenaPot: 0n,
-          };
+          });
         }),
-        getTokenScore: vi.fn(async () => 0n),
-        getReferrerScore: vi.fn(async () => 0n),
+        getTokenScore: vi.fn(() => Promise.resolve(0n)),
+        getReferrerScore: vi.fn(() => Promise.resolve(0n)),
         sendFlushArenaPot: vi.fn(),
         sendProposeTokenWinner: vi.fn(),
         sendProposeTopReferrer: vi.fn(),
         sendFinalizeEpoch: vi.fn(),
       },
       hookGateway: {
-        getPendingProtocolFees: vi.fn(async () => {
+        getPendingProtocolFees: vi.fn(() => {
           callOrder.push('hook');
-          throw new Error('RPC https://rpc.keyed.invalid/v1/secret_token failed');
+          return Promise.reject(new Error('RPC https://rpc.keyed.invalid/v1/secret_token failed'));
         }),
-        getPendingArenaPot: vi.fn(async () => 0n),
-        getPendingPoolCreatorFees: vi.fn(async () => 0n),
-        getPendingReferralFees: vi.fn(async () => 0n),
-        getTokenBuybackState: vi.fn(async () => ({ pending: 0n, lastBuybackAt: 0 })),
-        getQuoteAssetConfig: vi.fn(async () => null),
-        quoteTokenBuybackOut: vi.fn(async () => 0n),
+        getPendingArenaPot: vi.fn(() => Promise.resolve(0n)),
+        getPendingPoolCreatorFees: vi.fn(() => Promise.resolve(0n)),
+        getPendingReferralFees: vi.fn(() => Promise.resolve(0n)),
+        getTokenBuybackState: vi.fn(() => Promise.resolve({ pending: 0n, lastBuybackAt: 0 })),
+        getQuoteAssetConfig: vi.fn(() => Promise.resolve(null)),
+        quoteTokenBuybackOut: vi.fn(() => Promise.resolve(0n)),
         sendFlushProtocolFees: vi.fn(),
         sendFlushArenaPot: vi.fn(),
         sendFlushPoolCreatorFees: vi.fn(),
@@ -141,20 +141,20 @@ describe('loadKeeperConfig', () => {
         sendExecuteTokenBuybackBurn: vi.fn(),
       },
       dividendGateway: {
-        getTokenState: vi.fn(async () => {
+        getTokenState: vi.fn(() => {
           callOrder.push('dividend');
-          return null;
+          return Promise.resolve(null);
         }),
-        getQuoteAssetConfig: vi.fn(async () => null),
-        getFillerQuoteState: vi.fn(async () => null),
-        quoteDexSwap: vi.fn(async () => 0n),
+        getQuoteAssetConfig: vi.fn(() => Promise.resolve(null)),
+        getFillerQuoteState: vi.fn(() => Promise.resolve(null)),
+        quoteDexSwap: vi.fn(() => Promise.resolve(0n)),
         sendConvertAndDistribute: vi.fn(),
         sendEmergencyConvertWithTwap: vi.fn(),
       },
       buybackGateway: {
-        getVaultState: vi.fn(async () => {
+        getVaultState: vi.fn(() => {
           callOrder.push('buyback');
-          return {
+          return Promise.resolve({
             configLocked: false,
             pourToken: zeroAddress,
             pourPoolId: `0x${'00'.repeat(32)}` as const,
@@ -163,12 +163,12 @@ describe('loadKeeperConfig', () => {
             cooldownSeconds: 0,
             lastBurnAt: 0,
             whype: zeroAddress,
-          };
+          });
         }),
-        getPendingErc20State: vi.fn(async () => ({ pending: 0n, lastConvertAt: 0 })),
-        getQuoteAssetConfig: vi.fn(async () => null),
-        quoteErc20ToHypeOut: vi.fn(async () => 0n),
-        quoteHypeToPourOut: vi.fn(async () => 0n),
+        getPendingErc20State: vi.fn(() => Promise.resolve({ pending: 0n, lastConvertAt: 0 })),
+        getQuoteAssetConfig: vi.fn(() => Promise.resolve(null)),
+        quoteErc20ToHypeOut: vi.fn(() => Promise.resolve(0n)),
+        quoteHypeToPourOut: vi.fn(() => Promise.resolve(0n)),
         sendConvertErc20ToHype: vi.fn(),
         sendExecuteBuybackBurn: vi.fn(),
       },

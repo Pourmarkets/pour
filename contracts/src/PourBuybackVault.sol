@@ -267,6 +267,8 @@ contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
         if (configLocked) revert PourErrors.ConfigLocked();
         address nextRouter = pendingBuybackRouter;
         if (nextRouter == address(0)) revert PourErrors.ZeroAddress();
+        // 48-hour timelock is unaffected by minor block timestamp drift.
+        // forge-lint: disable-next-line(block-timestamp)
         if (block.timestamp < buybackRouterReadyAt) revert PourErrors.CooldownActive();
 
         address previousRouter = buybackRouter;
@@ -289,6 +291,8 @@ contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
     }
 
     /// @inheritdoc IPourBuybackVault
+    // `_validatePourPool` enforces non-zero `pourToken_` and factory/hook authorization.
+    // forge-lint: disable-next-line(missing-zero-check)
     function proposePourPool(address pourToken_, bytes32 poolId_) external override onlyGovernance {
         if (configLocked) revert PourErrors.ConfigLocked();
         _validatePourPool(pourToken_, poolId_);
@@ -307,6 +311,8 @@ contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
         address token = pendingPourToken;
         bytes32 poolId = pendingPourPoolId;
         if (token == address(0) || poolId == bytes32(0)) revert PourErrors.ZeroAddress();
+        // 48-hour timelock is unaffected by minor block timestamp drift.
+        // forge-lint: disable-next-line(block-timestamp)
         if (block.timestamp < pourPoolReadyAt) revert PourErrors.CooldownActive();
 
         _validatePourPool(token, poolId);
@@ -351,6 +357,8 @@ contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
             revert PourErrors.PoolNotAuthorized();
         }
 
+        // Remaining PoolConfig tuple fields are intentionally ignored during token/quote validation.
+        // forge-lint: disable-next-line(unused-return)
         (address cfgToken, address cfgQuote,,,,,,,,,,) = ILaunchHook(hook).poolConfigs(id);
         if (cfgToken != pourToken_ || cfgQuote != address(0)) revert PourErrors.PoolNotAuthorized();
     }
@@ -363,7 +371,7 @@ contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
 
         uint256 credited;
         if (asset == address(0)) {
-            if (msg.value != amount) revert PourErrors.ZeroAmount();
+            if (msg.value != amount) revert PourErrors.ValueMismatch();
             pendingHype += amount;
             credited = amount;
         } else {
@@ -375,7 +383,7 @@ contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
 
     /// @dev Pulls and credits an ERC-20 fee under `nonReentrant` since `safeTransferFrom` executes untrusted token code.
     function _accrueErc20Fee(address asset, uint256 amount) internal nonReentrant returns (uint256 credited) {
-        if (msg.value != 0) revert PourErrors.ZeroAmount();
+        if (msg.value != 0) revert PourErrors.ValueMismatch();
         uint256 balBefore = IERC20(asset).balanceOf(address(this));
         IERC20(asset).safeTransferFrom(msg.sender, address(this), amount);
         credited = IERC20(asset).balanceOf(address(this)) - balBefore;
@@ -391,9 +399,11 @@ contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
     /// @param deadline Unix timestamp after which the conversion reverts.
     function convertErc20ToHype(address asset, uint256 clipAmount, uint256 minHypeOut, uint256 deadline)
         external
-        onlyKeeper
         nonReentrant
+        onlyKeeper
     {
+        // Transaction deadline check is bounded by keeper execution window.
+        // forge-lint: disable-next-line(block-timestamp)
         if (block.timestamp > deadline) revert PourErrors.SignatureExpired();
         if (asset == address(0)) revert PourErrors.ZeroAddress();
         if (clipAmount == 0) revert PourErrors.ZeroAmount();
@@ -412,6 +422,8 @@ contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
             uint40 lastConvert = lastConvertAt[asset];
             if (
                 lastConvert != 0 && assetCfg.cooldownSeconds != 0
+                    // Conversion cooldown is measured in minutes and tolerates minor timestamp drift.
+                    // forge-lint: disable-next-line(block-timestamp)
                     && block.timestamp < uint256(lastConvert) + uint256(assetCfg.cooldownSeconds)
             ) {
                 revert PourErrors.CooldownActive();
@@ -425,11 +437,15 @@ contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
             if (v3FeeTier == 0) revert PourErrors.InsufficientLiquidity();
 
             pendingErc20[asset] -= clipAmount;
+            // uint40 unix timestamp will not overflow for >34,000 years.
+            // forge-lint: disable-next-line(unsafe-typecast)
             lastConvertAt[asset] = uint40(block.timestamp);
 
             uint256 assetBefore = IERC20(asset).balanceOf(address(this));
             uint256 whypeBefore = IERC20(address(whype)).balanceOf(address(this));
             IERC20(asset).forceApprove(address(swapRouter), clipAmount);
+            // Exact received WHYPE is verified via balance delta below to defend against fee/partial fills.
+            // forge-lint: disable-start(unused-return)
             swapRouter.exactInputSingle(
                 ISwapRouter02.ExactInputSingleParams({
                     tokenIn: asset,
@@ -441,6 +457,7 @@ contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
                     sqrtPriceLimitX96: 0
                 })
             );
+            // forge-lint: disable-end(unused-return)
             IERC20(asset).forceApprove(address(swapRouter), 0);
 
             // Guard against Uniswap V3 partial fills stranding unconsumed ERC-20 fees in the vault.
@@ -454,11 +471,15 @@ contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
         }
 
         uint256 nativeBefore = address(this).balance;
+        // Protected by `nonReentrant`; balance delta measures exact unwrapped native HYPE.
+        // forge-lint: disable-next-line(reentrancy-balance)
         whype.withdraw(whypeToUnwrap);
         uint256 received = address(this).balance - nativeBefore;
         if (received < minHypeOut) revert PourErrors.SlippageExceeded();
 
         pendingHype += received;
+        // Emitted under `nonReentrant` after swap and unwrap settle exact `received` HYPE.
+        // forge-lint: disable-next-line(reentrancy-events)
         emit Erc20ConvertedToHype(asset, clipAmount, received);
     }
 
@@ -468,21 +489,27 @@ contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
     /// @param deadline Unix timestamp after which execution reverts.
     function executeBuybackBurn(uint256 clipAmount, uint256 minPourOut, uint256 deadline)
         external
-        onlyKeeper
         nonReentrant
+        onlyKeeper
     {
         if (!configLocked) revert PourErrors.PoolNotAuthorized();
+        // Keeper deadline and cooldown windows tolerate minor validator timestamp drift.
+        // forge-lint: disable-next-line(block-timestamp)
         if (block.timestamp > deadline) revert PourErrors.SignatureExpired();
-        if (clipAmount == 0 || clipAmount > pendingHype) revert PourErrors.ZeroAmount();
+        if (clipAmount == 0) revert PourErrors.ZeroAmount();
+        if (clipAmount > pendingHype) revert PourErrors.ExceedsPending();
         if (clipAmount > maxClipHype) revert PourErrors.ExceedsMaxClip();
 
         uint40 lastBurn = lastBurnAt;
+        // forge-lint: disable-next-line(block-timestamp)
         if (lastBurn != 0 && block.timestamp < uint256(lastBurn) + uint256(cooldownSeconds)) {
             revert PourErrors.CooldownActive();
         }
         if (minPourOut == 0) revert PourErrors.SlippageExceeded();
 
         pendingHype -= clipAmount;
+        // uint40 unix timestamp will not overflow for >34,000 years.
+        // forge-lint: disable-next-line(unsafe-typecast)
         lastBurnAt = uint40(block.timestamp);
         totalHypeSpent += clipAmount;
 
@@ -498,6 +525,8 @@ contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
         if (burned < minPourOut) revert PourErrors.SlippageExceeded();
 
         totalPourBurned += burned;
+        // Emitted under `nonReentrant` once exact `DEAD_ADDRESS` burn delta is measured.
+        // forge-lint: disable-next-line(reentrancy-events)
         emit PourBuybackBurned(token, poolId, clipAmount, burned);
     }
 }

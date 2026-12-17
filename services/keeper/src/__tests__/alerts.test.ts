@@ -7,7 +7,7 @@ const KEEPER = getAddress('0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266');
 describe('LowGasAlerter (< 0.25 HYPE Telegram ops alerts)', () => {
   it('sends alert below 0.25 HYPE, suppresses spam during cooldown, and sends single recovery alert', async () => {
     let now = 1_000_000;
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    const fetchMock = vi.fn(() => Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 })));
 
     const alerter = new LowGasAlerter({
       chainId: 99901,
@@ -57,12 +57,12 @@ describe('LowGasAlerter (< 0.25 HYPE Telegram ops alerts)', () => {
 
   it('retries transient HTTP 500, never throws on Telegram outage, and skips in dryRun', async () => {
     let calls = 0;
-    const flakyFetch = vi.fn(async () => {
+    const flakyFetch = vi.fn(() => { return new Promise((resolve) => { resolve((() => {
       calls += 1;
       return calls === 1
         ? new Response('server error', { status: 500 })
         : new Response(JSON.stringify({ ok: true }), { status: 200 });
-    });
+    })()); }); });
 
     const alerter = new LowGasAlerter({
       chainId: 99901,
@@ -78,8 +78,8 @@ describe('LowGasAlerter (< 0.25 HYPE Telegram ops alerts)', () => {
       chainId: 99901,
       telegramBotToken: 'bot-token',
       telegramChatId: '-100123',
-      fetchImpl: vi.fn(async () => {
-        throw new Error('network down');
+      fetchImpl: vi.fn(() => {
+        return Promise.reject(new Error('network down'));
       }) as unknown as typeof fetch,
     });
     const failed = await deadAlerter.checkBalance(KEEPER, parseEther('0.05'));
@@ -92,5 +92,43 @@ describe('LowGasAlerter (< 0.25 HYPE Telegram ops alerts)', () => {
       dryRun: true,
     });
     expect((await dryAlerter.checkBalance(KEEPER, parseEther('0.05'))).alertStatus).toBe('skipped_dry_run');
+  });
+
+  it('logs a clear low-balance warning even when Telegram is unconfigured and forwards ops alerts via sendOpsAlert', async () => {
+    let now = 1_000_000;
+    const warnMock = vi.fn();
+    const logOnlyAlerter = new LowGasAlerter({
+      chainId: 99901,
+      cooldownMs: 30 * 60_000,
+      nowMs: () => now,
+      logger: { warn: warnMock },
+    });
+
+    const low = await logOnlyAlerter.checkBalance(KEEPER, parseEther('0.10'));
+    expect(low.isLow).toBe(true);
+    expect(low.alertStatus).toBe('skipped_unconfigured');
+    expect(warnMock).toHaveBeenCalledTimes(1);
+    expect(warnMock).toHaveBeenCalledWith(expect.stringContaining('LOW BALANCE WARNING'));
+
+    // Second check inside cooldown does not spam logs
+    now += 10_000;
+    await logOnlyAlerter.checkBalance(KEEPER, parseEther('0.09'));
+    expect(warnMock).toHaveBeenCalledTimes(1);
+
+    // sendOpsAlert logs and returns false when Telegram is unconfigured
+    expect(await logOnlyAlerter.sendOpsAlert('[keeper][arena] MISSED CHALLENGE WINDOW')).toBe(false);
+    expect(warnMock).toHaveBeenCalledTimes(2);
+
+    // sendOpsAlert dispatches to Telegram when configured
+    const fetchMock = vi.fn(() => Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 })));
+    const tgAlerter = new LowGasAlerter({
+      chainId: 99901,
+      telegramBotToken: 'bot-token',
+      telegramChatId: '-100123',
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      logger: { warn: warnMock },
+    });
+    expect(await tgAlerter.sendOpsAlert('[keeper][arena] MISSED CHALLENGE WINDOW')).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

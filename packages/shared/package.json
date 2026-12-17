@@ -37,11 +37,16 @@
     "./retry": {
       "types": "./dist/retry.d.ts",
       "default": "./dist/retry.js"
+    },
+    "./v4": {
+      "types": "./dist/v4.d.ts",
+      "default": "./dist/v4.js"
     }
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
+    "lint": "eslint src --max-warnings 0",
     "test": "vitest run"
   },
   "dependencies": {

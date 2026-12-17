@@ -77,19 +77,16 @@ contract FundFillerTest is Test {
         vm.prank(governance);
         filler.setRate(address(0), ubtc, 100_000, 3600, 50);
 
-        vm.setEnv("POUR_HARD_ASSET_FILLER", vm.toString(address(filler)));
-        vm.setEnv("POUR_TREASURY", vm.toString(treasury));
-        vm.setEnv("POUR_POOL_MANAGER", vm.toString(address(0)));
-        vm.setEnv("FUND_FILLER_PRINT_SAFE_TXS", "true");
-        vm.setEnv("FUND_UBTC", "0.05");
-        vm.setEnv("FUND_XAUT0", "0");
-        vm.setEnv("FUND_EQTSLA", "0");
-        vm.setEnv("FUND_EQSPCX", "0");
-        vm.setEnv("FUND_WNVDAX", "0");
-        vm.setEnv("FUND_WSPYX", "0");
-        vm.setEnv("FUND_WQQQX", "0");
-
-        FundFiller.FundingItem[] memory items = script.run();
+        FundFiller.FundingItem[] memory items = script.runWithInput(
+            FundFiller.FundInput({
+                filler: address(filler),
+                treasury: treasury,
+                poolManager: address(0),
+                forceSafeOutput: true,
+                senderPk: 0,
+                rawAmounts: ["0.05", "0", "0", "0", "0", "0", "0"]
+            })
+        );
         assertEq(items.length, 1);
         assertEq(items[0].token, ubtc);
         assertEq(items[0].rawAmount, 5_000_000);

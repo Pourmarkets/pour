@@ -1,4 +1,4 @@
-import { ELYSIUM_ADDRESSES } from '@pour/shared';
+import { ELYSIUM_ADDRESSES, computeV4PoolStateSlot, decodeV4SqrtPriceX96 } from '@pour/shared';
 import { describe, expect, it, vi } from 'vitest';
 import { type Address, type Hex, encodeAbiParameters, getAddress, parseEther, zeroAddress } from 'viem';
 import { runArenaLoop } from '../arenaLoop.js';
@@ -8,9 +8,7 @@ import * as quoterModule from '../quoter.js';
 import {
   Q96,
   buildErc20SimulationStateOverride,
-  computeV4PoolStateSlot,
   createOnChainQuoteProvider,
-  decodeV4SqrtPriceX96,
 } from '../quoter.js';
 
 const TOK_A = getAddress('0x100000000000000000000000000000000000901d');
@@ -45,10 +43,10 @@ describe('Keeper audit regressions (eth_call router quoter, reward cooldown, WHY
 
   it('enforces rewardAsset cooldownSeconds rather than quoteAsset cooldownSeconds in dividendLoop', async () => {
     const now = 1_700_000_200;
-    const sendConvert = vi.fn(async () => TX_HASH);
+    const sendConvert = vi.fn(() => Promise.resolve(TX_HASH));
     const reports = await runDividendLoop({
       gateway: {
-        getTokenState: vi.fn(async () => ({
+        getTokenState: vi.fn(() => Promise.resolve({
           token: TOK_A,
           quoteAsset: zeroAddress,
           rewardAsset: REWARD_GOLD,
@@ -58,15 +56,15 @@ describe('Keeper audit regressions (eth_call router quoter, reward cooldown, WHY
           firstPendingSince: now - 100,
           registered: true,
         })),
-        getQuoteAssetConfig: vi.fn(async (asset) =>
-          asset === zeroAddress
+        getQuoteAssetConfig: vi.fn((asset) =>
+          Promise.resolve(asset === zeroAddress
             ? { minConvertAmount: parseEther('1'), maxClipQuote: parseEther('10'), cooldownSeconds: 60, maxImpactBps: 300 }
-            : { minConvertAmount: parseEther('1'), maxClipQuote: parseEther('10'), cooldownSeconds: 600, maxImpactBps: 300 },
+            : { minConvertAmount: parseEther('1'), maxClipQuote: parseEther('10'), cooldownSeconds: 600, maxImpactBps: 300 }),
         ),
-        getFillerQuoteState: vi.fn(async () => null),
-        quoteDexSwap: vi.fn(async () => parseEther('10')),
+        getFillerQuoteState: vi.fn(() => Promise.resolve(null)),
+        quoteDexSwap: vi.fn(() => Promise.resolve(parseEther('10'))),
         sendConvertAndDistribute: sendConvert,
-        sendEmergencyConvertWithTwap: vi.fn(async () => TX_HASH),
+        sendEmergencyConvertWithTwap: vi.fn(() => Promise.resolve(TX_HASH)),
       },
       candidateTokens: [TOK_A],
       slippageBps: 100,
@@ -80,10 +78,10 @@ describe('Keeper audit regressions (eth_call router quoter, reward cooldown, WHY
   });
 
   it('unwraps WHYPE 1:1 in buybackLoop even when WHYPE has no AssetRegistry config', async () => {
-    const sendConvert = vi.fn(async () => TX_HASH);
+    const sendConvert = vi.fn(() => Promise.resolve(TX_HASH));
     const reports = await runBuybackLoop({
       gateway: {
-        getVaultState: vi.fn(async () => ({
+        getVaultState: vi.fn(() => Promise.resolve({
           configLocked: false,
           pourToken: zeroAddress,
           pourPoolId: `0x${'00'.repeat(32)}` as Hex,
@@ -93,12 +91,12 @@ describe('Keeper audit regressions (eth_call router quoter, reward cooldown, WHY
           lastBurnAt: 0,
           whype: ELYSIUM_ADDRESSES.WHYPE,
         })),
-        getPendingErc20State: vi.fn(async () => ({ pending: parseEther('4'), lastConvertAt: 1_700_000_000 })),
-        getQuoteAssetConfig: vi.fn(async () => null),
-        quoteErc20ToHypeOut: vi.fn(async () => 0n),
-        quoteHypeToPourOut: vi.fn(async () => 0n),
+        getPendingErc20State: vi.fn(() => Promise.resolve({ pending: parseEther('4'), lastConvertAt: 1_700_000_000 })),
+        getQuoteAssetConfig: vi.fn(() => Promise.resolve(null)),
+        quoteErc20ToHypeOut: vi.fn(() => Promise.resolve(0n)),
+        quoteHypeToPourOut: vi.fn(() => Promise.resolve(0n)),
         sendConvertErc20ToHype: sendConvert,
-        sendExecuteBuybackBurn: vi.fn(async () => TX_HASH),
+        sendExecuteBuybackBurn: vi.fn(() => Promise.resolve(TX_HASH)),
       },
       erc20QuoteAssets: [ELYSIUM_ADDRESSES.WHYPE],
       minBurnHypeWei: parseEther('0.1'),
@@ -114,10 +112,10 @@ describe('Keeper audit regressions (eth_call router quoter, reward cooldown, WHY
 
   it('deduplicates mixed-case candidateReferrers before calling proposeTopReferrer', async () => {
     const epoch = 19_675n;
-    const proposeRef = vi.fn(async () => TX_HASH);
+    const proposeRef = vi.fn(() => Promise.resolve(TX_HASH));
     await runArenaLoop({
       gateway: {
-        getEpochState: vi.fn(async () => ({
+        getEpochState: vi.fn(() => Promise.resolve({
           epoch,
           finalized: false,
           potHype: parseEther('10'),
@@ -126,12 +124,12 @@ describe('Keeper audit regressions (eth_call router quoter, reward cooldown, WHY
           topReferrers: [zeroAddress, zeroAddress, zeroAddress, zeroAddress, zeroAddress],
           pendingHookArenaPot: 0n,
         })),
-        getTokenScore: vi.fn(async () => 0n),
-        getReferrerScore: vi.fn(async () => parseEther('25')),
-        sendFlushArenaPot: vi.fn(async () => TX_HASH),
-        sendProposeTokenWinner: vi.fn(async () => TX_HASH),
+        getTokenScore: vi.fn(() => Promise.resolve(0n)),
+        getReferrerScore: vi.fn(() => Promise.resolve(parseEther('25'))),
+        sendFlushArenaPot: vi.fn(() => Promise.resolve(TX_HASH)),
+        sendProposeTokenWinner: vi.fn(() => Promise.resolve(TX_HASH)),
         sendProposeTopReferrer: proposeRef,
-        sendFinalizeEpoch: vi.fn(async () => TX_HASH),
+        sendFinalizeEpoch: vi.fn(() => Promise.resolve(TX_HASH)),
       },
       targetEpochs: [epoch],
       candidateTokens: [],
@@ -151,7 +149,7 @@ describe('Keeper audit regressions (eth_call router quoter, reward cooldown, WHY
     const seenPairArgs: unknown[] = [];
     const seenEthCalls: Array<{ to?: Address; value?: bigint; stateOverride?: unknown[] }> = [];
 
-    const readContract = vi.fn(async (req: { functionName: string; args?: readonly unknown[] }) => {
+    const readContract = vi.fn((req: { functionName: string; args?: readonly unknown[] }) => { return new Promise((resolve) => { resolve((() => {
       if (req.functionName === 'getPairRoute') {
         seenPairArgs.push(req.args);
         const emptyKey = {
@@ -186,9 +184,9 @@ describe('Keeper audit regressions (eth_call router quoter, reward cooldown, WHY
         return `0x${'ab'.repeat(32)}` as Hex;
       }
       return 0n;
-    });
+    })()); }); });
 
-    const call = vi.fn(async (req: { to?: Address; value?: bigint; stateOverride?: unknown[] }) => {
+    const call = vi.fn((req: { to?: Address; value?: bigint; stateOverride?: unknown[] }) => { return new Promise((resolve) => { resolve((() => {
       seenEthCalls.push(req);
       if (req.to === hook) {
         return { data: encodeUint256(191_216_581n * 10n ** 18n) };
@@ -198,7 +196,7 @@ describe('Keeper audit regressions (eth_call router quoter, reward cooldown, WHY
         return { data: encodeUint256(619_869_030n) }; // HYPE -> USDC
       }
       return { data: encodeUint256(1_566_836_000_000_000_000n) }; // USDC -> WHYPE
-    });
+    })()); }); });
 
     const quoter = createOnChainQuoteProvider({
       publicClient: { readContract, call } as never,
@@ -262,7 +260,7 @@ describe('Keeper audit regressions (eth_call router quoter, reward cooldown, WHY
     };
 
     const seenCalls: Array<{ to?: Address; data?: Hex }> = [];
-    const readContract = vi.fn(async (req: { functionName: string; args?: readonly unknown[] }) => {
+    const readContract = vi.fn((req: { functionName: string; args?: readonly unknown[] }) => { return new Promise((resolve) => { resolve((() => {
       if (req.functionName === 'getPairRoute') {
         const [q, r] = req.args as [Address, Address];
         if (q === zeroAddress && r === ELYSIUM_ADDRESSES.UBTC) {
@@ -289,9 +287,9 @@ describe('Keeper audit regressions (eth_call router quoter, reward cooldown, WHY
         }
       }
       return 0n;
-    });
+    })()); }); });
 
-    const call = vi.fn(async (req: { to?: Address; data?: Hex }) => {
+    const call = vi.fn((req: { to?: Address; data?: Hex }) => { return new Promise((resolve) => { resolve((() => {
       seenCalls.push(req);
       if (seenCalls.length === 1) {
         return {
@@ -301,7 +299,7 @@ describe('Keeper audit regressions (eth_call router quoter, reward cooldown, WHY
       return {
         data: encodeAbiParameters([{ type: 'uint256' }, { type: 'uint256' }], [2_842_985_411_750_683_768n, 160_000n]),
       };
-    });
+    })()); }); });
 
     const quoter = createOnChainQuoteProvider({
       publicClient: { readContract, call } as never,

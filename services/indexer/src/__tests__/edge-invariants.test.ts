@@ -169,25 +169,25 @@ describe('Indexer edge invariants & schema contract', () => {
     ]);
 
     const rpc: IndexerRpcClient = {
-      async getBlockNumber() {
-        return 101n;
+      getBlockNumber() {
+        return Promise.resolve(101n);
       },
-      async getLogs({ fromBlock, toBlock }) {
+      getLogs({ fromBlock, toBlock }) { return new Promise((resolve) => { resolve((() => {
         const out: RawRpcLog[] = [];
         for (const [b, logs] of logsByBlock.entries()) {
           if (b >= fromBlock && b <= toBlock) out.push(...logs);
         }
         return out;
-      },
-      async getBlock({ blockNumber }) {
-        return {
+      })()); }); },
+      getBlock({ blockNumber }) {
+        return Promise.resolve({
           number: blockNumber,
           hash: h(`b-${blockNumber}`),
           parentHash: h(`b-${blockNumber - 1n}`),
           timestamp: blockNumber === 100n ? launchTs : swapTs,
-        };
+        });
       },
-      async call({ data }) {
+      call({ data }) { return new Promise((resolve) => { resolve((() => {
         const decoded = decodeFunctionData({ abi: MULTICALL3_ABI, data });
         if (decoded.functionName !== 'aggregate3') throw new Error('Unexpected multicall');
         const results = decoded.args[0].map((entry) => {
@@ -232,7 +232,7 @@ describe('Indexer edge invariants & schema contract', () => {
             result: results,
           }),
         };
-      },
+      })()); }); },
     };
 
     const indexer = new ElysiumIndexer({ config, rpc, store });
@@ -279,10 +279,10 @@ describe('Indexer edge invariants & schema contract', () => {
 
     let phase: 'forkA' | 'reorgShrink' = 'forkA';
     const rpc: IndexerRpcClient = {
-      async getBlockNumber() {
-        return phase === 'forkA' ? 105n : 103n;
+      getBlockNumber() {
+        return Promise.resolve(phase === 'forkA' ? 105n : 103n);
       },
-      async getLogs({ fromBlock, toBlock }) {
+      getLogs({ fromBlock, toBlock }) { return new Promise((resolve) => { resolve((() => {
         if (phase === 'reorgShrink' && fromBlock <= 102n && toBlock >= 102n) {
           return [
             {
@@ -300,8 +300,8 @@ describe('Indexer edge invariants & schema contract', () => {
           ];
         }
         return [];
-      },
-      async getBlock({ blockNumber }) {
+      })()); }); },
+      getBlock({ blockNumber }) { return new Promise((resolve) => { resolve((() => {
         const prefix = phase === 'reorgShrink' && blockNumber >= 101n ? 'B' : 'A';
         return {
           number: blockNumber,
@@ -309,7 +309,7 @@ describe('Indexer edge invariants & schema contract', () => {
           parentHash: h(`${prefix === 'B' && blockNumber === 101n ? 'A' : prefix}-${blockNumber - 1n}`),
           timestamp: baseTs + Number(blockNumber),
         };
-      },
+      })()); }); },
     };
 
     const indexer = new ElysiumIndexer({ config, rpc, store });

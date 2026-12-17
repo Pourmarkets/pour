@@ -20,7 +20,7 @@ export function installFixtureApiMock(): () => void {
   const prevApiUrl = process.env.NEXT_PUBLIC_API_URL;
   process.env.NEXT_PUBLIC_API_URL = TEST_API_URL;
 
-  const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+  const spy = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => { return new Promise((resolve) => { resolve((() => {
     const rawUrl =
       typeof input === 'string'
         ? input
@@ -131,7 +131,7 @@ export function installFixtureApiMock(): () => void {
       JSON.stringify({ error: { code: 'NOT_FOUND', message: `Unhandled test route: ${pathname}` } }),
       { status: 404 },
     );
-  });
+  })()); }); });
 
   return () => {
     spy.mockRestore();

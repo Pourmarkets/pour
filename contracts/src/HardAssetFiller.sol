@@ -208,6 +208,8 @@ contract HardAssetFiller is IHardAssetFiller, ReentrancyGuard {
 
         rates[quoteAsset][rewardAsset] = RateConfig({
             rewardPerQuoteE18: rewardPerQuoteE18,
+            // uint40 unix timestamp will not overflow for >34,000 years.
+            // forge-lint: disable-next-line(unsafe-typecast)
             updatedAt: uint40(block.timestamp),
             maxAge: maxAge,
             spreadBps: spreadBps
@@ -229,6 +231,8 @@ contract HardAssetFiller is IHardAssetFiller, ReentrancyGuard {
         if (quoteIn == 0) revert PourErrors.ZeroAmount();
 
         RateConfig memory rate = rates[quoteAsset][rewardAsset];
+        // Rate staleness window is minutes/hours, far larger than validator clock jitter.
+        // forge-lint: disable-next-line(block-timestamp)
         if (rate.rewardPerQuoteE18 == 0 || block.timestamp > uint256(rate.updatedAt) + uint256(rate.maxAge)) {
             revert PourErrors.InsufficientLiquidity();
         }
@@ -255,11 +259,11 @@ contract HardAssetFiller is IHardAssetFiller, ReentrancyGuard {
         emit Filled(quoteAsset, rewardAsset, quoteIn, rewardOut);
 
         if (quoteAsset == address(0)) {
-            if (msg.value != quoteIn) revert PourErrors.ZeroAmount();
+            if (msg.value != quoteIn) revert PourErrors.ValueMismatch();
             (bool ok,) = treasury.call{value: quoteIn}("");
             if (!ok) revert PourErrors.NativeTransferFailed();
         } else {
-            if (msg.value != 0) revert PourErrors.ZeroAmount();
+            if (msg.value != 0) revert PourErrors.ValueMismatch();
             IERC20(quoteAsset).safeTransferFrom(msg.sender, treasury, quoteIn);
         }
 

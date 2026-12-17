@@ -1,6 +1,6 @@
-import { sanitizeErrorMessage } from '@pour/shared';
 import { type Address } from 'viem';
 import { type GasCheckResult, LowGasAlerter } from './alerts.js';
+import { formatKeeperError } from './errors.js';
 import { type ArenaActionReport, type ArenaLoopGateway, runArenaLoop } from './arenaLoop.js';
 import { type BuybackActionReport, type BuybackLoopGateway, runBuybackLoop } from './buybackLoop.js';
 import { type DividendActionReport, type DividendLoopGateway, runDividendLoop } from './dividendLoop.js';
@@ -130,7 +130,7 @@ export class KeeperRunner {
         const balanceWei = await this.options.getKeeperBalance(this.options.keeperAddress);
         gasCheck = await this.options.lowGasAlerter.checkBalance(this.options.keeperAddress, balanceWei);
       } catch (error: unknown) {
-        errors.push(`gas_check: ${sanitizeErrorMessage(error)}`);
+        errors.push(`gas_check: ${formatKeeperError(error)}`);
       }
     }
 
@@ -138,7 +138,7 @@ export class KeeperRunner {
     try {
       targets = await this.options.targetsProvider.getTargets(startedAt);
     } catch (error: unknown) {
-      errors.push(`targets: ${sanitizeErrorMessage(error)}`);
+      errors.push(`targets: ${formatKeeperError(error)}`);
       const finishedAt = this.nowSeconds();
       const report: KeeperTickReport = {
         startedAt,
@@ -165,9 +165,12 @@ export class KeeperRunner {
         candidateReferrers: targets.arenaCandidateReferrers,
         dryRun: this.options.dryRun,
         now: () => startedAt,
+        onAlert: async (message) => {
+          await this.options.lowGasAlerter.sendOpsAlert(message);
+        },
       });
     } catch (error: unknown) {
-      errors.push(`arena_loop: ${sanitizeErrorMessage(error)}`);
+      errors.push(`arena_loop: ${formatKeeperError(error)}`);
     }
 
     try {
@@ -185,7 +188,7 @@ export class KeeperRunner {
         now: () => startedAt,
       });
     } catch (error: unknown) {
-      errors.push(`hook_loop: ${sanitizeErrorMessage(error)}`);
+      errors.push(`hook_loop: ${formatKeeperError(error)}`);
     }
 
     if (this.options.fillerGateway) {
@@ -202,7 +205,7 @@ export class KeeperRunner {
         fillerActions = fillerRes.rateActions;
         fillerLowStockWarnings = fillerRes.lowStockWarnings;
       } catch (error: unknown) {
-        errors.push(`filler_loop: ${sanitizeErrorMessage(error)}`);
+        errors.push(`filler_loop: ${formatKeeperError(error)}`);
       }
     }
 
@@ -217,7 +220,7 @@ export class KeeperRunner {
         now: () => startedAt,
       });
     } catch (error: unknown) {
-      errors.push(`dividend_loop: ${sanitizeErrorMessage(error)}`);
+      errors.push(`dividend_loop: ${formatKeeperError(error)}`);
     }
 
     try {
@@ -231,7 +234,7 @@ export class KeeperRunner {
         now: () => startedAt,
       });
     } catch (error: unknown) {
-      errors.push(`buyback_loop: ${sanitizeErrorMessage(error)}`);
+      errors.push(`buyback_loop: ${formatKeeperError(error)}`);
     }
 
     const finishedAt = this.nowSeconds();

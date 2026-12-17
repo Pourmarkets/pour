@@ -181,10 +181,15 @@ contract LaunchFactory is IUnlockCallback, EIP712, ReentrancyGuard {
         address assetRegistry_,
         address launchHook_,
         address dividendVault_,
+        // Verified non-zero contract via `_requireContract` below (`saltSigner_` is intentionally optional).
+        // forge-lint: disable-next-line(missing-zero-check)
         address memeTokenImpl_,
+        // forge-lint: disable-next-line(missing-zero-check)
         address whype_,
+        // forge-lint: disable-next-line(missing-zero-check)
         address montraRegistry_,
         address governance_,
+        // forge-lint: disable-next-line(missing-zero-check)
         address saltSigner_
     ) EIP712("POUR LaunchFactory", "1") {
         _requireContract(poolManager_);
@@ -242,6 +247,8 @@ contract LaunchFactory is IUnlockCallback, EIP712, ReentrancyGuard {
 
     /// @notice Rotates the EIP-712 signer authorized to issue pre-mined vanity salt reservations.
     /// @param newSaltSigner Replacement signer address (`address(0)` disables pre-mined reservations).
+    // `address(0)` is intentionally permitted to disable pre-mined vanity salt reservations.
+    // forge-lint: disable-next-line(missing-zero-check)
     function setSaltSigner(address newSaltSigner) external onlyGovernance {
         address previousSigner = saltSigner;
         saltSigner = newSaltSigner;
@@ -260,6 +267,8 @@ contract LaunchFactory is IUnlockCallback, EIP712, ReentrancyGuard {
 
     /// @notice One-time wiring setter binding the canonical `ZapRouter` for mandatory dividend exclusions.
     /// @param router Deployed `ZapRouter` contract address.
+    // Verified non-zero contract via `_requireContract(router)` below.
+    // forge-lint: disable-next-line(missing-zero-check)
     function setZapRouterOnce(address router) external {
         if (msg.sender != deployer) revert PourErrors.Unauthorized();
         if (zapRouter != address(0)) revert PourErrors.ConfigLocked();
@@ -329,6 +338,8 @@ contract LaunchFactory is IUnlockCallback, EIP712, ReentrancyGuard {
             token: token,
             quoteAsset: p.quoteAsset,
             creator: msg.sender,
+            // uint40 unix timestamp will not overflow for >34,000 years.
+            // forge-lint: disable-next-line(unsafe-typecast)
             launchedAt: uint40(block.timestamp),
             totalFeeBps: p.totalFeeBps,
             feeLocked: false,
@@ -343,9 +354,13 @@ contract LaunchFactory is IUnlockCallback, EIP712, ReentrancyGuard {
         });
 
         launchHook.registerPool(key, cfg, p.teamSplits);
+        // Initialized tick return value is unused; pool pricing is verified via `sqrtPriceX96`.
+        // forge-lint: disable-next-line(unused-return)
         poolManager.initialize(key, sqrtPriceX96);
 
         IERC20(token).forceApprove(address(launchHook), FIXED_SUPPLY);
+        // Caller delta return value is unused; any token dust is burned to `DEAD_ADDRESS` below.
+        // forge-lint: disable-next-line(unused-return)
         launchHook.addInitialLiquidity(key, tickLower, tickUpper, int256(uint256(liquidity)));
         IERC20(token).forceApprove(address(launchHook), 0);
 
@@ -354,7 +369,7 @@ contract LaunchFactory is IUnlockCallback, EIP712, ReentrancyGuard {
             IERC20(token).safeTransfer(DEAD_ADDRESS, dust);
         }
 
-        uint256 devTokensOut;
+        uint256 devTokensOut = 0;
         if (p.devBuyQuote > 0) {
             devTokensOut =
                 _executeDevBuy(key, poolId, p.quoteAsset, token, tokenIsCurrency0, p.devBuyQuote, p.minDevTokensOut);
@@ -364,12 +379,16 @@ contract LaunchFactory is IUnlockCallback, EIP712, ReentrancyGuard {
             ++totalLaunches;
         }
 
+        // Emitted under `nonReentrant` once deployment, LP lock, and optional dev buy complete.
+        // forge-lint: disable-next-line(reentrancy-events)
         emit TokenLaunched(token, poolId, msg.sender, p.quoteAsset, p.vaultMode, p.ctoOriginAddress, devTokensOut);
     }
 
     /// @inheritdoc IUnlockCallback
     function unlockCallback(bytes calldata data) external override returns (bytes memory) {
         if (msg.sender != address(poolManager) || !_devBuyInFlight) revert PourErrors.Unauthorized();
+        // Transient single-transaction callback flag; emitting an event per swap would waste gas.
+        // forge-lint: disable-next-line(missing-events-access-control)
         _devBuyInFlight = false;
 
         (PoolKey memory key, bool zeroForOne, uint256 quoteIn, address quoteAsset, address token, address recipient) =
@@ -400,9 +419,12 @@ contract LaunchFactory is IUnlockCallback, EIP712, ReentrancyGuard {
         int128 tokenDelta = zeroForOne ? swapDelta.amount1() : swapDelta.amount0();
         if (quoteDelta >= 0 || tokenDelta <= 0) revert PourErrors.InsufficientLiquidity();
 
+        // Sign checks above guarantee `-int256(quoteDelta) > 0` and `int256(tokenDelta) > 0`.
+        // forge-lint: disable-next-line(unsafe-typecast)
         uint256 quoteSpent = uint256(-int256(quoteDelta));
         if (quoteSpent != quoteIn) revert PourErrors.InsufficientLiquidity();
 
+        // forge-lint: disable-next-line(unsafe-typecast)
         uint256 tokensOut = uint256(int256(tokenDelta));
         poolManager.take(Currency.wrap(token), recipient, tokensOut);
 
@@ -441,9 +463,12 @@ contract LaunchFactory is IUnlockCallback, EIP712, ReentrancyGuard {
             uint256 len = p.teamSplits.length;
             if (len == 0 || len > MAX_TEAM_SPLITS) revert PourErrors.InvalidSplitBps();
 
-            uint256 sumBps;
+            uint256 sumBps = 0;
             for (uint256 i; i < len; ++i) {
+                // Bounded (`<= MAX_TEAM_SPLITS`) launch validation must revert atomically on bad split entries.
+                // forge-lint: disable-next-line(require-revert-in-loop)
                 if (p.teamSplits[i].account == address(0)) revert PourErrors.ZeroAddress();
+                // forge-lint: disable-next-line(require-revert-in-loop)
                 if (p.teamSplits[i].bps == 0) revert PourErrors.InvalidSplitBps();
                 sumBps += p.teamSplits[i].bps;
             }
@@ -474,9 +499,9 @@ contract LaunchFactory is IUnlockCallback, EIP712, ReentrancyGuard {
         }
 
         if (p.quoteAsset == address(0)) {
-            if (msg.value != p.devBuyQuote) revert PourErrors.ZeroAmount();
+            if (msg.value != p.devBuyQuote) revert PourErrors.ValueMismatch();
         } else {
-            if (msg.value != 0) revert PourErrors.ZeroAmount();
+            if (msg.value != 0) revert PourErrors.ValueMismatch();
         }
 
         if (p.devBuyQuote == 0 && p.minDevTokensOut > 0) revert PourErrors.SlippageExceeded();
@@ -487,6 +512,8 @@ contract LaunchFactory is IUnlockCallback, EIP712, ReentrancyGuard {
         if (p.saltSig.length > 0) {
             address signer = saltSigner;
             if (signer == address(0)) revert PourErrors.ZeroAddress();
+            // EIP-712 salt reservation deadline is minutes long and safe against minor clock drift.
+            // forge-lint: disable-next-line(block-timestamp)
             if (block.timestamp > p.saltDeadline) revert PourErrors.SignatureExpired();
 
             bytes32 structHash =
@@ -526,7 +553,10 @@ contract LaunchFactory is IUnlockCallback, EIP712, ReentrancyGuard {
             revert PourErrors.InvalidClipConfig();
         }
 
+        // Explicitly bounded by `[TickMath.MIN_TICK, TickMath.MAX_TICK]` immediately above.
+        // forge-lint: disable-next-line(unsafe-typecast)
         tickLower = int24(lower256);
+        // forge-lint: disable-next-line(unsafe-typecast)
         tickUpper = int24(upper256);
 
         uint160 sqrtLower = TickMath.getSqrtPriceAtTick(tickLower);
@@ -543,6 +573,8 @@ contract LaunchFactory is IUnlockCallback, EIP712, ReentrancyGuard {
 
         uint128 maxLiquidity = Pool.tickSpacingToMaxLiquidityPerTick(POOL_TICK_SPACING);
         if (liquidity256 == 0 || liquidity256 > maxLiquidity) revert PourErrors.InvalidClipConfig();
+        // `liquidity256 <= maxLiquidity <= type(uint128).max` verified on the line above.
+        // forge-lint: disable-next-line(unsafe-typecast)
         liquidity = uint128(liquidity256);
     }
 
@@ -559,6 +591,8 @@ contract LaunchFactory is IUnlockCallback, EIP712, ReentrancyGuard {
         if (quoteAsset != address(0)) {
             uint256 balBefore = IERC20(quoteAsset).balanceOf(address(this));
             IERC20(quoteAsset).safeTransferFrom(msg.sender, address(this), devBuyQuote);
+            // Exact delta check intentionally rejects fee-on-transfer quote tokens.
+            // forge-lint: disable-next-line(incorrect-strict-equality)
             if (IERC20(quoteAsset).balanceOf(address(this)) - balBefore != devBuyQuote) {
                 revert PourErrors.ZeroAmount();
             }

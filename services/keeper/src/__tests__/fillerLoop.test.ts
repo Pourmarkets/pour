@@ -51,22 +51,22 @@ function createMockGateway(overrides: {
   const sendSetRate = vi.fn().mockResolvedValue(TX_HASH);
 
   const gateway: FillerLoopGateway = {
-    getV4SqrtPriceX96: vi.fn(async (poolId: Hex) => overrides.sqrtPrices?.[poolId.toLowerCase()] ?? 0n),
-    getInventoryBalance: vi.fn(async (rewardAsset: Address) => overrides.balances?.[getAddress(rewardAsset)] ?? 0n),
+    getV4SqrtPriceX96: vi.fn((poolId: Hex) => Promise.resolve(overrides.sqrtPrices?.[poolId.toLowerCase()] ?? 0n)),
+    getInventoryBalance: vi.fn((rewardAsset: Address) => Promise.resolve(overrides.balances?.[getAddress(rewardAsset)] ?? 0n)),
     getRateBounds: vi.fn(
-      async (q: Address, r: Address) =>
-        overrides.bounds?.[pairKey(q, r)] ?? { minRateE18: 0n, maxRateE18: 0n },
+      (q: Address, r: Address) =>
+        Promise.resolve(overrides.bounds?.[pairKey(q, r)] ?? { minRateE18: 0n, maxRateE18: 0n }),
     ),
     getRate: vi.fn(
-      async (q: Address, r: Address) =>
-        overrides.rates?.[pairKey(q, r)] ?? {
+      (q: Address, r: Address) =>
+        Promise.resolve(overrides.rates?.[pairKey(q, r)] ?? {
           rewardPerQuoteE18: 0n,
           updatedAt: 0,
           maxAge: 0,
           spreadBps: 0,
-        },
+        }),
     ),
-    getRecentFillsSummary: vi.fn(async () => overrides.fills ?? new Map()),
+    getRecentFillsSummary: vi.fn(() => Promise.resolve(overrides.fills ?? new Map())),
     sendSetRate,
   };
 

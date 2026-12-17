@@ -202,17 +202,17 @@ contract ReferralVaultTest is Test {
 
         // Native HYPE msg.value mismatch (underpaid or overpaid) rejected.
         vm.prank(HOOK);
-        vm.expectRevert(PourErrors.ZeroAmount.selector);
+        vm.expectRevert(PourErrors.ValueMismatch.selector);
         vault.credit{value: 0.5 ether}(ALICE, NATIVE_HYPE, 1 ether);
 
         vm.prank(HOOK);
-        vm.expectRevert(PourErrors.ZeroAmount.selector);
+        vm.expectRevert(PourErrors.ValueMismatch.selector);
         vault.credit{value: 2 ether}(ALICE, NATIVE_HYPE, 1 ether);
 
         // ERC-20 credit with non-zero msg.value rejected.
         vm.startPrank(HOOK);
         usdc.approve(address(vault), 100e6);
-        vm.expectRevert(PourErrors.ZeroAmount.selector);
+        vm.expectRevert(PourErrors.ValueMismatch.selector);
         vault.credit{value: 1 wei}(ALICE, address(usdc), 100e6);
 
         // Valid native HYPE credit updates claimable and totalUnclaimed.
