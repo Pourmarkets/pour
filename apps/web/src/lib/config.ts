@@ -92,6 +92,18 @@ function parseOptionalAddress(raw: string | undefined): Address {
   return getAddress(trimmed);
 }
 
+/** Normalizes an explicit WebSocket URL (`ws:` / `wss:`) and ensures the `/ws` endpoint path. */
+export function normalizeWsUrl(rawWsUrl: string): string {
+  const parsed = new URL(rawWsUrl.trim());
+  if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') {
+    throw new RangeError('wsUrl must use ws: or wss:');
+  }
+  const basePath = parsed.pathname.replace(/\/+$/, '');
+  parsed.pathname = basePath.endsWith('/ws') ? basePath : `${basePath}/ws`;
+  parsed.hash = '';
+  return parsed.toString();
+}
+
 /** Derives a WebSocket endpoint URL (`ws:` / `wss:` + `/ws`) from an HTTP(S) API URL. */
 export function deriveWsUrl(apiUrl: string): string {
   const parsed = new URL(apiUrl.trim());
@@ -129,7 +141,8 @@ export function getWebConfig(env?: WebEnvInput): WebConfig {
   const defaultRpc = chain.rpcUrls.default.http[0] ?? 'https://rpc.elysium.kinetiq.xyz';
 
   const apiUrl = parseOptionalUrl(source.NEXT_PUBLIC_API_URL, ['http:', 'https:']);
-  const explicitWsUrl = parseOptionalUrl(source.NEXT_PUBLIC_WS_URL, ['ws:', 'wss:']);
+  const rawExplicitWsUrl = parseOptionalUrl(source.NEXT_PUBLIC_WS_URL, ['ws:', 'wss:']);
+  const explicitWsUrl = rawExplicitWsUrl ? normalizeWsUrl(rawExplicitWsUrl) : null;
   const wsUrl = explicitWsUrl ?? (apiUrl ? deriveWsUrl(apiUrl) : null);
 
   const rpcUrl = parseOptionalUrl(source.NEXT_PUBLIC_RPC_URL, ['http:', 'https:']) ?? defaultRpc;

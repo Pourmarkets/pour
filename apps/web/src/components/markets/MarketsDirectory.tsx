@@ -101,14 +101,49 @@ function sortMarketsTokens(tokens: readonly TokenSummary[], sort: MarketsSortId)
   return copy.sort((a, b) => score(b) - score(a));
 }
 
+export const LIVE_DATA_FRESH_WINDOW_MS = 15_000;
+
+function formatElapsedAge(ageMs: number): string {
+  const sec = Math.max(1, Math.floor(ageMs / 1_000));
+  if (sec < 60) return `${sec}s ago`;
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}m ago`;
+  return `${Math.floor(min / 60)}h ago`;
+}
+
 export interface LiveStatusPillProps {
   readonly status: WsConnectionStatus | 'disabled';
+  readonly lastDataAtMs?: number | null;
+  readonly nowMs?: number;
   readonly onRetry?: () => void;
 }
 
-/** Three-state connection badge: Live (pulsing dot), Reconnecting, or clear unavailable state with Retry. */
-export function LiveStatusPill({ status, onRetry }: LiveStatusPillProps) {
-  if (status === 'connected') {
+/** Honest stream badge: "Live" only while connected and data arrived within 15s, otherwise "Delayed" with elapsed age. */
+export function LiveStatusPill({ status, lastDataAtMs, nowMs, onRetry }: LiveStatusPillProps) {
+  const [tickMs, setTickMs] = useState<number>(() => nowMs ?? Date.now());
+
+  useEffect(() => {
+    if (nowMs !== undefined || lastDataAtMs === undefined) return;
+    setTickMs(Date.now());
+    const timer = window.setInterval(() => {
+      setTickMs(Date.now());
+    }, 1_000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [lastDataAtMs, nowMs]);
+
+  const effectiveNowMs = nowMs ?? tickMs;
+  const ageMs =
+    typeof lastDataAtMs === 'number' && lastDataAtMs > 0
+      ? Math.max(0, effectiveNowMs - lastDataAtMs)
+      : null;
+
+  const isFresh =
+    status === 'connected' &&
+    (lastDataAtMs === undefined || (ageMs !== null && ageMs <= LIVE_DATA_FRESH_WINDOW_MS));
+
+  if (isFresh) {
     return (
       <span className="pour-livepill" data-live-state="live" role="status">
         <i aria-hidden="true" />
@@ -116,18 +151,39 @@ export function LiveStatusPill({ status, onRetry }: LiveStatusPillProps) {
       </span>
     );
   }
-  if (status === 'reconnecting' || status === 'connecting') {
+
+  if (status === 'connected' || status === 'reconnecting' || status === 'connecting') {
+    const detail =
+      ageMs !== null
+        ? formatElapsedAge(ageMs)
+        : status === 'reconnecting'
+          ? 'reconnecting'
+          : 'waiting';
     return (
-      <span className="pour-livepill pour-livepill-reconnecting" data-live-state="reconnecting" role="status">
+      <span className="pour-livepill pour-livepill-delayed" data-live-state="delayed" role="status">
         <i aria-hidden="true" />
-        <span>Reconnecting</span>
+        <span>Delayed · {detail}</span>
+        {onRetry && status !== 'connecting' && (
+          <button
+            type="button"
+            onClick={onRetry}
+            className="ml-1.5 cursor-pointer font-semibold underline hover:text-[var(--ink)]"
+          >
+            Retry
+          </button>
+        )}
       </span>
     );
   }
+
   return (
-    <span className="pour-livepill pour-livepill-offline" data-live-state="offline" role="status">
+    <span
+      className={`pour-livepill ${ageMs !== null ? 'pour-livepill-delayed' : 'pour-livepill-offline'}`}
+      data-live-state={ageMs !== null ? 'delayed' : 'offline'}
+      role="status"
+    >
       <i aria-hidden="true" />
-      <span>Live feed unavailable</span>
+      <span>{ageMs !== null ? `Delayed · ${formatElapsedAge(ageMs)}` : 'Live feed unavailable'}</span>
       {onRetry && (
         <button
           type="button"
@@ -144,7 +200,7 @@ export function LiveStatusPill({ status, onRetry }: LiveStatusPillProps) {
 /** Full /markets directory with live stats, search, 7 filter chips, 5 sorts, WS live pill, and in-place row patching. */
 export function MarketsDirectory() {
   const mounted = useMounted();
-  const { connected, status } = useLiveStream({
+  const { connected, status, lastDataAtMs: wsLastDataAtMs } = useLiveStream({
     subscribeArena: true,
     subscribeTrades: true,
   });
@@ -159,7 +215,7 @@ export function MarketsDirectory() {
     queryFn: fetchStats,
     retry: false,
     placeholderData: keepPreviousData,
-    refetchInterval: connected ? false : 15_000,
+    refetchInterval: connected ? 10_000 : 15_000,
   });
 
   const apiSort =
@@ -187,8 +243,15 @@ export function MarketsDirectory() {
       lastPage.data.hasMore ? (lastPage.data.nextCursor ?? undefined) : undefined,
     retry: false,
     placeholderData: keepPreviousData,
-    refetchInterval: connected ? false : 15_000,
+    refetchInterval: connected ? 10_000 : 15_000,
   });
+
+  const lastDataAtMs =
+    Math.max(
+      wsLastDataAtMs ?? 0,
+      !tokensQuery.isError && tokensQuery.dataUpdatedAt > 0 ? tokensQuery.dataUpdatedAt : 0,
+      !statsQuery.isError && statsQuery.dataUpdatedAt > 0 ? statsQuery.dataUpdatedAt : 0,
+    ) || null;
 
   const stats = statsQuery.data?.data ?? null;
   const { snapshot: protocolSnapshot } = useProtocolSnapshot(true);
@@ -329,6 +392,7 @@ export function MarketsDirectory() {
           ) : null}
           <LiveStatusPill
             status={tokensQuery.isError ? 'closed' : status}
+            lastDataAtMs={lastDataAtMs}
             onRetry={() => {
               void tokensQuery.refetch();
               void statsQuery.refetch();

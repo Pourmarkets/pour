@@ -2,7 +2,7 @@
 
 import type { InfiniteData, QueryClient } from '@tanstack/react-query';
 import { useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { formatUnits, getAddress, isAddress } from 'viem';
 import { getWebConfig } from '@/lib/config';
 import { formatHypeFromWei } from '@/lib/format';
@@ -56,7 +56,9 @@ export const pourQueryKeys = {
 interface SharedWsEntry {
   readonly client: PourWsClient;
   readonly statusListeners: Set<(status: WsConnectionStatus) => void>;
+  readonly dataListeners: Set<(timestampMs: number) => void>;
   status: WsConnectionStatus;
+  lastDataAtMs: number | null;
   refCount: number;
 }
 
@@ -65,19 +67,29 @@ const sharedClients = new Map<string, SharedWsEntry>();
 function acquireSharedClient(
   wsUrl: string,
   onStatus: (status: WsConnectionStatus) => void,
+  onData: (timestampMs: number) => void,
 ): { readonly client: PourWsClient; release: () => void } {
   let entry = sharedClients.get(wsUrl);
   if (!entry) {
     const statusListeners = new Set<(status: WsConnectionStatus) => void>();
+    const dataListeners = new Set<(timestampMs: number) => void>();
     const created: SharedWsEntry = {
       statusListeners,
+      dataListeners,
       status: 'connecting',
+      lastDataAtMs: null,
       refCount: 0,
       client: new PourWsClient(wsUrl, {
         onStatusChange: (next) => {
           created.status = next;
           for (const listener of [...statusListeners]) {
             listener(next);
+          }
+        },
+        onDataReceived: (ts) => {
+          created.lastDataAtMs = ts;
+          for (const listener of [...dataListeners]) {
+            listener(ts);
           }
         },
       }),
@@ -88,7 +100,11 @@ function acquireSharedClient(
 
   entry.refCount += 1;
   entry.statusListeners.add(onStatus);
+  entry.dataListeners.add(onData);
   onStatus(entry.status);
+  if (entry.lastDataAtMs !== null) {
+    onData(entry.lastDataAtMs);
+  }
 
   let released = false;
   return {
@@ -97,6 +113,7 @@ function acquireSharedClient(
       if (released) return;
       released = true;
       entry.statusListeners.delete(onStatus);
+      entry.dataListeners.delete(onData);
       entry.refCount = Math.max(0, entry.refCount - 1);
       if (entry.refCount === 0) {
         entry.client.close();
@@ -188,8 +205,13 @@ export function patchTokenTradeInCache(
   const targetLower = trade.token.toLowerCase();
   const nextPrice = Number.parseFloat(trade.priceUsd);
   const deltaVol = Number.parseFloat(trade.volumeUsd);
+  const parsedMc = trade.marketCapUsd !== undefined ? Number.parseFloat(trade.marketCapUsd) : Number.NaN;
+  const parsedVol24h = trade.volume24hUsd !== undefined ? Number.parseFloat(trade.volume24hUsd) : Number.NaN;
   const safeNextPrice = Number.isFinite(nextPrice) && nextPrice >= 0 ? nextPrice : null;
   const safeDeltaVol = Number.isFinite(deltaVol) && deltaVol > 0 ? deltaVol : 0;
+  const safeAuthoritativeMc = Number.isFinite(parsedMc) && parsedMc >= 0 ? trade.marketCapUsd! : null;
+  const safeAuthoritativeVol24h =
+    Number.isFinite(parsedVol24h) && parsedVol24h >= 0 ? trade.volume24hUsd! : null;
 
   let matchedSymbol: string | null = null;
   let changeDeltaPct = trade.isBuy ? 0.4 : -0.4;
@@ -202,17 +224,19 @@ export function patchTokenTradeInCache(
       changeDeltaPct = ((safeNextPrice - prevPrice) / prevPrice) * 100;
     }
     const prevVol = Number.parseFloat(item.volume24hUsd);
-    const nextVol = (Number.isFinite(prevVol) ? prevVol : 0) + safeDeltaVol;
+    const nextVol =
+      safeAuthoritativeVol24h ?? ((Number.isFinite(prevVol) ? prevVol : 0) + safeDeltaVol).toFixed(2);
     const nextMc =
-      safeNextPrice !== null
+      safeAuthoritativeMc ??
+      (safeNextPrice !== null
         ? (safeNextPrice * FIXED_TOKEN_SUPPLY).toFixed(2)
-        : item.marketCapUsd;
+        : item.marketCapUsd);
 
     return {
       ...item,
       priceUsd: safeNextPrice !== null ? trade.priceUsd : item.priceUsd,
       marketCapUsd: nextMc,
-      volume24hUsd: nextVol.toFixed(2),
+      volume24hUsd: nextVol,
     };
   };
 
@@ -319,6 +343,7 @@ export function applyClaimWsEvent(queryClient: QueryClient, data: WsClaimData): 
 export interface UseLiveStreamResult {
   readonly connected: boolean;
   readonly status: WsConnectionStatus | 'disabled';
+  readonly lastDataAtMs: number | null;
 }
 
 /** Shares a single multiplexed `PourWsClient` per WS URL and syncs live launches, trades, swaps, stats, and arena into React Query. */
@@ -338,23 +363,57 @@ export function useLiveStream(options: UseLiveStreamOptions = {}): UseLiveStream
       : null;
 
   const [status, setStatus] = useState<WsConnectionStatus | 'disabled'>('disabled');
+  const [lastDataAtMs, setLastDataAtMs] = useState<number | null>(null);
+  const wasDisconnectedRef = useRef(false);
 
   useEffect(() => {
     if (!mounted || !enabled || !resolvedWsUrl) {
       setStatus('disabled');
+      setLastDataAtMs(null);
+      wasDisconnectedRef.current = false;
       return;
     }
+
+    const handleStatusChange = (next: WsConnectionStatus): void => {
+      setStatus(next);
+      if (next === 'reconnecting' || next === 'closed') {
+        wasDisconnectedRef.current = true;
+      } else if (next === 'connected' && wasDisconnectedRef.current) {
+        wasDisconnectedRef.current = false;
+        void queryClient.invalidateQueries({ queryKey: pourQueryKeys.stats() });
+        void queryClient.invalidateQueries({ queryKey: pourQueryKeys.tokensAll() });
+        if (subscribeArena) {
+          void queryClient.invalidateQueries({ queryKey: pourQueryKeys.arenaAll() });
+        }
+        if (normalizedToken) {
+          void queryClient.invalidateQueries({
+            queryKey: pourQueryKeys.tokenDetail(normalizedToken),
+          });
+          void queryClient.invalidateQueries({
+            queryKey: pourQueryKeys.tokenCandlesAll(normalizedToken),
+          });
+        }
+        if (subscribeClaims) {
+          void queryClient.invalidateQueries({ queryKey: pourQueryKeys.claimsAll() });
+        }
+      }
+    };
+
+    const handleDataReceived = (timestampMs: number): void => {
+      setLastDataAtMs(timestampMs);
+    };
 
     const useStandalone = Boolean(options.WebSocketImpl);
     const acquired = useStandalone
       ? {
           client: new PourWsClient(resolvedWsUrl, {
             WebSocketImpl: options.WebSocketImpl,
-            onStatusChange: setStatus,
+            onStatusChange: handleStatusChange,
+            onDataReceived: handleDataReceived,
           }),
           release: () => {},
         }
-      : acquireSharedClient(resolvedWsUrl, setStatus);
+      : acquireSharedClient(resolvedWsUrl, handleStatusChange, handleDataReceived);
 
     const { client } = acquired;
 
@@ -472,5 +531,6 @@ export function useLiveStream(options: UseLiveStreamOptions = {}): UseLiveStream
   return {
     connected: status === 'connected',
     status,
+    lastDataAtMs,
   };
 }

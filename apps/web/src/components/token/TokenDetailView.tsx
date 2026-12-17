@@ -111,7 +111,7 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
     };
   }, [mounted]);
 
-  useLiveStream({
+  const { status: wsStatus, lastDataAtMs: wsLastDataAtMs } = useLiveStream({
     tokenAddress: normalizedAddress,
     subscribeArena: false,
     enabled: normalizedAddress !== null,
@@ -327,6 +327,12 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
     : indexerDetail!.token;
 
   const recentSwaps = indexerDetail?.recentSwaps ?? [];
+  const feedLastDataAtMs =
+    Math.max(
+      wsLastDataAtMs ?? 0,
+      !detailQuery.isError && detailQuery.dataUpdatedAt > 0 ? detailQuery.dataUpdatedAt : 0,
+      !statsQuery.isError && statsQuery.dataUpdatedAt > 0 ? statsQuery.dataUpdatedAt : 0,
+    ) || null;
   const recentConversions = indexerDetail?.recentConversions ?? [];
   const historyUnavailable =
     lensConfirmedExists && (detailQuery.isError || (!detailQuery.isPending && indexerDetail === null));
@@ -447,6 +453,12 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
             recentSwaps={recentSwaps}
             recentConversions={recentConversions}
             livePrice={livePrice}
+            liveStatus={detailQuery.isError ? 'closed' : wsStatus}
+            lastDataAtMs={feedLastDataAtMs}
+            onRetry={() => {
+              void detailQuery.refetch();
+              void statsQuery.refetch();
+            }}
           />
         </div>
 

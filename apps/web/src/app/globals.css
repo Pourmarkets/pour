@@ -1522,9 +1522,15 @@ html.pour-theme-ready body {
   animation: pour-ping 1.8s infinite;
 }
 
-.pour-livepill-reconnecting i {
+.pour-livepill-reconnecting i,
+.pour-livepill-delayed i {
   background: var(--m1);
-  box-shadow: 0 0 0 0 var(--m1);
+  box-shadow: none;
+  animation: none;
+}
+
+.pour-livepill-delayed {
+  color: var(--ink2);
 }
 
 .pour-livepill-offline {

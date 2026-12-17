@@ -129,6 +129,22 @@ export interface RecentDividendConversion extends TokenDividendItem {
   readonly token: Address;
 }
 
+export interface RecentGlobalSwapItem {
+  readonly id: string;
+  readonly token: Address;
+  readonly blockNumber: number;
+  readonly logIndex: number;
+  readonly blockTimestamp: number;
+  readonly txHash: Hex;
+  readonly isBuy: boolean;
+  readonly amountQuote: string;
+  readonly priceQuote: string;
+  readonly priceUsd: string;
+  readonly volumeUsd: string;
+  readonly marketCapUsd?: string;
+  readonly volume24hUsd?: string;
+}
+
 export interface ClaimsQuery {
   readonly account?: Address;
   readonly token?: Address;
@@ -232,6 +248,7 @@ export interface PourApiRepository {
   deleteSalt(userSalt: Hex): Promise<void>;
   getSaltPoolStats(nowSeconds: number): Promise<SaltPoolStats>;
   getFillerFillStats(windowStartTimestamp: number): Promise<ReadonlyMap<Address, FillerFillStats>>;
+  listRecentSwaps?(limit?: number): Promise<readonly RecentGlobalSwapItem[]>;
   listRecentDividendConversions(limit?: number): Promise<readonly RecentDividendConversion[]>;
   listRecentClaims(query?: ClaimsQuery): Promise<readonly ClaimEventItem[]>;
 }
@@ -1494,6 +1511,36 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
     return stats;
   }
 
+  async listRecentSwaps(limit: number = 25): Promise<readonly RecentGlobalSwapItem[]> {
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+    const rows = await this.db
+      .select({
+        swap: swaps,
+        marketCapUsd: tokens.marketCapUsd,
+        volume24hUsd: tokens.volume24hUsd,
+      })
+      .from(swaps)
+      .leftJoin(tokens, eq(swaps.tokenAddress, tokens.address))
+      .orderBy(desc(swaps.blockNumber), desc(swaps.logIndex))
+      .limit(safeLimit);
+
+    return rows.map(({ swap, marketCapUsd, volume24hUsd }) => ({
+      id: swap.id,
+      token: getAddress(swap.tokenAddress),
+      blockNumber: Number(swap.blockNumber),
+      logIndex: swap.logIndex,
+      blockTimestamp: swap.blockTimestamp,
+      txHash: swap.txHash as Hex,
+      isBuy: swap.isBuy,
+      amountQuote: swap.amountQuote,
+      priceQuote: normalizeDecimalString(swap.priceQuote),
+      priceUsd: normalizeDecimalString(swap.priceUsd),
+      volumeUsd: normalizeDecimalString(swap.volumeUsd),
+      ...(marketCapUsd !== null ? { marketCapUsd: normalizeDecimalString(marketCapUsd) } : {}),
+      ...(volume24hUsd !== null ? { volume24hUsd: normalizeDecimalString(volume24hUsd) } : {}),
+    }));
+  }
+
   async listRecentDividendConversions(limit: number = 25): Promise<readonly RecentDividendConversion[]> {
     const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
     const rows = await this.db
@@ -2051,6 +2098,41 @@ export class InMemoryApiRepository implements PourApiRepository {
       });
     }
     return Promise.resolve(stats);
+  }
+
+  listRecentSwaps(limit: number = 25): Promise<readonly RecentGlobalSwapItem[]> {
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+    const items: RecentGlobalSwapItem[] = [];
+    for (const [token, list] of this.swapsByToken.entries()) {
+      const checksumToken = getAddress(token);
+      const tokenRow = this.tokensMap.get(checksumToken);
+      const marketCapUsd = tokenRow ? normalizeDecimalString(tokenRow.marketCapUsd) : undefined;
+      const volume24hUsd = tokenRow ? normalizeDecimalString(tokenRow.volume24hUsd) : undefined;
+      for (const row of list) {
+        items.push({
+          id: row.id,
+          token: checksumToken,
+          blockNumber: row.blockNumber,
+          logIndex: row.logIndex,
+          blockTimestamp: row.blockTimestamp,
+          txHash: row.txHash,
+          isBuy: row.isBuy,
+          amountQuote: row.amountQuote,
+          priceQuote: normalizeDecimalString(row.priceQuote),
+          priceUsd: normalizeDecimalString(row.priceUsd),
+          volumeUsd: normalizeDecimalString(row.volumeUsd),
+          ...(marketCapUsd !== undefined ? { marketCapUsd } : {}),
+          ...(volume24hUsd !== undefined ? { volume24hUsd } : {}),
+        });
+      }
+    }
+    return Promise.resolve(
+      items
+        .sort((a, b) =>
+          b.blockNumber !== a.blockNumber ? b.blockNumber - a.blockNumber : b.logIndex - a.logIndex,
+        )
+        .slice(0, safeLimit),
+    );
   }
 
   listRecentDividendConversions(limit: number = 25): Promise<readonly RecentDividendConversion[]> {

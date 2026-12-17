@@ -3,6 +3,7 @@
 import { getExplorerTxUrl } from '@pour/shared';
 import { Activity, Coins, ExternalLink } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { LiveStatusPill } from '@/components/markets/MarketsDirectory';
 import { SegmentedPill } from '@/components/motion/MotionPrimitives';
 import { AssetBadge, resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { CopyAddress } from '@/components/ui/CopyAddress';
@@ -11,12 +12,16 @@ import { getWebConfig } from '@/lib/config';
 import { formatBps, formatTokenAmount, formatUsd } from '@/lib/format';
 import { type LiveHypeUsdStatus, formatUsdForAsset, getAssetDecimals } from '@/lib/pool';
 import type { TokenDividendItem, TokenSummary, TokenSwapItem } from '@/lib/schemas';
+import type { WsConnectionStatus } from '@/lib/ws';
 
 export interface TradeAndDividendFeedProps {
   readonly token: TokenSummary;
   readonly recentSwaps: readonly TokenSwapItem[];
   readonly recentConversions: readonly TokenDividendItem[];
   readonly livePrice?: LiveHypeUsdStatus;
+  readonly liveStatus?: WsConnectionStatus | 'disabled';
+  readonly lastDataAtMs?: number | null;
+  readonly onRetry?: () => void;
   readonly className?: string;
 }
 
@@ -26,6 +31,9 @@ export function TradeAndDividendFeed({
   recentSwaps,
   recentConversions,
   livePrice,
+  liveStatus,
+  lastDataAtMs,
+  onRetry,
   className = '',
 }: TradeAndDividendFeedProps) {
   const [tab, setTab] = useState<'swaps' | 'dividends'>('swaps');
@@ -110,10 +118,11 @@ export function TradeAndDividendFeed({
           ]}
         />
 
-        <span className="pour-livepill text-xs">
-          <i aria-hidden="true" />
-          <span>Live · UTC</span>
-        </span>
+        {liveStatus !== undefined ? (
+          <LiveStatusPill status={liveStatus} lastDataAtMs={lastDataAtMs} onRetry={onRetry} />
+        ) : (
+          <span className="pour-mono text-xs text-[var(--ink2)]">UTC</span>
+        )}
       </div>
 
       {tab === 'swaps' ? (

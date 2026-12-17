@@ -2,7 +2,7 @@ import { ELYSIUM_MAINNET, ELYSIUM_TESTNET } from '@pour/shared';
 import { connect, disconnect, reconnect } from 'wagmi/actions';
 import { getAddress, zeroAddress } from 'viem';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { deriveWsUrl, getWebConfig, isContractsConfigured } from '@/lib/config';
+import { deriveWsUrl, getWebConfig, isContractsConfigured, normalizeWsUrl } from '@/lib/config';
 import { createWagmiConfig } from '@/lib/wagmi';
 
 describe('getWebConfig and contract helpers', () => {
@@ -44,6 +44,15 @@ describe('getWebConfig and contract helpers', () => {
       NEXT_PUBLIC_WS_URL: 'wss://stream.pourmarkets.xyz/ws',
     });
     expect(customWs.wsUrl).toBe('wss://stream.pourmarkets.xyz/ws');
+
+    expect(normalizeWsUrl('wss://backend.example.com')).toBe('wss://backend.example.com/ws');
+    expect(normalizeWsUrl('wss://backend.example.com/')).toBe('wss://backend.example.com/ws');
+    expect(normalizeWsUrl('wss://backend.example.com/ws')).toBe('wss://backend.example.com/ws');
+
+    const bareExplicitWs = getWebConfig({
+      NEXT_PUBLIC_WS_URL: 'wss://backend-prod.example.com',
+    });
+    expect(bareExplicitWs.wsUrl).toBe('wss://backend-prod.example.com/ws');
   });
 
   it('supports testnet 99801, checksums valid contract addresses, and reports isContractsConfigured', () => {

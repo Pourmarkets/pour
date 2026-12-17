@@ -80,6 +80,8 @@ export interface TradeBroadcastInput {
   readonly priceQuote: string;
   readonly priceUsd: string;
   readonly volumeUsd: string;
+  readonly marketCapUsd?: string;
+  readonly volume24hUsd?: string;
   readonly blockTimestamp: number;
   readonly txHash: string;
 }
@@ -623,6 +625,8 @@ export function createWsHub(options: WsHubOptions = {}): WsHub {
           priceQuote: swap.priceQuote,
           priceUsd: swap.priceUsd,
           volumeUsd: swap.volumeUsd,
+          ...(swap.marketCapUsd !== undefined ? { marketCapUsd: swap.marketCapUsd } : {}),
+          ...(swap.volume24hUsd !== undefined ? { volume24hUsd: swap.volume24hUsd } : {}),
           blockTimestamp: swap.blockTimestamp,
           txHash: swap.txHash,
         },

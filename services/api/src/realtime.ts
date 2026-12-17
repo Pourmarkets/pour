@@ -3,6 +3,7 @@ import type { PourApiRepository } from './store.js';
 import type { WsHub } from './ws.js';
 
 export const DEFAULT_REALTIME_POLL_MS = 1_000;
+export const DEFAULT_STATS_HEARTBEAT_MS = 10_000;
 export const MAX_SEEN_LAUNCHES = 1_000;
 const MAX_LAUNCH_BATCH = 10;
 const MAX_SEEN_EVENTS = 500;
@@ -14,6 +15,8 @@ export interface RealtimeBroadcasterOptions {
   readonly repo: PourApiRepository;
   readonly wsHub: WsHub;
   readonly pollIntervalMs?: number;
+  readonly statsHeartbeatMs?: number;
+  readonly nowMs?: () => number;
   readonly onError?: (error: unknown) => void;
 }
 
@@ -29,16 +32,22 @@ export function createRealtimeBroadcaster(
 ): RealtimeBroadcaster {
   const { repo, wsHub } = options;
   const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_REALTIME_POLL_MS;
+  const statsHeartbeatMs = options.statsHeartbeatMs ?? DEFAULT_STATS_HEARTBEAT_MS;
+  const getNowMs = options.nowMs ?? (() => Date.now());
   const onError = options.onError;
 
   let timer: ReturnType<typeof setInterval> | null = null;
   let running = false;
   let initialized = false;
+  let globalSwapsInitialized = false;
   let dividendsInitialized = false;
   let claimsInitialized = false;
   let lastStatsKey: string | null = null;
+  let lastStatsBroadcastMs = 0;
+  let prevStatsSubscribers = 0;
   let lastArenaKey: string | null = null;
   const seenLaunches = new Set<string>();
+  const seenGlobalSwaps = new Set<string>();
   const seenDividends = new Set<string>();
   const seenClaims = new Set<string>();
   const seenSwapsByToken = new Map<string, Set<string>>();
@@ -98,12 +107,25 @@ export function createRealtimeBroadcaster(
         stats.freshnessState,
       ].join('|');
 
+      const nowMs = getNowMs();
       const statsChanged = statsKey !== lastStatsKey;
       lastStatsKey = statsKey;
+      const statsSubscribers = wsHub.getChannelSubscriberCount('stats');
+      const statsHeartbeatDue =
+        statsHeartbeatMs > 0 && nowMs - lastStatsBroadcastMs >= statsHeartbeatMs;
+      const statsSubscriberJoined = statsSubscribers > prevStatsSubscribers;
 
-      if (statsChanged && initialized && wsHub.getChannelSubscriberCount('stats') > 0) {
+      if (
+        initialized &&
+        statsSubscribers > 0 &&
+        (statsChanged || statsSubscriberJoined || statsHeartbeatDue)
+      ) {
         wsHub.broadcastStats(stats);
+        lastStatsBroadcastMs = nowMs;
+      } else if (!initialized) {
+        lastStatsBroadcastMs = nowMs;
       }
+      prevStatsSubscribers = statsSubscribers;
 
       if (wsHub.getChannelSubscriberCount('launches') > 0) {
         const latestPage = await repo.listTokens({
@@ -144,6 +166,25 @@ export function createRealtimeBroadcaster(
         }
       }
 
+      const hasGlobalSwapReader = typeof repo.listRecentSwaps === 'function';
+      if (hasGlobalSwapReader && wsHub.getChannelSubscriberCount('trades') > 0) {
+        const recentGlobalSwaps = await repo.listRecentSwaps!(MAX_EVENT_BATCH);
+        if (!globalSwapsInitialized) {
+          for (const swap of recentGlobalSwaps) {
+            recordBounded(seenGlobalSwaps, swap.id, MAX_SEEN_EVENTS);
+          }
+          globalSwapsInitialized = true;
+        } else {
+          const freshGlobalSwaps = recentGlobalSwaps
+            .filter((swap) => !seenGlobalSwaps.has(swap.id))
+            .reverse();
+          for (const swap of freshGlobalSwaps) {
+            recordBounded(seenGlobalSwaps, swap.id, MAX_SEEN_EVENTS);
+            wsHub.broadcastTrade(swap.token, swap);
+          }
+        }
+      }
+
       const subscribedTokens = wsHub.getSubscribedTokenAddresses();
       const activeLower = new Set(subscribedTokens.map((addr) => addr.toLowerCase()));
       for (const tracked of seenSwapsByToken.keys()) {
@@ -152,7 +193,6 @@ export function createRealtimeBroadcaster(
         }
       }
 
-      const nowMs = Date.now();
       for (const tokenAddress of subscribedTokens) {
         const key = tokenAddress.toLowerCase();
         const missingUntil = missingTokenCache.get(key);
@@ -178,7 +218,9 @@ export function createRealtimeBroadcaster(
             for (const swap of newSwaps) {
               seen.add(swap.id);
               wsHub.broadcastTokenSwap(tokenAddress, swap);
-              wsHub.broadcastTrade(tokenAddress, swap);
+              if (!hasGlobalSwapReader) {
+                wsHub.broadcastTrade(tokenAddress, swap);
+              }
             }
             if (seen.size > 200) {
               const keep = new Set(detail.recentSwaps.map((swap) => swap.id));
