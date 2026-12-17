@@ -681,19 +681,15 @@ contract ZapRouterTest is Test {
         (bytes32 salt,) = _mineClientSalt(creator, 100);
         (address pourToken, PoolKey memory pourKey, PoolId pourPoolId) = _launchPool(address(0), "POUR", "POUR", salt);
 
-        // Propose and lock the $POUR pool + router on PourBuybackVault after the 48-hour timelock.
+        // Propose and lock the $POUR pool on PourBuybackVault after the 48-hour timelock.
         uint256 tStart = block.timestamp;
-        vm.startPrank(governance);
-        pourBuybackVault.proposeBuybackRouter(address(zapRouter));
+        vm.prank(governance);
         pourBuybackVault.proposePourPool(pourToken, PoolId.unwrap(pourPoolId));
-        vm.stopPrank();
 
         uint256 tLocked = tStart + pourBuybackVault.CONFIG_TIMELOCK();
         vm.warp(tLocked);
-        vm.startPrank(governance);
-        pourBuybackVault.executeBuybackRouter();
+        vm.prank(governance);
         pourBuybackVault.executePourPool();
-        vm.stopPrank();
 
         // Execute a real swap first so PoolManager holds native HYPE and fees flow into PourBuybackVault.
         vm.prank(trader, trader);
@@ -736,33 +732,6 @@ contract ZapRouterTest is Test {
         vm.prank(stranger);
         vm.expectRevert(PourErrors.Unauthorized.selector);
         hook.executePourBuybackBurn{value: 1 ether}(PoolId.unwrap(pourPoolId), pourToken, 1);
-
-        // Direct ZapRouter.buyExactHypeToDead fallback also burns directly to DEAD_ADDRESS cleanly.
-        uint256 deadBeforeZap = IERC20(pourToken).balanceOf(DEAD_ADDRESS);
-        vm.prank(stranger, stranger);
-        uint256 zapOut = zapRouter.buyExactHypeToDead{value: 1 ether}(PoolId.unwrap(pourPoolId), pourToken, 1);
-        assertEq(IERC20(pourToken).balanceOf(DEAD_ADDRESS) - deadBeforeZap, zapOut);
-        assertGt(zapOut, 0);
-
-        // Guard checks on direct buyExactHypeToDead calls: non-HYPE pool and wrong pourToken revert PoolNotAuthorized.
-        (bytes32 eqSalt,) = _mineClientSalt(creator, uint256(salt) + 1);
-        (address eqToken,, PoolId eqPoolId) = _launchPool(address(eqspcx), "Eq Token", "EQT", eqSalt);
-
-        vm.prank(stranger);
-        vm.expectRevert(PourErrors.PoolNotAuthorized.selector);
-        zapRouter.buyExactHypeToDead{value: 1 ether}(PoolId.unwrap(eqPoolId), eqToken, 1);
-
-        vm.prank(stranger);
-        vm.expectRevert(PourErrors.PoolNotAuthorized.selector);
-        zapRouter.buyExactHypeToDead{value: 1 ether}(PoolId.unwrap(pourPoolId), eqToken, 1);
-
-        vm.prank(stranger);
-        vm.expectRevert(PourErrors.ZeroAmount.selector);
-        zapRouter.buyExactHypeToDead{value: 0}(PoolId.unwrap(pourPoolId), pourToken, 1);
-
-        vm.prank(stranger);
-        vm.expectRevert(PourErrors.SlippageExceeded.selector);
-        zapRouter.buyExactHypeToDead{value: 1 ether}(PoolId.unwrap(pourPoolId), pourToken, 0);
     }
 
     /*//////////////////////////////////////////////////////////////

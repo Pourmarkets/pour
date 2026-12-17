@@ -143,7 +143,8 @@ library LaunchHookMath {
                 // Upper 96 bits were verified zero on the line above, so `uint160` cast is lossless.
                 // forge-lint: disable-next-line(unsafe-typecast)
                 payer = address(uint160(w1));
-            } else {
+            }
+            if (payer == address(0)) {
                 payer = sender;
             }
         } else {

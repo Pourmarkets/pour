@@ -325,9 +325,6 @@ contract PourLensTest is Test {
                 v3FeeTier: 3000
             })
         );
-        pourBuybackVault.proposeBuybackRouter(address(zapRouter));
-        vm.warp(block.timestamp + pourBuybackVault.CONFIG_TIMELOCK());
-        pourBuybackVault.executeBuybackRouter();
         vm.stopPrank();
 
         vm.deal(creator, 1000 ether);
@@ -961,7 +958,6 @@ contract PourLensTest is Test {
         assertEq(snap.vanityMask, VanityCloneLib.DEFAULT_VANITY_MASK);
         assertEq(snap.currentEpoch, dailyArena.currentEpoch());
         assertFalse(snap.pourConfigLocked);
-        assertEq(snap.pourBuybackRouter, address(zapRouter));
         assertGt(snap.pourPendingHype, 0);
         assertEq(snap.pourMaxClipHype, 50 ether);
         assertEq(snap.pourCooldownSeconds, 300);

@@ -228,10 +228,6 @@ contract VerifyDeployment is Script {
         _requireAddr(address(buyback.assetRegistry()), d.assetRegistry, "PourBuybackVault.assetRegistry");
         _requireAddr(address(buyback.swapRouter()), input.swapRouter02, "PourBuybackVault.swapRouter");
         _requireAddr(address(buyback.whype()), input.whype, "PourBuybackVault.whype");
-        require(
-            buyback.buybackRouter() == d.zapRouter || buyback.pendingBuybackRouter() == d.zapRouter,
-            "BUYBACK_ROUTER_NOT_SET_OR_PROPOSED"
-        );
 
         HardAssetDividendVault div = HardAssetDividendVault(payable(d.hardAssetDividendVault));
         _requireAddr(address(div.assetRegistry()), d.assetRegistry, "HardAssetDividendVault.assetRegistry");

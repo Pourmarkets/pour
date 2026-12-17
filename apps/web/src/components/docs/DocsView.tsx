@@ -683,10 +683,10 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
             <p>
               0.14% of every trade, plus the shares redirected above, buys $POUR and sends it to the
               burn address. The vault that holds this money has no withdraw function, so it can only
-              ever become burned $POUR. Locking the $POUR pool or updating the buyback router before
-              lock takes a public 48-hour waiting period, and only a token launched through Pour&apos;s
-              factory with an authorized HYPE pool can be locked. Running totals of HYPE spent and
-              $POUR burned are public on-chain.
+              ever become burned $POUR. Locking the $POUR pool takes a public 48-hour waiting
+              period, and only a token launched through Pour&apos;s factory with an authorized HYPE
+              pool can be locked. Running totals of HYPE spent and $POUR burned are public
+              on-chain.
             </p>
           </section>
         );

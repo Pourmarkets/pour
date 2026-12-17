@@ -124,42 +124,7 @@ contract PourBuybackTimelockTest is Test {
         // Only governance can propose, cancel, or execute.
         vm.prank(stranger);
         vm.expectRevert(PourErrors.Unauthorized.selector);
-        vault.proposeBuybackRouter(address(router));
-
-        vm.prank(stranger);
-        vm.expectRevert(PourErrors.Unauthorized.selector);
         vault.proposePourPool(address(pourToken), pourPoolId);
-
-        // Buyback router proposal: early execute reverts, cancel clears, re-propose + 48h executes.
-        vm.prank(governance);
-        vm.expectEmit(true, true, false, true);
-        emit PourBuybackVault.BuybackRouterProposed(address(0), address(router), START_TS + delay);
-        vault.proposeBuybackRouter(address(router));
-
-        vm.warp(START_TS + delay - 1);
-        vm.prank(governance);
-        vm.expectRevert(PourErrors.CooldownActive.selector);
-        vault.executeBuybackRouter();
-
-        vm.prank(governance);
-        vm.expectEmit(true, false, false, false);
-        emit PourBuybackVault.BuybackRouterProposalCancelled(address(router));
-        vault.cancelBuybackRouterProposal();
-        assertEq(vault.pendingBuybackRouter(), address(0));
-
-        vm.prank(governance);
-        vm.expectRevert(PourErrors.ZeroAddress.selector);
-        vault.executeBuybackRouter();
-
-        uint256 t1 = START_TS + delay;
-        vm.warp(t1);
-        vm.prank(governance);
-        vault.proposeBuybackRouter(address(router));
-
-        vm.warp(t1 + delay);
-        vm.prank(governance);
-        vault.executeBuybackRouter();
-        assertEq(vault.buybackRouter(), address(router));
 
         // Non-LaunchFactory token or non-HYPE pool MUST revert PoolNotAuthorized.
         vm.prank(governance);
@@ -171,7 +136,7 @@ contract PourBuybackTimelockTest is Test {
         vault.proposePourPool(address(usdcToken), usdcPoolId);
 
         // Authorized $POUR pool proposal: early execute reverts, cancel clears, re-propose + 48h locks permanently.
-        uint256 t2 = t1 + delay;
+        uint256 t2 = START_TS;
         vm.prank(governance);
         vm.expectEmit(true, true, false, true);
         emit PourBuybackVault.PourPoolProposed(address(pourToken), pourPoolId, t2 + delay);
@@ -195,6 +160,8 @@ contract PourBuybackTimelockTest is Test {
 
         vm.warp(t3 + delay);
         vm.prank(governance);
+        vm.expectEmit(true, true, false, false);
+        emit PourBuybackVault.PourPoolLocked(address(pourToken), pourPoolId);
         vault.executePourPool();
         assertTrue(vault.configLocked());
         assertEq(vault.pourToken(), address(pourToken));
@@ -204,9 +171,5 @@ contract PourBuybackTimelockTest is Test {
         vm.prank(governance);
         vm.expectRevert(PourErrors.ConfigLocked.selector);
         vault.proposePourPool(address(pourToken), pourPoolId);
-
-        vm.prank(governance);
-        vm.expectRevert(PourErrors.ConfigLocked.selector);
-        vault.proposeBuybackRouter(address(router));
     }
 }

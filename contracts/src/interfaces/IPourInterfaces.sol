@@ -258,16 +258,6 @@ interface IPourBuybackVault {
     function cancelPourPoolProposal() external;
 }
 
-/// @title IPourBuybackRouter
-/// @notice Minimal swap router interface executing clipped `HYPE` buyback-and-burns to the canonical burn address.
-interface IPourBuybackRouter {
-    /// @notice Swaps `msg.value` native `HYPE` through `poolId` for `pourToken`, delivering output to the burn address.
-    function buyExactHypeToDead(bytes32 poolId, address pourToken, uint256 minPourOut)
-        external
-        payable
-        returns (uint256 pourOut);
-}
-
 /// @title ILaunchHook
 /// @notice Canonical Uniswap V4 hook enforcing POUR launch registration, fee routing, and buybacks.
 interface ILaunchHook {
