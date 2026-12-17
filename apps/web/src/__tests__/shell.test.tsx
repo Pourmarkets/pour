@@ -809,7 +809,7 @@ describe('ReferralBanner', () => {
 
     const banner = screen.getByRole('status', { name: /referral attribution/i });
     expect(banner).toHaveTextContent(
-      'Referred by 0x3333...3333 · 25% of protocol fees go to your referrer at zero extra cost',
+      'Referred by 0x3333...3333 · 0.10% of every trade (25% of the protocol fee) goes to your referrer at zero extra cost',
     );
 
     // Anti-self-referral check when connected account matches referrer

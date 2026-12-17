@@ -222,10 +222,10 @@ export function ReferralShareBox({
           </span>
           <div>
             <h3 className="font-display text-sm font-extrabold text-ink">
-              Share &amp; Earn 25% Instant HYPE
+              Share &amp; Earn 0.10% of Every Trade
             </h3>
             <p className="text-[11px] text-ink-secondary">
-              25% of protocol swap fees + Top-5 Daily Arena bonuses
+              0.10% of every trade (25% of the protocol fee) + Top-5 Daily Arena bonuses
             </p>
           </div>
         </div>
@@ -246,7 +246,7 @@ export function ReferralShareBox({
         ) : (
           <>
             <Copy className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>Copy Referral Link · Earn 25% Instant HYPE</span>
+            <span>Copy Referral Link (0.10% of volume)</span>
           </>
         )}
       </button>

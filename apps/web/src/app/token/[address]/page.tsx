@@ -15,7 +15,7 @@ export async function generateMetadata({ params }: TokenPageProps): Promise<Meta
   return {
     title: `${label} · Trading Terminal`,
     description:
-      'Trade on Kinetiq Elysium via 1-Click HYPE Zap, view live price charts, claim hard-asset dividends, and earn 25% referral fees.',
+      'Trade on Kinetiq Elysium via 1-Click HYPE Zap, view live price charts, claim hard-asset dividends, and earn 0.10% of every trade (25% of the protocol fee) on referrals.',
   };
 }
 

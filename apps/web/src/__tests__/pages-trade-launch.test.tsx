@@ -426,7 +426,7 @@ describe('ZapTradePanel', () => {
     renderWithProviders(<ZapTradePanel token={usdcToken} />);
 
     // Active ?ref= kickback badge
-    expect(screen.getByText(/25% Instant USDC/i)).toBeInTheDocument();
+    expect(screen.getByText(/0\.10% of every trade \(25% of the protocol fee\) in USDC/i)).toBeInTheDocument();
 
     // Buy tab active with HYPE presets
     const buyTab = screen.getByRole('tab', { name: /Buy/i });
@@ -514,7 +514,7 @@ describe('ReferralShareBox', () => {
 
     expect(screen.getByText('1.5 HYPE')).toBeInTheDocument();
     const copyBtn = screen.getByRole('button', {
-      name: /Copy Referral Link · Earn 25% Instant HYPE/i,
+      name: /Copy Referral Link \(0\.10% of volume\)/i,
     });
     fireEvent.click(copyBtn);
 
@@ -598,7 +598,7 @@ describe('Token Detail Trading Terminal (/token/[address])', () => {
       expect(screen.getByText('@kinetiq_ai')).toBeInTheDocument();
       expect(screen.getByRole('heading', { name: /What's inside/i })).toBeInTheDocument();
       expect(
-        screen.getByRole('button', { name: /Copy Referral Link · Earn 25% Instant HYPE/i }),
+        screen.getByRole('button', { name: /Copy Referral Link \(0\.10% of volume\)/i }),
       ).toBeInTheDocument();
       expect(screen.getAllByTestId('ohlcv-candle').length).toBeGreaterThan(0);
       expect(screen.getByRole('tab', { name: /Recent Swaps/i })).toBeInTheDocument();

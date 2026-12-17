@@ -33,7 +33,8 @@ export function ReferralBanner({ className = '' }: ReferralBannerProps) {
             <span className="font-mono font-semibold tabular-nums text-ink">
               {shortenAddress(effectiveReferrer)}
             </span>{' '}
-            · 25% of protocol fees go to your referrer at zero extra cost
+            · 0.10% of every trade (25% of the protocol fee) goes to your referrer at zero extra
+            cost
           </p>
         </div>
 
