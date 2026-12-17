@@ -30,6 +30,7 @@ export * from './arenaLoop.js';
 export * from './buybackLoop.js';
 export * from './quoter.js';
 export * from './runner.js';
+export * from './txManager.js';
 export * from './gateway.js';
 
 export interface KeeperServiceHandle {
@@ -100,12 +101,6 @@ export async function startKeeperService(
         },
       };
 
-  const gateways = createViemKeeperGateway(
-    config,
-    undefined,
-    dbHandle ? (windowStart) => queryRecentFillerFillsSummary(dbHandle.db, windowStart) : undefined,
-    publicClient,
-  );
   const lowGasAlerter = new LowGasAlerter({
     chainId: config.chainId,
     thresholdWei: config.lowGasThresholdWei,
@@ -114,6 +109,14 @@ export async function startKeeperService(
     telegramChatId: config.telegramChatId,
     dryRun: config.dryRun,
   });
+
+  const gateways = createViemKeeperGateway(
+    config,
+    undefined,
+    dbHandle ? (windowStart) => queryRecentFillerFillsSummary(dbHandle.db, windowStart) : undefined,
+    publicClient,
+    lowGasAlerter,
+  );
 
   const runner = new KeeperRunner({
     keeperAddress: config.keeperAddress,

@@ -1,3 +1,4 @@
+import { CHALLENGE_WINDOW, EPOCH_DURATION } from '@pour/shared';
 import { type Address } from 'viem';
 import { type GasCheckResult, LowGasAlerter } from './alerts.js';
 import { formatKeeperError } from './errors.js';
@@ -72,6 +73,26 @@ export interface KeeperRunnerOptions {
   readonly now?: () => number;
   readonly getChainTimestamp?: () => Promise<number>;
   readonly onTickComplete?: (report: KeeperTickReport) => void;
+}
+
+/** Returns true when any non-finalized target epoch is inside its 15-minute challenge window. */
+function hasActiveArenaChallengeWindow(
+  epochs: readonly bigint[],
+  nowSeconds: number,
+  arenaActions: readonly ArenaActionReport[],
+): boolean {
+  const nowBig = BigInt(nowSeconds);
+  const finalizedEpochs = new Set(
+    arenaActions.filter((a) => a.action === 'skipped_finalized').map((a) => a.epoch),
+  );
+  for (const epoch of epochs) {
+    if (finalizedEpochs.has(epoch)) continue;
+    const epochEnd = (epoch + 1n) * EPOCH_DURATION;
+    if (nowBig >= epochEnd && nowBig < epochEnd + CHALLENGE_WINDOW) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** Coordinates all 4 keeper settlement loops and low-gas ops alerts with strict non-overlapping execution. */
@@ -176,68 +197,77 @@ export class KeeperRunner {
       errors.push(`arena_loop: ${formatKeeperError(error)}`);
     }
 
-    try {
-      hookActions = await runHookLoop({
-        gateway: this.options.hookGateway,
-        quoteAssets: targets.quoteAssets,
-        arenaEpochs: targets.arenaEpochs,
-        poolIds: targets.poolIds,
-        referralTargets: targets.referralTargets,
-        buybackCandidates: targets.buybackCandidates,
-        minFlushWei: this.options.minFlushWei,
-        slippageBps: this.options.slippageBps,
-        txDeadlineSeconds: this.options.txDeadlineSeconds,
-        dryRun: this.options.dryRun,
-        now: () => startedAt,
-      });
-    } catch (error: unknown) {
-      errors.push(`hook_loop: ${formatKeeperError(error)}`);
-    }
+    // Defer routine loops during an active 15-minute arena challenge window so routine work never blocks arena proposals
+    const arenaWindowActive = hasActiveArenaChallengeWindow(
+      targets.arenaEpochs,
+      startedAt,
+      arenaActions,
+    );
 
-    if (this.options.fillerGateway) {
+    if (!arenaWindowActive) {
       try {
-        const fillerRes = await runFillerRateLoop({
-          gateway: this.options.fillerGateway,
-          maxAgeSeconds: this.options.fillerRateMaxAge,
-          spreadBps: this.options.fillerSpreadBps,
-          moveThresholdBps: this.options.fillerRateMoveBps,
-          lowStockDays: this.options.fillerLowStockDays,
+        hookActions = await runHookLoop({
+          gateway: this.options.hookGateway,
+          quoteAssets: targets.quoteAssets,
+          arenaEpochs: targets.arenaEpochs,
+          poolIds: targets.poolIds,
+          referralTargets: targets.referralTargets,
+          buybackCandidates: targets.buybackCandidates,
+          minFlushWei: this.options.minFlushWei,
+          slippageBps: this.options.slippageBps,
+          txDeadlineSeconds: this.options.txDeadlineSeconds,
           dryRun: this.options.dryRun,
           now: () => startedAt,
         });
-        fillerActions = fillerRes.rateActions;
-        fillerLowStockWarnings = fillerRes.lowStockWarnings;
       } catch (error: unknown) {
-        errors.push(`filler_loop: ${formatKeeperError(error)}`);
+        errors.push(`hook_loop: ${formatKeeperError(error)}`);
       }
-    }
 
-    try {
-      dividendActions = await runDividendLoop({
-        gateway: this.options.dividendGateway,
-        candidateTokens: targets.dividendTokens,
-        slippageBps: this.options.slippageBps,
-        txDeadlineSeconds: this.options.txDeadlineSeconds,
-        dryRun: this.options.dryRun,
-        enableEmergencyFallback: this.options.enableEmergencyFallback,
-        now: () => startedAt,
-      });
-    } catch (error: unknown) {
-      errors.push(`dividend_loop: ${formatKeeperError(error)}`);
-    }
+      if (this.options.fillerGateway) {
+        try {
+          const fillerRes = await runFillerRateLoop({
+            gateway: this.options.fillerGateway,
+            maxAgeSeconds: this.options.fillerRateMaxAge,
+            spreadBps: this.options.fillerSpreadBps,
+            moveThresholdBps: this.options.fillerRateMoveBps,
+            lowStockDays: this.options.fillerLowStockDays,
+            dryRun: this.options.dryRun,
+            now: () => startedAt,
+          });
+          fillerActions = fillerRes.rateActions;
+          fillerLowStockWarnings = fillerRes.lowStockWarnings;
+        } catch (error: unknown) {
+          errors.push(`filler_loop: ${formatKeeperError(error)}`);
+        }
+      }
 
-    try {
-      buybackActions = await runBuybackLoop({
-        gateway: this.options.buybackGateway,
-        erc20QuoteAssets: targets.erc20QuoteAssets,
-        minBurnHypeWei: this.options.minBurnHypeWei,
-        slippageBps: this.options.slippageBps,
-        txDeadlineSeconds: this.options.txDeadlineSeconds,
-        dryRun: this.options.dryRun,
-        now: () => startedAt,
-      });
-    } catch (error: unknown) {
-      errors.push(`buyback_loop: ${formatKeeperError(error)}`);
+      try {
+        dividendActions = await runDividendLoop({
+          gateway: this.options.dividendGateway,
+          candidateTokens: targets.dividendTokens,
+          slippageBps: this.options.slippageBps,
+          txDeadlineSeconds: this.options.txDeadlineSeconds,
+          dryRun: this.options.dryRun,
+          enableEmergencyFallback: this.options.enableEmergencyFallback,
+          now: () => startedAt,
+        });
+      } catch (error: unknown) {
+        errors.push(`dividend_loop: ${formatKeeperError(error)}`);
+      }
+
+      try {
+        buybackActions = await runBuybackLoop({
+          gateway: this.options.buybackGateway,
+          erc20QuoteAssets: targets.erc20QuoteAssets,
+          minBurnHypeWei: this.options.minBurnHypeWei,
+          slippageBps: this.options.slippageBps,
+          txDeadlineSeconds: this.options.txDeadlineSeconds,
+          dryRun: this.options.dryRun,
+          now: () => startedAt,
+        });
+      } catch (error: unknown) {
+        errors.push(`buyback_loop: ${formatKeeperError(error)}`);
+      }
     }
 
     const finishedAt = this.nowSeconds();
