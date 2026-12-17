@@ -973,7 +973,7 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
             Currency quoteCurrency = Currency.wrap(quoteAsset);
             if (quoteCurrency.isAddressZero()) {
                 poolManager.sync(CurrencyLibrary.ADDRESS_ZERO);
-                poolManager.settle{value: quoteSpent}();
+                if (poolManager.settle{value: quoteSpent}() != quoteSpent) revert PourErrors.InsufficientLiquidity();
             } else {
                 poolManager.sync(quoteCurrency);
                 IERC20(quoteAsset).safeTransfer(address(poolManager), quoteSpent);
@@ -1050,7 +1050,7 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
             if (currency.isAddressZero()) {
                 if (nativeAvailable < amount) revert PourErrors.ZeroAmount();
                 poolManager.sync(CurrencyLibrary.ADDRESS_ZERO);
-                poolManager.settle{value: amount}();
+                if (poolManager.settle{value: amount}() != amount) revert PourErrors.InsufficientLiquidity();
                 return amount;
             }
             poolManager.sync(currency);
