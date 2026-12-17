@@ -40,6 +40,7 @@ import {
 import {PourErrors} from "../../src/libraries/PourErrors.sol";
 import {VanityCloneLib} from "../../src/libraries/VanityCloneLib.sol";
 import {DeployPour} from "../../script/DeployPour.s.sol";
+import {VerifyDeployment} from "../../script/VerifyDeployment.s.sol";
 
 /// @notice Minimal interface observed on Elysium's deployed Montra Protocol Registry (`0xF1E2...2aa7`).
 interface IMontraProtocolDirectory {
@@ -1379,6 +1380,59 @@ contract ElysiumForkTest is Test {
         s.socialFeeVault.claimWithAttestation(tokenA, handleHash, xUserId, address(0), recipient, deadline, sigA);
         assertEq(recipient.balance - recipientBefore, feeA, "tokenA claim payout mismatch");
         assertEq(s.socialFeeVault.unclaimed(tokenB, handleHash, address(0)), feeB, "tokenB must remain unclaimed");
+    }
+
+    function test_deployPourThenVerifyDeploymentPassesAndDetectsDriftOnFork() public {
+        vm.deal(governance, 50 ether);
+        DeployPour deploy = new DeployPour();
+        DeployPour.DeployedAddresses memory d = deploy.runWithInput(
+            DeployPour.DeployInput({
+                deployerPk: FORK_DEPLOYER_PK,
+                governance: governance,
+                treasury: treasury,
+                keeper: keeper,
+                oauthAttestor: oauthAttestor,
+                saltSigner: address(0),
+                poolManager: POOL_MANAGER,
+                swapRouter02: SWAP_ROUTER_02,
+                whype: WHYPE,
+                montraRegistry: address(0),
+                montraDirectory: MONTRA_PROTOCOL_REGISTRY,
+                pourBuybackMaxClipHype: 0,
+                pourBuybackCooldownSeconds: 0,
+                requireSafe: false
+            })
+        );
+
+        VerifyDeployment verifier = new VerifyDeployment();
+        VerifyDeployment.VerifyInput memory vInput = VerifyDeployment.VerifyInput({
+            deployed: d,
+            governance: governance,
+            treasury: treasury,
+            keeper: keeper,
+            oauthAttestor: oauthAttestor,
+            saltSigner: address(0),
+            poolManager: POOL_MANAGER,
+            swapRouter02: SWAP_ROUTER_02,
+            whype: WHYPE,
+            checkCanonicalMainnetConfig: true
+        });
+
+        // Fresh mainnet deploy passes every role, wiring, 22-asset, 18-V4-route, and 40-bound assertion.
+        verifier.verifyWithInput(vInput);
+
+        // Role drift fails loudly.
+        vInput.keeper = makeAddr("wrongKeeper");
+        vm.expectRevert(bytes("ADDR_MISMATCH:HardAssetFiller.keeper"));
+        verifier.verifyWithInput(vInput);
+        vInput.keeper = keeper;
+
+        // On-chain route drift fails loudly.
+        vm.prank(governance);
+        PairRoute memory emptyRoute;
+        AssetRegistry(d.assetRegistry).setPairRoute(address(0), UBTC, emptyRoute);
+        vm.expectRevert(bytes("ROUTE_MISMATCH:venue"));
+        verifier.verifyWithInput(vInput);
     }
 
     function _deployForkStack() internal returns (ForkStack memory s) {

@@ -165,6 +165,9 @@ export class KeeperRunner {
         candidateReferrers: targets.arenaCandidateReferrers,
         dryRun: this.options.dryRun,
         now: () => startedAt,
+        onAlert: async (message) => {
+          await this.options.lowGasAlerter.sendOpsAlert(message);
+        },
       });
     } catch (error: unknown) {
       errors.push(`arena_loop: ${formatKeeperError(error)}`);

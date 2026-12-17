@@ -93,4 +93,42 @@ describe('LowGasAlerter (< 0.25 HYPE Telegram ops alerts)', () => {
     });
     expect((await dryAlerter.checkBalance(KEEPER, parseEther('0.05'))).alertStatus).toBe('skipped_dry_run');
   });
+
+  it('logs a clear low-balance warning even when Telegram is unconfigured and forwards ops alerts via sendOpsAlert', async () => {
+    let now = 1_000_000;
+    const warnMock = vi.fn();
+    const logOnlyAlerter = new LowGasAlerter({
+      chainId: 99901,
+      cooldownMs: 30 * 60_000,
+      nowMs: () => now,
+      logger: { warn: warnMock },
+    });
+
+    const low = await logOnlyAlerter.checkBalance(KEEPER, parseEther('0.10'));
+    expect(low.isLow).toBe(true);
+    expect(low.alertStatus).toBe('skipped_unconfigured');
+    expect(warnMock).toHaveBeenCalledTimes(1);
+    expect(warnMock).toHaveBeenCalledWith(expect.stringContaining('LOW BALANCE WARNING'));
+
+    // Second check inside cooldown does not spam logs
+    now += 10_000;
+    await logOnlyAlerter.checkBalance(KEEPER, parseEther('0.09'));
+    expect(warnMock).toHaveBeenCalledTimes(1);
+
+    // sendOpsAlert logs and returns false when Telegram is unconfigured
+    expect(await logOnlyAlerter.sendOpsAlert('[keeper][arena] MISSED CHALLENGE WINDOW')).toBe(false);
+    expect(warnMock).toHaveBeenCalledTimes(2);
+
+    // sendOpsAlert dispatches to Telegram when configured
+    const fetchMock = vi.fn(() => Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 })));
+    const tgAlerter = new LowGasAlerter({
+      chainId: 99901,
+      telegramBotToken: 'bot-token',
+      telegramChatId: '-100123',
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      logger: { warn: warnMock },
+    });
+    expect(await tgAlerter.sendOpsAlert('[keeper][arena] MISSED CHALLENGE WINDOW')).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 });

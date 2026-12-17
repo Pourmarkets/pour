@@ -1,6 +1,6 @@
-import { CHALLENGE_WINDOW, EPOCH_DURATION } from '@pour/shared';
-import { type Address, type Hex, getAddress, zeroAddress } from 'viem';
-import { formatKeeperError } from './errors.js';
+import { CHALLENGE_WINDOW, EPOCH_DURATION, withRetry } from '@pour/shared';
+import { type Address, type Hex, formatEther, getAddress, zeroAddress } from 'viem';
+import { decodePourRevertError, formatKeeperError } from './errors.js';
 
 export interface ArenaEpochOnChainState {
   readonly epoch: bigint;
@@ -22,6 +22,16 @@ export interface ArenaLoopGateway {
   sendFinalizeEpoch(epoch: bigint): Promise<Hex>;
 }
 
+export interface ArenaLoopLogger {
+  warn(message: string): void;
+}
+
+export interface ArenaRetryOptions {
+  readonly maxAttempts?: number;
+  readonly baseDelayMs?: number;
+  readonly maxDelayMs?: number;
+}
+
 export interface ArenaLoopOptions {
   readonly gateway: ArenaLoopGateway;
   readonly targetEpochs: readonly bigint[];
@@ -29,6 +39,9 @@ export interface ArenaLoopOptions {
   readonly candidateReferrers: readonly Address[];
   readonly dryRun: boolean;
   readonly now?: () => number;
+  readonly retryOptions?: ArenaRetryOptions;
+  readonly logger?: ArenaLoopLogger;
+  readonly onAlert?: (message: string) => void | Promise<void>;
 }
 
 export interface ArenaActionReport {
@@ -38,6 +51,7 @@ export interface ArenaActionReport {
     | 'proposed_token'
     | 'proposed_referrer'
     | 'finalized'
+    | 'missed_window_alert'
     | 'dry_run_flush'
     | 'dry_run_propose_token'
     | 'dry_run_propose_referrer'
@@ -52,9 +66,46 @@ export interface ArenaActionReport {
   readonly error?: string;
 }
 
-/** Manages the Daily Arena 15-minute challenge proposals and trustless post-window `finalizeEpoch` settlement. */
+const NON_RETRYABLE_ARENA_ERRORS = new Set([
+  'ChallengeWindowActive',
+  'ChallengeWindowClosed',
+  'EpochAlreadyFinalized',
+  'EpochNotEnded',
+  'IneligibleCandidate',
+  'NothingToClaim',
+  'ScoreNotHigher',
+  'Unauthorized',
+  'ZeroAddress',
+  'ZeroAmount',
+]);
+
+function shouldRetryArenaProposal(error: unknown, nowFn: () => number, challengeWindowEnd: bigint): boolean {
+  if (BigInt(nowFn()) >= challengeWindowEnd) {
+    return false;
+  }
+  const decoded = decodePourRevertError(error);
+  if (decoded && NON_RETRYABLE_ARENA_ERRORS.has(decoded)) {
+    return false;
+  }
+  return true;
+}
+
+function shouldRetryArenaSettlement(error: unknown): boolean {
+  const decoded = decodePourRevertError(error);
+  if (decoded && NON_RETRYABLE_ARENA_ERRORS.has(decoded)) {
+    return false;
+  }
+  return true;
+}
+
+/** Manages the Daily Arena 15-minute challenge proposals (with bounded retries) and trustless post-window `finalizeEpoch` settlement. */
 export async function runArenaLoop(options: ArenaLoopOptions): Promise<readonly ArenaActionReport[]> {
-  const nowSeconds = BigInt((options.now ?? (() => Math.floor(Date.now() / 1000)))());
+  const nowFn = options.now ?? (() => Math.floor(Date.now() / 1000));
+  const nowSeconds = BigInt(nowFn());
+  const logger = options.logger ?? console;
+  const maxAttempts = options.retryOptions?.maxAttempts ?? 3;
+  const baseDelayMs = options.retryOptions?.baseDelayMs ?? 250;
+  const maxDelayMs = options.retryOptions?.maxDelayMs ?? 2_000;
   const reports: ArenaActionReport[] = [];
 
   for (const epoch of options.targetEpochs) {
@@ -78,12 +129,17 @@ export async function runArenaLoop(options: ArenaLoopOptions): Promise<readonly 
         if (options.dryRun) {
           reports.push({ epoch, action: 'dry_run_flush' });
         } else {
-          const txHash = await options.gateway.sendFlushArenaPot(epoch);
+          const txHash = await withRetry(() => options.gateway.sendFlushArenaPot(epoch), {
+            maxAttempts,
+            baseDelayMs,
+            maxDelayMs,
+            shouldRetry: shouldRetryArenaSettlement,
+          });
           reports.push({ epoch, action: 'flushed_pot', txHash });
         }
       }
 
-      // 1. Inside 15-minute challenge window: submit strictly improving winner & top-5 referrer proposals
+      // 1. Inside 15-minute challenge window: submit strictly improving winner & top-5 referrer proposals with retry
       if (nowSeconds < challengeWindowEnd) {
         let bestToken: Address | null = null;
         let bestTokenScore = state.leadingTokenScore;
@@ -106,11 +162,20 @@ export async function runArenaLoop(options: ArenaLoopOptions): Promise<readonly 
               score: bestTokenScore,
             });
           } else {
-            const txHash = await options.gateway.sendProposeTokenWinner(epoch, bestToken);
+            const targetToken = bestToken;
+            const txHash = await withRetry(
+              () => options.gateway.sendProposeTokenWinner(epoch, targetToken),
+              {
+                maxAttempts,
+                baseDelayMs,
+                maxDelayMs,
+                shouldRetry: (err) => shouldRetryArenaProposal(err, nowFn, challengeWindowEnd),
+              },
+            );
             reports.push({
               epoch,
               action: 'proposed_token',
-              target: bestToken,
+              target: targetToken,
               score: bestTokenScore,
               txHash,
             });
@@ -154,7 +219,15 @@ export async function runArenaLoop(options: ArenaLoopOptions): Promise<readonly 
                 score: candidate.score,
               });
             } else {
-              const txHash = await options.gateway.sendProposeTopReferrer(epoch, candidate.referrer);
+              const txHash = await withRetry(
+                () => options.gateway.sendProposeTopReferrer(epoch, candidate.referrer),
+                {
+                  maxAttempts,
+                  baseDelayMs,
+                  maxDelayMs,
+                  shouldRetry: (err) => shouldRetryArenaProposal(err, nowFn, challengeWindowEnd),
+                },
+              );
               reports.push({
                 epoch,
                 action: 'proposed_referrer',
@@ -172,11 +245,26 @@ export async function runArenaLoop(options: ArenaLoopOptions): Promise<readonly 
         continue;
       }
 
-      // 2. Challenge window closed: finalize epoch cleanly
+      // 2. Challenge window closed: check for missed proposals before finalizing epoch
       const totalPot = state.potHype + state.pendingHookArenaPot;
       if (totalPot <= 0n) {
         reports.push({ epoch, action: 'skipped_empty_pot' });
         continue;
+      }
+
+      const hasTokenWinner = getAddress(state.leadingToken) !== zeroAddress;
+      const hasAnyReferrer = state.topReferrers.some((addr) => getAddress(addr) !== zeroAddress);
+      if (!hasTokenWinner && !hasAnyReferrer) {
+        const alertMessage = `[keeper][arena] MISSED CHALLENGE WINDOW for epoch ${epoch.toString()}: pot=${formatEther(totalPot)} HYPE has no proposed token winner or referrers and will roll over to the next epoch.`;
+        logger.warn(alertMessage);
+        if (!options.dryRun && options.onAlert) {
+          try {
+            await options.onAlert(alertMessage);
+          } catch {
+            // Ops alert failures must never block epoch finalization
+          }
+        }
+        reports.push({ epoch, action: 'missed_window_alert', error: alertMessage });
       }
 
       if (options.dryRun) {
@@ -184,7 +272,12 @@ export async function runArenaLoop(options: ArenaLoopOptions): Promise<readonly 
         continue;
       }
 
-      const txHash = await options.gateway.sendFinalizeEpoch(epoch);
+      const txHash = await withRetry(() => options.gateway.sendFinalizeEpoch(epoch), {
+        maxAttempts,
+        baseDelayMs,
+        maxDelayMs,
+        shouldRetry: shouldRetryArenaSettlement,
+      });
       reports.push({ epoch, action: 'finalized', txHash });
     } catch (error: unknown) {
       reports.push({
