@@ -1,0 +1,313 @@
+import { QueryClient } from '@tanstack/react-query';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { type ReactElement, useCallback, useState } from 'react';
+import {
+  type Address,
+  encodeAbiParameters,
+  getAddress,
+  parseEther,
+  zeroAddress,
+} from 'viem';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Providers } from '@/components/Providers';
+import { ZapTradePanel } from '@/components/token/ZapTradePanel';
+import type { TokenSummary } from '@/lib/schemas';
+
+const wagmiMock = vi.hoisted(() => ({
+  address: undefined as `0x${string}` | undefined,
+  isConnected: false,
+  chainId: 99901,
+  balanceWei: 0n as bigint | undefined,
+  allowanceWei: 0n as bigint | undefined,
+  refetchBalance: vi.fn().mockResolvedValue({ data: 0n }),
+  refetchAllowance: vi.fn().mockResolvedValue({ data: 0n }),
+  writeContractAsync: vi.fn(),
+  receiptByHash: new Map<string, { isLoading: boolean; isSuccess: boolean }>(),
+  publicClientCall: vi.fn(),
+}));
+
+vi.mock('wagmi', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('wagmi')>();
+  return {
+    ...actual,
+    useAccount: () => ({
+      address: wagmiMock.address,
+      isConnected: wagmiMock.isConnected,
+      chainId: wagmiMock.chainId,
+    }),
+    useChainId: () => wagmiMock.chainId,
+    usePublicClient: () => ({ call: wagmiMock.publicClientCall }),
+    useReadContract: (config?: { functionName?: string; query?: { enabled?: boolean } }) => {
+      if (config?.query?.enabled === false) {
+        return {
+          data: undefined,
+          isLoading: false,
+          refetch:
+            config.functionName === 'allowance'
+              ? wagmiMock.refetchAllowance
+              : wagmiMock.refetchBalance,
+        };
+      }
+      if (config?.functionName === 'balanceOf') {
+        return {
+          data: wagmiMock.balanceWei,
+          isLoading: false,
+          refetch: wagmiMock.refetchBalance,
+        };
+      }
+      if (config?.functionName === 'allowance') {
+        return {
+          data: wagmiMock.allowanceWei,
+          isLoading: false,
+          refetch: wagmiMock.refetchAllowance,
+        };
+      }
+      return { data: undefined, isLoading: false, refetch: vi.fn() };
+    },
+    useReadContracts: () => ({ data: undefined, isLoading: false, refetch: vi.fn() }),
+    useWriteContract: function useMockWriteContract() {
+      const [data, setData] = useState<`0x${string}` | undefined>(undefined);
+      const [isPending, setIsPending] = useState(false);
+      const writeContractAsync = useCallback(async (params: unknown) => {
+        setIsPending(true);
+        try {
+          const hash = (await wagmiMock.writeContractAsync(params)) as `0x${string}`;
+          setData(hash);
+          return hash;
+        } finally {
+          setIsPending(false);
+        }
+      }, []);
+      const reset = useCallback(() => {
+        setData(undefined);
+      }, []);
+      return {
+        writeContractAsync,
+        data,
+        isPending,
+        error: null,
+        reset,
+      };
+    },
+    useWaitForTransactionReceipt: ({ hash }: { hash?: `0x${string}` }) => {
+      if (!hash) return { data: undefined, isLoading: false, isSuccess: false };
+      const match = wagmiMock.receiptByHash.get(hash);
+      return {
+        data: undefined,
+        isLoading: match?.isLoading ?? false,
+        isSuccess: match?.isSuccess ?? false,
+      };
+    },
+    useConnect: () => ({
+      connectors: [{ id: 'injected', name: 'Injected', type: 'injected' }],
+      connect: vi.fn(),
+      connectAsync: vi.fn(),
+      isPending: false,
+      error: null,
+    }),
+    useDisconnect: () => ({ disconnect: vi.fn() }),
+    useSwitchChain: () => ({
+      switchChain: vi.fn(),
+      switchChainAsync: vi.fn(),
+      isPending: false,
+      error: null,
+    }),
+  };
+});
+
+const TEST_TOKEN: TokenSummary = {
+  address: getAddress('0x100000000000000000000000000000000000901d'),
+  poolId: `0x${'11'.repeat(32)}`,
+  name: 'Test Wink',
+  symbol: 'WINK',
+  creator: getAddress('0x8888000000000000000000000000000000000001'),
+  quoteAsset: zeroAddress,
+  vaultMode: 0,
+  dividendRewardAsset: getAddress('0x0000000000000000000000000000000000000002'),
+  xHandleHash: `0x${'00'.repeat(32)}`,
+  xHandle: null,
+  isCto: false,
+  ctoOriginAddress: null,
+  totalFeeBps: 100,
+  feeLocked: false,
+  antiSniperEnabled: false,
+  launchedAt: 1_790_000_000,
+  priceUsd: '0.000002802568298238',
+  marketCapUsd: '2802.57',
+  volume24hUsd: '13.20',
+  totalDividendsUsd: '0',
+  imageUrl: null,
+};
+
+const CONTRACT_ENV_KEYS = [
+  'NEXT_PUBLIC_APP_LIVE',
+  'NEXT_PUBLIC_LAUNCH_FACTORY_ADDRESS',
+  'NEXT_PUBLIC_LAUNCH_HOOK_ADDRESS',
+  'NEXT_PUBLIC_ZAP_ROUTER_ADDRESS',
+  'NEXT_PUBLIC_DIVIDEND_VAULT_ADDRESS',
+  'NEXT_PUBLIC_SOCIAL_FEE_VAULT_ADDRESS',
+  'NEXT_PUBLIC_REFERRAL_VAULT_ADDRESS',
+  'NEXT_PUBLIC_DAILY_ARENA_ADDRESS',
+  'NEXT_PUBLIC_MONTRA_REGISTRY_ADDRESS',
+  'NEXT_PUBLIC_POUR_LENS_ADDRESS',
+] as const;
+
+let envBackup = new Map<string, string | undefined>();
+
+function renderWithQueryClient(ui: ReactElement, queryClient?: QueryClient) {
+  const qc =
+    queryClient ??
+    new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+  return {
+    qc,
+    ...render(<Providers queryClient={qc}>{ui}</Providers>),
+  };
+}
+
+beforeEach(() => {
+  envBackup = new Map(CONTRACT_ENV_KEYS.map((k) => [k, process.env[k]]));
+  process.env.NEXT_PUBLIC_APP_LIVE = 'true';
+  process.env.NEXT_PUBLIC_LAUNCH_FACTORY_ADDRESS = '0x1111000000000000000000000000000000000001';
+  process.env.NEXT_PUBLIC_LAUNCH_HOOK_ADDRESS = '0x1111000000000000000000000000000000000002';
+  process.env.NEXT_PUBLIC_ZAP_ROUTER_ADDRESS = '0x1111000000000000000000000000000000000003';
+  process.env.NEXT_PUBLIC_DIVIDEND_VAULT_ADDRESS = '0x1111000000000000000000000000000000000004';
+  process.env.NEXT_PUBLIC_SOCIAL_FEE_VAULT_ADDRESS = '0x1111000000000000000000000000000000000005';
+  process.env.NEXT_PUBLIC_REFERRAL_VAULT_ADDRESS = '0x1111000000000000000000000000000000000006';
+  process.env.NEXT_PUBLIC_DAILY_ARENA_ADDRESS = '0x1111000000000000000000000000000000000007';
+  process.env.NEXT_PUBLIC_MONTRA_REGISTRY_ADDRESS = '0x1111000000000000000000000000000000000008';
+  process.env.NEXT_PUBLIC_POUR_LENS_ADDRESS = '0x1111000000000000000000000000000000000009';
+
+  wagmiMock.address = getAddress('0x8888000000000000000000000000000000000001');
+  wagmiMock.isConnected = true;
+  wagmiMock.chainId = 99901;
+  wagmiMock.balanceWei = 0n;
+  wagmiMock.allowanceWei = 0n;
+  wagmiMock.refetchBalance.mockReset().mockResolvedValue({ data: 0n });
+  wagmiMock.refetchAllowance.mockReset().mockResolvedValue({ data: 0n });
+  wagmiMock.writeContractAsync.mockReset();
+  wagmiMock.receiptByHash.clear();
+  wagmiMock.publicClientCall.mockReset().mockResolvedValue({
+    data: encodeAbiParameters([{ type: 'uint256' }], [parseEther('0.099')]),
+  });
+});
+
+afterEach(() => {
+  for (const [k, v] of envBackup.entries()) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+});
+
+describe('Part 1 — ZapTradePanel reset after swap, readable sell amounts, and zero-balance state', () => {
+  it('trims 25/50/75/100% display while submitting the exact 18-decimal balance on 100% sell, then resets after confirmation', async () => {
+    const exactBalance = 2336984726925827183862649n;
+    const sellTxHash = `0x${'aa'.repeat(32)}` as `0x${string}`;
+    wagmiMock.balanceWei = exactBalance;
+    wagmiMock.allowanceWei = exactBalance;
+    wagmiMock.writeContractAsync.mockResolvedValueOnce(sellTxHash);
+    wagmiMock.receiptByHash.set(sellTxHash, { isLoading: true, isSuccess: false });
+
+    const { rerender, qc } = renderWithQueryClient(<ZapTradePanel token={TEST_TOKEN} />);
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Sell' }));
+    const sellInput = screen.getByLabelText('You sell ($WINK)') as HTMLInputElement;
+
+    fireEvent.click(screen.getByRole('button', { name: '25%' }));
+    expect(sellInput.value).not.toMatch(/\.\d{5,}$/);
+    expect(sellInput.value).toBe('584246.18');
+
+    fireEvent.click(screen.getByRole('button', { name: '100%' }));
+    // Never renders raw 18-decimal string
+    expect(sellInput.value).toBe('2336984.72');
+    expect(sellInput.value).not.toBe('2336984.726925827183862649');
+
+    await waitFor(() => {
+      expect(screen.getByTestId('zap-estimated-out')).toHaveTextContent(/0\.099 HYPE/i);
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sell $WINK' }));
+
+    await waitFor(() => {
+      expect(wagmiMock.writeContractAsync).toHaveBeenCalledTimes(1);
+    });
+
+    const sellCall = wagmiMock.writeContractAsync.mock.calls[0]?.[0] as {
+      functionName: string;
+      args: [unknown, bigint, bigint, Address, boolean, number, bigint];
+    };
+    expect(sellCall.functionName).toBe('sellExactMeme');
+    // Exact full on-chain balance bigint is sent underneath
+    expect(sellCall.args[1]).toBe(exactBalance);
+
+    // Confirm sell & drop balance to 0
+    wagmiMock.receiptByHash.set(sellTxHash, { isLoading: false, isSuccess: true });
+    wagmiMock.balanceWei = 0n;
+    wagmiMock.allowanceWei = 0n;
+
+    rerender(
+      <Providers queryClient={qc}>
+        <ZapTradePanel token={TEST_TOKEN} />
+      </Providers>,
+    );
+
+    await waitFor(() => {
+      expect((screen.getByLabelText('You sell ($WINK)') as HTMLInputElement).value).toBe('');
+    });
+    expect(wagmiMock.refetchBalance).toHaveBeenCalled();
+    expect(wagmiMock.refetchAllowance).toHaveBeenCalled();
+    expect(screen.queryByTestId('zap-quote-error')).not.toBeInTheDocument();
+    expect(screen.queryByText(/0\.099 HYPE/i)).not.toBeInTheDocument();
+  });
+
+  it('clears the buy input and old quote after a confirmed buy', async () => {
+    const buyTxHash = `0x${'bb'.repeat(32)}` as `0x${string}`;
+    wagmiMock.publicClientCall.mockResolvedValue({
+      data: encodeAbiParameters([{ type: 'uint256' }], [parseEther('2336984')]),
+    });
+    wagmiMock.writeContractAsync.mockResolvedValueOnce(buyTxHash);
+    wagmiMock.receiptByHash.set(buyTxHash, { isLoading: true, isSuccess: false });
+
+    const { rerender, qc } = renderWithQueryClient(<ZapTradePanel token={TEST_TOKEN} />);
+
+    const buyInput = screen.getByLabelText('You pay (HYPE)') as HTMLInputElement;
+    fireEvent.change(buyInput, { target: { value: '0.1' } });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('zap-estimated-out')).toHaveTextContent(/2,336,984/);
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Buy $WINK' }));
+    await waitFor(() => {
+      expect(wagmiMock.writeContractAsync).toHaveBeenCalledTimes(1);
+    });
+
+    wagmiMock.receiptByHash.set(buyTxHash, { isLoading: false, isSuccess: true });
+    rerender(
+      <Providers queryClient={qc}>
+        <ZapTradePanel token={TEST_TOKEN} />
+      </Providers>,
+    );
+
+    await waitFor(() => {
+      expect((screen.getByLabelText('You pay (HYPE)') as HTMLInputElement).value).toBe('');
+    });
+    expect(wagmiMock.refetchBalance).toHaveBeenCalled();
+    expect(screen.getByTestId('zap-estimated-out')).toHaveTextContent(/^~0 \$WINK$/);
+  });
+
+  it('disables Sell with a clear message and never shows Quote unavailable when balance is 0', () => {
+    wagmiMock.balanceWei = 0n;
+    wagmiMock.allowanceWei = 0n;
+    wagmiMock.publicClientCall.mockRejectedValue(new Error('insufficient balance'));
+
+    renderWithQueryClient(<ZapTradePanel token={TEST_TOKEN} />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Sell' }));
+
+    expect(screen.getByText(/You have no \$WINK to sell/i)).toBeInTheDocument();
+    expect(screen.queryByTestId('zap-quote-error')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Sell $WINK' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '100%' })).toBeDisabled();
+  });
+});

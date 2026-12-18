@@ -73,6 +73,24 @@ const SLIPPAGE_PRESETS = [
   { label: '5%', bps: 500 },
 ] as const;
 
+/** Formats a token bigint into a readable, trimmed decimal string (never raw 18 decimals, no trailing zeros). */
+export function formatEditableTokenAmount(amountWei: bigint, decimals: number = 18): string {
+  if (amountWei <= 0n) return '';
+  const [intPart = '0', fracPart = ''] = formatUnits(amountWei, decimals).split('.');
+  const intValue = BigInt(intPart);
+  let maxDecimals: number;
+  if (intValue >= 1_000n) {
+    maxDecimals = 2;
+  } else if (intValue >= 1n) {
+    maxDecimals = 4;
+  } else {
+    const firstNonZero = fracPart.search(/[1-9]/);
+    maxDecimals = firstNonZero === -1 ? 0 : Math.min(8, Math.max(6, firstNonZero + 2));
+  }
+  const trimmedFrac = fracPart.slice(0, maxDecimals).replace(/0+$/, '');
+  return trimmedFrac.length > 0 ? `${intPart}.${trimmedFrac}` : intPart;
+}
+
 export interface ZapTradePanelProps {
   readonly token: TokenSummary;
   readonly livePrice?: LiveHypeUsdStatus;
@@ -94,11 +112,14 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
   const [side, setSide] = useState<'buy' | 'sell'>('buy');
   const [buyAmountInput, setBuyAmountInput] = useState('0.5');
   const [sellAmountInput, setSellAmountInput] = useState('');
+  const [exactSellWei, setExactSellWei] = useState<bigint | null>(null);
   const [slippageBps, setSlippageBps] = useState(100);
   const [keepQuote, setKeepQuote] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [nowSeconds, setNowSeconds] = useState<number | null>(null);
   const amountInputRef = useRef<HTMLInputElement | null>(null);
+  const lastSubmittedSideRef = useRef<'buy' | 'sell'>('buy');
+  const handledSwapHashRef = useRef<Hex | null>(null);
 
   const decayEndSeconds = token.launchedAt + Number(SNIPER_DECAY_DURATION);
 
@@ -255,18 +276,27 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
   });
 
   useEffect(() => {
-    if (isConfirmed) {
-      void refetchBalance();
-      void refetchAllowance();
-      void queryClient.invalidateQueries({ queryKey: ['zap-quote', tokenAddress] });
-      void queryClient.invalidateQueries({ queryKey: pourQueryKeys.tokenDetail(tokenAddress) });
-      void queryClient.invalidateQueries({ queryKey: pourQueryKeys.tokenCandlesAll(tokenAddress) });
-      void queryClient.invalidateQueries({ queryKey: pourQueryKeys.tokensAll() });
-      void queryClient.invalidateQueries({ queryKey: pourQueryKeys.stats() });
-      void queryClient.invalidateQueries({ queryKey: pourQueryKeys.arenaAll() });
-      void queryClient.invalidateQueries({ queryKey: pourQueryKeys.unclaimedXAll() });
+    if (!isConfirmed || !swapTxHash || handledSwapHashRef.current === swapTxHash) {
+      return;
     }
-  }, [isConfirmed, queryClient, refetchAllowance, refetchBalance, tokenAddress]);
+    handledSwapHashRef.current = swapTxHash;
+    if (lastSubmittedSideRef.current === 'buy') {
+      setBuyAmountInput('');
+    } else {
+      setSellAmountInput('');
+      setExactSellWei(null);
+    }
+    setDebouncedWei(0n);
+    queryClient.removeQueries({ queryKey: ['zap-quote', tokenAddress] });
+    void refetchBalance();
+    void refetchAllowance();
+    void queryClient.invalidateQueries({ queryKey: pourQueryKeys.tokenDetail(tokenAddress) });
+    void queryClient.invalidateQueries({ queryKey: pourQueryKeys.tokenCandlesAll(tokenAddress) });
+    void queryClient.invalidateQueries({ queryKey: pourQueryKeys.tokensAll() });
+    void queryClient.invalidateQueries({ queryKey: pourQueryKeys.stats() });
+    void queryClient.invalidateQueries({ queryKey: pourQueryKeys.arenaAll() });
+    void queryClient.invalidateQueries({ queryKey: pourQueryKeys.unclaimedXAll() });
+  }, [isConfirmed, queryClient, refetchAllowance, refetchBalance, swapTxHash, tokenAddress]);
 
   const resolvedPoolKey: V4PoolKey = useMemo(() => {
     if (Array.isArray(onChainPoolKeyData) && onChainPoolKeyData.length === 5) {
@@ -288,7 +318,10 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
     return derivedPool.poolKey;
   }, [derivedPool.poolKey, onChainPoolKeyData]);
 
+  const walletReady = mounted && isConnected && Boolean(address);
   const tokenBalanceWei = typeof tokenBalanceData === 'bigint' ? tokenBalanceData : 0n;
+  const noSellBalance =
+    side === 'sell' && walletReady && contractsReady && tokenBalanceData === 0n;
   const currentAllowanceWei = typeof allowanceData === 'bigint' ? allowanceData : 0n;
   const v3FeeTier = resolveV3FeeTier(quoteAddress);
 
@@ -304,6 +337,10 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
   }, [buyAmountInput]);
 
   const memeSellWei = useMemo(() => {
+    if (noSellBalance) return 0n;
+    if (exactSellWei !== null) {
+      return exactSellWei > 0n ? exactSellWei : 0n;
+    }
     const trimmed = sellAmountInput.trim();
     if (!trimmed) return 0n;
     try {
@@ -312,7 +349,7 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
     } catch {
       return 0n;
     }
-  }, [sellAmountInput]);
+  }, [exactSellWei, noSellBalance, sellAmountInput]);
 
   const activeInputWei = side === 'buy' ? hypeInWei : memeSellWei;
   const [debouncedWei, setDebouncedWei] = useState<bigint>(() => activeInputWei);
@@ -370,7 +407,13 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
       effectiveReferrer,
       isAntiSniperActive ? `sniper-${Math.floor(Number(effectiveBuyFeeBps) / 100)}` : 'base',
     ],
-    enabled: mounted && contractsReady && Boolean(publicClient) && debouncedWei > 0n && !pairHasNoMarket,
+    enabled:
+      mounted &&
+      contractsReady &&
+      Boolean(publicClient) &&
+      debouncedWei > 0n &&
+      !pairHasNoMarket &&
+      !noSellBalance,
     retry: false,
     staleTime: 10_000,
     queryFn: async () => {
@@ -441,11 +484,13 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
 
   function applySellPercent(percent: number): void {
     if (tokenBalanceWei <= 0n) {
-      setSellAmountInput('0');
+      setExactSellWei(null);
+      setSellAmountInput('');
       return;
     }
-    const share = (tokenBalanceWei * BigInt(percent)) / 100n;
-    setSellAmountInput(formatUnits(share, 18));
+    const share = percent === 100 ? tokenBalanceWei : (tokenBalanceWei * BigInt(percent)) / 100n;
+    setExactSellWei(share);
+    setSellAmountInput(formatEditableTokenAmount(share, 18));
   }
 
   async function handleApprove(): Promise<void> {
@@ -462,8 +507,6 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
       setFeedback(formatWalletError(error, 'Token approval failed.'));
     }
   }
-
-  const walletReady = mounted && isConnected && Boolean(address);
 
   async function handleExecuteTrade(): Promise<void> {
     setFeedback(null);
@@ -514,6 +557,7 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
           setFeedback('Live price quote unavailable — wait for the quote to load before swapping.');
           return;
         }
+        lastSubmittedSideRef.current = 'buy';
         await writeSwapAsync({
           address: zapRouterAddress,
           abi: ZAP_ROUTER_ABI,
@@ -549,6 +593,7 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
           setFeedback('Live price quote unavailable — wait for the quote to load before selling.');
           return;
         }
+        lastSubmittedSideRef.current = 'sell';
         await writeSwapAsync({
           address: zapRouterAddress,
           abi: ZAP_ROUTER_ABI,
@@ -726,7 +771,10 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
                 type="text"
                 inputMode="decimal"
                 value={sellAmountInput}
-                onChange={(event) => setSellAmountInput(event.target.value)}
+                onChange={(event) => {
+                  setExactSellWei(null);
+                  setSellAmountInput(event.target.value);
+                }}
                 placeholder="0.0"
               />
 
@@ -735,8 +783,9 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
                   <button
                     key={pct}
                     type="button"
+                    disabled={noSellBalance || tokenBalanceWei <= 0n}
                     onClick={() => applySellPercent(pct)}
-                    className="cursor-pointer rounded-full border border-[var(--line)] bg-[var(--paper)] py-1 font-mono text-[11px] font-bold text-[var(--ink)] hover:border-[var(--ink)]"
+                    className="cursor-pointer rounded-full border border-[var(--line)] bg-[var(--paper)] py-1 font-mono text-[11px] font-bold text-[var(--ink)] hover:border-[var(--ink)] disabled:cursor-not-allowed disabled:opacity-45"
                   >
                     {pct}%
                   </button>
@@ -776,35 +825,44 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
             </div>
 
             <div className="space-y-1.5 text-[14px] text-[var(--ink2)]">
-              <p>
-                {quoteLoading ? (
-                  <span data-testid="zap-quote-loading">Quoting…</span>
-                ) : quoteFailed ? (
-                  <span data-testid="zap-quote-error">Quote unavailable</span>
-                ) : (
-                  <>
-                    You get about{' '}
-                    <strong data-testid="zap-estimated-out" className="font-mono text-[var(--ink)]">
-                      ~{formatTokenAmount(estimatedSellOut, sellOutputDecimals, sellMaxFractionDigits)}{' '}
-                      {sellOutputSymbol}
-                    </strong>{' '}
-                    (min{' '}
-                    <span data-testid="zap-min-out" className="font-mono">
-                      {formatTokenAmount(minSellOut, sellOutputDecimals, sellMaxFractionDigits)}{' '}
-                      {sellOutputSymbol}
-                    </span>
-                    )
-                  </>
-                )}
-              </p>
-              <p data-testid="zap-price-impact" className="text-[13px] text-[var(--ink2)]">
-                Price impact{' '}
-                <strong
-                  className={`font-mono ${highPriceImpact ? 'text-[var(--pour-negative)]' : 'text-[var(--ink)]'}`}
-                >
-                  {quoteLoading ? '…' : formatPriceImpact(priceImpactPct)}
-                </strong>
-              </p>
+              {noSellBalance ? (
+                <p data-testid="zap-no-sell-balance">You have no ${token.symbol} to sell.</p>
+              ) : (
+                <>
+                  <p>
+                    {quoteLoading ? (
+                      <span data-testid="zap-quote-loading">Quoting…</span>
+                    ) : quoteFailed ? (
+                      <span data-testid="zap-quote-error">Quote unavailable</span>
+                    ) : (
+                      <>
+                        You get about{' '}
+                        <strong
+                          data-testid="zap-estimated-out"
+                          className="font-mono text-[var(--ink)]"
+                        >
+                          ~{formatTokenAmount(estimatedSellOut, sellOutputDecimals, sellMaxFractionDigits)}{' '}
+                          {sellOutputSymbol}
+                        </strong>{' '}
+                        (min{' '}
+                        <span data-testid="zap-min-out" className="font-mono">
+                          {formatTokenAmount(minSellOut, sellOutputDecimals, sellMaxFractionDigits)}{' '}
+                          {sellOutputSymbol}
+                        </span>
+                        )
+                      </>
+                    )}
+                  </p>
+                  <p data-testid="zap-price-impact" className="text-[13px] text-[var(--ink2)]">
+                    Price impact{' '}
+                    <strong
+                      className={`font-mono ${highPriceImpact ? 'text-[var(--pour-negative)]' : 'text-[var(--ink)]'}`}
+                    >
+                      {quoteLoading ? '…' : formatPriceImpact(priceImpactPct)}
+                    </strong>
+                  </p>
+                </>
+              )}
             </div>
           </div>
         )}
@@ -931,7 +989,7 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
           disabled={
             pairHasNoMarket ||
             isSwitchingChain ||
-            (walletReady && onConfiguredChain && (txBusy || needsApproval))
+            (walletReady && onConfiguredChain && (txBusy || needsApproval || noSellBalance))
           }
           onClick={() => {
             void handleExecuteTrade();
