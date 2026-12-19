@@ -928,6 +928,12 @@ export class PostgresKeeperTargetsProvider<TQueryResult extends PgQueryResultHKT
       ELYSIUM_ADDRESSES.USDC,
       ELYSIUM_ADDRESSES.KHYPE,
       ELYSIUM_ADDRESSES.KNTQ,
+      ELYSIUM_ADDRESSES.UBTC,
+      ELYSIUM_ADDRESSES.WNVDAX,
+      ELYSIUM_ADDRESSES.EQSPCX,
+      ELYSIUM_ADDRESSES.WSPYX,
+      ELYSIUM_ADDRESSES.EQTSLA,
+      ELYSIUM_ADDRESSES.WQQQX,
     ]);
     const poolIds: Hex[] = [];
     const dividendTokens: Address[] = [];

@@ -325,4 +325,51 @@ describe('Keeper audit regressions (eth_call router quoter, reward cooldown, WHY
     expect(twoHopOut).toBe(2_842_985_411_750_683_768n);
     expect(seenCalls[1]?.to).toBe(getAddress(ELYSIUM_ADDRESSES.V4Quoter));
   });
+
+  it('quotes ERC-20 buyback conversion via V4Quoter when getPairRoute(asset, HYPE) is RouteVenue.V4', async () => {
+    const registry = getAddress('0x6666666666666666666666666666666666666666');
+    const hook = getAddress('0x777777777777777777777777777777777777901d');
+    const hypeKhypeKey = {
+      currency0: zeroAddress,
+      currency1: ELYSIUM_ADDRESSES.KHYPE,
+      fee: 100,
+      tickSpacing: 1,
+      hooks: zeroAddress,
+    };
+
+    const seenCalls: Array<{ to?: Address; data?: Hex }> = [];
+    const readContract = vi.fn((req: { functionName: string; args?: readonly unknown[] }) => {
+      if (req.functionName === 'getPairRoute') {
+        return Promise.resolve({
+          venue: 2,
+          hop1: hypeKhypeKey,
+          hasHop2: false,
+          hop2: { currency0: zeroAddress, currency1: zeroAddress, fee: 0, tickSpacing: 0, hooks: zeroAddress },
+          twapPool: zeroAddress,
+          v3FeeTier: 0,
+          maxClipQuote: parseEther('50'),
+        });
+      }
+      return Promise.resolve(0n);
+    });
+    const call = vi.fn((req: { to?: Address; data?: Hex }) => {
+      seenCalls.push(req);
+      return Promise.resolve({
+        data: encodeAbiParameters([{ type: 'uint256' }, { type: 'uint256' }], [parseEther('10.28'), 85_000n]),
+      });
+    });
+
+    const quoter = createOnChainQuoteProvider({
+      publicClient: { readContract, call } as never,
+      assetRegistry: registry,
+      launchHook: hook,
+      poolManager: ELYSIUM_ADDRESSES.PoolManager,
+      v4Quoter: ELYSIUM_ADDRESSES.V4Quoter,
+    });
+
+    const hypeOut = await quoter.quoteErc20ToHypeOut(ELYSIUM_ADDRESSES.KHYPE, parseEther('10'));
+    expect(hypeOut).toBe(parseEther('10.28'));
+    expect(seenCalls).toHaveLength(1);
+    expect(seenCalls[0]?.to).toBe(getAddress(ELYSIUM_ADDRESSES.V4Quoter));
+  });
 });

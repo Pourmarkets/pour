@@ -354,41 +354,42 @@ export function createOnChainQuoteProvider(options: OnChainQuoterOptions): Keepe
     }
   }
 
-  async function quoteV3Pair(tokenInRaw: Address, tokenOutRaw: Address, amountIn: bigint): Promise<bigint> {
-    if (amountIn <= 0n || options.assetRegistry === zeroAddress || swapRouter === zeroAddress) {
+  async function quoteErc20ToHype(assetRaw: Address, amountIn: bigint): Promise<bigint> {
+    if (amountIn <= 0n || options.assetRegistry === zeroAddress) {
       return 0n;
     }
-    const rawIn = getAddress(tokenInRaw);
-    const rawOut = getAddress(tokenOutRaw);
-    const poolTokenIn = rawIn === zeroAddress ? whype : rawIn;
-    const poolTokenOut = rawOut === zeroAddress ? whype : rawOut;
-    if (poolTokenIn === poolTokenOut) return amountIn;
+    const asset = getAddress(assetRaw);
+    if (asset === zeroAddress || asset === whype) return amountIn;
 
     try {
-      // Matches PourBuybackVault.convertErc20ToHype: prefers V3 pair route feeTier, falling back to assetCfg.v3FeeTier.
-      const route = await boundedRead(() =>
+      // Matches PourBuybackVault.convertErc20ToHype: prefers RouteVenue.V4, falling back to V3 route or assetCfg.v3FeeTier.
+      const route = (await boundedRead(() =>
         options.publicClient.readContract({
           address: options.assetRegistry,
           abi: ASSET_REGISTRY_ABI,
           functionName: 'getPairRoute',
-          args: [rawIn, rawOut],
+          args: [asset, zeroAddress],
         }),
-      );
-      let feeTier = Number(route.venue) === 1 ? Number(route.v3FeeTier) : 0;
-      if (feeTier === 0 && Number(route.venue) !== 1) {
-        const lookupAsset = rawIn !== zeroAddress ? rawIn : rawOut;
+      )) as unknown as PairRouteStructLike;
+
+      const venue = Number(route.venue);
+      if (venue === 2) {
+        return await quoteV4Route(asset, zeroAddress, route, amountIn);
+      }
+      let feeTier = venue === 1 ? Number(route.v3FeeTier) : 0;
+      if (feeTier === 0 && venue !== 1) {
         const assetCfg = await boundedRead(() =>
           options.publicClient.readContract({
             address: options.assetRegistry,
             abi: ASSET_REGISTRY_ABI,
             functionName: 'getAssetConfig',
-            args: [lookupAsset],
+            args: [asset],
           }),
         );
         feeTier = Number(assetCfg.v3FeeTier);
       }
       if (feeTier === 0) return 0n;
-      return await quoteV3Swap(rawIn, rawOut, feeTier, amountIn);
+      return await quoteV3Swap(asset, zeroAddress, feeTier, amountIn);
     } catch {
       return 0n;
     }
@@ -463,7 +464,7 @@ export function createOnChainQuoteProvider(options: OnChainQuoterOptions): Keepe
             args: [poolId],
           }),
         ),
-        quoteV3Pair(quoteAsset, zeroAddress, params.clipAmount),
+        quoteErc20ToHype(quoteAsset, params.clipAmount),
         options.assetRegistry !== zeroAddress
           ? boundedRead(() =>
               options.publicClient.readContract({
@@ -473,10 +474,16 @@ export function createOnChainQuoteProvider(options: OnChainQuoterOptions): Keepe
                 args: [zeroAddress, quoteAsset],
               }),
             )
-          : Promise.resolve({ venue: 0, v3FeeTier: 0 }),
+          : Promise.resolve({ venue: 0, v3FeeTier: 0, hop1: { fee: 0 } }),
       ]);
 
-      let v3FeeTier = Number(routeRaw.venue) === 1 ? Number(routeRaw.v3FeeTier) : 0;
+      const routeVenue = Number(routeRaw.venue);
+      let v3FeeTier =
+        routeVenue === 2
+          ? Number(routeRaw.hop1?.fee ?? 0)
+          : routeVenue === 1
+            ? Number(routeRaw.v3FeeTier)
+            : 0;
       if (v3FeeTier === 0 && options.assetRegistry !== zeroAddress) {
         const cfg = await boundedRead(() =>
           options.publicClient.readContract({
@@ -526,7 +533,7 @@ export function createOnChainQuoteProvider(options: OnChainQuoterOptions): Keepe
     quoteDexSwap: ({ quoteAsset, rewardAsset, clipAmount }) =>
       quoteDexPair(quoteAsset, rewardAsset, clipAmount),
     quoteTokenBuybackOut: (params) => quoteTokenBuyback(params),
-    quoteErc20ToHypeOut: (asset, clipAmount) => quoteV3Pair(asset, zeroAddress, clipAmount),
+    quoteErc20ToHypeOut: (asset, clipAmount) => quoteErc20ToHype(asset, clipAmount),
     quoteHypeToPourOut: (pourToken, clipAmount) =>
       quoteTokenBuyback({ token: pourToken, quoteAsset: zeroAddress, clipAmount }),
   };
