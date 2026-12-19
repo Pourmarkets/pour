@@ -132,7 +132,7 @@ export function TokenDirectory({ className = '' }: TokenDirectoryProps) {
     fetchNextPage,
     refetch,
   } = useInfiniteQuery({
-    queryKey: pourQueryKeys.tokens(activeQuery),
+    queryKey: pourQueryKeys.tokensInfinite(activeQuery),
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam }) =>
       fetchTokens({

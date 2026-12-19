@@ -88,7 +88,7 @@ describe('patchTokenTradeInCache & live event feed', () => {
     const untouched = PREVIEW_TOKENS[1]!;
 
     const pageKey = pourQueryKeys.tokens({ filter: 'all', sort: 'trending', limit: 5 });
-    const infKey = pourQueryKeys.tokens({ filter: 'all', sort: 'trending', limit: 24 });
+    const infKey = pourQueryKeys.tokensInfinite({ filter: 'all', sort: 'trending', limit: 24 });
 
     qc.setQueryData(pageKey, {
       data: { items: [target, untouched], nextCursor: null, hasMore: false, limit: 5 },

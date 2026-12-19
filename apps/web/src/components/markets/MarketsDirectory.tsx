@@ -230,7 +230,7 @@ export function MarketsDirectory() {
             : 'trending';
 
   const tokensQuery = useInfiniteQuery({
-    queryKey: pourQueryKeys.tokens({ filter: 'all', sort: apiSort, limit: 24 }),
+    queryKey: pourQueryKeys.tokensInfinite({ filter: 'all', sort: apiSort, limit: 24 }),
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam }) =>
       fetchTokens({
