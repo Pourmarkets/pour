@@ -4,7 +4,7 @@ import { ELYSIUM_MAINNET, ELYSIUM_TESTNET, assertRpcChainId, sanitizeErrorMessag
 import { type PublicClient, createPublicClient, http } from 'viem';
 import { loadIndexerConfig } from './config.js';
 import { createIndexerDb, type IndexerDbHandle } from './db/client.js';
-import { ElysiumIndexer, createViemIndexerRpcClient } from './ingest.js';
+import { type CtoSecurityEvent, ElysiumIndexer, createViemIndexerRpcClient } from './ingest.js';
 import { PostgresIndexerStore } from './store.js';
 
 export * from './config.js';
@@ -27,6 +27,7 @@ export interface StartIndexerServiceOptions {
   readonly dbHandle?: IndexerDbHandle;
   readonly publicClient?: PublicClient;
   readonly skipChainIdCheck?: boolean;
+  readonly onCtoSecurityEvent?: (event: CtoSecurityEvent) => void | Promise<void>;
 }
 
 /** Boots the Drizzle-backed Elysium (~100 ms blocks) indexer service with deterministic shutdown. */
@@ -64,6 +65,7 @@ export async function startIndexerService(
     onError: (error) => {
       console.error('[indexer] sync cycle failed:', sanitizeErrorMessage(error));
     },
+    onCtoSecurityEvent: options.onCtoSecurityEvent,
   });
 
   await indexer.start();

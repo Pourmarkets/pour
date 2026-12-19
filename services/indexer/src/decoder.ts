@@ -36,6 +36,11 @@ export interface RawRpcLog {
   readonly removed?: boolean;
 }
 
+export interface DecodedCtoSplit {
+  readonly account: Address;
+  readonly bps: number;
+}
+
 interface EventEnvelope {
   readonly id: string;
   readonly blockNumber: bigint;
@@ -137,6 +142,44 @@ export type DecodedPourEvent = EventEnvelope &
           readonly recipient: Address;
           readonly asset: Address;
           readonly amount: bigint;
+        };
+      }
+    | {
+        readonly kind: 'CtoTakeoverProposed';
+        readonly args: {
+          readonly poolId: Hex;
+          readonly token: Address;
+          readonly previousCreator: Address;
+          readonly proposedLead: Address;
+          readonly executableAt: number;
+          readonly proposedSplits: readonly DecodedCtoSplit[];
+        };
+      }
+    | {
+        readonly kind: 'CtoTakeoverVetoed';
+        readonly args: {
+          readonly poolId: Hex;
+          readonly token: Address;
+          readonly creator: Address;
+          readonly cooldownUntil: number;
+        };
+      }
+    | {
+        readonly kind: 'CtoTakeoverCancelled';
+        readonly args: {
+          readonly poolId: Hex;
+          readonly token: Address;
+          readonly proposedLead: Address;
+        };
+      }
+    | {
+        readonly kind: 'CtoTakeoverExecuted';
+        readonly args: {
+          readonly poolId: Hex;
+          readonly token: Address;
+          readonly previousCreator: Address;
+          readonly newCreator: Address;
+          readonly newTeamSplits: readonly DecodedCtoSplit[];
         };
       }
     | {
@@ -437,6 +480,17 @@ export function getWatchedAddresses(contracts: DecoderContracts): Address[] {
   return [...unique];
 }
 
+function normalizeCtoSplits(raw: unknown): DecodedCtoSplit[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((item) => {
+    const entry = item as { account: Address; bps: number | bigint };
+    return {
+      account: getAddress(entry.account),
+      bps: Number(entry.bps),
+    };
+  });
+}
+
 function tryDecode<TAbi extends readonly unknown[]>(
   abi: TAbi,
   log: RawRpcLog,
@@ -610,6 +664,52 @@ export function decodePourLog(
               recipient: getAddress(d.args.recipient as Address),
               asset: getAddress(d.args.asset as Address),
               amount: d.args.amount as bigint,
+            },
+          };
+        case 'CtoTakeoverProposed':
+          return {
+            ...envelope,
+            kind: 'CtoTakeoverProposed',
+            args: {
+              poolId: (d.args.poolId as Hex).toLowerCase() as Hex,
+              token: getAddress(d.args.token as Address),
+              previousCreator: getAddress(d.args.previousCreator as Address),
+              proposedLead: getAddress(d.args.proposedLead as Address),
+              executableAt: Number(d.args.executableAt),
+              proposedSplits: normalizeCtoSplits(d.args.proposedSplits),
+            },
+          };
+        case 'CtoTakeoverVetoed':
+          return {
+            ...envelope,
+            kind: 'CtoTakeoverVetoed',
+            args: {
+              poolId: (d.args.poolId as Hex).toLowerCase() as Hex,
+              token: getAddress(d.args.token as Address),
+              creator: getAddress(d.args.creator as Address),
+              cooldownUntil: Number(d.args.cooldownUntil),
+            },
+          };
+        case 'CtoTakeoverCancelled':
+          return {
+            ...envelope,
+            kind: 'CtoTakeoverCancelled',
+            args: {
+              poolId: (d.args.poolId as Hex).toLowerCase() as Hex,
+              token: getAddress(d.args.token as Address),
+              proposedLead: getAddress(d.args.proposedLead as Address),
+            },
+          };
+        case 'CtoTakeoverExecuted':
+          return {
+            ...envelope,
+            kind: 'CtoTakeoverExecuted',
+            args: {
+              poolId: (d.args.poolId as Hex).toLowerCase() as Hex,
+              token: getAddress(d.args.token as Address),
+              previousCreator: getAddress(d.args.previousCreator as Address),
+              newCreator: getAddress(d.args.newCreator as Address),
+              newTeamSplits: normalizeCtoSplits(d.args.newTeamSplits),
             },
           };
         default:

@@ -32,6 +32,7 @@ import {
 import * as schema from './db/schema.js';
 import {
   candles1m,
+  ctoApplications,
   dailyArenaEntries,
   dailyArenaEpochs,
   dividendConversions,
@@ -45,6 +46,8 @@ import {
   xVaultBalances,
 } from './db/schema.js';
 import type { DecodedPourEvent } from './decoder.js';
+
+export const CTO_VETO_REVIEW_NOTE = 'Creator vetoed CTO (14-day cooldown active)';
 
 const SOCIAL_UNCLAIMED_EXPIRY_SECONDS = 60 * 86_400;
 const FIXED_SUPPLY_WHOLE_TOKENS = (FIXED_SUPPLY / 10n ** 18n).toString();
@@ -161,6 +164,10 @@ export interface TokenRecord {
   totalDividendsUsd: string;
   totalBurnedTokens: string;
   hasImage: boolean;
+  pendingCtoLead: Address | null;
+  pendingCtoExecutableAt: number | null;
+  pendingCtoSplitsJson: string | null;
+  ctoVetoCooldownUntil: number | null;
 }
 
 export interface SwapRecord {
@@ -305,6 +312,10 @@ function resolveEventTokenAddress(
     case 'SocialFeeClaimed':
     case 'ExpiredSocialFeeSwept':
     case 'HypeSwapRecorded':
+    case 'CtoTakeoverProposed':
+    case 'CtoTakeoverVetoed':
+    case 'CtoTakeoverCancelled':
+    case 'CtoTakeoverExecuted':
       return getAddress(event.args.token);
     case 'PoolFeeLowered':
     case 'PoolFeeLocked':
@@ -423,6 +434,10 @@ function createInitialTokenRecord(
     totalDividendsUsd: '0',
     totalBurnedTokens: '0',
     hasImage: false,
+    pendingCtoLead: null,
+    pendingCtoExecutableAt: null,
+    pendingCtoSplitsJson: null,
+    ctoVetoCooldownUntil: null,
   };
 }
 
@@ -582,6 +597,49 @@ function applyTokenMetadataEvent(
     const token = tokensByAddress.get(getAddress(event.args.token));
     if (token) {
       token.totalBurnedTokens = (BigInt(token.totalBurnedTokens) + event.args.tokenBurned).toString();
+    }
+    return;
+  }
+
+  if (event.kind === 'CtoTakeoverProposed') {
+    const token = tokensByAddress.get(getAddress(event.args.token));
+    if (token) {
+      token.pendingCtoLead = getAddress(event.args.proposedLead);
+      token.pendingCtoExecutableAt = event.args.executableAt;
+      token.pendingCtoSplitsJson = JSON.stringify(event.args.proposedSplits);
+    }
+    return;
+  }
+
+  if (event.kind === 'CtoTakeoverVetoed') {
+    const token = tokensByAddress.get(getAddress(event.args.token));
+    if (token) {
+      token.pendingCtoLead = null;
+      token.pendingCtoExecutableAt = null;
+      token.pendingCtoSplitsJson = null;
+      token.ctoVetoCooldownUntil = event.args.cooldownUntil;
+    }
+    return;
+  }
+
+  if (event.kind === 'CtoTakeoverCancelled') {
+    const token = tokensByAddress.get(getAddress(event.args.token));
+    if (token) {
+      token.pendingCtoLead = null;
+      token.pendingCtoExecutableAt = null;
+      token.pendingCtoSplitsJson = null;
+    }
+    return;
+  }
+
+  if (event.kind === 'CtoTakeoverExecuted') {
+    const token = tokensByAddress.get(getAddress(event.args.token));
+    if (token) {
+      token.creator = getAddress(event.args.newCreator);
+      token.isCto = true;
+      token.pendingCtoLead = null;
+      token.pendingCtoExecutableAt = null;
+      token.pendingCtoSplitsJson = null;
     }
   }
 }
@@ -1045,8 +1103,10 @@ function processIncomingBatchEvents(
 
 function reconstructTokenStateFromEvents(
   initialFeeBps: number,
+  initialCreator: Address,
   tokenEvents: readonly DecodedPourEvent[],
 ): {
+  readonly creator: Address;
   readonly totalFeeBps: number;
   readonly feeLocked: boolean;
   readonly isCto: boolean;
@@ -1056,7 +1116,12 @@ function reconstructTokenStateFromEvents(
   readonly totalBurnedTokens: string;
   readonly sqrtPriceX96: string;
   readonly currentTick: number;
+  readonly pendingCtoLead: Address | null;
+  readonly pendingCtoExecutableAt: number | null;
+  readonly pendingCtoSplitsJson: string | null;
+  readonly ctoVetoCooldownUntil: number | null;
 } {
+  let creator = getAddress(initialCreator);
   let totalFeeBps = initialFeeBps;
   let feeLocked = false;
   let isCto = false;
@@ -1066,11 +1131,17 @@ function reconstructTokenStateFromEvents(
   let totalBurnedTokens = 0n;
   let sqrtPriceX96 = '0';
   let currentTick = 0;
+  let pendingCtoLead: Address | null = null;
+  let pendingCtoExecutableAt: number | null = null;
+  let pendingCtoSplitsJson: string | null = null;
+  let ctoVetoCooldownUntil: number | null = null;
 
   for (const ev of tokenEvents) {
     if (ev.kind === 'PoolRegistered') {
       totalFeeBps = ev.args.totalFeeBps;
+      creator = getAddress(ev.args.creator);
     } else if (ev.kind === 'TokenLaunched') {
+      creator = getAddress(ev.args.creator);
       const cto = ev.args.ctoOriginAddress !== zeroAddress ? getAddress(ev.args.ctoOriginAddress) : null;
       ctoOriginAddress = cto;
       isCto = cto !== null;
@@ -1087,10 +1158,30 @@ function reconstructTokenStateFromEvents(
     } else if (ev.kind === 'PoolInitialized' || ev.kind === 'PoolSwap') {
       sqrtPriceX96 = ev.args.sqrtPriceX96.toString();
       currentTick = ev.args.tick;
+    } else if (ev.kind === 'CtoTakeoverProposed') {
+      pendingCtoLead = getAddress(ev.args.proposedLead);
+      pendingCtoExecutableAt = ev.args.executableAt;
+      pendingCtoSplitsJson = JSON.stringify(ev.args.proposedSplits);
+    } else if (ev.kind === 'CtoTakeoverVetoed') {
+      pendingCtoLead = null;
+      pendingCtoExecutableAt = null;
+      pendingCtoSplitsJson = null;
+      ctoVetoCooldownUntil = ev.args.cooldownUntil;
+    } else if (ev.kind === 'CtoTakeoverCancelled') {
+      pendingCtoLead = null;
+      pendingCtoExecutableAt = null;
+      pendingCtoSplitsJson = null;
+    } else if (ev.kind === 'CtoTakeoverExecuted') {
+      creator = getAddress(ev.args.newCreator);
+      isCto = true;
+      pendingCtoLead = null;
+      pendingCtoExecutableAt = null;
+      pendingCtoSplitsJson = null;
     }
   }
 
   return {
+    creator,
     totalFeeBps,
     feeLocked,
     isCto,
@@ -1100,6 +1191,10 @@ function reconstructTokenStateFromEvents(
     totalBurnedTokens: totalBurnedTokens.toString(),
     sqrtPriceX96,
     currentTick,
+    pendingCtoLead,
+    pendingCtoExecutableAt,
+    pendingCtoSplitsJson,
+    ctoVetoCooldownUntil,
   };
 }
 
@@ -1485,6 +1580,10 @@ function collectAffectedScopes(events: readonly DecodedPourEvent[]): {
       case 'DividendTokenRegistered':
       case 'TokenBuybackBurned':
       case 'DividendsDistributed':
+      case 'CtoTakeoverProposed':
+      case 'CtoTakeoverVetoed':
+      case 'CtoTakeoverCancelled':
+      case 'CtoTakeoverExecuted':
         tokenSet.add(getAddress(event.args.token));
         break;
       case 'SocialFeeCredited':
@@ -1888,7 +1987,8 @@ export class InMemoryIndexerStore implements IndexerStore {
         }
       }
       tokenEvents.sort(compareEvents);
-      const rebuiltState = reconstructTokenStateFromEvents(token.totalFeeBps, tokenEvents);
+      const rebuiltState = reconstructTokenStateFromEvents(token.totalFeeBps, token.creator, tokenEvents);
+      token.creator = rebuiltState.creator;
       token.totalFeeBps = rebuiltState.totalFeeBps;
       token.feeLocked = rebuiltState.feeLocked;
       token.isCto = rebuiltState.isCto;
@@ -1898,6 +1998,10 @@ export class InMemoryIndexerStore implements IndexerStore {
       token.totalBurnedTokens = rebuiltState.totalBurnedTokens;
       token.sqrtPriceX96 = rebuiltState.sqrtPriceX96;
       token.currentTick = rebuiltState.currentTick;
+      token.pendingCtoLead = rebuiltState.pendingCtoLead;
+      token.pendingCtoExecutableAt = rebuiltState.pendingCtoExecutableAt;
+      token.pendingCtoSplitsJson = rebuiltState.pendingCtoSplitsJson;
+      token.ctoVetoCooldownUntil = rebuiltState.ctoVetoCooldownUntil;
 
       const tokenSwaps = [...this.swaps.values()]
         .filter((s) => s.tokenAddress === tokenAddr)
@@ -2180,6 +2284,10 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
             totalDividendsUsd: row.totalDividendsUsd,
             totalBurnedTokens: row.totalBurnedTokens,
             hasImage: row.hasImage,
+            pendingCtoLead: row.pendingCtoLead ? getAddress(row.pendingCtoLead) : null,
+            pendingCtoExecutableAt: row.pendingCtoExecutableAt ?? null,
+            pendingCtoSplitsJson: row.pendingCtoSplitsJson ?? null,
+            ctoVetoCooldownUntil: row.ctoVetoCooldownUntil ?? null,
           });
         }
 
@@ -2304,6 +2412,7 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
               set: {
                 name: token.name,
                 symbol: token.symbol,
+                creator: token.creator,
                 dividendRewardAsset: token.dividendRewardAsset,
                 xHandleHash: token.xHandleHash,
                 isCto: token.isCto,
@@ -2320,6 +2429,10 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
                 volume24hUsd: token.volume24hUsd,
                 totalDividendsUsd: token.totalDividendsUsd,
                 totalBurnedTokens: token.totalBurnedTokens,
+                pendingCtoLead: token.pendingCtoLead,
+                pendingCtoExecutableAt: token.pendingCtoExecutableAt,
+                pendingCtoSplitsJson: token.pendingCtoSplitsJson,
+                ctoVetoCooldownUntil: token.ctoVetoCooldownUntil,
               },
             });
         }
@@ -2331,6 +2444,110 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
               .update(preminedSalts)
               .set({ consumedTxHash: ev.txHash.toLowerCase() })
               .where(sql`lower(${preminedSalts.predictedAddress}) = lower(${launchedTokenAddr})`);
+            continue;
+          }
+
+          if (ev.kind === 'CtoTakeoverProposed') {
+            const tokenLower = ev.args.token.toLowerCase();
+            const leadLower = ev.args.proposedLead.toLowerCase();
+            const [match] = await tx
+              .select({ id: ctoApplications.id })
+              .from(ctoApplications)
+              .where(
+                and(
+                  eq(ctoApplications.tokenAddress, tokenLower),
+                  eq(ctoApplications.applicant, leadLower),
+                  eq(ctoApplications.status, 'pending'),
+                ),
+              )
+              .orderBy(desc(ctoApplications.createdAt), desc(ctoApplications.id))
+              .limit(1);
+            if (match) {
+              await tx
+                .update(ctoApplications)
+                .set({
+                  status: 'proposed',
+                  proposeTxHash: ev.txHash.toLowerCase(),
+                  executableAt: ev.args.executableAt,
+                  updatedAt: ev.blockTimestamp,
+                })
+                .where(eq(ctoApplications.id, match.id));
+            }
+            continue;
+          }
+
+          if (ev.kind === 'CtoTakeoverCancelled') {
+            const tokenLower = ev.args.token.toLowerCase();
+            await tx
+              .update(ctoApplications)
+              .set({
+                status: 'pending',
+                proposeTxHash: null,
+                executableAt: null,
+                updatedAt: ev.blockTimestamp,
+              })
+              .where(and(eq(ctoApplications.tokenAddress, tokenLower), eq(ctoApplications.status, 'proposed')));
+            continue;
+          }
+
+          if (ev.kind === 'CtoTakeoverVetoed') {
+            const tokenLower = ev.args.token.toLowerCase();
+            await tx
+              .update(ctoApplications)
+              .set({
+                status: 'vetoed',
+                reviewNote: CTO_VETO_REVIEW_NOTE,
+                updatedAt: ev.blockTimestamp,
+              })
+              .where(
+                and(
+                  eq(ctoApplications.tokenAddress, tokenLower),
+                  inArray(ctoApplications.status, ['proposed', 'pending']),
+                ),
+              );
+            continue;
+          }
+
+          if (ev.kind === 'CtoTakeoverExecuted') {
+            const tokenLower = ev.args.token.toLowerCase();
+            const newCreatorLower = ev.args.newCreator.toLowerCase();
+            const [exactMatch] = await tx
+              .select({ id: ctoApplications.id })
+              .from(ctoApplications)
+              .where(
+                and(
+                  eq(ctoApplications.tokenAddress, tokenLower),
+                  eq(ctoApplications.applicant, newCreatorLower),
+                  eq(ctoApplications.status, 'proposed'),
+                ),
+              )
+              .orderBy(desc(ctoApplications.updatedAt), desc(ctoApplications.id))
+              .limit(1);
+            const [winner] = exactMatch
+              ? [exactMatch]
+              : await tx
+                  .select({ id: ctoApplications.id })
+                  .from(ctoApplications)
+                  .where(and(eq(ctoApplications.tokenAddress, tokenLower), eq(ctoApplications.status, 'proposed')))
+                  .orderBy(desc(ctoApplications.updatedAt), desc(ctoApplications.id))
+                  .limit(1);
+            if (winner) {
+              await tx
+                .update(ctoApplications)
+                .set({
+                  status: 'executed',
+                  executeTxHash: ev.txHash.toLowerCase(),
+                  updatedAt: ev.blockTimestamp,
+                })
+                .where(eq(ctoApplications.id, winner.id));
+            }
+            await tx
+              .update(ctoApplications)
+              .set({
+                status: 'superseded',
+                updatedAt: ev.blockTimestamp,
+              })
+              .where(and(eq(ctoApplications.tokenAddress, tokenLower), eq(ctoApplications.status, 'pending')));
           }
         }
 
@@ -2609,7 +2826,7 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
           .orderBy(asc(indexedEvents.blockNumber), asc(indexedEvents.logIndex));
         const tokenEvents = tokenEventRows.map((r) => deserializeEvent(r.payloadJson));
 
-        const rebuiltState = reconstructTokenStateFromEvents(row.totalFeeBps, tokenEvents);
+        const rebuiltState = reconstructTokenStateFromEvents(row.totalFeeBps, getAddress(row.creator), tokenEvents);
 
         const [latestSwap] = await tx
           .select()
@@ -2644,6 +2861,7 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
         await tx
           .update(tokens)
           .set({
+            creator: rebuiltState.creator,
             totalFeeBps: rebuiltState.totalFeeBps,
             feeLocked: rebuiltState.feeLocked,
             isCto: rebuiltState.isCto,
@@ -2658,8 +2876,40 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
             marketCapUsd,
             volume24hUsd: vol24h,
             totalDividendsUsd: divUsd,
+            pendingCtoLead: rebuiltState.pendingCtoLead,
+            pendingCtoExecutableAt: rebuiltState.pendingCtoExecutableAt,
+            pendingCtoSplitsJson: rebuiltState.pendingCtoSplitsJson,
+            ctoVetoCooldownUntil: rebuiltState.ctoVetoCooldownUntil,
           })
           .where(eq(tokens.address, tokenAddr));
+      }
+
+      // shortcut: rollback reverts executed/proposed rows matched by txHash; vetoed/superseded rows lack txHash columns, revisit if multi-event rollback reconciliation is required.
+      const descendingDeleted = [...deletedEvents].sort((a, b) => compareEvents(b, a));
+      for (const ev of descendingDeleted) {
+        if (ev.kind === 'CtoTakeoverExecuted') {
+          await tx
+            .update(ctoApplications)
+            .set({ status: 'proposed', executeTxHash: null, updatedAt: newHeadTs })
+            .where(
+              and(
+                eq(ctoApplications.tokenAddress, ev.args.token.toLowerCase()),
+                eq(ctoApplications.status, 'executed'),
+                eq(ctoApplications.executeTxHash, ev.txHash.toLowerCase()),
+              ),
+            );
+        } else if (ev.kind === 'CtoTakeoverProposed') {
+          await tx
+            .update(ctoApplications)
+            .set({ status: 'pending', proposeTxHash: null, executableAt: null, updatedAt: newHeadTs })
+            .where(
+              and(
+                eq(ctoApplications.tokenAddress, ev.args.token.toLowerCase()),
+                eq(ctoApplications.status, 'proposed'),
+                eq(ctoApplications.proposeTxHash, ev.txHash.toLowerCase()),
+              ),
+            );
+        }
       }
 
       const [stateRow] = await tx.select().from(indexerState).where(eq(indexerState.id, 1)).limit(1);

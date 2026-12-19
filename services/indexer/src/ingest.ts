@@ -10,7 +10,13 @@ import {
 } from '@pour/shared';
 import { type Address, type Hex, type PublicClient, getAddress, zeroAddress, zeroHash } from 'viem';
 import type { IndexerConfig } from './config.js';
-import { type DecodedPourEvent, type RawRpcLog, decodePourLog, getWatchedAddresses } from './decoder.js';
+import {
+  type DecodedCtoSplit,
+  type DecodedPourEvent,
+  type RawRpcLog,
+  decodePourLog,
+  getWatchedAddresses,
+} from './decoder.js';
 import { type MulticallClient, batchReadPoolStates, batchReadTokenMetadata } from './multicall.js';
 import {
   type LiveHypeUsdQuote,
@@ -42,6 +48,96 @@ export interface IndexerRpcClient {
   call?: MulticallClient['call'];
 }
 
+export type CtoSecurityEvent =
+  | {
+      readonly kind: 'CtoTakeoverProposed';
+      readonly poolId: Hex;
+      readonly tokenAddress: Address;
+      readonly previousCreator: Address;
+      readonly proposedLead: Address;
+      readonly executableAt: number;
+      readonly proposedSplits: readonly DecodedCtoSplit[];
+      readonly txHash: Hex;
+      readonly blockNumber: bigint;
+      readonly blockTimestamp: number;
+    }
+  | {
+      readonly kind: 'CtoTakeoverExecuted';
+      readonly poolId: Hex;
+      readonly tokenAddress: Address;
+      readonly previousCreator: Address;
+      readonly newCreator: Address;
+      readonly newTeamSplits: readonly DecodedCtoSplit[];
+      readonly txHash: Hex;
+      readonly blockNumber: bigint;
+      readonly blockTimestamp: number;
+    }
+  | {
+      readonly kind: 'CtoTakeoverVetoed';
+      readonly poolId: Hex;
+      readonly tokenAddress: Address;
+      readonly creator: Address;
+      readonly cooldownUntil: number;
+      readonly txHash: Hex;
+      readonly blockNumber: bigint;
+      readonly blockTimestamp: number;
+    };
+
+/** Formats a structured `[ALERT][cto]` log and Telegram ops alert line for critical CTO lifecycle events. */
+export function formatCtoSecurityAlert(event: CtoSecurityEvent): string {
+  switch (event.kind) {
+    case 'CtoTakeoverProposed':
+      return `[ALERT][cto] CtoTakeoverProposed token=${event.tokenAddress} previousCreator=${event.previousCreator} proposedLead=${event.proposedLead} executableAt=${event.executableAt} txHash=${event.txHash}`;
+    case 'CtoTakeoverExecuted':
+      return `[ALERT][cto] CtoTakeoverExecuted token=${event.tokenAddress} previousCreator=${event.previousCreator} newCreator=${event.newCreator} txHash=${event.txHash}`;
+    case 'CtoTakeoverVetoed':
+      return `[ALERT][cto] CtoTakeoverVetoed token=${event.tokenAddress} creator=${event.creator} cooldownUntil=${event.cooldownUntil} txHash=${event.txHash}`;
+  }
+}
+
+function toCtoSecurityEvent(event: DecodedPourEvent): CtoSecurityEvent | null {
+  switch (event.kind) {
+    case 'CtoTakeoverProposed':
+      return {
+        kind: 'CtoTakeoverProposed',
+        poolId: event.args.poolId,
+        tokenAddress: event.args.token,
+        previousCreator: event.args.previousCreator,
+        proposedLead: event.args.proposedLead,
+        executableAt: event.args.executableAt,
+        proposedSplits: event.args.proposedSplits,
+        txHash: event.txHash,
+        blockNumber: event.blockNumber,
+        blockTimestamp: event.blockTimestamp,
+      };
+    case 'CtoTakeoverExecuted':
+      return {
+        kind: 'CtoTakeoverExecuted',
+        poolId: event.args.poolId,
+        tokenAddress: event.args.token,
+        previousCreator: event.args.previousCreator,
+        newCreator: event.args.newCreator,
+        newTeamSplits: event.args.newTeamSplits,
+        txHash: event.txHash,
+        blockNumber: event.blockNumber,
+        blockTimestamp: event.blockTimestamp,
+      };
+    case 'CtoTakeoverVetoed':
+      return {
+        kind: 'CtoTakeoverVetoed',
+        poolId: event.args.poolId,
+        tokenAddress: event.args.token,
+        creator: event.args.creator,
+        cooldownUntil: event.args.cooldownUntil,
+        txHash: event.txHash,
+        blockNumber: event.blockNumber,
+        blockTimestamp: event.blockTimestamp,
+      };
+    default:
+      return null;
+  }
+}
+
 export interface ElysiumIndexerOptions {
   readonly config: IndexerConfig;
   readonly rpc: IndexerRpcClient;
@@ -52,6 +148,7 @@ export interface ElysiumIndexerOptions {
   readonly readQuoteUsdPrices?: () => Promise<LiveQuoteUsdSnapshot | null>;
   readonly nowMs?: () => number;
   readonly onError?: (error: unknown) => void;
+  readonly onCtoSecurityEvent?: (event: CtoSecurityEvent) => void | Promise<void>;
 }
 
 export interface SyncCycleResult {
@@ -179,6 +276,7 @@ export class ElysiumIndexer {
   private readonly nowMs: () => number;
   private readonly watchedAddresses: readonly Address[];
   private readonly onError?: (error: unknown) => void;
+  private readonly onCtoSecurityEvent?: (event: CtoSecurityEvent) => void | Promise<void>;
 
   private liveHypeUsd: { readonly priceUsd: string; readonly asOf: number } | null = null;
   private liveQuoteUsdPrices: Readonly<Record<Address, string>> | null = null;
@@ -198,6 +296,7 @@ export class ElysiumIndexer {
     this.watchedAddresses = getWatchedAddresses(options.config.contracts);
     this.nowMs = options.nowMs ?? (() => Date.now());
     this.onError = options.onError;
+    this.onCtoSecurityEvent = options.onCtoSecurityEvent;
     this.batchSize = options.config.batchSize;
 
     const prices = new Map<Address, string>([[ELYSIUM_ADDRESSES.USDC, '1']]);
@@ -470,6 +569,7 @@ export class ElysiumIndexer {
         hypeUsdAsOf: this.liveHypeUsd?.asOf,
         quoteUsdPricesJson: this.getSerializedLiveQuoteUsdPrices(),
       });
+      await this.emitCtoSecurityAlerts(decodedEvents);
 
       this.consecutiveSuccesses += 1;
       if (
@@ -546,6 +646,20 @@ export class ElysiumIndexer {
       this.timer = setTimeout(() => {
         void this.runTick();
       }, this.currentPollDelayMs);
+    }
+  }
+
+  private async emitCtoSecurityAlerts(events: readonly DecodedPourEvent[]): Promise<void> {
+    for (const rawEvent of events) {
+      const alert = toCtoSecurityEvent(rawEvent);
+      if (!alert) continue;
+      console.warn(formatCtoSecurityAlert(alert));
+      if (!this.onCtoSecurityEvent) continue;
+      try {
+        await this.onCtoSecurityEvent(alert);
+      } catch (error) {
+        this.onError?.(error);
+      }
     }
   }
 

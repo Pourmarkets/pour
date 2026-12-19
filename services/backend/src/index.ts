@@ -2,13 +2,16 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { type ApiServiceHandle, type StartApiServiceOptions, startApiService } from '@pour/api';
 import {
+  type CtoSecurityEvent,
   type IndexerServiceHandle,
   type StartIndexerServiceOptions,
+  formatCtoSecurityAlert,
   startIndexerService,
 } from '@pour/indexer';
 import { type IndexerDbHandle, createIndexerDb } from '@pour/indexer/db';
 import {
   type KeeperServiceHandle,
+  LowGasAlerter,
   type StartKeeperServiceOptions,
   startKeeperService,
 } from '@pour/keeper';
@@ -186,10 +189,29 @@ export async function startBackendService(
       });
     }
     if (toggles.runIndexer) {
+      const telegramBotToken = env.TELEGRAM_OPS_BOT_TOKEN?.trim() || null;
+      const telegramChatId = env.TELEGRAM_OPS_CHAT_ID?.trim() || null;
+      const ctoAlerter =
+        telegramBotToken && telegramChatId
+          ? new LowGasAlerter({
+              chainId,
+              telegramBotToken,
+              telegramChatId,
+              dryRun: false,
+              // Indexer logs [ALERT][cto] before invoking onCtoSecurityEvent.
+              logger: { warn: () => {} },
+            })
+          : null;
       indexer = await indexerStarter(env, {
         dbHandle: dbHandle ?? undefined,
         publicClient: sharedPublicClient,
         skipChainIdCheck: true,
+        onCtoSecurityEvent: ctoAlerter
+          ? async (event: CtoSecurityEvent) => {
+              const key = `cto:${event.kind}:${event.tokenAddress.toLowerCase()}:${event.txHash.toLowerCase()}`;
+              await ctoAlerter.sendOpsAlert(formatCtoSecurityAlert(event), key);
+            }
+          : undefined,
       });
     }
     if (toggles.runKeeper) {
