@@ -45,6 +45,10 @@ const wagmiMock = vi.hoisted(() => ({
   chainId: 99901,
   txHash: undefined as `0x${string}` | undefined,
   txConfirmed: false,
+  txReceiptError: false,
+  txReceiptStatus: 'success' as 'success' | 'reverted',
+  readContractsRefetch: vi.fn(),
+  readContractsMetas: [] as Array<Record<string, unknown> | undefined>,
   readContractHandler: undefined as
     | ((config: {
         address?: Address;
@@ -102,11 +106,17 @@ vi.mock('wagmi', async (importOriginal) => {
         functionName?: string;
         args?: readonly unknown[];
       }[];
-      query?: { enabled?: boolean };
+      query?: { enabled?: boolean; meta?: Record<string, unknown> };
     }) => {
       if (config?.query?.enabled === false) {
-        return { data: undefined, isLoading: false, isError: false, refetch: vi.fn() };
+        return {
+          data: undefined,
+          isLoading: false,
+          isError: false,
+          refetch: wagmiMock.readContractsRefetch,
+        };
       }
+      wagmiMock.readContractsMetas.push(config?.query?.meta);
       return {
         data:
           wagmiMock.readContractsHandler && config?.contracts
@@ -114,7 +124,7 @@ vi.mock('wagmi', async (importOriginal) => {
             : undefined,
         isLoading: false,
         isError: false,
-        refetch: vi.fn(),
+        refetch: wagmiMock.readContractsRefetch,
       };
     },
     useWriteContract: () => ({
@@ -125,8 +135,12 @@ vi.mock('wagmi', async (importOriginal) => {
       reset: vi.fn(),
     }),
     useWaitForTransactionReceipt: (config?: { hash?: `0x${string}` }) => ({
-      data: config?.hash && wagmiMock.txConfirmed ? { transactionHash: config.hash } : undefined,
+      data:
+        config?.hash && wagmiMock.txConfirmed
+          ? { transactionHash: config.hash, status: wagmiMock.txReceiptStatus }
+          : undefined,
       isLoading: false,
+      isError: Boolean(config?.hash && wagmiMock.txReceiptError),
       isSuccess: Boolean(config?.hash && wagmiMock.txConfirmed),
     }),
     useSignMessage: () => ({
@@ -411,6 +425,10 @@ beforeEach(() => {
   wagmiMock.chainId = 99901;
   wagmiMock.txHash = undefined;
   wagmiMock.txConfirmed = false;
+  wagmiMock.txReceiptError = false;
+  wagmiMock.txReceiptStatus = 'success';
+  wagmiMock.readContractsRefetch.mockReset();
+  wagmiMock.readContractsMetas = [];
   wagmiMock.readContractHandler = undefined;
   wagmiMock.readContractsHandler = undefined;
   wagmiMock.writeContractAsync.mockReset();
@@ -939,5 +957,202 @@ describe('GovernanceCtoQueue access control and actions', () => {
       });
       expect(proposeBtn).toBeDisabled();
     });
+  });
+
+  it('refetches strictly once per confirmed governance tx without looping across re-renders', async () => {
+    await withConfiguredEnv(async () => {
+      wagmiMock.isConnected = true;
+      wagmiMock.address = GOVERNANCE_ADDR;
+      wagmiMock.txConfirmed = true;
+      wagmiMock.txReceiptStatus = 'success';
+      wagmiMock.writeContractAsync.mockResolvedValueOnce(`0x${'fa'.repeat(32)}`);
+      setupChainMock({ governance: GOVERNANCE_ADDR, activeCount: 0n });
+      const fetchMock = setupFetchMock({
+        applications: [makeApplication({ id: 'pending-once', status: 'pending' })],
+      });
+
+      const { rerender, queryClient } = renderWithProviders(<CtoPage />);
+      const panel = await screen.findByTestId('governance-cto-panel');
+      const proposeBtn = await within(panel).findByRole('button', {
+        name: /Propose On-Chain \(48h Timelock\)/i,
+      });
+
+      wagmiMock.readContractsRefetch.mockClear();
+      fetchMock.mockClear();
+      fireEvent.click(proposeBtn);
+
+      await waitFor(() => {
+        expect(within(panel).getByText(/Confirmed on-chain\./i)).toBeInTheDocument();
+      });
+
+      // Trigger extra re-renders and confirm effect does not re-fire invalidations or refetch
+      rerender(
+        <Providers queryClient={queryClient}>
+          <CtoPage />
+        </Providers>,
+      );
+      rerender(
+        <Providers queryClient={queryClient}>
+          <CtoPage />
+        </Providers>,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 40));
+
+      // 1 from handlePropose + 1 from confirmation effect = 2 total (never loops on re-render)
+      expect(wagmiMock.readContractsRefetch).toHaveBeenCalledTimes(2);
+      const getCalls = fetchMock.mock.calls.filter(
+        ([u, init]) => String(u).includes('/v1/cto/applications') && (!init?.method || init.method === 'GET'),
+      );
+      expect(getCalls.length).toBeLessThanOrEqual(6);
+    });
+  });
+
+  it('shows failure alert on reverted or failed governance tx receipts', async () => {
+    await withConfiguredEnv(async () => {
+      wagmiMock.isConnected = true;
+      wagmiMock.address = GOVERNANCE_ADDR;
+      wagmiMock.txConfirmed = true;
+      wagmiMock.txReceiptStatus = 'reverted';
+      wagmiMock.writeContractAsync.mockResolvedValueOnce(`0x${'fb'.repeat(32)}`);
+      setupChainMock({ governance: GOVERNANCE_ADDR, activeCount: 0n });
+      setupFetchMock({
+        applications: [makeApplication({ id: 'pending-revert', status: 'pending' })],
+      });
+
+      renderWithProviders(<CtoPage />);
+      const panel = await screen.findByTestId('governance-cto-panel');
+      const proposeBtn = await within(panel).findByRole('button', {
+        name: /Propose On-Chain \(48h Timelock\)/i,
+      });
+      fireEvent.click(proposeBtn);
+
+      await waitFor(() => {
+        expect(within(panel).getByRole('alert')).toHaveTextContent(/failed or reverted/i);
+      });
+      expect(within(panel).queryByText(/Confirmed on-chain\./i)).not.toBeInTheDocument();
+      expect(within(panel).queryByText(/Transaction submitted\./i)).not.toBeInTheDocument();
+    });
+  });
+
+  it('surfaces active proposals API failure with Retry and never shows false empty state', async () => {
+    await withConfiguredEnv(async () => {
+      wagmiMock.isConnected = true;
+      wagmiMock.address = GOVERNANCE_ADDR;
+      setupChainMock({ governance: GOVERNANCE_ADDR, activeCount: 0n });
+      vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+        const parsed = new URL(String(input));
+        if (parsed.searchParams.get('status') === 'proposed') {
+          return Promise.resolve(
+            new Response(JSON.stringify({ error: { code: 'INTERNAL', message: 'DB error' } }), {
+              status: 500,
+              headers: { 'content-type': 'application/json' },
+            }),
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify({ items: [], nextCursor: null }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+        );
+      });
+
+      renderWithProviders(<CtoPage />);
+      const panel = await screen.findByTestId('governance-cto-panel');
+      await waitFor(() => {
+        expect(within(panel).getByText(/Could not load active proposals from the API/i)).toBeInTheDocument();
+      });
+      expect(
+        within(panel).queryByText(/No active on-chain CTO proposals right now/i),
+      ).not.toBeInTheDocument();
+      expect(within(panel).getByRole('button', { name: /^Retry$/i })).toBeInTheDocument();
+    });
+  });
+
+  it('disables Propose and displays Unavailable when activeCtoProposalCount fails, and reports applicant balance RPC failure clearly', async () => {
+    await withConfiguredEnv(async () => {
+      wagmiMock.isConnected = true;
+      wagmiMock.address = GOVERNANCE_ADDR;
+      wagmiMock.readContractsHandler = (contracts) =>
+        contracts.map((call) => {
+          if (call.functionName === 'governance') {
+            return { status: 'success', result: GOVERNANCE_ADDR };
+          }
+          if (call.functionName === 'activeCtoProposalCount') {
+            return { status: 'failure' };
+          }
+          if (call.functionName === 'balanceOf') {
+            return { status: 'failure' };
+          }
+          return {
+            status: 'success',
+            result: [{ proposedLead: zeroAddress, proposedAt: 0n, executableAt: 0n, active: false }, [], 0n],
+          };
+        });
+      setupFetchMock({
+        tokens: { [TOKEN_MODE0]: makeTokenDetail({ address: TOKEN_MODE0 }) },
+        applications: [makeApplication({ id: 'pending-count-fail', status: 'pending' })],
+      });
+
+      navMock.search = `token=${TOKEN_MODE0}`;
+      renderWithProviders(<CtoPage />);
+
+      const panel = await screen.findByTestId('governance-cto-panel');
+      expect(within(panel).getByText(/Active Proposals: Unavailable/i)).toBeInTheDocument();
+      const proposeBtn = await within(panel).findByRole('button', {
+        name: /Propose On-Chain \(48h Timelock\)/i,
+      });
+      expect(proposeBtn).toBeDisabled();
+
+      await waitFor(() => {
+        expect(screen.getByTestId('cto-block-reason')).toHaveTextContent(
+          /Could not verify your live token balance right now\. Please retry\./i,
+        );
+      });
+      expect(within(screen.getByTestId('cto-block-reason')).getByRole('button', { name: /^Retry$/i })).toBeInTheDocument();
+
+      // Verify skipBlockRefresh: true was passed on all useReadContracts queries
+      expect(wagmiMock.readContractsMetas.length).toBeGreaterThanOrEqual(2);
+      for (const meta of wagmiMock.readContractsMetas) {
+        expect(meta).toEqual({ skipBlockRefresh: true });
+      }
+    });
+  });
+
+  it('unlocks Execute CTO Takeover via GovernanceCtoQueue own countdown even when Public Queue hides proposed items', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    try {
+      await withConfiguredEnv(async () => {
+        const start = nowSec();
+        wagmiMock.isConnected = true;
+        wagmiMock.address = GOVERNANCE_ADDR;
+        setupChainMock({ governance: GOVERNANCE_ADDR, activeCount: 1n });
+        setupFetchMock({
+          applications: [
+            makeApplication({
+              id: 'proposed-live-unlock',
+              tokenAddress: TOKEN_MODE0,
+              status: 'proposed',
+              executableAt: start + 2,
+            }),
+          ],
+        });
+
+        renderWithProviders(<CtoPage />);
+        const filterGroup = screen.getByRole('group', { name: /Filter CTO applications by status/i });
+        fireEvent.click(within(filterGroup).getByRole('button', { name: 'Rejected' }));
+
+        const panel = await screen.findByTestId('governance-cto-panel');
+        const card = await within(panel).findByTestId('gov-app-proposed-live-unlock');
+        expect(within(card).getByRole('button', { name: /Execute CTO Takeover/i })).toBeDisabled();
+
+        vi.advanceTimersByTime(3_000);
+        await waitFor(() => {
+          expect(within(card).getByRole('button', { name: /Execute CTO Takeover/i })).toBeEnabled();
+        });
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

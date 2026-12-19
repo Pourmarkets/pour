@@ -22,9 +22,10 @@ import {
   RefreshCw,
   ShieldAlert,
   Trash2,
+  XCircle,
 } from 'lucide-react';
 import Link from 'next/link';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { type Address, type Hex, getAddress, isAddress, zeroAddress } from 'viem';
 import {
   useReadContracts,
@@ -187,7 +188,8 @@ function formatActionError(error: unknown, fallback: string): string {
 export interface GovernanceCtoQueueProps {
   readonly connectedAddress: Address;
   readonly hookGovernance: Address;
-  readonly activeProposalCount: number;
+  readonly activeProposalCount: number | null;
+  readonly activeProposalCountLoading?: boolean;
   readonly nowSeconds: number;
   readonly lookupPendingProposal?: OnChainPendingProposalSummary | null;
   readonly onChainChanged?: () => void;
@@ -204,6 +206,7 @@ export function GovernanceCtoQueue({
   connectedAddress,
   hookGovernance,
   activeProposalCount,
+  activeProposalCountLoading = false,
   nowSeconds,
   lookupPendingProposal = null,
   onChainChanged,
@@ -224,6 +227,8 @@ export function GovernanceCtoQueue({
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [pendingTx, setPendingTx] = useState<PendingTxInfo | null>(null);
   const [confirmedTxKey, setConfirmedTxKey] = useState<string | null>(null);
+  const [localNowSeconds, setLocalNowSeconds] = useState(() => Math.floor(Date.now() / 1000));
+  const handledConfirmedHashRef = useRef<Hex | null>(null);
 
   const txReceipt = useWaitForTransactionReceipt({
     hash: pendingTx?.hash,
@@ -231,12 +236,17 @@ export function GovernanceCtoQueue({
     query: { enabled: Boolean(pendingTx?.hash) },
   });
 
+  const pendingTxReverted = txReceipt.data?.status === 'reverted';
+  const pendingTxFailed = txReceipt.isError || pendingTxReverted;
+
   useEffect(() => {
-    if (!pendingTx || !txReceipt.isSuccess) return;
+    if (!pendingTx || !txReceipt.isSuccess || pendingTxReverted) return;
+    if (handledConfirmedHashRef.current === pendingTx.hash) return;
+    handledConfirmedHashRef.current = pendingTx.hash;
     setConfirmedTxKey(pendingTx.key);
     void queryClient.invalidateQueries({ queryKey: CTO_APPLICATIONS_QUERY_KEY });
     onChainChanged?.();
-  }, [onChainChanged, pendingTx, queryClient, txReceipt.isSuccess]);
+  }, [onChainChanged, pendingTx, pendingTxReverted, queryClient, txReceipt.isSuccess]);
 
   const pendingQuery = useQuery({
     queryKey: [...CTO_APPLICATIONS_QUERY_KEY, 'gov', 'pending'],
@@ -273,14 +283,72 @@ export function GovernanceCtoQueue({
     query: {
       enabled: isAuthorizedGovernance && liveBalanceContracts.length > 0,
       staleTime: 15_000,
+      meta: { skipBlockRefresh: true },
     },
   });
+
+  const hasGovCountdown = proposedApps.length > 0 || lookupPendingProposal !== null;
+  useEffect(() => {
+    if (!hasGovCountdown) return;
+    setLocalNowSeconds(Math.floor(Date.now() / 1000));
+    const timer = setInterval(() => {
+      setLocalNowSeconds(Math.floor(Date.now() / 1000));
+    }, 1_000);
+    return () => clearInterval(timer);
+  }, [hasGovCountdown]);
 
   if (!isAuthorizedGovernance) {
     return null;
   }
 
-  const capReached = activeProposalCount >= CTO_MAX_ACTIVE_PROPOSALS;
+  const effectiveNowSeconds = Math.max(nowSeconds, localNowSeconds);
+  const countUnavailable = activeProposalCount === null;
+  const capReached =
+    activeProposalCount !== null && activeProposalCount >= CTO_MAX_ACTIVE_PROPOSALS;
+
+  function renderTxStatus(txForRow: PendingTxInfo | null, key: string) {
+    if (!txForRow) return null;
+    if (pendingTxFailed) {
+      return (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--down)]/30 bg-[var(--down)]/10 px-3 py-2 text-xs font-medium text-[var(--down)]"
+        >
+          <XCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>Transaction failed or reverted on-chain.</span>
+          <a
+            href={getExplorerTxUrl(txForRow.hash, webConfig.chainId)}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 font-mono underline"
+          >
+            <span>Explorer</span>
+            <ExternalLink className="h-3 w-3" aria-hidden="true" />
+          </a>
+        </div>
+      );
+    }
+    const confirmed = confirmedTxKey === key;
+    return (
+      <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--ink2)]">
+        {confirmed ? (
+          <CheckCircle2 className="h-3.5 w-3.5 text-[var(--up)]" aria-hidden="true" />
+        ) : (
+          <Clock className="h-3.5 w-3.5 text-[var(--m1)]" aria-hidden="true" />
+        )}
+        <span>{confirmed ? 'Confirmed on-chain.' : 'Transaction submitted.'}</span>
+        <a
+          href={getExplorerTxUrl(txForRow.hash, webConfig.chainId)}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1 font-mono text-[var(--pour-accent-text)] hover:underline"
+        >
+          <span>Explorer</span>
+          <ExternalLink className="h-3 w-3" aria-hidden="true" />
+        </a>
+      </div>
+    );
+  }
 
   function getAppSplits(app: CtoApplication): CtoSplitDraftRow[] {
     return (
@@ -303,7 +371,7 @@ export function GovernanceCtoQueue({
   }
 
   async function handlePropose(app: CtoApplication): Promise<void> {
-    if (capReached || busyKey !== null) return;
+    if (capReached || countUnavailable || busyKey !== null) return;
     setErrorByKey((prev) => {
       const copy = { ...prev };
       delete copy[app.id];
@@ -468,12 +536,17 @@ export function GovernanceCtoQueue({
         <div className="flex flex-wrap items-center gap-2">
           <span
             className={`rounded-full border px-3 py-1 font-mono text-xs font-bold ${
-              capReached
+              capReached || (countUnavailable && !activeProposalCountLoading)
                 ? 'border-[var(--down)]/40 bg-[var(--down)]/10 text-[var(--down)]'
                 : 'border-[var(--line)] bg-[var(--paper)] text-[var(--ink)]'
             }`}
           >
-            Active Proposals: {activeProposalCount} / {CTO_MAX_ACTIVE_PROPOSALS}
+            Active Proposals:{' '}
+            {activeProposalCount !== null
+              ? `${activeProposalCount} / ${CTO_MAX_ACTIVE_PROPOSALS}`
+              : activeProposalCountLoading
+                ? 'Reading...'
+                : 'Unavailable'}
           </span>
           <button
             type="button"
@@ -693,7 +766,7 @@ export function GovernanceCtoQueue({
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    disabled={capReached || busyKey !== null}
+                    disabled={capReached || countUnavailable || busyKey !== null}
                     onClick={() => void handlePropose(app)}
                     className="pour-btn pour-btn-solid pour-btn-sm disabled:cursor-not-allowed disabled:opacity-50"
                   >
@@ -719,23 +792,7 @@ export function GovernanceCtoQueue({
                 </div>
               )}
 
-              {txForRow && (
-                <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--ink2)]">
-                  <CheckCircle2 className="h-3.5 w-3.5 text-[var(--up)]" aria-hidden="true" />
-                  <span>
-                    {confirmedTxKey === app.id ? 'Confirmed on-chain.' : 'Transaction submitted.'}
-                  </span>
-                  <a
-                    href={getExplorerTxUrl(txForRow.hash, webConfig.chainId)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 font-mono text-[var(--pour-accent-text)] hover:underline"
-                  >
-                    <span>Explorer</span>
-                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                  </a>
-                </div>
-              )}
+              {renderTxStatus(txForRow, app.id)}
             </article>
           );
         })}
@@ -750,16 +807,35 @@ export function GovernanceCtoQueue({
           <p className="text-xs text-[var(--ink2)]">Loading active proposals...</p>
         )}
 
-        {!proposedQuery.isLoading && proposedApps.length === 0 && !showOrphanOnChainProposal && (
-          <p className="rounded-2xl border border-dashed border-[var(--line)] bg-[var(--paper)] p-4 text-xs text-[var(--ink2)]">
-            No active on-chain CTO proposals right now.
-          </p>
+        {proposedQuery.isError && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--down)]/30 bg-[var(--down)]/10 p-3 text-xs text-[var(--down)]"
+          >
+            <span>Could not load active proposals from the API.</span>
+            <button
+              type="button"
+              onClick={() => void proposedQuery.refetch()}
+              className="cursor-pointer font-semibold underline"
+            >
+              Retry
+            </button>
+          </div>
         )}
+
+        {!proposedQuery.isLoading &&
+          !proposedQuery.isError &&
+          proposedApps.length === 0 &&
+          !showOrphanOnChainProposal && (
+            <p className="rounded-2xl border border-dashed border-[var(--line)] bg-[var(--paper)] p-4 text-xs text-[var(--ink2)]">
+              No active on-chain CTO proposals right now.
+            </p>
+          )}
 
         {proposedApps.map((app) => {
           const remainingSeconds =
-            app.executableAt !== null ? Math.max(0, app.executableAt - nowSeconds) : null;
-          const canExecute = app.executableAt !== null && nowSeconds >= app.executableAt;
+            app.executableAt !== null ? Math.max(0, app.executableAt - effectiveNowSeconds) : null;
+          const canExecute = app.executableAt !== null && effectiveNowSeconds >= app.executableAt;
           const rowError = errorByKey[app.id];
           const txForRow = pendingTx?.key === app.id ? pendingTx : null;
 
@@ -830,32 +906,20 @@ export function GovernanceCtoQueue({
                 </div>
               )}
 
-              {txForRow && (
-                <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--ink2)]">
-                  <CheckCircle2 className="h-3.5 w-3.5 text-[var(--up)]" aria-hidden="true" />
-                  <span>
-                    {confirmedTxKey === app.id ? 'Confirmed on-chain.' : 'Transaction submitted.'}
-                  </span>
-                  <a
-                    href={getExplorerTxUrl(txForRow.hash, webConfig.chainId)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 font-mono text-[var(--pour-accent-text)] hover:underline"
-                  >
-                    <span>Explorer</span>
-                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                  </a>
-                </div>
-              )}
+              {renderTxStatus(txForRow, app.id)}
             </article>
           );
         })}
 
         {showOrphanOnChainProposal && lookupPendingProposal && (() => {
           const orphanKey = `onchain-${lookupPendingProposal.tokenAddress.toLowerCase()}`;
-          const canExecute = nowSeconds >= lookupPendingProposal.executableAt;
-          const remainingSeconds = Math.max(0, lookupPendingProposal.executableAt - nowSeconds);
+          const canExecute = effectiveNowSeconds >= lookupPendingProposal.executableAt;
+          const remainingSeconds = Math.max(
+            0,
+            lookupPendingProposal.executableAt - effectiveNowSeconds,
+          );
           const rowError = errorByKey[orphanKey];
+          const txForRow = pendingTx?.key === orphanKey ? pendingTx : null;
           return (
             <article
               key={orphanKey}
@@ -902,6 +966,7 @@ export function GovernanceCtoQueue({
                   {rowError}
                 </div>
               )}
+              {renderTxStatus(txForRow, orphanKey)}
             </article>
           );
         })()}

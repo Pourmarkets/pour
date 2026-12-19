@@ -28,7 +28,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import Link from 'next/link';
-import { type FormEvent, useEffect, useMemo, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import { type Address, getAddress, isAddress, zeroAddress } from 'viem';
 import { useAccount, useReadContracts, useSignMessage } from 'wagmi';
 import { SegmentedPill } from '@/components/motion/MotionPrimitives';
@@ -264,8 +264,14 @@ export function NativeCtoFlow({ initialToken = '', className = '' }: NativeCtoFl
     query: {
       enabled: mounted && chainContractsSpec.contracts.length > 0,
       staleTime: 30_000,
+      meta: { skipBlockRefresh: true },
     },
   });
+
+  const refetchChain = chainQuery.refetch;
+  const handleChainChanged = useCallback(() => {
+    void refetchChain();
+  }, [refetchChain]);
 
   const hookGovernance: Address = useMemo(() => {
     const raw = chainQuery.data?.[0];
@@ -275,12 +281,12 @@ export function NativeCtoFlow({ initialToken = '', className = '' }: NativeCtoFl
     return zeroAddress;
   }, [chainQuery.data]);
 
-  const activeProposalCount = useMemo(() => {
+  const activeProposalCount: number | null = useMemo(() => {
     const raw = chainQuery.data?.[1];
     if (raw?.status === 'success' && (typeof raw.result === 'bigint' || typeof raw.result === 'number')) {
       return Number(raw.result);
     }
-    return 0;
+    return null;
   }, [chainQuery.data]);
 
   const pendingOnChain = useMemo(() => {
@@ -378,7 +384,9 @@ export function NativeCtoFlow({ initialToken = '', className = '' }: NativeCtoFl
       return 'This token is currently in a 14-day post-veto cooldown period.';
     }
     if (applicantBalanceWei === null) {
-      return 'Reading your live token balance on-chain...';
+      return chainQuery.isLoading
+        ? 'Reading your live token balance on-chain...'
+        : 'Could not verify your live token balance right now. Please retry.';
     }
     if (!stakeEligible) {
       return 'You must hold at least 0.10% of supply (1,000,000 tokens) to apply.';
@@ -387,6 +395,7 @@ export function NativeCtoFlow({ initialToken = '', className = '' }: NativeCtoFl
   }, [
     ageEligible,
     applicantBalanceWei,
+    chainQuery.isLoading,
     connectedAddress,
     cooldownActive,
     hookReady,
@@ -866,12 +875,31 @@ export function NativeCtoFlow({ initialToken = '', className = '' }: NativeCtoFl
             )}
 
             {blockReason && (
-              <p
+              <div
                 data-testid="cto-block-reason"
-                className="rounded-xl border border-[var(--line)] bg-[var(--sand)] px-3 py-2 text-xs font-medium text-[var(--ink2)]"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--line)] bg-[var(--sand)] px-3 py-2 text-xs font-medium text-[var(--ink2)]"
               >
-                {blockReason}
-              </p>
+                <span>{blockReason}</span>
+                {applicantBalanceWei === null &&
+                  !chainQuery.isLoading &&
+                  isConnected &&
+                  hookReady &&
+                  validToken &&
+                  tokenSummary &&
+                  !isMode5 &&
+                  !isCreatorWallet &&
+                  ageEligible &&
+                  !proposalActive &&
+                  !cooldownActive && (
+                    <button
+                      type="button"
+                      onClick={() => void chainQuery.refetch()}
+                      className="cursor-pointer font-semibold text-[var(--pour-accent-text)] underline"
+                    >
+                      Retry
+                    </button>
+                  )}
+              </div>
             )}
 
             <button
@@ -929,11 +957,10 @@ export function NativeCtoFlow({ initialToken = '', className = '' }: NativeCtoFl
           connectedAddress={connectedAddress}
           hookGovernance={hookGovernance}
           activeProposalCount={activeProposalCount}
+          activeProposalCountLoading={chainQuery.isLoading}
           nowSeconds={nowSeconds}
           lookupPendingProposal={pendingOnChain.proposal}
-          onChainChanged={() => {
-            void chainQuery.refetch();
-          }}
+          onChainChanged={handleChainChanged}
         />
       )}
 
