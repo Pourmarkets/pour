@@ -387,31 +387,37 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
     );
   }
 
-  const lensBatch = lensBatchAligned ? lensBatchData : undefined;
+  // Indices 0..3 (overview, name, symbol, slot0) never shift when connecting a wallet;
+  // only index 4+ (portfolio / pending CTO) shifts, so gate only index 4+ on lensBatchAligned.
   const lensOverview =
-    lensConfigured && lensBatch?.[0]?.status === 'success'
-      ? (lensBatch[0].result as PourLensTokenOverview)
+    lensConfigured && lensBatchData?.[0]?.status === 'success'
+      ? (lensBatchData[0].result as PourLensTokenOverview)
       : undefined;
   const onChainName =
-    lensConfigured && lensBatch?.[1]?.status === 'success' && typeof lensBatch[1].result === 'string'
-      ? lensBatch[1].result
+    lensConfigured &&
+    lensBatchData?.[1]?.status === 'success' &&
+    typeof lensBatchData[1].result === 'string'
+      ? lensBatchData[1].result
       : null;
   const onChainSymbol =
-    lensConfigured && lensBatch?.[2]?.status === 'success' && typeof lensBatch[2].result === 'string'
-      ? lensBatch[2].result
+    lensConfigured &&
+    lensBatchData?.[2]?.status === 'success' &&
+    typeof lensBatchData[2].result === 'string'
+      ? lensBatchData[2].result
       : null;
   const onChainSlot0 =
-    lensConfigured && lensBatch?.[3]?.status === 'success'
-      ? (lensBatch[3].result as readonly [bigint, ...unknown[]])
+    lensConfigured && lensBatchData?.[3]?.status === 'success'
+      ? (lensBatchData[3].result as readonly [bigint, ...unknown[]])
       : undefined;
   const onChainHypeSqrtPriceX96 =
     onChainSlot0 && typeof onChainSlot0[0] === 'bigint' ? onChainSlot0[0] : null;
   const lensPortfolio =
     lensConfigured &&
+    lensBatchAligned &&
     pendingCtoCallIndex !== 4 &&
-    lensBatch?.[4]?.status === 'success' &&
-    isPourLensAccountPortfolio(lensBatch[4].result)
-      ? lensBatch[4].result
+    lensBatchData[4]?.status === 'success' &&
+    isPourLensAccountPortfolio(lensBatchData[4].result)
+      ? lensBatchData[4].result
       : undefined;
 
   const indexerDetail = detailQuery.data?.data ?? null;
