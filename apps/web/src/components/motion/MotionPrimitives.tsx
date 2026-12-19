@@ -28,15 +28,21 @@ export interface WordRevealProps {
   readonly text: string;
   readonly as?: 'h1' | 'h2' | 'h3' | 'p' | 'span';
   readonly className?: string;
+  readonly immediate?: boolean;
 }
 
 /** Staggered word reveal matching the reference heading motion (0.6em rise, fade, wdth 55 -> 100 at 30% visibility). */
-export function WordReveal({ text, as = 'h2', className = '' }: WordRevealProps) {
+export function WordReveal({
+  text,
+  as = 'h2',
+  className = '',
+  immediate = false,
+}: WordRevealProps) {
   const ref = useRef<HTMLElement | null>(null);
-  const [revealed, setRevealed] = useState(false);
+  const [revealed, setRevealed] = useState(immediate);
 
   useEffect(() => {
-    if (prefersReducedMotion() || typeof IntersectionObserver === 'undefined') {
+    if (immediate || prefersReducedMotion() || typeof IntersectionObserver === 'undefined') {
       setRevealed(true);
       return;
     }
@@ -57,7 +63,7 @@ export function WordReveal({ text, as = 'h2', className = '' }: WordRevealProps)
     return () => {
       observer.disconnect();
     };
-  }, []);
+  }, [immediate]);
 
   const words = text.trim().split(/\s+/);
   const Tag = as;
