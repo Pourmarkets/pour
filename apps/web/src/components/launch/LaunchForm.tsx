@@ -7,9 +7,14 @@ import {
   HARD_ASSET_DIVIDEND_VAULT_ABI,
   HARD_ASSET_FILLER_ABI,
   LAUNCH_FACTORY_ABI,
+  MAX_TOKEN_DESCRIPTION_LENGTH,
   MULTICALL3_ABI,
+  buildTokenMetadataMessage,
+  computeTokenMetadataHash,
   getExplorerTxUrl,
+  hasAnyTokenMetadata,
   hashXHandle,
+  normalizeTokenMetadataInput,
   normalizeXHandle,
 } from '@pour/shared';
 import { useQueryClient } from '@tanstack/react-query';
@@ -52,7 +57,7 @@ import { VaultModeSelector } from '@/components/launch/VaultModeSelector';
 import { WalletModal, switchOrAddElysiumChain } from '@/components/layout/WalletModal';
 import { pourQueryKeys, prependLaunchedTokenToCache } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
-import { ApiClientError, uploadTokenImage } from '@/lib/api';
+import { ApiClientError, updateTokenMetadata, uploadTokenImage } from '@/lib/api';
 import { getWebConfig } from '@/lib/config';
 import { shortenAddress, splitVanityAddress } from '@/lib/format';
 import {
@@ -150,6 +155,10 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
   // a) The basics
   const [name, setName] = useState('');
   const [symbol, setSymbol] = useState('');
+  const [description, setDescription] = useState('');
+  const [socialX, setSocialX] = useState('');
+  const [socialWebsite, setSocialWebsite] = useState('');
+  const [socialTelegram, setSocialTelegram] = useState('');
   const [preparedIcon, setPreparedIcon] = useState<PreparedTokenIcon | null>(null);
   const [iconError, setIconError] = useState<string | null>(null);
 
@@ -175,8 +184,10 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
   const [formError, setFormError] = useState<string | null>(null);
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
   const [uploadedImageUrl, setUploadedImageUrl] = useState<string | null>(null);
+  const [metadataStatus, setMetadataStatus] = useState<string | null>(null);
+  const [savedMetadata, setSavedMetadata] = useState(false);
 
-  const autoUploadedTokenRef = useRef<string | null>(null);
+  const autoPostLaunchTokenRef = useRef<string | null>(null);
   const prependedTokenRef = useRef<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const lastSaltScopeRef = useRef<string | null>(null);
@@ -1049,21 +1060,112 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     xHandle,
   ]);
 
+  const hasPendingMetadata = useMemo(
+    () =>
+      description.trim().length > 0 ||
+      socialX.trim().length > 0 ||
+      socialWebsite.trim().length > 0 ||
+      socialTelegram.trim().length > 0,
+    [description, socialTelegram, socialWebsite, socialX],
+  );
+
+  const handleSaveMetadataForToken = useCallback(
+    async (targetToken: Address): Promise<void> => {
+      if (!hasPendingMetadata) return;
+      setMetadataStatus(null);
+      if (!webConfig.apiUrl) {
+        setMetadataStatus('Saving token links requires a live POUR API connection.');
+        return;
+      }
+
+      try {
+        const normalized = normalizeTokenMetadataInput({
+          description,
+          xUrl: socialX,
+          websiteUrl: socialWebsite,
+          telegramUrl: socialTelegram,
+        });
+        if (!hasAnyTokenMetadata(normalized)) return;
+
+        const timestamp = Math.floor(Date.now() / 1000);
+        const payloadHash = computeTokenMetadataHash(normalized);
+        const message = buildTokenMetadataMessage({
+          chainId: webConfig.chainId,
+          tokenAddress: targetToken,
+          payloadHash,
+          timestamp,
+        });
+        const signature = await signMessageAsync({ message });
+        const maxRetries = 3;
+        for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+          try {
+            await updateTokenMetadata({
+              tokenAddress: targetToken,
+              ...normalized,
+              signature,
+              timestamp,
+            });
+            break;
+          } catch (saveError) {
+            const isNotIndexedYet =
+              saveError instanceof ApiClientError &&
+              (saveError.status === 404 || saveError.code === 'TOKEN_NOT_FOUND');
+            if (!isNotIndexedYet || attempt === maxRetries) {
+              throw saveError;
+            }
+            await new Promise((resolve) => setTimeout(resolve, 1_500));
+          }
+        }
+        setSavedMetadata(true);
+        setMetadataStatus(null);
+        void queryClient.invalidateQueries({ queryKey: pourQueryKeys.tokenDetail(targetToken) });
+      } catch (error) {
+        if (error instanceof ApiClientError && error.code === 'API_UNAVAILABLE') {
+          setMetadataStatus('Saving token links requires a live POUR API connection.');
+        } else {
+          setMetadataStatus(
+            formatWalletError(error, 'Could not save token description and links. Click retry below.'),
+          );
+        }
+      }
+    },
+    [
+      description,
+      hasPendingMetadata,
+      queryClient,
+      signMessageAsync,
+      socialTelegram,
+      socialWebsite,
+      socialX,
+      webConfig.apiUrl,
+      webConfig.chainId,
+    ],
+  );
+
   useEffect(() => {
     if (
       !mounted ||
       !isConfirmed ||
       !launchedTokenAddress ||
-      !preparedIcon ||
       !webConfig.apiUrl ||
-      autoUploadedTokenRef.current === launchedTokenAddress
+      (!preparedIcon && !hasPendingMetadata) ||
+      autoPostLaunchTokenRef.current === launchedTokenAddress
     ) {
       return;
     }
-    autoUploadedTokenRef.current = launchedTokenAddress;
-    void handleIconUploadForToken(launchedTokenAddress);
+    autoPostLaunchTokenRef.current = launchedTokenAddress;
+    void (async () => {
+      if (preparedIcon) {
+        await handleIconUploadForToken(launchedTokenAddress);
+      }
+      if (hasPendingMetadata) {
+        await handleSaveMetadataForToken(launchedTokenAddress);
+      }
+    })();
   }, [
     handleIconUploadForToken,
+    handleSaveMetadataForToken,
+    hasPendingMetadata,
     isConfirmed,
     launchedTokenAddress,
     mounted,
@@ -1243,6 +1345,24 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     if (trimmedSymbol.length > 10) {
       setFormError('Ticker must be 10 letters or numbers or fewer.');
       return;
+    }
+
+    if (hasPendingMetadata) {
+      try {
+        normalizeTokenMetadataInput({
+          description,
+          xUrl: socialX,
+          websiteUrl: socialWebsite,
+          telegramUrl: socialTelegram,
+        });
+      } catch (metadataError) {
+        setFormError(
+          metadataError instanceof Error
+            ? metadataError.message
+            : 'Check your description, X, website, or Telegram link.',
+        );
+        return;
+      }
     }
 
     if (vaultMode === 1 || vaultMode === 2) {
@@ -1450,6 +1570,73 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                     onChange={(event) => {
                       const next = event.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
                       setSymbol(next);
+                      if (formError) setFormError(null);
+                    }}
+                  />
+                </div>
+              </div>
+
+              <div className="pour-fl mt-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="launch-description">Description (optional)</label>
+                  <span className="font-mono text-[11px] text-[var(--ink2)]">
+                    {description.length}/{MAX_TOKEN_DESCRIPTION_LENGTH}
+                  </span>
+                </div>
+                <textarea
+                  id="launch-description"
+                  maxLength={MAX_TOKEN_DESCRIPTION_LENGTH}
+                  placeholder="Short pitch for your token. Saved and shown on the token page."
+                  value={description}
+                  onChange={(event) => {
+                    setDescription(event.target.value);
+                    if (formError) setFormError(null);
+                  }}
+                />
+              </div>
+
+              <div className="mt-3.5 grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+                <div className="pour-fl !mb-0">
+                  <label htmlFor="launch-social-x">X (optional)</label>
+                  <input
+                    id="launch-social-x"
+                    type="text"
+                    maxLength={256}
+                    placeholder="@handle or x.com/..."
+                    autoComplete="off"
+                    value={socialX}
+                    onChange={(event) => {
+                      setSocialX(event.target.value);
+                      if (formError) setFormError(null);
+                    }}
+                  />
+                </div>
+                <div className="pour-fl !mb-0">
+                  <label htmlFor="launch-social-website">Website (optional)</label>
+                  <input
+                    id="launch-social-website"
+                    type="url"
+                    maxLength={256}
+                    placeholder="https://example.com"
+                    autoComplete="off"
+                    value={socialWebsite}
+                    onChange={(event) => {
+                      setSocialWebsite(event.target.value);
+                      if (formError) setFormError(null);
+                    }}
+                  />
+                </div>
+                <div className="pour-fl !mb-0">
+                  <label htmlFor="launch-social-telegram">Telegram (optional)</label>
+                  <input
+                    id="launch-social-telegram"
+                    type="text"
+                    maxLength={256}
+                    placeholder="@group or t.me/..."
+                    autoComplete="off"
+                    value={socialTelegram}
+                    onChange={(event) => {
+                      setSocialTelegram(event.target.value);
                       if (formError) setFormError(null);
                     }}
                   />
@@ -1815,6 +2002,10 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                   {uploadedImageUrl && (
                     <p className="mt-1 text-xs text-emerald-300">Token artwork uploaded.</p>
                   )}
+                  {metadataStatus && <p className="mt-2 text-xs opacity-80">{metadataStatus}</p>}
+                  {savedMetadata && (
+                    <p className="mt-1 text-xs text-emerald-300">Description and links saved.</p>
+                  )}
 
                   <div className="mt-4 grid gap-2">
                     <Link
@@ -1846,6 +2037,18 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                           className="inline-flex cursor-pointer items-center rounded-full border border-[color-mix(in_srgb,var(--esp-ink)_30%,transparent)] px-3 py-1.5 text-xs font-semibold text-[var(--esp-ink)]"
                         >
                           {isSigningImage ? 'Signing…' : 'Retry artwork upload'}
+                        </button>
+                      )}
+                      {hasPendingMetadata && !savedMetadata && webConfig.apiUrl && (
+                        <button
+                          type="button"
+                          disabled={isSigningImage}
+                          onClick={() => {
+                            void handleSaveMetadataForToken(launchedTokenAddress);
+                          }}
+                          className="inline-flex cursor-pointer items-center rounded-full border border-[color-mix(in_srgb,var(--esp-ink)_30%,transparent)] px-3 py-1.5 text-xs font-semibold text-[var(--esp-ink)]"
+                        >
+                          {isSigningImage ? 'Signing…' : 'Retry saving details'}
                         </button>
                       )}
                     </div>

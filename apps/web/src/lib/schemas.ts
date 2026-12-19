@@ -9,6 +9,7 @@ import {
   ClaimsResponseSchema,
   DecimalStringSchema,
   TokenFilterSchema,
+  TokenMetadataSchema,
   TokenSortSchema,
   TokenSummarySchema,
   UintStringSchema,
@@ -73,6 +74,7 @@ export const TokenDividendItemSchema = z.object({
 
 export const TokenDetailSchema = z.object({
   token: TokenSummarySchema,
+  metadata: TokenMetadataSchema.nullable().optional(),
   recentSwaps: z.array(TokenSwapItemSchema),
   recentConversions: z.array(TokenDividendItemSchema),
 });
@@ -160,6 +162,11 @@ export const UploadTokenImageResponseSchema = z.object({
   byteSize: z.number().int().positive(),
 });
 
+export const UpdateTokenMetadataResponseSchema = z.object({
+  token: AddressSchema,
+  metadata: TokenMetadataSchema,
+});
+
 export const ApiErrorPayloadSchema = z.object({
   error: z.object({
     code: z.string().min(1),
@@ -175,6 +182,7 @@ export {
   ClaimKindSchema,
   ClaimsResponseSchema,
   TokenFilterSchema,
+  TokenMetadataSchema,
   TokenSortSchema,
   TokenSummarySchema,
   UnclaimedXVaultSchema,
@@ -187,6 +195,7 @@ export type {
   ClaimKind,
   ClaimsResponse,
   TokenFilter,
+  TokenMetadata,
   TokenSort,
   TokenSummary,
   UnclaimedXVault,
@@ -203,3 +212,4 @@ export type OAuthStartResponse = z.infer<typeof OAuthStartResponseSchema>;
 export type ClaimAttestationResponse = z.infer<typeof ClaimAttestationResponseSchema>;
 export type ReserveSaltResponse = z.infer<typeof ReserveSaltResponseSchema>;
 export type UploadTokenImageResponse = z.infer<typeof UploadTokenImageResponseSchema>;
+export type UpdateTokenMetadataResponse = z.infer<typeof UpdateTokenMetadataResponseSchema>;

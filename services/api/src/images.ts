@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { buildTokenMetadataMessage } from '@pour/shared';
 import { type Address, type Hex, getAddress, recoverMessageAddress } from 'viem';
 import { ApiError } from './errors.js';
 
@@ -220,5 +221,52 @@ export async function verifyImageUploadSignature(input: VerifyImageUploadSignatu
 
   if (getAddress(recovered) !== getAddress(input.expectedCreator)) {
     throw new ApiError(403, 'UNAUTHORIZED_CREATOR', 'Image upload must be signed by token creator');
+  }
+}
+
+export interface VerifyMetadataUpdateSignatureInput {
+  readonly chainId: number;
+  readonly tokenAddress: Address;
+  readonly expectedCreator: Address;
+  readonly payloadHash: Hex;
+  readonly signature: string;
+  readonly timestamp: number;
+  readonly nowSeconds?: number;
+}
+
+/** Verifies fresh EIP-191 creator signature for a token metadata update. */
+export async function verifyMetadataUpdateSignature(
+  input: VerifyMetadataUpdateSignatureInput,
+): Promise<void> {
+  const nowSeconds = input.nowSeconds ?? Math.floor(Date.now() / 1000);
+  if (!Number.isSafeInteger(input.timestamp) || input.timestamp < 0) {
+    throw new ApiError(401, 'INVALID_SIGNATURE_TIMESTAMP', 'Metadata timestamp must be a safe non-negative integer');
+  }
+  if (Math.abs(nowSeconds - input.timestamp) > IMAGE_UPLOAD_SIGNATURE_TTL_SECONDS) {
+    throw new ApiError(401, 'STALE_UPLOAD_SIGNATURE', 'Metadata signature timestamp is expired');
+  }
+  if (!HEX_SIGNATURE_PATTERN.test(input.signature)) {
+    throw new ApiError(401, 'INVALID_SIGNATURE', 'Malformed EIP-191 metadata signature');
+  }
+
+  const message = buildTokenMetadataMessage({
+    chainId: input.chainId,
+    tokenAddress: input.tokenAddress,
+    payloadHash: input.payloadHash,
+    timestamp: input.timestamp,
+  });
+
+  let recovered: Address;
+  try {
+    recovered = await recoverMessageAddress({
+      message,
+      signature: input.signature as Hex,
+    });
+  } catch {
+    throw new ApiError(401, 'INVALID_SIGNATURE', 'Invalid EIP-191 metadata signature');
+  }
+
+  if (getAddress(recovered) !== getAddress(input.expectedCreator)) {
+    throw new ApiError(403, 'UNAUTHORIZED_CREATOR', 'Token metadata update must be signed by token creator');
   }
 }

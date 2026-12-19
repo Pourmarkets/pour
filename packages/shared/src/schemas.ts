@@ -163,6 +163,19 @@ export const ClaimEventItemSchema = z.object({
   txHash: Bytes32Schema,
 });
 
+const SafeHttpsLinkSchema = z
+  .string()
+  .max(256)
+  .refine((value) => value.startsWith('https://'), 'Metadata links must use https://');
+
+export const TokenMetadataSchema = z.object({
+  description: z.string().max(280).nullable(),
+  xUrl: SafeHttpsLinkSchema.nullable(),
+  websiteUrl: SafeHttpsLinkSchema.nullable(),
+  telegramUrl: SafeHttpsLinkSchema.nullable(),
+  updatedAt: z.number().int().nonnegative(),
+});
+
 export const ClaimsResponseSchema = z.object({
   items: z.array(ClaimEventItemSchema),
 });
@@ -182,3 +195,4 @@ export type UnclaimedXVault = z.infer<typeof UnclaimedXVaultSchema>;
 export type ClaimKind = z.infer<typeof ClaimKindSchema>;
 export type ClaimEventItem = z.infer<typeof ClaimEventItemSchema>;
 export type ClaimsResponse = z.infer<typeof ClaimsResponseSchema>;
+export type TokenMetadata = z.infer<typeof TokenMetadataSchema>;

@@ -592,7 +592,7 @@ describe('Brutal Audit Waves 2 & 3 regressions', () => {
     expect(cy).toBeLessThan(175);
   });
 
-  it('[FE-H4/FE-H5] removes dead form fields, isolates a reverting Tier-3 token in multicall, and never disables Connect/Switch CTA', async () => {
+  it('[FE-H4/FE-H5] renders persisted token metadata fields, isolates a reverting Tier-3 token in multicall, and never disables Connect/Switch CTA', async () => {
     await withConfiguredEnv(async () => {
       const registryAddr = getAddress('0x2222000000000000000000000000000000000001');
       const implAddr = getAddress('0x3333000000000000000000000000000000000001');
@@ -603,8 +603,10 @@ describe('Brutal Audit Waves 2 & 3 regressions', () => {
       wagmiMock.readContractHandler = () => ({ data: undefined });
       const { unmount } = renderWithProviders(<LaunchForm />);
 
-      expect(screen.queryByLabelText(/^Description$/i)).not.toBeInTheDocument();
-      expect(screen.queryByLabelText(/^Website or Telegram$/i)).not.toBeInTheDocument();
+      expect(screen.getByLabelText(/Description \(optional\)/i)).toHaveAttribute('maxLength', '280');
+      expect(screen.getByLabelText(/X \(optional\)/i)).toBeInTheDocument();
+      expect(screen.getByLabelText(/Website \(optional\)/i)).toBeInTheDocument();
+      expect(screen.getByLabelText(/Telegram \(optional\)/i)).toBeInTheDocument();
       expect(screen.getByLabelText(/^Name$/i)).toHaveAttribute('maxLength', '64');
       expect(screen.getByRole('button', { name: 'Connect wallet to launch' })).toBeEnabled();
       unmount();
