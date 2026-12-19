@@ -1166,11 +1166,9 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
       .select({
         token: tokens,
         imageSha256: tokenImages.sha256,
-        metadata: tokenMetadata,
       })
       .from(tokens)
       .leftJoin(tokenImages, eq(tokens.address, tokenImages.tokenAddress))
-      .leftJoin(tokenMetadata, eq(tokens.address, tokenMetadata.tokenAddress))
       .where(eq(tokens.address, normalized))
       .limit(1);
     if (!joined) return null;

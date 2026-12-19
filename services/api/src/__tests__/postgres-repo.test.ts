@@ -57,7 +57,7 @@ describe('PostgresApiRepository against real PostgreSQL (PGlite)', () => {
       TRUNCATE TABLE
         indexer_state, indexed_blocks, tokens, swaps, candles_1m,
         dividend_conversions, filler_fills, x_vault_balances, daily_arena_epochs,
-        daily_arena_entries, token_images, premined_salts, indexed_events
+        daily_arena_entries, token_images, token_metadata, premined_salts, indexed_events
       RESTART IDENTITY;
     `);
   });
@@ -535,6 +535,54 @@ describe('PostgresApiRepository against real PostgreSQL (PGlite)', () => {
     expect(authMeta).toEqual({ creator: CREATOR, lastImageUpdatedAt: now });
     const updatedDetail = await repo.getTokenDetail(tokAddr(1));
     expect(updatedDetail?.token.imageUrl).toBe(`/v1/tokens/${tokAddr(1)}/image?v=${pngSha.slice(0, 12)}`);
+    expect(updatedDetail?.metadata).toBeNull();
+
+    // Token social metadata persistence + atomic monotonic timestamp guard in real Postgres
+    expect(
+      await repo.putTokenMetadata(tokAddr(1), {
+        description: 'Backed by gold dividends.',
+        xUrl: 'https://x.com/pourmarketsxyz',
+        websiteUrl: 'https://pourmarkets.xyz/',
+        telegramUrl: 'https://t.me/pourmarkets',
+        updatedAt: now,
+      }),
+    ).toBe(true);
+    // Older or equal timestamp MUST be rejected atomically without overwriting
+    expect(
+      await repo.putTokenMetadata(tokAddr(1), {
+        description: 'Stale rollback attempt',
+        xUrl: null,
+        websiteUrl: null,
+        telegramUrl: null,
+        updatedAt: now,
+      }),
+    ).toBe(false);
+    expect(await repo.getTokenMetadataAuthMeta(tokAddr(1))).toEqual({
+      creator: CREATOR,
+      lastMetadataUpdatedAt: now,
+    });
+    const detailWithMeta = await repo.getTokenDetail(tokAddr(1));
+    expect(detailWithMeta?.metadata).toEqual({
+      description: 'Backed by gold dividends.',
+      xUrl: 'https://x.com/pourmarketsxyz',
+      websiteUrl: 'https://pourmarkets.xyz/',
+      telegramUrl: 'https://t.me/pourmarkets',
+      updatedAt: now,
+    });
+    // Newer timestamp updates cleanly
+    expect(
+      await repo.putTokenMetadata(tokAddr(1), {
+        description: 'Updated description.',
+        xUrl: 'https://x.com/pourmarketsxyz',
+        websiteUrl: 'https://pourmarkets.xyz/',
+        telegramUrl: null,
+        updatedAt: now + 5,
+      }),
+    ).toBe(true);
+    const detailAfterUpdate = await repo.getTokenDetail(tokAddr(1));
+    expect(detailAfterUpdate?.metadata?.description).toBe('Updated description.');
+    expect(detailAfterUpdate?.metadata?.telegramUrl).toBeNull();
+    expect(detailAfterUpdate?.metadata?.updatedAt).toBe(now + 5);
 
     // Salt reservation, launched-token exclusion (C2), 30s reclaim buffer, and FOR UPDATE SKIP LOCKED
     const unlaunchedAddr = tokAddr(99);

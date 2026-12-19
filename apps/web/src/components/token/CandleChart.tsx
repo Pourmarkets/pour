@@ -14,7 +14,7 @@ import { formatCompactUsd, formatUsd } from '@/lib/format';
 const SVG_WIDTH = 760;
 const SVG_HEIGHT = 300;
 const PAD_LEFT = 10;
-const PAD_RIGHT = 68;
+const PAD_RIGHT = 88;
 const PAD_TOP = 16;
 const PRICE_BOTTOM = 258;
 const PLOT_WIDTH = SVG_WIDTH - PAD_LEFT - PAD_RIGHT;
