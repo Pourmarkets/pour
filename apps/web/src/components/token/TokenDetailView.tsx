@@ -1,18 +1,27 @@
 'use client';
 
 import {
+  CTO_MIN_TOKEN_AGE_SECONDS,
   ELYSIUM_V3_WHYPE_USDC_500,
   ERC20_ABI,
+  LAUNCH_HOOK_ABI,
   POUR_LENS_ABI,
   computePriceChange24hPct,
   formatPriceChange24h,
+  getExplorerTxUrl,
 } from '@pour/shared';
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { ExternalLink, Globe, Pencil, Send, ShieldAlert } from 'lucide-react';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import { AlertTriangle, CheckCircle2, ExternalLink, Globe, Pencil, Send, ShieldAlert } from 'lucide-react';
 import Link from 'next/link';
-import { useEffect, useMemo, useState } from 'react';
-import { type Address, getAddress, isAddress, zeroAddress } from 'viem';
-import { useAccount, useReadContracts } from 'wagmi';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { type Address, type Hex, getAddress, isAddress, zeroAddress } from 'viem';
+import {
+  useAccount,
+  useChainId,
+  useReadContracts,
+  useWaitForTransactionReceipt,
+  useWriteContract,
+} from 'wagmi';
 import { PourMark } from '@/components/brand/PourMark';
 import { CandleChart } from '@/components/token/CandleChart';
 import { ClaimableDividendBox } from '@/components/token/ClaimableDividendBox';
@@ -21,7 +30,7 @@ import { TokenEditMetadataModal } from '@/components/token/TokenEditMetadataModa
 import { TradeAndDividendFeed } from '@/components/token/TradeAndDividendFeed';
 import { XBeneficiaryCard } from '@/components/token/XBeneficiaryCard';
 import { ZapTradePanel } from '@/components/token/ZapTradePanel';
-import { AssetBadge, resolveAssetMeta } from '@/components/ui/AssetBadge';
+import { AssetBadge, getCtoBadgeTag, resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { CopyAddress } from '@/components/ui/CopyAddress';
 import { FreshnessPill } from '@/components/ui/FreshnessPill';
 import { TokenAvatar } from '@/components/ui/TokenAvatar';
@@ -29,7 +38,7 @@ import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { fetchStats, fetchTokenCandles, fetchTokenDetail } from '@/lib/api';
 import { getWebConfig } from '@/lib/config';
-import { formatBps, formatUsd } from '@/lib/format';
+import { formatBps, formatCountdown, formatDaysHours, formatUsd } from '@/lib/format';
 import {
   LENS_QUOTE_ASSETS,
   type PourLensAccountPortfolio,
@@ -39,7 +48,54 @@ import {
   resolveEffectiveLiveHypeUsd,
 } from '@/lib/lens';
 import { formatPriceAge, formatUsdForAsset } from '@/lib/pool';
-import type { TokenSummary } from '@/lib/schemas';
+import type { PendingCtoTakeover, TokenSummary } from '@/lib/schemas';
+import { formatWalletError } from '@/lib/walletError';
+
+interface ParsedOnChainPendingCto {
+  readonly active: boolean;
+  readonly proposedLead: Address;
+  readonly executableAt: number;
+  readonly proposedSplits: readonly { readonly account: Address; readonly bps: number }[];
+  readonly cooldownUntil: number;
+}
+
+function parsePendingCtoTakeoverResult(raw: unknown): ParsedOnChainPendingCto | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const tuple = Array.isArray(raw) ? raw : null;
+  const proposalRaw = (tuple ? tuple[0] : (raw as { proposal?: unknown }).proposal) as
+    | { proposedLead?: unknown; executableAt?: unknown; active?: unknown }
+    | undefined;
+  const splitsRaw = (tuple ? tuple[1] : (raw as { splits?: unknown }).splits) as
+    | readonly { account?: unknown; bps?: unknown }[]
+    | undefined;
+  const cooldownRaw = tuple ? tuple[2] : (raw as { cooldownUntil?: unknown }).cooldownUntil;
+  if (!proposalRaw || typeof proposalRaw !== 'object') return null;
+
+  const active = proposalRaw.active === true;
+  const proposedLead =
+    typeof proposalRaw.proposedLead === 'string' && isAddress(proposalRaw.proposedLead)
+      ? getAddress(proposalRaw.proposedLead)
+      : zeroAddress;
+  const executableAt =
+    typeof proposalRaw.executableAt === 'bigint' || typeof proposalRaw.executableAt === 'number'
+      ? Number(proposalRaw.executableAt)
+      : 0;
+  const cooldownUntil =
+    typeof cooldownRaw === 'bigint' || typeof cooldownRaw === 'number' ? Number(cooldownRaw) : 0;
+
+  const proposedSplits: Array<{ account: Address; bps: number }> = [];
+  if (Array.isArray(splitsRaw)) {
+    for (const item of splitsRaw) {
+      if (item && typeof item.account === 'string' && isAddress(item.account)) {
+        proposedSplits.push({
+          account: getAddress(item.account),
+          bps: Number(item.bps ?? 0),
+        });
+      }
+    }
+  }
+  return { active, proposedLead, executableAt, proposedSplits, cooldownUntil };
+}
 
 const BADGE_DOT_COLORS: Record<string, string> = {
   Gold: '#E9B10C',
@@ -98,32 +154,42 @@ export interface TokenDetailViewProps {
 /** Restyled Token page using PourLens as on-chain source of truth and merging indexer history on top. */
 export function TokenDetailView({ address, className = '' }: TokenDetailViewProps) {
   const mounted = useMounted();
-  const { address: account, isConnected } = useAccount();
+  const queryClient = useQueryClient();
+  const { address: account, isConnected, chainId: accountChainId } = useAccount();
+  const fallbackChainId = useChainId();
+  const chainId = accountChainId ?? fallbackChainId;
   const webConfig = getWebConfig();
   const pourLensAddress = webConfig.contracts.pourLens;
+  const launchHookAddress = webConfig.contracts.launchHook;
   const lensConfigured = pourLensAddress !== zeroAddress;
+  const hookConfigured = launchHookAddress !== zeroAddress;
+  const onConfiguredChain = chainId === webConfig.chainId;
   const [nowSeconds, setNowSeconds] = useState<number>(0);
   const [editDetailsOpen, setEditDetailsOpen] = useState<boolean>(false);
+  const [vetoError, setVetoError] = useState<string | null>(null);
+  const handledVetoHashRef = useRef<Hex | null>(null);
   const trimmed = address.trim();
   const normalizedAddress =
     trimmed.length > 0 && isAddress(trimmed) && getAddress(trimmed) !== zeroAddress
       ? getAddress(trimmed)
       : null;
 
-  useEffect(() => {
-    if (!mounted) return;
-    const tick = (): void => {
-      setNowSeconds(Math.floor(Date.now() / 1000));
-    };
-    tick();
-    const timer = window.setInterval(tick, 5_000);
-    return () => {
-      window.clearInterval(timer);
-    };
-  }, [mounted]);
+  const {
+    writeContractAsync: writeVetoAsync,
+    data: vetoTxHash,
+    isPending: isVetoWriting,
+    reset: resetVetoWrite,
+  } = useWriteContract();
+  const resetVetoWriteRef = useRef(resetVetoWrite);
+  resetVetoWriteRef.current = resetVetoWrite;
+  const vetoReceipt = useWaitForTransactionReceipt({ hash: vetoTxHash });
 
   useEffect(() => {
     setEditDetailsOpen(false);
+    setVetoError(null);
+    if (typeof resetVetoWriteRef.current === 'function') {
+      resetVetoWriteRef.current();
+    }
   }, [account, normalizedAddress]);
 
   const { status: wsStatus, lastDataAtMs: wsLastDataAtMs } = useLiveStream({
@@ -132,57 +198,83 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
     enabled: normalizedAddress !== null,
   });
 
-  const lensContracts = useMemo(() => {
-    if (!normalizedAddress || !lensConfigured) return [];
+  const { lensContracts, pendingCtoCallIndex } = useMemo(() => {
+    if (!normalizedAddress) {
+      return { lensContracts: [], pendingCtoCallIndex: -1 };
+    }
     const calls: Array<{
       readonly address: Address;
       readonly abi: readonly unknown[];
       readonly functionName: string;
       readonly args?: readonly unknown[];
       readonly chainId: number;
-    }> = [
-      {
-        address: pourLensAddress,
-        abi: POUR_LENS_ABI,
-        functionName: 'getTokenOverview',
-        args: [normalizedAddress],
-        chainId: webConfig.chainId,
-      },
-      {
-        address: normalizedAddress,
-        abi: ERC20_ABI,
-        functionName: 'name',
-        chainId: webConfig.chainId,
-      },
-      {
-        address: normalizedAddress,
-        abi: ERC20_ABI,
-        functionName: 'symbol',
-        chainId: webConfig.chainId,
-      },
-      {
-        address: ELYSIUM_V3_WHYPE_USDC_500,
-        abi: V3_SLOT0_ABI,
-        functionName: 'slot0',
-        chainId: webConfig.chainId,
-      },
-    ];
-    if (mounted && isConnected && account) {
+    }> = [];
+    if (lensConfigured) {
+      calls.push(
+        {
+          address: pourLensAddress,
+          abi: POUR_LENS_ABI,
+          functionName: 'getTokenOverview',
+          args: [normalizedAddress],
+          chainId: webConfig.chainId,
+        },
+        {
+          address: normalizedAddress,
+          abi: ERC20_ABI,
+          functionName: 'name',
+          chainId: webConfig.chainId,
+        },
+        {
+          address: normalizedAddress,
+          abi: ERC20_ABI,
+          functionName: 'symbol',
+          chainId: webConfig.chainId,
+        },
+        {
+          address: ELYSIUM_V3_WHYPE_USDC_500,
+          abi: V3_SLOT0_ABI,
+          functionName: 'slot0',
+          chainId: webConfig.chainId,
+        },
+      );
+      if (mounted && isConnected && account) {
+        calls.push({
+          address: pourLensAddress,
+          abi: POUR_LENS_ABI,
+          functionName: 'getAccountPortfolio',
+          args: [account, [normalizedAddress], LENS_QUOTE_ASSETS],
+          chainId: webConfig.chainId,
+        });
+      }
+    }
+    let ctoIndex = -1;
+    if (hookConfigured) {
+      ctoIndex = calls.length;
       calls.push({
-        address: pourLensAddress,
-        abi: POUR_LENS_ABI,
-        functionName: 'getAccountPortfolio',
-        args: [account, [normalizedAddress], LENS_QUOTE_ASSETS],
+        address: launchHookAddress,
+        abi: LAUNCH_HOOK_ABI,
+        functionName: 'getPendingCtoTakeover',
+        args: [normalizedAddress],
         chainId: webConfig.chainId,
       });
     }
-    return calls;
-  }, [account, isConnected, lensConfigured, mounted, normalizedAddress, pourLensAddress, webConfig.chainId]);
+    return { lensContracts: calls, pendingCtoCallIndex: ctoIndex };
+  }, [
+    account,
+    hookConfigured,
+    isConnected,
+    launchHookAddress,
+    lensConfigured,
+    mounted,
+    normalizedAddress,
+    pourLensAddress,
+    webConfig.chainId,
+  ]);
 
   const lensBatchQuery = useReadContracts({
     contracts: lensContracts as never,
     query: {
-      enabled: mounted && normalizedAddress !== null && lensConfigured,
+      enabled: mounted && normalizedAddress !== null && lensContracts.length > 0,
       placeholderData: keepPreviousData,
     },
   });
@@ -214,6 +306,49 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
     refetchInterval: 15_000,
   });
 
+  const lensBatchData = lensBatchQuery.data as
+    | readonly { readonly status?: string; readonly result?: unknown }[]
+    | undefined;
+  const onChainPendingCto = useMemo(() => {
+    if (pendingCtoCallIndex < 0) return null;
+    const entry = lensBatchData?.[pendingCtoCallIndex];
+    if (entry?.status !== 'success') return null;
+    return parsePendingCtoTakeoverResult(entry.result);
+  }, [lensBatchData, pendingCtoCallIndex]);
+  const hasActiveCtoProposal =
+    onChainPendingCto !== null
+      ? onChainPendingCto.active
+      : Boolean(detailQuery.data?.data?.token.pendingCto);
+
+  useEffect(() => {
+    if (!mounted) return;
+    const tick = (): void => {
+      setNowSeconds(Math.floor(Date.now() / 1000));
+    };
+    tick();
+    const intervalMs = hasActiveCtoProposal ? 1_000 : 5_000;
+    const timer = window.setInterval(tick, intervalMs);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [hasActiveCtoProposal, mounted]);
+
+  // Refetch strictly once per confirmed veto tx hash to prevent render/confirmation loops.
+  useEffect(() => {
+    if (
+      !normalizedAddress ||
+      !vetoTxHash ||
+      !vetoReceipt.isSuccess ||
+      handledVetoHashRef.current === vetoTxHash
+    ) {
+      return;
+    }
+    handledVetoHashRef.current = vetoTxHash;
+    void lensBatchQuery.refetch();
+    void queryClient.invalidateQueries({ queryKey: pourQueryKeys.tokenDetail(normalizedAddress) });
+    void queryClient.invalidateQueries({ queryKey: pourQueryKeys.tokensAll() });
+  }, [lensBatchQuery, normalizedAddress, queryClient, vetoReceipt.isSuccess, vetoTxHash]);
+
   if (normalizedAddress === null) {
     return (
       <div className={`min-h-[85vh] ${className}`.trim()}>
@@ -235,29 +370,27 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
     );
   }
 
-  const lensBatch = lensBatchQuery.data as
-    | readonly { readonly status?: string; readonly result?: unknown }[]
-    | undefined;
+  const lensBatch = lensBatchData;
   const lensOverview =
-    lensBatch?.[0]?.status === 'success'
+    lensConfigured && lensBatch?.[0]?.status === 'success'
       ? (lensBatch[0].result as PourLensTokenOverview)
       : undefined;
   const onChainName =
-    lensBatch?.[1]?.status === 'success' && typeof lensBatch[1].result === 'string'
+    lensConfigured && lensBatch?.[1]?.status === 'success' && typeof lensBatch[1].result === 'string'
       ? lensBatch[1].result
       : null;
   const onChainSymbol =
-    lensBatch?.[2]?.status === 'success' && typeof lensBatch[2].result === 'string'
+    lensConfigured && lensBatch?.[2]?.status === 'success' && typeof lensBatch[2].result === 'string'
       ? lensBatch[2].result
       : null;
   const onChainSlot0 =
-    lensBatch?.[3]?.status === 'success'
+    lensConfigured && lensBatch?.[3]?.status === 'success'
       ? (lensBatch[3].result as readonly [bigint, ...unknown[]])
       : undefined;
   const onChainHypeSqrtPriceX96 =
     onChainSlot0 && typeof onChainSlot0[0] === 'bigint' ? onChainSlot0[0] : null;
   const lensPortfolio =
-    lensBatch?.[4]?.status === 'success'
+    lensConfigured && pendingCtoCallIndex !== 4 && lensBatch?.[4]?.status === 'success'
       ? (lensBatch[4].result as PourLensAccountPortfolio)
       : undefined;
 
@@ -379,6 +512,65 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
     Boolean(account) &&
     token.creator !== zeroAddress &&
     account!.toLowerCase() === token.creator.toLowerCase();
+
+  // On-chain getPendingCtoTakeover is authoritative whenever available; fall back to indexed API fields.
+  const effectivePendingCto: PendingCtoTakeover | null =
+    onChainPendingCto !== null
+      ? onChainPendingCto.active
+        ? {
+            proposedLead: onChainPendingCto.proposedLead,
+            executableAt: onChainPendingCto.executableAt,
+            proposedSplits: onChainPendingCto.proposedSplits.map((split) => ({
+              account: split.account,
+              bps: split.bps,
+            })),
+          }
+        : null
+      : (token.pendingCto ?? null);
+  const pendingCtoActive = effectivePendingCto !== null;
+  const effectiveCooldownUntil =
+    onChainPendingCto !== null
+      ? onChainPendingCto.cooldownUntil
+      : (token.ctoVetoCooldownUntil ?? 0);
+  const vetoCooldownActive = effectiveCooldownUntil > effectiveNow;
+  const tokenAgeEligible =
+    token.launchedAt > 0 && effectiveNow - token.launchedAt >= CTO_MIN_TOKEN_AGE_SECONDS;
+  const canApplyForCto =
+    mounted &&
+    tokenAgeEligible &&
+    token.vaultMode !== 5 &&
+    !pendingCtoActive &&
+    !vetoCooldownActive &&
+    !canEditMetadata;
+  const vetoBusy = isVetoWriting || vetoReceipt.isLoading;
+  const vetoDisplayError =
+    vetoError ??
+    (vetoReceipt.isError
+      ? formatWalletError(vetoReceipt.error, 'CTO veto transaction reverted.')
+      : null);
+
+  async function handleVetoCto(): Promise<void> {
+    if (!normalizedAddress || vetoBusy) return;
+    setVetoError(null);
+    if (!hookConfigured) {
+      setVetoError('LaunchHook contract address is not configured.');
+      return;
+    }
+    if (!onConfiguredChain) {
+      setVetoError(`Switch wallet to ${webConfig.chain.name} (${webConfig.chainId}) to veto.`);
+      return;
+    }
+    try {
+      await writeVetoAsync({
+        address: launchHookAddress,
+        abi: LAUNCH_HOOK_ABI,
+        functionName: 'vetoCtoTakeover',
+        args: [normalizedAddress],
+      });
+    } catch (err) {
+      setVetoError(formatWalletError(err, 'CTO veto transaction failed.'));
+    }
+  }
 
   return (
     <div className={`min-h-[85vh] min-w-0 pb-16 lg:pb-0 ${className}`.trim()}>
@@ -505,9 +697,135 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
             <i style={{ background: badgeSummary.dotColor }} aria-hidden="true" />
             <span>{badgeSummary.text}</span>
           </span>
-          {token.isCto && <AssetBadge tag="cto" size="sm" />}
+          {token.isCto && (
+            <AssetBadge tag={getCtoBadgeTag(token.ctoOriginAddress)} size="sm" />
+          )}
+          {canApplyForCto && (
+            <Link
+              href={`/cto?token=${normalizedAddress}`}
+              className="inline-flex items-center rounded-full border border-[var(--line)] bg-[var(--raise)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--ink2)] transition-colors hover:border-[var(--ink)] hover:text-[var(--ink)]"
+            >
+              Apply for CTO
+            </Link>
+          )}
+          {mounted &&
+            vetoCooldownActive &&
+            !pendingCtoActive &&
+            token.vaultMode !== 5 &&
+            tokenAgeEligible &&
+            !canEditMetadata && (
+              <span className="font-mono text-[11px] text-[var(--ink2)]">
+                CTO cooldown: {formatDaysHours(effectiveCooldownUntil - effectiveNow)} left
+              </span>
+            )}
         </div>
       </header>
+
+      {pendingCtoActive && effectivePendingCto && (
+        <section
+          role="region"
+          aria-label="Community Takeover Proposed (48h Timelock)"
+          data-testid="cto-challenge-banner"
+          className="mb-6 rounded-2xl border border-[var(--m2)]/50 bg-[color-mix(in_srgb,var(--m2)_12%,var(--paper))] p-4 text-[var(--ink)] sm:p-5"
+        >
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+            <div className="min-w-0 space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-[var(--pour-accent-text)]" aria-hidden="true" />
+                <h2 className="text-sm font-bold text-[var(--ink)]">
+                  Community Takeover Proposed (48h Timelock)
+                </h2>
+                <span className="rounded-full border border-[var(--m2)]/40 bg-[var(--raise)] px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[var(--pour-accent-text)]">
+                  {effectiveNow >= effectivePendingCto.executableAt
+                    ? 'Timelock elapsed: ready for governance execution'
+                    : `${formatCountdown(effectivePendingCto.executableAt - effectiveNow)} remaining`}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--ink2)]">
+                <span>Proposed CTO lead:</span>
+                <CopyAddress address={effectivePendingCto.proposedLead} className="px-2 py-0.5 text-[11px]" />
+              </div>
+
+              {effectivePendingCto.proposedSplits.length > 0 && (
+                <div className="space-y-1 text-xs text-[var(--ink2)]">
+                  <p className="font-semibold text-[var(--ink)]">Proposed team fee splits:</p>
+                  <ul className="flex flex-wrap gap-2">
+                    {effectivePendingCto.proposedSplits.map((split) => (
+                      <li
+                        key={`${split.account}-${split.bps}`}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--line)] bg-[var(--raise)] px-2 py-1 font-mono text-[11px] text-[var(--ink)]"
+                      >
+                        <span>{formatShortMonoAddress(split.account)}</span>
+                        <span className="font-bold text-[var(--pour-accent-text)]">
+                          {formatBps(split.bps)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {!canEditMetadata && (
+                <p className="text-xs text-[var(--ink2)]">
+                  The current creator can veto on-chain before the countdown ends.
+                </p>
+              )}
+
+              {vetoDisplayError && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-[var(--down)]/30 bg-[var(--down)]/10 px-3 py-2 text-xs font-medium text-[var(--down)]"
+                >
+                  {vetoDisplayError}
+                </div>
+              )}
+
+              {vetoTxHash && (
+                <div
+                  role="status"
+                  className="flex flex-wrap items-center gap-3 text-xs font-semibold text-[var(--ink)]"
+                >
+                  {vetoReceipt.isSuccess ? (
+                    <span className="inline-flex items-center gap-1.5 text-[var(--up)]">
+                      <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>CTO vetoed. Refreshing on-chain status.</span>
+                    </span>
+                  ) : vetoReceipt.isError ? (
+                    <span className="text-[var(--down)]">Veto transaction failed.</span>
+                  ) : (
+                    <span>Veto transaction pending...</span>
+                  )}
+                  <a
+                    href={getExplorerTxUrl(vetoTxHash, webConfig.chainId)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-mono underline"
+                  >
+                    <span>Explorer</span>
+                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                  </a>
+                </div>
+              )}
+            </div>
+
+            {canEditMetadata && (
+              <div className="shrink-0">
+                <button
+                  type="button"
+                  disabled={vetoBusy || vetoReceipt.isSuccess}
+                  onClick={() => {
+                    void handleVetoCto();
+                  }}
+                  className="pour-btn pour-btn-solid pour-btn-sm disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {vetoBusy ? 'Submitting veto...' : "I'm still active: Veto CTO"}
+                </button>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
 
       {/* Main 2-column token grid (.tgrid) */}
       <div className="pour-tgrid">
@@ -579,6 +897,14 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
           tokenAddress={getAddress(token.address)}
           tokenSymbol={token.symbol}
           initialMetadata={indexerDetail?.metadata ?? null}
+          initialImageUrl={token.imageUrl}
+          poolId={token.poolId as Hex}
+          totalFeeBps={token.totalFeeBps}
+          feeLocked={token.feeLocked}
+          onOnChainUpdated={() => {
+            void lensBatchQuery.refetch();
+            void detailQuery.refetch();
+          }}
           onClose={() => setEditDetailsOpen(false)}
         />
       )}

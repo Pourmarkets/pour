@@ -376,6 +376,8 @@ export function buildTokenSummaryFromLens(params: {
         ? onChainDividendsUsd.toFixed(2)
         : (indexerToken?.totalDividendsUsd ?? '0'),
     imageUrl: indexerToken?.imageUrl ?? null,
+    pendingCto: indexerToken?.pendingCto ?? null,
+    ctoVetoCooldownUntil: indexerToken?.ctoVetoCooldownUntil ?? null,
   };
 }
 

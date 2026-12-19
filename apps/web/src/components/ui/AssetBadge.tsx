@@ -1,5 +1,5 @@
 import { ELYSIUM_ADDRESSES, HARD_ASSET_CATALOG } from '@pour/shared';
-import { getAddress, isAddress } from 'viem';
+import { getAddress, isAddress, zeroAddress } from 'viem';
 import { shortenAddress } from '@/lib/format';
 
 export type AssetTone = 'gold' | 'silver' | 'spacex' | 'emerald' | 'x-claim' | 'cto';
@@ -22,6 +22,7 @@ const TONE_CLASS_MAP: Record<AssetTone, string> = {
 const SPECIAL_TAG_MAP: Record<string, AssetMeta> = {
   'x-claimable': { symbol: 'X', label: 'X-Claimable', tone: 'x-claim' },
   cto: { symbol: 'CTO', label: 'Montra CTO', tone: 'cto' },
+  'community-cto': { symbol: 'CTO', label: 'Community CTO', tone: 'cto' },
   gold: { symbol: 'GOLD', label: 'Gold', tone: 'gold' },
   silver: { symbol: 'SILVER', label: 'Silver', tone: 'silver' },
   spacex: { symbol: 'EQSPCX', label: 'SpaceX', tone: 'spacex' },
@@ -107,6 +108,17 @@ export function resolveAssetMeta(addressOrTag: string | null | undefined): Asset
   }
 
   return { symbol: trimmed, label: trimmed, tone: 'silver' };
+}
+
+/** Resolves the AssetBadge tag distinguishing migrated Montra CTOs from native POUR Community CTOs. */
+export function getCtoBadgeTag(
+  ctoOriginAddress: string | null | undefined,
+): 'cto' | 'community-cto' {
+  const trimmed = ctoOriginAddress?.trim() ?? '';
+  if (trimmed.length > 0 && trimmed.toLowerCase() !== zeroAddress) {
+    return 'cto';
+  }
+  return 'community-cto';
 }
 
 export interface AssetBadgeProps {
