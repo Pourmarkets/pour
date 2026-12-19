@@ -4,6 +4,7 @@ import type { InfiniteData, QueryClient } from '@tanstack/react-query';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { formatUnits, getAddress, isAddress } from 'viem';
+import { resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { getWebConfig } from '@/lib/config';
 import { formatHypeFromWei } from '@/lib/format';
 import {
@@ -11,6 +12,7 @@ import {
   recordTokenLaunchEnter,
   recordTokenTradeUpdate,
 } from '@/lib/liveFeed';
+import { getAssetDecimals } from '@/lib/pool';
 import type { CandlesQuery, ClaimsQuery, TokensQuery, UnclaimedXVaultsQuery } from '@/lib/api';
 import type { TokenSummary } from '@/lib/schemas';
 import {
@@ -184,19 +186,21 @@ export function prependLaunchedTokenToCache(queryClient: QueryClient, launched: 
 
 const FIXED_TOKEN_SUPPLY = 1_000_000_000;
 
-function formatTradeQuoteAmount(rawAmountQuote: string): string {
+function formatTradeQuoteAmount(rawAmountQuote: string, decimals: number): string | null {
+  let val = Number.NaN;
   try {
-    const val = Number.parseFloat(formatUnits(BigInt(rawAmountQuote), 18));
-    if (Number.isFinite(val) && val > 0) {
-      return val >= 100 ? val.toFixed(0) : val.toFixed(1);
-    }
+    val = Number.parseFloat(formatUnits(BigInt(rawAmountQuote.trim()), decimals));
   } catch {
-    const num = Number.parseFloat(rawAmountQuote);
-    if (Number.isFinite(num) && num > 0) {
-      return num >= 100 ? num.toFixed(0) : num.toFixed(1);
-    }
+    val = Number.parseFloat(rawAmountQuote);
   }
-  return '1.0';
+  if (!Number.isFinite(val) || val <= 0) {
+    return null;
+  }
+  if (val >= 100) return val.toFixed(0);
+  if (val >= 1) return val.toFixed(1);
+  if (val >= 0.01) return val.toFixed(2).replace(/0$/, '');
+  if (val >= 0.0001) return val.toFixed(4).replace(/0+$/, '');
+  return val.toFixed(6).replace(/0+$/, '');
 }
 
 /** Patches a single token in every cached tokens query in place without triggering a full refetch. */
@@ -216,11 +220,13 @@ export function patchTokenTradeInCache(
     Number.isFinite(parsedVol24h) && parsedVol24h >= 0 ? trade.volume24hUsd! : null;
 
   let matchedSymbol: string | null = null;
+  let matchedQuoteAsset: string | null = null;
   let changeDeltaPct = trade.isBuy ? 0.4 : -0.4;
 
   const patchItem = (item: TokenSummary): TokenSummary => {
     if (item.address.toLowerCase() !== targetLower) return item;
     matchedSymbol = item.symbol;
+    matchedQuoteAsset = item.quoteAsset;
     const prevPrice = Number.parseFloat(item.priceUsd);
     if (safeNextPrice !== null && Number.isFinite(prevPrice) && prevPrice > 0) {
       changeDeltaPct = ((safeNextPrice - prevPrice) / prevPrice) * 100;
@@ -319,10 +325,17 @@ export function patchTokenTradeInCache(
   });
 
   const labelSymbol = matchedSymbol ?? `${trade.token.slice(0, 6)}…${trade.token.slice(-4)}`;
-  const amt = formatTradeQuoteAmount(trade.amountQuote);
+  const quoteDecimals = matchedQuoteAsset ? getAssetDecimals(matchedQuoteAsset) : null;
+  const quoteSymbol = matchedQuoteAsset ? resolveAssetMeta(matchedQuoteAsset).symbol : null;
+  const amt =
+    quoteDecimals !== null ? formatTradeQuoteAmount(trade.amountQuote, quoteDecimals) : null;
+  const verb = trade.isBuy ? 'Buy' : 'Sell';
   pushLiveEvent({
     kind: 'trade',
-    text: `${trade.isBuy ? 'Buy' : 'Sell'} ${amt} HYPE of $${labelSymbol}`,
+    text:
+      amt !== null && quoteSymbol !== null
+        ? `${verb} ${amt} ${quoteSymbol} of $${labelSymbol}`
+        : `${verb} $${labelSymbol}`,
     tokenAddress: trade.token,
     symbol: matchedSymbol ?? undefined,
     isBuy: trade.isBuy,

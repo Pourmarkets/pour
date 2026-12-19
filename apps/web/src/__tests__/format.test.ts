@@ -17,6 +17,8 @@ describe('deterministic en-US formatters', () => {
     expect(formatUsd(0)).toBe('$0.00');
     expect(formatUsd('1234.5')).toBe('$1,234.50');
     expect(formatUsd('0.00125')).toBe('$0.00125');
+    expect(formatUsd('0.00000285')).toBe('$0.00000285');
+    expect(formatUsd('0.00000303')).toBe('$0.00000303');
     expect(formatUsd('12.3456', 2)).toBe('$12.35');
     expect(formatUsd('not-a-number')).toBe('$0.00');
   });

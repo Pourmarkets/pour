@@ -26,7 +26,7 @@ afterEach(() => {
 });
 
 describe('Part 6: sitemap routes and non-zero token 404 (audit M15, M16)', () => {
-  it('includes /markets, /fees, and all 22 /docs/<slug> routes while excluding wallet-only /portfolio and /claim', () => {
+  it('includes /markets, /fees, /claim, and all 22 /docs/<slug> routes while excluding wallet-only /portfolio', () => {
     const entries = sitemap();
     const urls = entries.map((entry) => entry.url);
 
@@ -35,6 +35,7 @@ describe('Part 6: sitemap routes and non-zero token 404 (audit M15, M16)', () =>
     expect(urls).toContain('https://pourmarkets.xyz/fees');
     expect(urls).toContain('https://pourmarkets.xyz/launch');
     expect(urls).toContain('https://pourmarkets.xyz/arena');
+    expect(urls).toContain('https://pourmarkets.xyz/claim');
     expect(urls).toContain('https://pourmarkets.xyz/cto');
     expect(urls).toContain('https://pourmarkets.xyz/docs');
 
@@ -43,7 +44,6 @@ describe('Part 6: sitemap routes and non-zero token 404 (audit M15, M16)', () =>
     }
 
     expect(urls).not.toContain('https://pourmarkets.xyz/portfolio');
-    expect(urls).not.toContain('https://pourmarkets.xyz/claim');
     for (const url of urls) {
       expect(url).not.toContain('#');
     }

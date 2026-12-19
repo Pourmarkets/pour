@@ -217,7 +217,7 @@ export function deriveHypeUsdFromV3Slot0(sqrtPriceX96: bigint | undefined | null
 
 /** Resolves live HYPE/USD preferring fresh `/v1/stats`, falling back directly to on-chain WHYPE/USDC V3 `slot0()`. */
 export function resolveEffectiveLiveHypeUsd(params: {
-  readonly stats?: Pick<CanonicalStats, 'hypeUsdPrice' | 'hypeUsdAsOf'> | null;
+  readonly stats?: Pick<CanonicalStats, 'hypeUsdPrice' | 'hypeUsdAsOf' | 'quoteUsdPrices'> | null;
   readonly onChainSqrtPriceX96?: bigint | null;
   readonly nowSeconds?: number;
 }): LiveHypeUsdStatus {
@@ -263,13 +263,14 @@ export function derivePriceQuoteFromSqrtPriceX96(params: {
   return Number.isFinite(val) && val >= 0 ? val : null;
 }
 
-/** Computes USD amount for a known-price asset (`HYPE`/`WHYPE` or `USDC`), returning null when price is unknown. */
+/** Computes USD amount for a known-price asset (`USDC`, `HYPE`/`WHYPE`, or any live quote in `livePrice.quoteUsdPrices`), returning null when price is unknown. */
 export function computeAssetAmountUsd(
   rawAmount: bigint,
   assetAddress: Address | string,
   livePrice: LiveHypeUsdStatus,
 ): number | null {
-  const normalized = getAddress(assetAddress).toLowerCase();
+  const checksummed = getAddress(assetAddress);
+  const normalized = checksummed.toLowerCase();
   const decimals = getAssetDecimals(normalized);
   const human = Number.parseFloat(formatUnits(rawAmount, decimals));
   if (!Number.isFinite(human) || human < 0) return null;
@@ -277,9 +278,20 @@ export function computeAssetAmountUsd(
   if (normalized === ELYSIUM_ADDRESSES.USDC.toLowerCase()) {
     return human;
   }
+  if (!livePrice.isFresh) {
+    return null;
+  }
   if (normalized === zeroAddress || normalized === ELYSIUM_ADDRESSES.WHYPE.toLowerCase()) {
-    if (!livePrice.isFresh || livePrice.priceUsd === null) return null;
+    if (livePrice.priceUsd === null) return null;
     return human * livePrice.priceUsd;
+  }
+  const quoteUsdRaw =
+    livePrice.quoteUsdPrices?.[normalized] ?? livePrice.quoteUsdPrices?.[checksummed];
+  if (typeof quoteUsdRaw === 'string') {
+    const unitUsd = Number(quoteUsdRaw);
+    if (Number.isFinite(unitUsd) && unitUsd > 0) {
+      return human * unitUsd;
+    }
   }
   return null;
 }
@@ -452,7 +464,7 @@ export function mergeArenaLeaderboardWithLens(params: {
   });
   const referrers = rawReferrers.map((ref, idx) => ({
     referrer: ref.referrer,
-    rank: idx + 1,
+    rank: idx,
     feesHype: ref.feesHype.toString(),
     uniqueUsers: ref.uniqueUsers,
     score: ref.score.toString(),

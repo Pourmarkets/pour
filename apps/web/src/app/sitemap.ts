@@ -2,7 +2,16 @@ import type { MetadataRoute } from 'next';
 import { getWebConfig } from '@/lib/config';
 import { ALL_DOC_SECTIONS, getDocHref } from '@/lib/docs';
 
-const PUBLIC_ROUTES = ['/', '/markets', '/launch', '/arena', '/fees', '/cto', '/docs'] as const;
+const PUBLIC_ROUTES = [
+  '/',
+  '/markets',
+  '/launch',
+  '/arena',
+  '/fees',
+  '/claim',
+  '/cto',
+  '/docs',
+] as const;
 
 export default function sitemap(): MetadataRoute.Sitemap {
   const baseUrl = getWebConfig().siteUrl;

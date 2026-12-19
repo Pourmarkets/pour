@@ -10,7 +10,7 @@ import { getWebConfig } from '@/lib/config';
 export const revalidate = 30;
 
 export const metadata: Metadata = {
-  title: 'POUR · Memes with something real inside',
+  title: { absolute: 'POUR · Memes with something real inside' },
   description:
     'Launch a token on Elysium in one transaction. Its trading fees can pay holders in bitcoin or stocks. No launch fee, and the liquidity is locked for good.',
 };

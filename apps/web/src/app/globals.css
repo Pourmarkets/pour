@@ -475,7 +475,7 @@ html.pour-theme-ready body {
 }
 
 .pour-amenu-out {
-  color: #B42318;
+  color: var(--down);
 }
 
 .pour-wbar {
@@ -508,6 +508,12 @@ html.pour-theme-ready body {
   padding: 8px 14px;
   cursor: pointer;
   white-space: nowrap;
+}
+
+@media (max-width: 1023px) {
+  .pour-wbar {
+    bottom: 84px;
+  }
 }
 
 /* Wallet modal */
@@ -1632,11 +1638,17 @@ html.pour-theme-ready body {
   font-size: 15px;
   border: 1.5px solid var(--line);
   border-radius: 999px;
-  padding: 0 16px;
+  padding: 0 36px 0 16px;
   height: 44px;
   min-height: 44px;
-  line-height: 1;
-  background: var(--raise);
+  line-height: 40px;
+  appearance: none;
+  -webkit-appearance: none;
+  background-color: var(--raise);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%238A8175' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 14px center;
+  background-size: 12px 12px;
   color: var(--ink);
   cursor: pointer;
 }
@@ -2336,8 +2348,9 @@ a.pour-mrow:hover {
 }
 
 .pour-pcard {
-  background: var(--ink);
-  color: var(--paper);
+  background: var(--esp);
+  color: var(--esp-ink);
+  border: 1.5px solid color-mix(in srgb, var(--esp-ink) 14%, transparent);
   border-radius: 28px;
   padding: 26px;
   display: grid;
@@ -2350,7 +2363,7 @@ a.pour-mrow:hover {
   font-size: 28px;
   line-height: 1;
   font-variation-settings: 'wdth' 80;
-  color: var(--paper);
+  color: var(--esp-ink);
 }
 
 .pour-pcard .pour-tok small {
@@ -2373,11 +2386,11 @@ a.pour-mrow:hover {
 }
 
 .pour-pcard-badge {
-  border-color: color-mix(in srgb, var(--paper) 30%, transparent);
+  border-color: color-mix(in srgb, var(--esp-ink) 30%, transparent);
   width: max-content;
   max-width: 100%;
   white-space: normal;
-  color: var(--paper);
+  color: var(--esp-ink);
 }
 
 .pour-split {
@@ -2395,7 +2408,7 @@ a.pour-mrow:hover {
 
 .pour-split .pour-pipe {
   height: 12px;
-  background: color-mix(in srgb, var(--paper) 18%, transparent);
+  background: color-mix(in srgb, var(--esp-ink) 18%, transparent);
 }
 
 .pour-split .pour-pipe i {

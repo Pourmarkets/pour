@@ -29,6 +29,7 @@ import {
 } from 'viem';
 import {
   useAccount,
+  useBalance,
   useChainId,
   usePublicClient,
   useReadContract,
@@ -116,8 +117,10 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
   const [slippageBps, setSlippageBps] = useState(100);
   const [keepQuote, setKeepQuote] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [isSimulating, setIsSimulating] = useState(false);
   const [nowSeconds, setNowSeconds] = useState<number | null>(null);
   const amountInputRef = useRef<HTMLInputElement | null>(null);
+  const submittingRef = useRef(false);
   const lastSubmittedSideRef = useRef<'buy' | 'sell'>('buy');
   const handledApproveHashRef = useRef<Hex | null>(null);
   const handledSwapHashRef = useRef<Hex | null>(null);
@@ -161,12 +164,14 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
   const tokenAddress = getAddress(token.address);
   const quoteAddress = getAddress(token.quoteAsset);
   const isNativeQuote = quoteAddress === zeroAddress;
+  const effectiveKeepQuote = isNativeQuote ? false : keepQuote;
   const quoteMeta = resolveAssetMeta(quoteAddress);
   const quoteDecimals = getAssetDecimals(quoteAddress);
-  const sellOutputDecimals = keepQuote && !isNativeQuote ? quoteDecimals : 18;
-  const sellOutputSymbol = keepQuote && !isNativeQuote ? quoteMeta.symbol : 'HYPE';
+  const sellOutputDecimals = effectiveKeepQuote ? quoteDecimals : 18;
+  const sellOutputSymbol = effectiveKeepQuote ? quoteMeta.symbol : 'HYPE';
   const sellMaxFractionDigits =
     sellOutputDecimals === 6 ? 2 : sellOutputDecimals === 8 ? 6 : 4;
+  const walletReady = mounted && isConnected && Boolean(address);
 
   const derivedPool = useMemo(
     () =>
@@ -225,6 +230,14 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
     return !evaluatePairRouteMulticallResults(quoteAddress, pairRouteData);
   }, [contractsReady, isNativeQuote, pairRouteContracts.length, pairRouteData, quoteAddress]);
 
+  const { data: nativeBalanceData } = useBalance({
+    address,
+    chainId: webConfig.chainId,
+    query: {
+      enabled: walletReady,
+    },
+  });
+
   const { data: tokenBalanceData, refetch: refetchBalance } = useReadContract({
     address: tokenAddress,
     abi: ERC20_ABI,
@@ -232,7 +245,7 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
     args: address ? [address] : undefined,
     chainId: webConfig.chainId,
     query: {
-      enabled: mounted && isConnected && Boolean(address) && contractsReady,
+      enabled: walletReady && contractsReady,
       placeholderData: keepPreviousData,
     },
   });
@@ -331,8 +344,10 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
     return derivedPool.poolKey;
   }, [derivedPool.poolKey, onChainPoolKeyData]);
 
-  const walletReady = mounted && isConnected && Boolean(address);
-  const tokenBalanceWei = typeof tokenBalanceData === 'bigint' ? tokenBalanceData : 0n;
+  const nativeBalanceLoaded = typeof nativeBalanceData?.value === 'bigint';
+  const nativeBalanceWei = nativeBalanceLoaded ? nativeBalanceData.value : 0n;
+  const tokenBalanceLoaded = typeof tokenBalanceData === 'bigint';
+  const tokenBalanceWei = tokenBalanceLoaded ? tokenBalanceData : 0n;
   const noSellBalance =
     side === 'sell' && walletReady && contractsReady && tokenBalanceData === 0n;
   const currentAllowanceWei = typeof allowanceData === 'bigint' ? allowanceData : 0n;
@@ -415,7 +430,7 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
       resolvedPoolKey.hooks,
       side,
       debouncedWei.toString(),
-      keepQuote,
+      effectiveKeepQuote,
       v3FeeTier,
       effectiveReferrer,
       isAntiSniperActive ? `sniper-${Math.floor(Number(effectiveBuyFeeBps) / 100)}` : 'base',
@@ -451,7 +466,7 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
         poolKey: resolvedPoolKey,
         memeInWei: debouncedWei,
         referrer: effectiveReferrer,
-        keepQuote,
+        keepQuote: effectiveKeepQuote,
         v3FeeTier,
       });
     },
@@ -476,6 +491,26 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
   const highPriceImpact = priceImpactPct !== null && priceImpactPct > HIGH_PRICE_IMPACT_PCT;
 
   const allowanceLoaded = typeof allowanceData === 'bigint';
+  const insufficientBuyBalance =
+    side === 'buy' &&
+    walletReady &&
+    onConfiguredChain &&
+    nativeBalanceLoaded &&
+    hypeInWei > nativeBalanceWei;
+  const insufficientSellBalance =
+    side === 'sell' &&
+    walletReady &&
+    contractsReady &&
+    tokenBalanceLoaded &&
+    !noSellBalance &&
+    memeSellWei > tokenBalanceWei;
+  const checkingSellAllowance =
+    side === 'sell' &&
+    walletReady &&
+    contractsReady &&
+    onConfiguredChain &&
+    !noSellBalance &&
+    !allowanceLoaded;
   const needsApproval =
     side === 'sell' &&
     walletReady &&
@@ -483,11 +518,12 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
     onConfiguredChain &&
     tokenBalanceWei > 0n &&
     memeSellWei > 0n &&
+    !insufficientSellBalance &&
     allowanceLoaded &&
     currentAllowanceWei < memeSellWei;
   const isApproving = isApproveWriting || isApproveConfirming;
   const isSwapping = isWriting || isConfirming;
-  const txBusy = isApproving || isSwapping;
+  const txBusy = isApproving || isSwapping || isSimulating;
 
   function focusTradePanel(targetSide: 'buy' | 'sell'): void {
     setSide(targetSide);
@@ -526,6 +562,7 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
   }
 
   async function handleExecuteTrade(): Promise<void> {
+    if (submittingRef.current || txBusy) return;
     setFeedback(null);
     if (!walletReady) {
       setWalletOpen(true);
@@ -550,10 +587,16 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
     const submitTimestamp = Math.floor(Date.now() / 1000);
     const deadline = BigInt(submitTimestamp + 300);
 
+    submittingRef.current = true;
+    setIsSimulating(true);
     try {
       if (side === 'buy') {
         if (hypeInWei <= 0n) {
           setFeedback('Enter a HYPE amount greater than zero.');
+          return;
+        }
+        if (insufficientBuyBalance) {
+          setFeedback('Insufficient HYPE balance');
           return;
         }
         let submitEstimatedOut = estimatedMemeOut;
@@ -587,6 +630,14 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
           setFeedback(`Enter a $${token.symbol} amount greater than zero.`);
           return;
         }
+        if (insufficientSellBalance) {
+          setFeedback(`Insufficient $${token.symbol} balance`);
+          return;
+        }
+        if (!allowanceLoaded) {
+          setFeedback('Checking allowance…');
+          return;
+        }
         if (needsApproval) {
           setFeedback(`Approve $${token.symbol} before selling.`);
           return;
@@ -600,7 +651,7 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
             poolKey: resolvedPoolKey,
             memeInWei: memeSellWei,
             referrer: effectiveReferrer,
-            keepQuote,
+            keepQuote: effectiveKeepQuote,
             v3FeeTier,
           }).catch(() => ({ amountOut: 0n, priceImpactPct: null }));
           submitSellOut = fresh.amountOut;
@@ -620,7 +671,7 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
             memeSellWei,
             minOut,
             effectiveReferrer,
-            keepQuote,
+            effectiveKeepQuote,
             v3FeeTier,
             deadline,
           ],
@@ -628,6 +679,9 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
       }
     } catch (error) {
       setFeedback(formatWalletError(error, 'Swap transaction failed.'));
+    } finally {
+      submittingRef.current = false;
+      setIsSimulating(false);
     }
   }
 
@@ -702,7 +756,14 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
             <div className="pour-inp">
               <div className="flex items-center justify-between gap-2">
                 <label htmlFor="zap-buy-input">You pay (HYPE)</label>
-                <span className="font-mono text-[11px] font-semibold text-[var(--ink2)]">HYPE</span>
+                <span
+                  data-testid="zap-hype-balance"
+                  className="font-mono text-[11px] font-semibold tabular-nums text-[var(--ink2)]"
+                >
+                  {walletReady && nativeBalanceLoaded
+                    ? `Bal: ${formatTokenAmount(nativeBalanceWei, 18, 4)} HYPE`
+                    : 'HYPE'}
+                </span>
               </div>
 
               <input
@@ -734,6 +795,16 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
                 ))}
               </div>
             </div>
+
+            {insufficientBuyBalance && (
+              <p
+                data-testid="zap-insufficient-balance"
+                role="alert"
+                className="text-xs font-semibold text-[var(--pour-negative)]"
+              >
+                Insufficient HYPE balance
+              </p>
+            )}
 
             <div className="space-y-1.5 text-[14px] text-[var(--ink2)]">
               <p>
@@ -810,36 +881,46 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
               </div>
             </div>
 
-            <div className="flex items-center justify-between gap-3 rounded-[14px] border border-[var(--line)] bg-[var(--paper)] p-3">
-              <div className="min-w-0">
-                <p className="text-xs font-bold text-[var(--ink)]">
-                  Keep pair asset ({quoteMeta.symbol})
-                </p>
-                <p className="text-[11px] text-[var(--ink2)]">
-                  {isNativeQuote
-                    ? 'Pool already trades in HYPE.'
-                    : `Receive ${quoteMeta.symbol} directly instead of HYPE.`}
-                </p>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={keepQuote}
-                aria-label="Keep Quote Asset"
-                onClick={() => setKeepQuote((prev) => !prev)}
-                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors ${
-                  keepQuote
-                    ? 'border-[var(--ink)] bg-[var(--ink)]'
-                    : 'border-[var(--line)] bg-[var(--sand)]'
-                }`}
+            {insufficientSellBalance && (
+              <p
+                data-testid="zap-insufficient-balance"
+                role="alert"
+                className="text-xs font-semibold text-[var(--pour-negative)]"
               >
-                <span
-                  className={`inline-block h-4 w-4 rounded-full bg-[var(--paper)] shadow-xs transition-transform ${
-                    keepQuote ? 'translate-x-5' : 'translate-x-1'
+                Insufficient ${token.symbol} balance
+              </p>
+            )}
+
+            {!isNativeQuote && (
+              <div className="flex items-center justify-between gap-3 rounded-[14px] border border-[var(--line)] bg-[var(--paper)] p-3">
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-[var(--ink)]">
+                    Keep pair asset ({quoteMeta.symbol})
+                  </p>
+                  <p className="text-[11px] text-[var(--ink2)]">
+                    Receive {quoteMeta.symbol} directly instead of HYPE.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={keepQuote}
+                  aria-label="Keep Quote Asset"
+                  onClick={() => setKeepQuote((prev) => !prev)}
+                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors ${
+                    keepQuote
+                      ? 'border-[var(--ink)] bg-[var(--ink)]'
+                      : 'border-[var(--line)] bg-[var(--sand)]'
                   }`}
-                />
-              </button>
-            </div>
+                >
+                  <span
+                    className={`inline-block h-4 w-4 rounded-full bg-[var(--paper)] shadow-xs transition-transform ${
+                      keepQuote ? 'translate-x-5' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+            )}
 
             <div className="space-y-1.5 text-[14px] text-[var(--ink2)]">
               {noSellBalance ? (
@@ -1006,7 +1087,14 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
           disabled={
             pairHasNoMarket ||
             isSwitchingChain ||
-            (walletReady && onConfiguredChain && (txBusy || needsApproval || noSellBalance))
+            (walletReady &&
+              onConfiguredChain &&
+              (txBusy ||
+                needsApproval ||
+                noSellBalance ||
+                checkingSellAllowance ||
+                insufficientBuyBalance ||
+                insufficientSellBalance))
           }
           onClick={() => {
             void handleExecuteTrade();
@@ -1020,15 +1108,17 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
                 ? isSwitchingChain
                   ? 'Check your wallet…'
                   : 'Switch to Elysium to trade'
-                : isSwapping
-                  ? side === 'buy'
-                    ? 'Swapping...'
-                    : 'Selling...'
-                  : isApproving
-                    ? `Approving $${token.symbol}...`
-                    : side === 'buy'
-                      ? `Buy $${token.symbol}`
-                      : `Sell $${token.symbol}`}
+                : checkingSellAllowance
+                  ? 'Checking allowance…'
+                  : isSwapping || isSimulating
+                    ? side === 'buy'
+                      ? 'Swapping...'
+                      : 'Selling...'
+                    : isApproving
+                      ? `Approving $${token.symbol}...`
+                      : side === 'buy'
+                        ? `Buy $${token.symbol}`
+                        : `Sell $${token.symbol}`}
           </span>
         </button>
       </section>

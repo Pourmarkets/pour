@@ -150,9 +150,6 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
   // a) The basics
   const [name, setName] = useState('');
   const [symbol, setSymbol] = useState('');
-  const [description, setDescription] = useState('');
-  const [socialX, setSocialX] = useState('');
-  const [socialWebsite, setSocialWebsite] = useState('');
   const [preparedIcon, setPreparedIcon] = useState<PreparedTokenIcon | null>(null);
   const [iconError, setIconError] = useState<string | null>(null);
 
@@ -458,42 +455,16 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     cursor += goldCount;
     const pairMarketResults = registryMulticallData.slice(cursor, cursor + pairMarketChecks);
 
-    // Every required registry, timestamp, filler, gold, and V4 PoolManager extsload read must succeed;
-    // partial or failed reads fail closed so no unverified asset is offered.
+    // Require chain block timestamp and core registry reads, while isolating individual
+    // asset/filler/gold/pool reverts so one inactive Tier-3 token cannot fail-close live pairs.
     const timestampOk =
       timestampResult?.status === 'success' &&
       typeof timestampResult.result === 'bigint' &&
       timestampResult.result > 0n;
-    const allQuotesOk = quoteResults.every((item) => item?.status === 'success');
-    const allRewardsOk = rewardResults.every((item) => item?.status === 'success');
-    const allRoutesOk = routeResults.every((item) => item?.status === 'success');
-    const allFillerBalOk = fillerBalResults.every((item) => item?.status === 'success');
-    const allFillerRateOk = fillerRateResults.every((item) => item?.status === 'success');
-    const allGoldOk =
-      goldSupplyResults.every((item) => item?.status === 'success') &&
-      goldHypeRouteResults.every((item) => item?.status === 'success') &&
-      goldUsdcRouteResults.every((item) => item?.status === 'success') &&
-      goldFillerBalResults.every((item) => item?.status === 'success') &&
-      goldHypeRateResults.every((item) => item?.status === 'success') &&
-      goldUsdcRateResults.every((item) => item?.status === 'success');
-    const allPairV4ChecksOk = nonNativeQuoteOptions.every((_, i) => {
-      const base = i * PAIR_ROUTE_CALLS_PER_ASSET;
-      return (
-        pairMarketResults[base]?.status === 'success' &&
-        pairMarketResults[base + 1]?.status === 'success'
-      );
-    });
+    const anyQuotesOk = quoteResults.some((item) => item?.status === 'success');
+    const anyRewardsOk = rewardResults.some((item) => item?.status === 'success');
 
-    if (
-      !timestampOk ||
-      !allQuotesOk ||
-      !allRewardsOk ||
-      !allRoutesOk ||
-      !allFillerBalOk ||
-      !allFillerRateOk ||
-      !allGoldOk ||
-      !allPairV4ChecksOk
-    ) {
+    if (!timestampOk || !anyQuotesOk || !anyRewardsOk) {
       return failClosed;
     }
 
@@ -514,7 +485,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     const quotes = new Set<string>();
     for (let i = 0; i < quoteCount; i += 1) {
       const addrLower = getAddress(DIRECT_QUOTE_OPTIONS[i]!.address).toLowerCase();
-      if (quoteResults[i]?.result === true) {
+      if (quoteResults[i]?.status === 'success' && quoteResults[i]?.result === true) {
         quotes.add(addrLower);
       }
     }
@@ -522,7 +493,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     const rewards = new Set<string>();
     for (let i = 0; i < rewardCount; i += 1) {
       const addrLower = getAddress(DIVIDEND_REWARD_OPTIONS[i]!.address).toLowerCase();
-      if (rewardResults[i]?.result === true) {
+      if (rewardResults[i]?.status === 'success' && rewardResults[i]?.result === true) {
         rewards.add(addrLower);
       }
     }
@@ -530,7 +501,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     const v3Routable = new Set<string>();
     for (let i = 0; i < routeCount; i += 1) {
       const item = routeResults[i];
-      if (hasNonZeroPairRoute(item?.result)) {
+      if (item?.status === 'success' && hasNonZeroPairRoute(item.result)) {
         v3Routable.add(getAddress(rewardRouteCandidates[i]!.address).toLowerCase());
       }
     }
@@ -539,9 +510,17 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     const fillerRateByAddr = new Map<string, FillerRateSnapshot | null>();
     for (let i = 0; i < fillerCount; i += 1) {
       const lower = getAddress(fillerRouteCandidates[i]!.address).toLowerCase();
-      const bal = typeof fillerBalResults[i]?.result === 'bigint' ? (fillerBalResults[i]!.result as bigint) : 0n;
+      const bal =
+        fillerBalResults[i]?.status === 'success' &&
+        typeof fillerBalResults[i]?.result === 'bigint'
+          ? (fillerBalResults[i]!.result as bigint)
+          : 0n;
+      const rate =
+        fillerRateResults[i]?.status === 'success'
+          ? parseFillerRateTuple(fillerRateResults[i]?.result)
+          : null;
       fillerBalanceByAddr.set(lower, bal);
-      fillerRateByAddr.set(lower, parseFillerRateTuple(fillerRateResults[i]?.result));
+      fillerRateByAddr.set(lower, rate);
     }
 
     const goldSupplyByAddr = new Map<string, bigint>();
@@ -550,15 +529,31 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
       const goldAddr = GOLD_ASSET_ADDRESSES[i]!;
       const goldLower = goldAddr.toLowerCase();
       const totalSupply =
-        typeof goldSupplyResults[i]?.result === 'bigint' ? (goldSupplyResults[i]!.result as bigint) : 0n;
+        goldSupplyResults[i]?.status === 'success' &&
+        typeof goldSupplyResults[i]?.result === 'bigint'
+          ? (goldSupplyResults[i]!.result as bigint)
+          : 0n;
       goldSupplyByAddr.set(goldLower, totalSupply);
 
-      const hasHypeRoute = hasNonZeroPairRoute(goldHypeRouteResults[i]?.result);
-      const hasUsdcRoute = hasNonZeroPairRoute(goldUsdcRouteResults[i]?.result);
+      const hasHypeRoute =
+        goldHypeRouteResults[i]?.status === 'success' &&
+        hasNonZeroPairRoute(goldHypeRouteResults[i]?.result);
+      const hasUsdcRoute =
+        goldUsdcRouteResults[i]?.status === 'success' &&
+        hasNonZeroPairRoute(goldUsdcRouteResults[i]?.result);
       const fillerBalance =
-        typeof goldFillerBalResults[i]?.result === 'bigint' ? (goldFillerBalResults[i]!.result as bigint) : 0n;
-      const hypeRate = parseFillerRateTuple(goldHypeRateResults[i]?.result);
-      const usdcRate = parseFillerRateTuple(goldUsdcRateResults[i]?.result);
+        goldFillerBalResults[i]?.status === 'success' &&
+        typeof goldFillerBalResults[i]?.result === 'bigint'
+          ? (goldFillerBalResults[i]!.result as bigint)
+          : 0n;
+      const hypeRate =
+        goldHypeRateResults[i]?.status === 'success'
+          ? parseFillerRateTuple(goldHypeRateResults[i]?.result)
+          : null;
+      const usdcRate =
+        goldUsdcRateResults[i]?.status === 'success'
+          ? parseFillerRateTuple(goldUsdcRateResults[i]?.result)
+          : null;
 
       const pairFillerRate = isFillerRateFresh(hypeRate, blockTimestamp) ? hypeRate : usdcRate;
       const pairLive = isDividendAssetPayable(
@@ -833,7 +828,13 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
   }, [ctoAddressInput, ctoEnabled]);
 
   const needsQuoteApproval =
-    quoteAsset !== zeroAddress && devBuyWei > 0n && contractsReady && onConfiguredChain;
+    mounted &&
+    isConnected &&
+    Boolean(address) &&
+    quoteAsset !== zeroAddress &&
+    devBuyWei > 0n &&
+    contractsReady &&
+    onConfiguredChain;
 
   const { data: quoteAllowanceData, refetch: refetchAllowance } = useReadContract({
     address: quoteAsset,
@@ -845,7 +846,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
         : undefined,
     chainId: webConfig.chainId,
     query: {
-      enabled: mounted && isConnected && Boolean(address) && needsQuoteApproval,
+      enabled: needsQuoteApproval,
     },
   });
 
@@ -856,9 +857,24 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     writeContractAsync: writeApproveAsync,
     data: approveTxHash,
     isPending: isApproveWriting,
+    reset: resetApprove,
   } = useWriteContract();
   const { isLoading: isApproveConfirming, isSuccess: isApproveConfirmed } =
     useWaitForTransactionReceipt({ hash: approveTxHash });
+
+  const resetApproveRef = useRef(resetApprove);
+  useEffect(() => {
+    resetApproveRef.current = resetApprove;
+  }, [resetApprove]);
+
+  const prevApproveScopeRef = useRef<string>(`${quoteAsset}:${devBuyWei.toString()}`);
+  useEffect(() => {
+    const scope = `${quoteAsset}:${devBuyWei.toString()}`;
+    if (prevApproveScopeRef.current !== scope) {
+      prevApproveScopeRef.current = scope;
+      resetApproveRef.current?.();
+    }
+  }, [devBuyWei, quoteAsset]);
 
   useEffect(() => {
     if (isApproveConfirmed) {
@@ -921,12 +937,28 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
           timestamp,
         });
         const signature = await signMessageAsync({ message });
-        const uploaded = await uploadTokenImage({
-          tokenAddress: targetToken,
-          file: preparedIcon.file,
-          signature,
-          timestamp,
-        });
+        const maxRetries = 3;
+        let uploaded: Awaited<ReturnType<typeof uploadTokenImage>> | null = null;
+        for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+          try {
+            uploaded = await uploadTokenImage({
+              tokenAddress: targetToken,
+              file: preparedIcon.file,
+              signature,
+              timestamp,
+            });
+            break;
+          } catch (uploadError) {
+            const isNotIndexedYet =
+              uploadError instanceof ApiClientError &&
+              (uploadError.status === 404 || uploadError.code === 'TOKEN_NOT_FOUND');
+            if (!isNotIndexedYet || attempt === maxRetries) {
+              throw uploadError;
+            }
+            await new Promise((resolve) => setTimeout(resolve, 1_500));
+          }
+        }
+        if (!uploaded) return;
         setUploadedImageUrl(uploaded.imageUrl);
         setUploadStatus(`Uploaded ${preparedIcon.name} (${uploaded.mimeType}).`);
         void queryClient.invalidateQueries({ queryKey: pourQueryKeys.tokensAll() });
@@ -972,7 +1004,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
         quoteAsset: getAddress(quoteAsset),
         vaultMode,
         dividendRewardAsset:
-          (vaultMode === 0 || vaultMode === 2) && dividendRewardAsset
+          (vaultMode === 0 || vaultMode === 2 || vaultMode === 5) && dividendRewardAsset
             ? getAddress(dividendRewardAsset)
             : zeroAddress,
         xHandleHash: cleanXHandle ? hashXHandle(cleanXHandle) : zeroHash,
@@ -1296,6 +1328,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     }
   }
 
+  const canConnectOrSwitch = !mounted || !isConnected || !onConfiguredChain;
   const submitLabel = !mounted || !isConnected
     ? 'Connect wallet to launch'
     : !onConfiguredChain
@@ -1304,7 +1337,9 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
         : 'Switch to Elysium to launch'
       : isLaunching
         ? 'Opening the pool…'
-        : 'Launch for gas only';
+        : devBuyWei > 0n
+          ? `Launch & buy (${devBuyInput.trim()} ${selectedQuoteMeta.symbol})`
+          : 'Launch for gas only';
 
   const avatarLetter = (trimmedSymbol || trimmedName || '?')[0] ?? '?';
 
@@ -1393,7 +1428,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                   <input
                     id="nm"
                     type="text"
-                    maxLength={32}
+                    maxLength={64}
                     placeholder="Cat Fund"
                     autoComplete="off"
                     value={name}
@@ -1420,48 +1455,14 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                   />
                 </div>
               </div>
-
-              <div className="pour-fl mt-3.5">
-                <label htmlFor="ds">Description</label>
-                <textarea
-                  id="ds"
-                  maxLength={280}
-                  placeholder="What's the meme?"
-                  value={description}
-                  onChange={(event) => setDescription(event.target.value)}
-                />
-              </div>
-
-              <div className="pour-f2">
-                <div className="pour-fl">
-                  <label htmlFor="sx">X account</label>
-                  <input
-                    id="sx"
-                    type="text"
-                    placeholder="@handle"
-                    value={socialX}
-                    onChange={(event) => setSocialX(event.target.value)}
-                  />
-                </div>
-                <div className="pour-fl">
-                  <label htmlFor="sw">Website or Telegram</label>
-                  <input
-                    id="sw"
-                    type="text"
-                    placeholder="https://"
-                    value={socialWebsite}
-                    onChange={(event) => setSocialWebsite(event.target.value)}
-                  />
-                </div>
-              </div>
             </fieldset>
 
             {/* b) Paired with */}
             <fieldset className="pour-fs">
               <legend>Paired with</legend>
               <p className="pour-hint">
-                What people pay with when they buy your token. The pool trades against this asset
-                for good.
+                The pool&apos;s trading pair asset. Buyers still pay with HYPE and ZapRouter swaps
+                automatically.
               </p>
 
               <div className="pour-pairs" role="radiogroup" aria-label="Pair asset">
@@ -1772,7 +1773,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                   onClick={() => {
                     void handleApproveQuote();
                   }}
-                  className="pour-btn pour-go border-[color-mix(in_srgb,var(--paper)_35%,transparent)] text-[var(--paper)] disabled:opacity-55"
+                  className="pour-btn pour-go border-[color-mix(in_srgb,var(--esp-ink)_35%,transparent)] text-[var(--esp-ink)] disabled:opacity-55"
                 >
                   {isApproving
                     ? `Approving ${selectedQuoteMeta.symbol}…`
@@ -1780,7 +1781,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                 </button>
               )}
 
-              {!isConfirmed && isApproveConfirmed && (
+              {!isConfirmed && isApproveConfirmed && !allowanceInsufficient && devBuyWei > 0n && (
                 <div
                   role="status"
                   className="flex items-center gap-2 rounded-xl border border-emerald-400/35 bg-emerald-500/15 px-3 py-2 text-xs font-medium text-emerald-200"
@@ -1818,7 +1819,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                   <div className="mt-4 grid gap-2">
                     <Link
                       href={`/token/${launchedTokenAddress}`}
-                      className="pour-btn pour-go border-[var(--paper)] text-[var(--paper)]"
+                      className="pour-btn pour-go border-[var(--esp-ink)] text-[var(--esp-ink)]"
                     >
                       Open the token page
                     </Link>
@@ -1829,7 +1830,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                           href={getExplorerTxUrl(launchTxHash, webConfig.chainId)}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 rounded-full border border-[color-mix(in_srgb,var(--paper)_30%,transparent)] px-3 py-1.5 text-xs font-semibold text-[var(--paper)]"
+                          className="inline-flex items-center gap-1 rounded-full border border-[color-mix(in_srgb,var(--esp-ink)_30%,transparent)] px-3 py-1.5 text-xs font-semibold text-[var(--esp-ink)]"
                         >
                           <span>Explorer</span>
                           <ExternalLink className="h-3 w-3" aria-hidden="true" />
@@ -1842,7 +1843,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                           onClick={() => {
                             void handleIconUploadForToken(launchedTokenAddress);
                           }}
-                          className="inline-flex cursor-pointer items-center rounded-full border border-[color-mix(in_srgb,var(--paper)_30%,transparent)] px-3 py-1.5 text-xs font-semibold text-[var(--paper)]"
+                          className="inline-flex cursor-pointer items-center rounded-full border border-[color-mix(in_srgb,var(--esp-ink)_30%,transparent)] px-3 py-1.5 text-xs font-semibold text-[var(--esp-ink)]"
                         >
                           {isSigningImage ? 'Signing…' : 'Retry artwork upload'}
                         </button>
@@ -1861,7 +1862,10 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                   <button
                     className="pour-btn pour-btn-solid pour-go disabled:cursor-not-allowed disabled:opacity-65"
                     type="submit"
-                    disabled={txBusy || isSwitchingChain || allowanceInsufficient || !availabilityReady}
+                    disabled={
+                      isSwitchingChain ||
+                      (!canConnectOrSwitch && (txBusy || allowanceInsufficient || !availabilityReady))
+                    }
                     style={{
                       background: '#F0A81C',
                       color: '#12100E',

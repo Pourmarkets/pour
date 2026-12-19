@@ -61,6 +61,10 @@ const CLAIM_KIND_LABELS: Record<ClaimKind, string> = {
   team: 'Team Fee',
 };
 
+function claimFractionDigits(decimals: number): number {
+  return decimals === 8 ? 6 : decimals === 6 ? 2 : 4;
+}
+
 /** Dedicated Portfolio dashboard for wallet balances, token holdings, dividends, referrals, arena prizes, and team fees. */
 export function PortfolioView() {
   const mounted = useMounted();
@@ -135,7 +139,12 @@ export function PortfolioView() {
     },
   });
 
-  const { writeContractAsync, data: claimTxHash, isPending: isClaimWriting } = useWriteContract();
+  const {
+    writeContractAsync,
+    data: claimTxHash,
+    isPending: isClaimWriting,
+    reset: resetWrite,
+  } = useWriteContract();
   const { isLoading: isClaimConfirming, isSuccess: isClaimConfirmed } =
     useWaitForTransactionReceipt({ hash: claimTxHash });
 
@@ -208,6 +217,7 @@ export function PortfolioView() {
     kind: 'referral' | 'arena' | 'team' | 'dividend',
     assetAddress: Address = zeroAddress,
   ): Promise<void> {
+    resetWrite?.();
     setClaimError(null);
     if (!showConnected || !contractsReady) return;
     if (!onConfiguredChain) {
@@ -510,59 +520,72 @@ export function PortfolioView() {
 
               {erc20Claimables.length > 0 && (
                 <div className="pour-card divide-y divide-[var(--line)] overflow-hidden">
-                  {erc20Claimables.map(({ asset, refWei, teamWei }) => (
-                    <div
-                      key={asset.address}
-                      className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
-                    >
-                      <div className="flex items-center gap-2.5">
-                        <AssetBadge address={asset.address} size="sm" />
-                        <span className="font-mono text-xs text-[var(--ink2)]">
-                          {refWei > 0n
-                            ? `Ref: ${formatTokenAmount(refWei, asset.decimals, 4)} ${asset.symbol}`
-                            : ''}
-                          {refWei > 0n && teamWei > 0n ? ' · ' : ''}
-                          {teamWei > 0n
-                            ? `Team: ${formatTokenAmount(teamWei, asset.decimals, 4)} ${asset.symbol}`
-                            : ''}
-                        </span>
+                  {erc20Claimables.map(({ asset, refWei, teamWei }) => {
+                    const displayDigits = claimFractionDigits(asset.decimals);
+                    return (
+                      <div
+                        key={asset.address}
+                        className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <AssetBadge address={asset.address} size="sm" />
+                          <span className="font-mono text-xs text-[var(--ink2)]">
+                            {refWei > 0n
+                              ? `Ref: ${formatTokenAmount(refWei, asset.decimals, displayDigits)} ${asset.symbol}`
+                              : ''}
+                            {refWei > 0n && teamWei > 0n ? ' · ' : ''}
+                            {teamWei > 0n
+                              ? `Team: ${formatTokenAmount(teamWei, asset.decimals, displayDigits)} ${asset.symbol}`
+                              : ''}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {refWei > 0n && (
+                            <button
+                              type="button"
+                              disabled={
+                                isClaimWriting ||
+                                isClaimConfirming ||
+                                !contractsReady ||
+                                !onConfiguredChain
+                              }
+                              onClick={() => {
+                                void handleClaim('referral', asset.address);
+                              }}
+                              className="pour-btn pour-btn-sm text-xs disabled:opacity-45"
+                            >
+                              Claim {asset.symbol} Ref
+                            </button>
+                          )}
+                          {teamWei > 0n && (
+                            <button
+                              type="button"
+                              disabled={
+                                isClaimWriting ||
+                                isClaimConfirming ||
+                                !contractsReady ||
+                                !onConfiguredChain
+                              }
+                              onClick={() => {
+                                void handleClaim('team', asset.address);
+                              }}
+                              className="pour-btn pour-btn-sm text-xs disabled:opacity-45"
+                            >
+                              Claim {asset.symbol} Team
+                            </button>
+                          )}
+                        </div>
                       </div>
-                      <div className="flex items-center gap-2">
-                        {refWei > 0n && (
-                          <button
-                            type="button"
-                            disabled={isClaimWriting || isClaimConfirming || !onConfiguredChain}
-                            onClick={() => {
-                              void handleClaim('referral', asset.address);
-                            }}
-                            className="pour-btn pour-btn-sm text-xs disabled:opacity-45"
-                          >
-                            Claim {asset.symbol} Ref
-                          </button>
-                        )}
-                        {teamWei > 0n && (
-                          <button
-                            type="button"
-                            disabled={isClaimWriting || isClaimConfirming || !onConfiguredChain}
-                            onClick={() => {
-                              void handleClaim('team', asset.address);
-                            }}
-                            className="pour-btn pour-btn-sm text-xs disabled:opacity-45"
-                          >
-                            Claim {asset.symbol} Team
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </section>
 
-            {/* Quick Access to Active Dividend Markets */}
-            <section aria-label="Active dividend markets" className="space-y-3">
+            {/* Quick Access to Pools & Dividends */}
+            <section aria-label="Your pools and dividends" className="space-y-3">
               <div className="flex items-center justify-between">
-                <h2 className="font-display text-2xl text-[var(--ink)]">Active Dividend Pools</h2>
+                <h2 className="font-display text-2xl text-[var(--ink)]">Your Pools &amp; Dividends</h2>
                 <Link
                   href="/launch"
                   className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--ink2)] hover:text-[var(--ink)]"
@@ -575,7 +598,7 @@ export function PortfolioView() {
               {tokensQuery.isPending ? (
                 <div
                   data-testid="portfolio-markets-loading"
-                  aria-label="Loading active dividend pools"
+                  aria-label="Loading your pools and dividends"
                   className="pour-card space-y-3 p-5"
                 >
                   {Array.from({ length: 3 }, (_, idx) => (
@@ -606,7 +629,7 @@ export function PortfolioView() {
                     <thead>
                       <tr>
                         <th>Token</th>
-                        <th>Reward</th>
+                        <th>Reward / Mode</th>
                         <th>Your Balance</th>
                         <th>Claimable Dividend</th>
                         <th>Market cap</th>
@@ -616,13 +639,15 @@ export function PortfolioView() {
                     <tbody>
                       {activeMarkets.map((token) => {
                         const pos = positionByToken.get(token.address.toLowerCase());
+                        const isDividendMode =
+                          token.vaultMode === 0 || token.vaultMode === 2 || token.vaultMode === 5;
                         const rewardAddr =
                           pos && pos.dividendRewardAsset !== zeroAddress
                             ? pos.dividendRewardAsset
                             : token.dividendRewardAsset;
                         const rewardMeta = resolveAssetMeta(rewardAddr);
                         const rewardDecimals = getAssetDecimals(rewardAddr);
-                        const pendingDividendWei = pos?.pendingDividend ?? 0n;
+                        const pendingDividendWei = isDividendMode ? (pos?.pendingDividend ?? 0n) : 0n;
                         const holderBalanceWei = pos?.balance ?? 0n;
                         return (
                           <tr key={token.address}>
@@ -648,10 +673,14 @@ export function PortfolioView() {
                               </Link>
                             </td>
                             <td>
-                              {rewardAddr.toLowerCase() !== zeroAddress ? (
+                              {isDividendMode ? (
                                 <AssetBadge address={rewardAddr} size="sm" />
+                              ) : token.vaultMode === 1 ? (
+                                <AssetBadge tag="x-claimable" label="X Vault" size="sm" />
+                              ) : token.vaultMode === 3 ? (
+                                <AssetBadge tag="buyback" label="Buyback & Burn" size="sm" />
                               ) : (
-                                <span className="font-mono text-xs text-[var(--ink2)]">HYPE</span>
+                                <AssetBadge tag="team" label="Team Split" size="sm" />
                               )}
                             </td>
                             <td
@@ -662,10 +691,13 @@ export function PortfolioView() {
                             </td>
                             <td
                               data-testid={`portfolio-pending-dividend-${token.address.toLowerCase()}`}
-                              className="font-mono text-xs font-semibold tabular-nums text-[var(--up)]"
+                              className={`font-mono text-xs font-semibold tabular-nums ${
+                                isDividendMode ? 'text-[var(--up)]' : 'text-[var(--ink2)]'
+                              }`}
                             >
-                              {formatTokenAmount(pendingDividendWei, rewardDecimals, 6)}{' '}
-                              {rewardMeta.symbol}
+                              {isDividendMode
+                                ? `${formatTokenAmount(pendingDividendWei, rewardDecimals, claimFractionDigits(rewardDecimals))} ${rewardMeta.symbol}`
+                                : '—'}
                             </td>
                             <td className="font-mono text-xs font-semibold tabular-nums">
                               {formatUsdForAsset(token.marketCapUsd, token.quoteAsset, livePrice, {
@@ -675,7 +707,7 @@ export function PortfolioView() {
                             </td>
                             <td className="text-right">
                               <div className="inline-flex items-center gap-2">
-                                {pendingDividendWei > 0n && (
+                                {isDividendMode && pendingDividendWei > 0n && (
                                   <button
                                     type="button"
                                     data-testid={`portfolio-claim-dividend-${token.address.toLowerCase()}`}

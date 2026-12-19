@@ -26,7 +26,7 @@ export const metadata: Metadata = {
   },
   applicationName: 'POUR',
   title: {
-    default: 'POUR — Hard-Asset Token Markets on Elysium',
+    default: 'POUR · Hard-Asset Token Markets on Elysium',
     template: '%s · POUR',
   },
   description:
@@ -45,7 +45,7 @@ export const metadata: Metadata = {
     locale: 'en_US',
     url: SITE_URL,
     siteName: 'POUR',
-    title: 'POUR — Hard-Asset Token Markets on Elysium',
+    title: 'POUR · Hard-Asset Token Markets on Elysium',
     description:
       'Launch tokens backed by real assets on Kinetiq Elysium. Zero launch fee, locked Uniswap V4 pools, and X-claimable creator vaults.',
     images: [
@@ -61,7 +61,7 @@ export const metadata: Metadata = {
     card: 'summary_large_image',
     site: '@pourmarketsxyz',
     creator: '@pourmarketsxyz',
-    title: 'POUR — Hard-Asset Token Markets on Elysium',
+    title: 'POUR · Hard-Asset Token Markets on Elysium',
     description:
       'Launch tokens backed by real assets on Kinetiq Elysium. Zero launch fee, locked Uniswap V4 pools, and X-claimable creator vaults.',
     images: [

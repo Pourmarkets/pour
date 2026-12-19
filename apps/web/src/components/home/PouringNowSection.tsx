@@ -8,10 +8,12 @@ import { LiveStatusPill } from '@/components/markets/MarketsDirectory';
 import { WordReveal } from '@/components/motion/MotionPrimitives';
 import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
+import { useOnChainHypeUsdSlot0 } from '@/hooks/usePourLens';
 import { fetchStats, fetchTokens } from '@/lib/api';
 import { getWebConfig } from '@/lib/config';
 import { formatUsd } from '@/lib/format';
-import { formatPriceAge, resolveLiveHypeUsdPrice } from '@/lib/pool';
+import { resolveEffectiveLiveHypeUsd } from '@/lib/lens';
+import { formatPriceAge } from '@/lib/pool';
 
 const HOME_MARKETS_QUERY = { filter: 'all', sort: 'trending', limit: 5 } as const;
 
@@ -50,6 +52,8 @@ export function PouringNowSection() {
     refetchInterval: connected ? 10_000 : 15_000,
   });
 
+  const { sqrtPriceX96: onChainSqrtPriceX96 } = useOnChainHypeUsdSlot0(appLive);
+
   useEffect(() => {
     if (!mounted) return;
     const tick = (): void => {
@@ -69,7 +73,11 @@ export function PouringNowSection() {
   const items = result?.data.items ?? [];
   const stats = statsQuery.data?.data ?? null;
   const effectiveNow = nowSeconds > 0 ? nowSeconds : Math.floor(Date.now() / 1000);
-  const livePrice = resolveLiveHypeUsdPrice(stats, effectiveNow);
+  const livePrice = resolveEffectiveLiveHypeUsd({
+    stats,
+    onChainSqrtPriceX96,
+    nowSeconds: effectiveNow,
+  });
   const priceAge = formatPriceAge(livePrice.ageSeconds);
   const lastDataAtMs =
     Math.max(
@@ -84,7 +92,7 @@ export function PouringNowSection() {
         <div className="pour-mhead">
           <WordReveal text="Pouring now." as="h2" />
           <div className="flex flex-wrap items-center gap-4">
-            {stats && (
+            {(stats || livePrice.isFresh) && (
               <span
                 data-testid="live-hype-price"
                 className="pour-mono text-xs font-medium text-[var(--ink2)]"
@@ -151,7 +159,7 @@ export function PouringNowSection() {
                   key={token.address}
                   token={token}
                   nowSeconds={nowSeconds}
-                  livePrice={stats ? livePrice : undefined}
+                  livePrice={stats || livePrice.isFresh ? livePrice : undefined}
                 />
               ))}
             </>

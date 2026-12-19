@@ -248,22 +248,20 @@ export function formatV4RouteSummary(params: {
   }
 
   // Fallback to canonical Elysium V4 route registry before contracts are live or while loading.
-  const usdcAddr = getAddress(ELYSIUM_ADDRESSES.USDC);
-  const usdcPool = V4_DIVIDEND_POOL_BY_LOWER_ADDR.get(usdcAddr.toLowerCase());
-
   if (quote === zeroAddress) {
     const rewardPool = V4_DIVIDEND_POOL_BY_LOWER_ADDR.get(reward.toLowerCase());
     if (!rewardPool) return null;
     return `Converted on Uniswap V4, HYPE/${params.rewardSymbol} ${formatV4FeePercent(rewardPool.fee)}`;
   }
 
-  if (quote === usdcAddr && usdcPool) {
+  const quotePool = V4_DIVIDEND_POOL_BY_LOWER_ADDR.get(quote.toLowerCase());
+  if (quotePool) {
     if (reward === zeroAddress) {
-      return `Converted on Uniswap V4, USDC/HYPE ${formatV4FeePercent(usdcPool.fee)}`;
+      return `Converted on Uniswap V4, ${params.quoteSymbol}/HYPE ${formatV4FeePercent(quotePool.fee)}`;
     }
     const rewardPool = V4_DIVIDEND_POOL_BY_LOWER_ADDR.get(reward.toLowerCase());
     if (!rewardPool) return null;
-    return `Converted on Uniswap V4, USDC/HYPE ${formatV4FeePercent(usdcPool.fee)} -> HYPE/${params.rewardSymbol} ${formatV4FeePercent(rewardPool.fee)}`;
+    return `Converted on Uniswap V4, ${params.quoteSymbol}/HYPE ${formatV4FeePercent(quotePool.fee)} -> HYPE/${params.rewardSymbol} ${formatV4FeePercent(rewardPool.fee)}`;
   }
 
   return null;

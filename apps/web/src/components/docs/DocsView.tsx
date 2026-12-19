@@ -566,9 +566,8 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
             </p>
             <h3>If conversions stop</h3>
             <p>
-              If fees sit unconverted for 24 hours, anyone can trigger a backup conversion priced from
-              a 30-minute average, with at most 3% price impact. This works for assets that have a
-              Uniswap V3 price pool.
+              The vault guards conversions with bounded minimum-output checks (and 30-minute TWAP
+              on Uniswap V3 routes), falling back to HardAssetFiller after 24 hours if needed.
             </p>
           </section>
         );
@@ -611,7 +610,11 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
               A token can send its fees to an X account, even if that person has never used a wallet.
             </p>
             <ul className="pour-dlist">
-              <li>The first claim needs a login with X. That links the account to a wallet for good.</li>
+              <li>
+                The first claim needs a login with X. That links the account to a wallet for good.
+                X sign-in claiming activates once X OAuth credentials are configured; accrued fees
+                remain safely escrowed on-chain in the meantime.
+              </li>
               <li>
                 After that, the wallet claims directly. The owner can move the link to a new wallet
                 themselves.
@@ -816,32 +819,65 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
                 <tbody>
                   <tr>
                     <td>Uniswap V4 PoolManager</td>
-                    <td className="font-mono" title={ELYSIUM_ADDRESSES.PoolManager}>
-                      0xE2e1…23F1
+                    <td className="font-mono">
+                      <a
+                        href={getExplorerAddressUrl(ELYSIUM_ADDRESSES.PoolManager, webConfig.chainId)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title={ELYSIUM_ADDRESSES.PoolManager}
+                      >
+                        {shortRefAddress(ELYSIUM_ADDRESSES.PoolManager)}
+                      </a>
                     </td>
                   </tr>
                   <tr>
                     <td>Uniswap V3 SwapRouter02</td>
-                    <td className="font-mono" title={ELYSIUM_ADDRESSES.SwapRouter02}>
-                      0x2d01…Fe65
+                    <td className="font-mono">
+                      <a
+                        href={getExplorerAddressUrl(ELYSIUM_ADDRESSES.SwapRouter02, webConfig.chainId)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title={ELYSIUM_ADDRESSES.SwapRouter02}
+                      >
+                        {shortRefAddress(ELYSIUM_ADDRESSES.SwapRouter02)}
+                      </a>
                     </td>
                   </tr>
                   <tr>
                     <td>WHYPE</td>
-                    <td className="font-mono" title={ELYSIUM_ADDRESSES.WHYPE}>
-                      0xbA87…5E81
+                    <td className="font-mono">
+                      <a
+                        href={getExplorerAddressUrl(ELYSIUM_ADDRESSES.WHYPE, webConfig.chainId)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title={ELYSIUM_ADDRESSES.WHYPE}
+                      >
+                        {shortRefAddress(ELYSIUM_ADDRESSES.WHYPE)}
+                      </a>
                     </td>
                   </tr>
                   <tr>
                     <td>Montra directory</td>
-                    <td className="font-mono" title={ELYSIUM_ADDRESSES.MontraProtocolDirectory}>
-                      0xF1E2…2aa7
+                    <td className="font-mono">
+                      <a
+                        href={getExplorerAddressUrl(
+                          ELYSIUM_ADDRESSES.MontraProtocolDirectory,
+                          webConfig.chainId,
+                        )}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title={ELYSIUM_ADDRESSES.MontraProtocolDirectory}
+                      >
+                        {shortRefAddress(ELYSIUM_ADDRESSES.MontraProtocolDirectory)}
+                      </a>
                     </td>
                   </tr>
                 </tbody>
               </table>
             </div>
-            <p className="pour-dsmall">Network: Elysium mainnet, chain ID 99901.</p>
+            <p className="pour-dsmall">
+              Network: {webConfig.chain.name}, chain ID {webConfig.chainId}.
+            </p>
           </section>
         );
 
@@ -1051,7 +1087,17 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
         )}
 
         <footer className="pour-dfoot">
-          <span>Something unclear? Ask on X.</span>
+          <span>
+            Something unclear?{' '}
+            <a
+              href="https://x.com/pourmarketsxyz"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline hover:text-[var(--ink)]"
+            >
+              Ask on X.
+            </a>
+          </span>
           <Link className="pour-btn pour-btn-sm" href="/launch">
             Launch a token
           </Link>

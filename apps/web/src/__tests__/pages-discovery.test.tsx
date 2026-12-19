@@ -465,7 +465,7 @@ describe('Unclaimed X-Handle Fee Vaults page (/claim)', () => {
       { mounted: true, nowSeconds: now },
     );
     expect(expired.expired).toBe(true);
-    expect(expired.label).toBe('Expired — Sweepable');
+    expect(expired.label).toBe('Expired · Sweepable');
 
     const resetAfterSweep = computeVaultExpiryState(
       { expiresAt: 0, expired: false, boundWallet: null },

@@ -24,13 +24,15 @@ const AVATAR_COLORS = [
 const ASSET_DOT_COLORS: Record<string, string> = {
   Gold: '#E9B10C',
   Silver: '#94A3B8',
-  Bitcoin: '#EE8A1B',
+  Bitcoin: '#F7931A',
+  UBTC: '#F7931A',
   Ether: '#8A93D8',
   NVIDIA: '#76B82A',
   SpaceX: '#574E42',
   'S&P 500': '#3B78E0',
   Tesla: '#C81E1E',
-  'Nasdaq 100': '#0E8F8F',
+  'Nasdaq 100': '#2563EB',
+  'Nasdaq-100': '#2563EB',
   HYPE: '#5FD6B5',
   kHYPE: '#3FB89A',
   KNTQ: '#7C6CF0',
@@ -58,6 +60,7 @@ function formatAge(launchedAtSeconds: number, nowSeconds: number): {
   readonly text: string;
   readonly isNew: boolean;
 } {
+  if (nowSeconds <= 0) return { text: '—', isNew: false };
   const diffSec = Math.max(0, nowSeconds - launchedAtSeconds);
   const mins = Math.floor(diffSec / 60);
   if (mins < 1) return { text: 'just now', isNew: true };
@@ -221,7 +224,7 @@ export const MarketTokenRow = memo(function MarketTokenRow({
             {formatPriceChange24h(change)}
           </span>
         ) : (
-          <span className="pour-chg pour-num text-[var(--muted)]">—</span>
+          <span className="pour-chg pour-num text-[var(--ink2)]">—</span>
         )}
         {polyPoints && (
           <svg viewBox="0 0 100 34" preserveAspectRatio="none" aria-hidden="true">

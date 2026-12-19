@@ -134,7 +134,7 @@ export function AssetBadge({
 
   return (
     <span
-      data-tone={meta.tone}
+      data-asset-tone={meta.tone}
       className={`badge-asset ${toneClass} ${sizeClass} whitespace-nowrap ${className}`.trim()}
     >
       <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-current opacity-75" aria-hidden="true" />

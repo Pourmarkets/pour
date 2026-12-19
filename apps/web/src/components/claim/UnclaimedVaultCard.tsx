@@ -66,7 +66,7 @@ export function computeVaultExpiryState(
       expired: vault.expired,
       secondsRemaining: 0,
       progressPercent: 0,
-      label: vault.expired ? 'Expired — Sweepable' : '60-day claim window',
+      label: vault.expired ? 'Expired · Sweepable' : '60-day claim window',
     };
   }
 
@@ -93,7 +93,7 @@ export function computeVaultExpiryState(
       expired: true,
       secondsRemaining: 0,
       progressPercent: 0,
-      label: 'Expired — Sweepable',
+      label: 'Expired · Sweepable',
     };
   }
 
@@ -170,9 +170,16 @@ export function UnclaimedVaultCard({
 
   const txBusy = isWriting || isConfirming;
   const urgentWindow = !expiry.expired && expiry.mounted && expiry.secondsRemaining < 7 * 86_400;
+  let hasUnclaimedBalance = false;
+  try {
+    hasUnclaimedBalance = BigInt(vault.unclaimedAmount) > 0n;
+  } catch {
+    hasUnclaimedBalance = false;
+  }
 
   async function handleClaimBound(): Promise<void> {
     setBoundError(null);
+    if (!hasUnclaimedBalance) return;
     if (!contractsReady) {
       setBoundError('Preview mode: live claims open once POUR contracts deploy on Elysium.');
       return;
@@ -330,7 +337,7 @@ export function UnclaimedVaultCard({
       {isBoundToConnected ? (
         <button
           type="button"
-          disabled={txBusy || !contractsReady || !onConfiguredChain}
+          disabled={txBusy || !contractsReady || !onConfiguredChain || !hasUnclaimedBalance}
           onClick={() => {
             void handleClaimBound();
           }}

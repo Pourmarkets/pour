@@ -29,6 +29,7 @@ vi.mock('wagmi', async (importOriginal) => {
       isConnected: wagmiMock.isConnected,
       chainId: wagmiMock.accountChainId ?? wagmiMock.chainId,
     }),
+    useBalance: () => ({ data: undefined }),
     useChainId: () => wagmiMock.chainId,
     useReadContract: () => ({
       data: 0n,
@@ -136,7 +137,7 @@ describe('patchTokenTradeInCache & live event feed', () => {
 });
 
 describe('MarketsPage (/markets) and LiveStatusPill', () => {
-  it('renders header, 4 stats cards, all 7 filter chips, 5 sorts, filtering, and sleeping-cat empty state', async () => {
+  it('renders header, 4 stats cards, live filter chips, 5 sorts, filtering, and sleeping-cat empty state', async () => {
     const restoreApi = installFixtureApiMock();
     try {
       const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -154,21 +155,20 @@ describe('MarketsPage (/markets) and LiveStatusPill', () => {
       expect(within(statsRegion).getByText('Arena pot')).toBeInTheDocument();
 
       const filterGroup = screen.getByRole('group', { name: 'Filter markets' });
-      for (const label of ['All', 'Gold', 'Bitcoin', 'Stocks', 'Ether', 'X accounts', 'Burn']) {
+      for (const label of ['All', 'Bitcoin', 'Stocks', 'X accounts', 'Burn']) {
         expect(within(filterGroup).getByRole('button', { name: label })).toBeInTheDocument();
       }
+      expect(within(filterGroup).queryByRole('button', { name: 'Gold' })).not.toBeInTheDocument();
+      expect(within(filterGroup).queryByRole('button', { name: 'Ether' })).not.toBeInTheDocument();
 
       const list = screen.getByTestId('markets-list');
       await waitFor(() => {
         expect(within(list).getByText('Aurelia Bullion')).toBeInTheDocument();
       });
 
-      fireEvent.click(within(filterGroup).getByRole('button', { name: 'Gold' }));
-      expect(within(list).getByText('Aurelia Bullion')).toBeInTheDocument();
-      expect(within(list).queryByText('Orbital Foundry')).not.toBeInTheDocument();
-
       fireEvent.click(within(filterGroup).getByRole('button', { name: 'Stocks' }));
       expect(within(list).getByText('Jensen Compute')).toBeInTheDocument();
+      expect(within(list).queryByText('Orbital Foundry')).not.toBeInTheDocument();
 
       fireEvent.click(within(filterGroup).getByRole('button', { name: 'X accounts' }));
       expect(within(list).getByText('Orbital Foundry')).toBeInTheDocument();

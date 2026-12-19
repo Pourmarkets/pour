@@ -16,11 +16,16 @@ import {
 import { SegmentedPill } from '@/components/motion/MotionPrimitives';
 import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
+import { useOnChainHypeUsdSlot0 } from '@/hooks/usePourLens';
 import { fetchStats, fetchUnclaimedXVaults } from '@/lib/api';
 import { getWebConfig } from '@/lib/config';
 import { formatUsd } from '@/lib/format';
-import { type PourLensXVaultOverview, mergeXVaultsWithLens } from '@/lib/lens';
-import { formatPriceAge, resolveLiveHypeUsdPrice } from '@/lib/pool';
+import {
+  type PourLensXVaultOverview,
+  mergeXVaultsWithLens,
+  resolveEffectiveLiveHypeUsd,
+} from '@/lib/lens';
+import { formatPriceAge } from '@/lib/pool';
 
 type ClaimSort = 'amount' | 'expiring';
 
@@ -130,7 +135,11 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
   });
 
   const stats = statsQuery.data?.data ?? null;
-  const livePrice = resolveLiveHypeUsdPrice(stats);
+  const { sqrtPriceX96: onChainSqrtPriceX96 } = useOnChainHypeUsdSlot0(true);
+  const livePrice = resolveEffectiveLiveHypeUsd({
+    stats,
+    onChainSqrtPriceX96,
+  });
   const priceAge = formatPriceAge(livePrice.ageSeconds);
 
   const activeQuery = {
@@ -252,7 +261,7 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
           <p className="mt-1 font-display text-3xl font-extrabold tabular-nums text-[var(--ink)] sm:text-4xl">
             {stats && livePrice.isFresh ? formatUsd(stats.totalUnclaimedXUsd) : '—'}
           </p>
-          {stats && (
+          {(stats || livePrice.isFresh) && (
             <p
               data-testid="live-hype-price"
               className="mt-1 font-mono text-[11px] font-medium text-[var(--ink2)]"
@@ -445,6 +454,7 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
       <XClaimModal
         open={modalOpen}
         vault={selectedVault}
+        livePrice={livePrice}
         oauthCallback={oauthCallback}
         onSelectVaultByHandleHash={(handleHash) => {
           const match = vaults.find(
