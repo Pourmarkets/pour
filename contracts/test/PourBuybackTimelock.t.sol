@@ -112,7 +112,14 @@ contract PourBuybackTimelockTest is Test {
         hook.authorizePool(address(usdcToken), usdcPoolId, address(0x1234));
 
         vault = new PourBuybackVault(
-            governance, keeper, address(registry), address(swapRouter), address(whype), 25 ether, 10 minutes
+            governance,
+            keeper,
+            address(registry),
+            makeAddr("poolManager"),
+            address(swapRouter),
+            address(whype),
+            25 ether,
+            10 minutes
         );
         vault.setHookOnce(address(hook));
     }

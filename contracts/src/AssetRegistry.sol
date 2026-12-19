@@ -119,28 +119,55 @@ contract AssetRegistry is IAssetRegistry {
     /// @param rewardAsset Hard-asset dividend reward currency (`address(0)` denotes native `HYPE`).
     /// @param route Validated route specification (`RouteVenue.NONE` clears the route).
     function setPairRoute(address quoteAsset, address rewardAsset, PairRoute calldata route) external onlyGovernance {
+        _setPairRoute(quoteAsset, rewardAsset, route);
+    }
+
+    /// @notice Configures or clears multiple swap routes in a single governance transaction.
+    /// @param quoteAssets Ordered launch quote currencies.
+    /// @param rewardAssets Ordered target reward currencies matching `quoteAssets`.
+    /// @param routes Ordered validated route specifications matching `quoteAssets`.
+    function setPairRoutesBatch(
+        address[] calldata quoteAssets,
+        address[] calldata rewardAssets,
+        PairRoute[] calldata routes
+    ) external onlyGovernance {
+        uint256 len = quoteAssets.length;
+        if (len != rewardAssets.length || len != routes.length) revert PourErrors.InvalidRoute();
+        for (uint256 i; i < len; ++i) {
+            _setPairRoute(quoteAssets[i], rewardAssets[i], routes[i]);
+        }
+    }
+
+    /// @dev Validates and stores a single swap route entry.
+    function _setPairRoute(address quoteAsset, address rewardAsset, PairRoute calldata route) internal {
         if (route.venue == RouteVenue.NONE) {
             delete _pairRoutes[quoteAsset][rewardAsset];
             emit PairRouteConfigured(quoteAsset, rewardAsset, RouteVenue.NONE, bytes32(0), bytes32(0), address(0), 0, 0);
             return;
         }
 
+        // Batch route updates must revert atomically if any entry fails validation.
+        // forge-lint: disable-next-line(require-revert-in-loop)
         if (quoteAsset == rewardAsset) revert PourErrors.InvalidRoute();
 
         if (route.venue == RouteVenue.V3) {
             if (route.hasHop2 || !_isEmptyPoolKey(route.hop1) || !_isEmptyPoolKey(route.hop2)) {
+                // forge-lint: disable-next-line(require-revert-in-loop)
                 revert PourErrors.InvalidRoute();
             }
             if (route.twapPool == address(0) && route.v3FeeTier == 0) {
+                // forge-lint: disable-next-line(require-revert-in-loop)
                 revert PourErrors.InvalidRoute();
             }
             if (
                 route.v3FeeTier != 0 && route.v3FeeTier != 100 && route.v3FeeTier != 500 && route.v3FeeTier != 3000
                     && route.v3FeeTier != 10_000
             ) {
+                // forge-lint: disable-next-line(require-revert-in-loop)
                 revert PourErrors.InvalidRoute();
             }
             if (route.twapPool != address(0) && route.twapPool.code.length == 0) {
+                // forge-lint: disable-next-line(require-revert-in-loop)
                 revert PourErrors.InvalidRoute();
             }
 
@@ -160,6 +187,7 @@ contract AssetRegistry is IAssetRegistry {
 
         if (route.venue == RouteVenue.V4) {
             if (route.twapPool != address(0) || route.v3FeeTier != 0) {
+                // forge-lint: disable-next-line(require-revert-in-loop)
                 revert PourErrors.InvalidRoute();
             }
 
@@ -167,14 +195,17 @@ contract AssetRegistry is IAssetRegistry {
             bytes32 hop2Id = bytes32(0);
 
             if (!route.hasHop2) {
+                // forge-lint: disable-next-line(require-revert-in-loop)
                 if (!_isEmptyPoolKey(route.hop2)) revert PourErrors.InvalidRoute();
                 if (_otherCurrency(route.hop1, quoteAsset) != rewardAsset) {
+                    // forge-lint: disable-next-line(require-revert-in-loop)
                     revert PourErrors.InvalidRoute();
                 }
             } else {
                 hop2Id = _validateV4Pool(route.hop2);
                 address mid = _otherCurrency(route.hop1, quoteAsset);
                 if (mid == rewardAsset || _otherCurrency(route.hop2, mid) != rewardAsset) {
+                    // forge-lint: disable-next-line(require-revert-in-loop)
                     revert PourErrors.InvalidRoute();
                 }
             }
@@ -186,6 +217,7 @@ contract AssetRegistry is IAssetRegistry {
             return;
         }
 
+        // forge-lint: disable-next-line(require-revert-in-loop)
         revert PourErrors.InvalidRoute();
     }
 
@@ -261,6 +293,8 @@ contract AssetRegistry is IAssetRegistry {
 
     /// @dev Verifies a Uniswap V4 `PoolKey` is hookless, sorted, initialized, and has active liquidity on `poolManager`.
     function _validateV4Pool(PoolKey calldata key) internal view returns (bytes32 rawPoolId) {
+        // Batch route registration must revert atomically when any V4 pool fails on-chain liveness checks.
+        // forge-lint: disable-start(require-revert-in-loop)
         if (address(key.hooks) != address(0)) revert PourErrors.InvalidRoute();
         if (key.tickSpacing <= 0) revert PourErrors.InvalidRoute();
         if (Currency.unwrap(key.currency0) >= Currency.unwrap(key.currency1)) revert PourErrors.InvalidRoute();
@@ -274,6 +308,7 @@ contract AssetRegistry is IAssetRegistry {
 
         uint128 liquidity = StateLibrary.getLiquidity(poolManager, pid);
         if (liquidity == 0) revert PourErrors.InvalidRoute();
+        // forge-lint: disable-end(require-revert-in-loop)
     }
 
     /// @dev Returns the counterparty currency in `key` given `asset`, reverting if `asset` is not in `key`.
@@ -282,6 +317,8 @@ contract AssetRegistry is IAssetRegistry {
         address c1 = Currency.unwrap(key.currency1);
         if (c0 == asset) return c1;
         if (c1 == asset) return c0;
+        // Batch route registration must revert atomically on disconnected hops.
+        // forge-lint: disable-next-line(require-revert-in-loop)
         revert PourErrors.InvalidRoute();
     }
 

@@ -226,6 +226,7 @@ contract VerifyDeployment is Script {
         PourBuybackVault buyback = PourBuybackVault(payable(d.pourBuybackVault));
         _requireAddr(buyback.launchHook(), d.launchHook, "PourBuybackVault.launchHook");
         _requireAddr(address(buyback.assetRegistry()), d.assetRegistry, "PourBuybackVault.assetRegistry");
+        _requireAddr(address(buyback.poolManager()), input.poolManager, "PourBuybackVault.poolManager");
         _requireAddr(address(buyback.swapRouter()), input.swapRouter02, "PourBuybackVault.swapRouter");
         _requireAddr(address(buyback.whype()), input.whype, "PourBuybackVault.whype");
 

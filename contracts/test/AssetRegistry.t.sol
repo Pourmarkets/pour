@@ -531,4 +531,52 @@ contract AssetRegistryTest is Test {
         vm.expectRevert(PourErrors.Unauthorized.selector);
         registry.acceptGovernance();
     }
+
+    function test_setPairRoutesBatch_configures_multiple_routes_atomically() public {
+        PoolKey memory hypeUsdc = _v4Key(NATIVE_HYPE, USDC_TOKEN, 3000, 60, address(0));
+        PoolKey memory hypeNvda = _v4Key(NATIVE_HYPE, W_NVDAX, 3000, 60, address(0));
+        mockPoolManager.setPoolState(hypeUsdc, 79_228_162_514_264_337_593_543_950_336, 1_000_000);
+        mockPoolManager.setPoolState(hypeNvda, 79_228_162_514_264_337_593_543_950_336, 1_000_000);
+
+        address[] memory quotes = new address[](2);
+        address[] memory rewards = new address[](2);
+        PairRoute[] memory routes = new PairRoute[](2);
+
+        quotes[0] = NATIVE_HYPE;
+        rewards[0] = W_NVDAX;
+        routes[0].venue = RouteVenue.V4;
+        routes[0].hop1 = hypeNvda;
+        routes[0].maxClipQuote = 35 ether;
+
+        quotes[1] = USDC_TOKEN;
+        rewards[1] = W_NVDAX;
+        routes[1].venue = RouteVenue.V4;
+        routes[1].hop1 = hypeUsdc;
+        routes[1].hasHop2 = true;
+        routes[1].hop2 = hypeNvda;
+        routes[1].maxClipQuote = 2000e6;
+
+        vm.prank(STRANGER);
+        vm.expectRevert(PourErrors.Unauthorized.selector);
+        registry.setPairRoutesBatch(quotes, rewards, routes);
+
+        vm.prank(GOVERNANCE);
+        registry.setPairRoutesBatch(quotes, rewards, routes);
+
+        PairRoute memory r0 = registry.getPairRoute(NATIVE_HYPE, W_NVDAX);
+        assertEq(uint8(r0.venue), uint8(RouteVenue.V4));
+        assertEq(r0.maxClipQuote, 35 ether);
+
+        PairRoute memory r1 = registry.getPairRoute(USDC_TOKEN, W_NVDAX);
+        assertEq(uint8(r1.venue), uint8(RouteVenue.V4));
+        assertTrue(r1.hasHop2);
+        assertEq(r1.maxClipQuote, 2000e6);
+
+        // Mismatched lengths revert cleanly.
+        address[] memory badRewards = new address[](1);
+        badRewards[0] = W_NVDAX;
+        vm.prank(GOVERNANCE);
+        vm.expectRevert(PourErrors.InvalidRoute.selector);
+        registry.setPairRoutesBatch(quotes, badRewards, routes);
+    }
 }

@@ -349,6 +349,7 @@ contract DeployPour is Script {
             cfg.governance,
             cfg.keeper,
             address(registry),
+            cfg.poolManager,
             cfg.swapRouter02,
             cfg.whype,
             cfg.pourBuybackMaxClipHype,
