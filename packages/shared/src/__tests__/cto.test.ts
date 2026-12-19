@@ -24,7 +24,7 @@ import {
   formatSupplySharePct,
   normalizeCtoApplicationInput,
 } from '../cto.js';
-import { LAUNCH_HOOK_ABI, POUR_ERRORS_ABI } from '../abis.js';
+import { LAUNCH_HOOK_ABI, POUR_ERRORS_ABI, POUR_LENS_ABI } from '../abis.js';
 import {
   CtoApplicationPageSchema,
   CtoApplicationSchema,
@@ -422,6 +422,8 @@ describe('LAUNCH_HOOK_ABI CTO additions', () => {
     );
 
     expect(encodeErrorResult({ abi: LAUNCH_HOOK_ABI, errorName: 'CtoTooEarly' }).startsWith('0x')).toBe(true);
+    const lensFnNames = new Set<string>(POUR_LENS_ABI.map((item) => item.name));
+    expect(lensFnNames.has('proposeCtoTakeover')).toBe(false);
   });
 });
 

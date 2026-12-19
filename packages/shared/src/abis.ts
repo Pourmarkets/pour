@@ -459,7 +459,6 @@ export const POUR_LENS_ABI = [
   {"type":"function","name":"launchHook","inputs":[],"outputs":[{"name":"","type":"address"}],"stateMutability":"view"},
   {"type":"function","name":"poolManager","inputs":[],"outputs":[{"name":"","type":"address"}],"stateMutability":"view"},
   {"type":"function","name":"pourBuybackVault","inputs":[],"outputs":[{"name":"","type":"address"}],"stateMutability":"view"},
-  {"type":"function","name":"proposeCtoTakeover","inputs":[{"name":"token","type":"address"},{"name":"newCtoLead","type":"address"},{"name":"newTeamSplits","type":"tuple[]","components":[{"name":"account","type":"address"},{"name":"bps","type":"uint16"}]}],"outputs":[],"stateMutability":"nonpayable"},
   {"type":"function","name":"referralVault","inputs":[],"outputs":[{"name":"","type":"address"}],"stateMutability":"view"},
   {"type":"function","name":"socialFeeVault","inputs":[],"outputs":[{"name":"","type":"address"}],"stateMutability":"view"},
 ] as const;
