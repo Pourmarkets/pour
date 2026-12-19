@@ -333,6 +333,8 @@ describe('Verified Montra CTO page (/cto)', () => {
   it('rejects invalid EVM addresses, resolves live registry eligibility states, and links to /launch?cto=...', async () => {
     const { unmount } = renderWithProviders(<CtoPage />);
 
+    fireEvent.click(screen.getByRole('tab', { name: 'Migrate from Montra' }));
+
     expect(
       screen.getByRole('heading', { name: /Migrate a Token from Montra/i }),
     ).toBeInTheDocument();
@@ -353,6 +355,7 @@ describe('Verified Montra CTO page (/cto)', () => {
       // Already Migrated (ctoUsed == true)
       wagmiMock.readContractByFn = { ctoUsed: true, isRegistered: true };
       const { rerender } = renderWithProviders(<CtoPage />);
+      fireEvent.click(screen.getByRole('tab', { name: 'Migrate from Montra' }));
       const input = screen.getByLabelText(/Montra Origin Token Address/i);
       fireEvent.change(input, { target: { value: migratedOrigin } });
       expect(screen.getByText('Already Migrated')).toBeInTheDocument();

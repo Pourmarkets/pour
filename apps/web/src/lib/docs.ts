@@ -88,9 +88,9 @@ export const DOC_GROUPS: readonly DocNavGroup[] = [
         id: 'd-cto',
         slug: 'cto',
         label: 'Community takeover from Montra',
-        summary: 'On-chain verified Montra token relaunches with a first-day 1.2x Daily Arena boost.',
+        summary: 'Native POUR Community CTO takeovers and verified Montra CTO migrations with timelock and creator veto.',
         keywords:
-          'community takeover cto montra abandoned relaunch on-chain original address once 1.2x boost daily arena first day',
+          'community takeover cto montra community cto abandoned relaunch native pour 7 days 0.10% mode 0 1 2 3 4 mode 5 pour split 48-hour timelock creator veto 14-day cooldown 3 active proposals 1.2x boost daily arena first day 0% creator supply',
       },
     ],
   },
@@ -188,9 +188,9 @@ export const DOC_GROUPS: readonly DocNavGroup[] = [
         id: 'd-control',
         slug: 'control',
         label: 'Who controls what',
-        summary: 'Exact on-chain permissions for Governance, Treasury, Keeper, X login signer, and Creators.',
+        summary: 'Exact on-chain permissions for Governance, Treasury, Keeper, X login signer, and Creators or CTO leads.',
         keywords:
-          'who controls what governance lists assets pairs conversion limits filler rate ranges keeper 48-hour timelock treasury 0.10% x login signer emergency revoke 24-hour rotation creator lower swap fee',
+          'who controls what governance lists assets pairs conversion limits filler rate ranges keeper 48-hour timelock native cto propose execute reject treasury 0.10% x login signer emergency revoke 24-hour rotation creator cto lead logo details lower swap fee 0.40% lock fee veto',
       },
       {
         id: 'd-never',

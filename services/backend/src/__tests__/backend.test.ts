@@ -218,4 +218,65 @@ describe('startBackendService', () => {
     expect(startApi).not.toHaveBeenCalled();
     expect(shutdownOrder).toEqual(['db']);
   });
+
+  it('wires indexer onCtoSecurityEvent to Telegram ops alerts when configured', async () => {
+    const shutdownOrder: string[] = [];
+    let capturedOnCto: ((event: Record<string, unknown>) => Promise<void> | void) | undefined;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}', { status: 200 }));
+
+    try {
+      const handle = await startBackendService(
+        {
+          ...baseEnv,
+          BACKEND_RUN_API: 'false',
+          BACKEND_RUN_INDEXER: 'true',
+          BACKEND_RUN_KEEPER: 'false',
+          TELEGRAM_OPS_BOT_TOKEN: 'bot-token-test',
+          TELEGRAM_OPS_CHAT_ID: 'chat-id-test',
+        },
+        {
+          createDb: () => createFakeDb(shutdownOrder),
+          rpcCache: createSharedRpcClientCache(
+            () => ({ getChainId: vi.fn(() => Promise.resolve(99901)) }) as unknown as PublicClient,
+          ),
+          startIndexer: vi.fn((_env, opts) => {
+            capturedOnCto = opts.onCtoSecurityEvent as typeof capturedOnCto;
+            return Promise.resolve({
+              shutdown: () => {
+                shutdownOrder.push('indexer');
+                return Promise.resolve();
+              },
+            } as unknown as IndexerServiceHandle);
+          }),
+        },
+      );
+
+      expect(typeof capturedOnCto).toBe('function');
+      await capturedOnCto?.({
+        kind: 'CtoTakeoverProposed',
+        poolId: `0x${'c'.repeat(64)}`,
+        tokenAddress: '0x999999999999999999999999999999999999901d',
+        previousCreator: '0x1111111111111111111111111111111111111111',
+        proposedLead: '0x2222222222222222222222222222222222222222',
+        executableAt: 1_790_800_000,
+        proposedSplits: [{ account: '0x2222222222222222222222222222222222222222', bps: 10_000 }],
+        txHash: `0x${'a'.repeat(64)}`,
+        blockNumber: 42n,
+        blockTimestamp: 1_790_627_200,
+      });
+
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchSpy.mock.calls[0]!;
+      expect(String(url)).toContain('bot-token-test/sendMessage');
+      const body = JSON.parse(String(init?.body)) as { chat_id: string; text: string };
+      expect(body.chat_id).toBe('chat-id-test');
+      expect(body.text).toContain('CtoTakeoverProposed');
+      expect(body.text).toContain('0x999999999999999999999999999999999999901d');
+      expect(body.text).toContain(`0x${'a'.repeat(64)}`);
+
+      await handle.shutdown();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
 });

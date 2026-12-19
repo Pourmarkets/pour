@@ -1,4 +1,4 @@
-import type { FreshnessState } from '@pour/shared';
+import type { CtoApplicationStatus, FreshnessState } from '@pour/shared';
 import {
   bigint,
   boolean,
@@ -80,6 +80,10 @@ export const tokens = pgTable(
     totalDividendsUsd: numeric('total_dividends_usd', { precision: 78, scale: 18 }).notNull().default('0'),
     totalBurnedTokens: numeric('total_burned_tokens', { precision: 78, scale: 0 }).notNull().default('0'),
     hasImage: boolean('has_image').notNull().default(false),
+    pendingCtoLead: text('pending_cto_lead'),
+    pendingCtoExecutableAt: bigint('pending_cto_executable_at', { mode: 'number' }),
+    pendingCtoSplitsJson: text('pending_cto_splits_json'),
+    ctoVetoCooldownUntil: bigint('cto_veto_cooldown_until', { mode: 'number' }),
   },
   (table) => [
     index('tokens_launch_block_idx').on(table.launchBlock),
@@ -313,6 +317,36 @@ export const indexedEvents = pgTable(
   ],
 );
 
+/** 13. Off-chain native CTO takeover applications reconciled against LaunchHook CTO events. */
+export const ctoApplications = pgTable(
+  'cto_applications',
+  {
+    id: text('id').primaryKey(),
+    tokenAddress: text('token_address').notNull(),
+    applicant: text('applicant').notNull(),
+    status: text('status').$type<CtoApplicationStatus>().notNull(),
+    reason: text('reason').notNull(),
+    proofUrl: text('proof_url').notNull(),
+    xUrl: text('x_url'),
+    websiteUrl: text('website_url'),
+    telegramUrl: text('telegram_url'),
+    proposedSplitsJson: text('proposed_splits_json').notNull(),
+    creatorBalanceWei: text('creator_balance_wei').notNull(),
+    applicantBalanceWei: text('applicant_balance_wei').notNull(),
+    reviewNote: text('review_note'),
+    proposeTxHash: text('propose_tx_hash'),
+    executeTxHash: text('execute_tx_hash'),
+    executableAt: bigint('executable_at', { mode: 'number' }),
+    createdAt: bigint('created_at', { mode: 'number' }).notNull(),
+    updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
+  },
+  (table) => [
+    index('cto_applications_token_status_idx').on(table.tokenAddress, table.status),
+    index('cto_applications_applicant_status_idx').on(table.applicant, table.status),
+    index('cto_applications_created_at_idx').on(table.createdAt),
+  ],
+);
+
 export type IndexerStateRow = typeof indexerState.$inferSelect;
 export type NewIndexerStateRow = typeof indexerState.$inferInsert;
 export type IndexedBlockRow = typeof indexedBlocks.$inferSelect;
@@ -341,3 +375,5 @@ export type IndexedEventRow = typeof indexedEvents.$inferSelect;
 export type NewIndexedEventRow = typeof indexedEvents.$inferInsert;
 export type FillerFillRow = typeof fillerFills.$inferSelect;
 export type NewFillerFillRow = typeof fillerFills.$inferInsert;
+export type CtoApplicationRow = typeof ctoApplications.$inferSelect;
+export type NewCtoApplicationRow = typeof ctoApplications.$inferInsert;

@@ -198,6 +198,7 @@ const RawEnvSchema = z.object({
   CORS_ORIGINS: z.string().optional(),
   CORS_ORIGIN: z.string().optional(),
   LAUNCH_FACTORY_ADDRESS: OptionalAddressEnvSchema,
+  LAUNCH_HOOK_ADDRESS: OptionalAddressEnvSchema,
   SOCIAL_FEE_VAULT_ADDRESS: OptionalAddressEnvSchema,
   HARD_ASSET_FILLER_ADDRESS: OptionalAddressEnvSchema,
   MEME_TOKEN_IMPLEMENTATION_ADDRESS: OptionalAddressOrUndefinedEnvSchema,
@@ -222,6 +223,7 @@ const RawEnvSchema = z.object({
 
 export interface ApiContractAddresses {
   readonly launchFactory: Address;
+  readonly launchHook: Address;
   readonly socialFeeVault: Address;
   readonly memeTokenImplementation: Address;
   readonly hardAssetFiller: Address;
@@ -298,6 +300,7 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
   const corsOrigins = parseCorsOrigins(corsRaw, parsed.NODE_ENV);
 
   const launchFactory = getAddress(parsed.LAUNCH_FACTORY_ADDRESS);
+  const launchHook = getAddress(parsed.LAUNCH_HOOK_ADDRESS);
   const socialFeeVault = getAddress(parsed.SOCIAL_FEE_VAULT_ADDRESS);
   const hardAssetFiller = getAddress(parsed.HARD_ASSET_FILLER_ADDRESS);
   const memeTokenImplementation = getAddress(
@@ -307,6 +310,7 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
   if (parsed.NODE_ENV === 'production' && parsed.ALLOW_UNCONFIGURED_CONTRACTS !== 'true') {
     const requiredContracts: Array<[string, Address]> = [
       ['LAUNCH_FACTORY_ADDRESS', launchFactory],
+      ['LAUNCH_HOOK_ADDRESS', launchHook],
       ['SOCIAL_FEE_VAULT_ADDRESS', socialFeeVault],
       ['MEME_TOKEN_IMPLEMENTATION_ADDRESS', memeTokenImplementation],
     ];
@@ -349,6 +353,7 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     corsOrigins,
     contracts: {
       launchFactory,
+      launchHook,
       socialFeeVault,
       memeTokenImplementation,
       hardAssetFiller,

@@ -60,6 +60,54 @@ export const TokenFilterSchema = z.enum([
 
 export const TokenSortSchema = z.enum(['trending', 'volume24h', 'newest', 'marketCap', 'dividends']);
 
+export const CtoSplitRecipientSchema = z.object({
+  account: AddressSchema,
+  bps: z.number().int().positive().max(10_000),
+});
+
+export const PendingCtoTakeoverSchema = z.object({
+  proposedLead: AddressSchema,
+  executableAt: z.number().int().nonnegative(),
+  proposedSplits: z.array(CtoSplitRecipientSchema),
+});
+
+export const CtoApplicationStatusSchema = z.enum([
+  'pending',
+  'proposed',
+  'executed',
+  'vetoed',
+  'rejected',
+  'superseded',
+]);
+
+export const CtoApplicationSchema = z.object({
+  id: z.string().min(1),
+  tokenAddress: AddressSchema,
+  applicant: AddressSchema,
+  status: CtoApplicationStatusSchema,
+  reason: z.string(),
+  proofUrl: z.string(),
+  xUrl: z.string().nullable(),
+  websiteUrl: z.string().nullable(),
+  telegramUrl: z.string().nullable(),
+  proposedSplits: z.array(CtoSplitRecipientSchema),
+  creatorBalanceWei: UintStringSchema,
+  applicantBalanceWei: UintStringSchema,
+  creatorBalancePct: z.string(),
+  applicantBalancePct: z.string(),
+  reviewNote: z.string().nullable(),
+  proposeTxHash: Bytes32Schema.nullable(),
+  executeTxHash: Bytes32Schema.nullable(),
+  executableAt: z.number().int().nonnegative().nullable(),
+  createdAt: z.number().int().nonnegative(),
+  updatedAt: z.number().int().nonnegative(),
+});
+
+export const CtoApplicationPageSchema = z.object({
+  items: z.array(CtoApplicationSchema),
+  nextCursor: z.string().nullable(),
+});
+
 export const TokenSummarySchema = z.object({
   address: AddressSchema,
   poolId: Bytes32Schema,
@@ -89,6 +137,8 @@ export const TokenSummarySchema = z.object({
     .max(2048)
     .refine((value) => !value.toLowerCase().startsWith('data:'), 'Inline data URIs are forbidden in summary payloads')
     .nullable(),
+  pendingCto: PendingCtoTakeoverSchema.nullable().optional(),
+  ctoVetoCooldownUntil: z.number().int().nonnegative().nullable().optional(),
 });
 
 export const Candle1mSchema = z.object({
@@ -196,3 +246,8 @@ export type ClaimKind = z.infer<typeof ClaimKindSchema>;
 export type ClaimEventItem = z.infer<typeof ClaimEventItemSchema>;
 export type ClaimsResponse = z.infer<typeof ClaimsResponseSchema>;
 export type TokenMetadata = z.infer<typeof TokenMetadataSchema>;
+export type CtoSplitRecipient = z.infer<typeof CtoSplitRecipientSchema>;
+export type PendingCtoTakeover = z.infer<typeof PendingCtoTakeoverSchema>;
+export type CtoApplicationStatus = z.infer<typeof CtoApplicationStatusSchema>;
+export type CtoApplication = z.infer<typeof CtoApplicationSchema>;
+export type CtoApplicationPage = z.infer<typeof CtoApplicationPageSchema>;

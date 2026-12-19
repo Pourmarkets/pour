@@ -28,6 +28,7 @@ import {
     IPourBuybackVault,
     IReferralVault,
     ISocialFeeVault,
+    PendingCtoTakeover,
     PoolConfig,
     SplitRecipient,
     VaultMode
@@ -80,14 +81,23 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
     /// @notice Duration after launch during which verified CTO pools receive the day-one arena ranking boost.
     uint256 public constant CTO_BOOST_DURATION = 1 days;
 
+    /// @notice Minimum token age required before a native CTO takeover may be proposed.
+    uint256 public constant CTO_MIN_TOKEN_AGE = 7 days;
+
+    /// @notice Mandatory public timelock before a proposed native CTO takeover can execute.
+    uint256 public constant CTO_TAKEOVER_TIMELOCK = 48 hours;
+
+    /// @notice Cooldown enforced after a creator vetoes a native CTO proposal.
+    uint256 public constant CTO_VETO_COOLDOWN = 14 days;
+
+    /// @notice Global maximum number of simultaneous active native CTO proposals across the launchpad.
+    uint256 public constant MAX_ACTIVE_CTO_PROPOSALS = 3;
+
     /// @notice Canonical burn address receiving all bought-back meme tokens.
     address public constant DEAD_ADDRESS = 0x000000000000000000000000000000000000dEaD;
 
     /// @dev Basis points denominator (`100%`).
     uint16 private constant BPS_DENOMINATOR = 10_000;
-
-    /// @dev Maximum recipient count permitted for `VaultMode.TEAM_CTO_SPLIT`.
-    uint256 private constant MAX_TEAM_SPLITS = 5;
 
     /// @dev Internal action discriminator for `PoolManager.unlock` callbacks.
     enum CallbackAction {
@@ -183,6 +193,18 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
     /// @notice Deferred ERC-6909 referral fee balance keyed by `(referrer, quoteAsset)` awaiting isolated flush.
     mapping(address referrer => mapping(address quoteAsset => uint256)) public pendingReferralFees;
 
+    /// @notice Number of currently active native CTO proposals across all pools.
+    uint256 public activeCtoProposalCount;
+
+    /// @notice Pending timelocked native CTO proposal keyed by `PoolId`.
+    mapping(PoolId poolId => PendingCtoTakeover) public pendingCtoTakeovers;
+
+    /// @dev Proposed replacement `TEAM_CTO_SPLIT` recipients stored while a native CTO proposal is pending.
+    mapping(PoolId poolId => SplitRecipient[]) private _pendingCtoSplits;
+
+    /// @notice Timestamp until which new native CTO proposals are blocked after a creator veto.
+    mapping(PoolId poolId => uint40) public ctoVetoCooldownUntil;
+
     /// @dev Transient flag indicating an in-flight zero-fee internal buyback swap.
     bool private transient _internalBuybackActive;
 
@@ -269,6 +291,33 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
 
     /// @notice Emitted whenever a team/CTO split recipient or treasury pull-claims accrued fees.
     event TeamFeesClaimed(address indexed recipient, address indexed asset, uint256 amount);
+
+    /// @notice Emitted when governance proposes a timelocked native CTO takeover for `token`.
+    event CtoTakeoverProposed(
+        PoolId indexed poolId,
+        address indexed token,
+        address indexed previousCreator,
+        address proposedLead,
+        uint40 executableAt,
+        SplitRecipient[] proposedSplits
+    );
+
+    /// @notice Emitted when the current creator vetoes a pending native CTO proposal and starts the 14-day cooldown.
+    event CtoTakeoverVetoed(
+        PoolId indexed poolId, address indexed token, address indexed creator, uint40 cooldownUntil
+    );
+
+    /// @notice Emitted when governance cancels a pending native CTO proposal without setting a veto cooldown.
+    event CtoTakeoverCancelled(PoolId indexed poolId, address indexed token, address indexed proposedLead);
+
+    /// @notice Emitted when governance executes a matured native CTO takeover.
+    event CtoTakeoverExecuted(
+        PoolId indexed poolId,
+        address indexed token,
+        address indexed previousCreator,
+        address newCreator,
+        SplitRecipient[] newTeamSplits
+    );
 
     modifier onlyGovernance() {
         _checkGovernance();
@@ -422,80 +471,9 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         override
         onlyLaunchFactory
     {
-        PoolId poolId = key.toId();
-        if (poolAuthorized[poolId]) revert PourErrors.AlreadyInitialized();
-        if (address(key.hooks) != address(this)) revert PourErrors.PoolNotAuthorized();
-        if (key.fee != 0) revert PourErrors.InvalidFeeTier();
-        if (cfg.token == address(0) || cfg.creator == address(0)) revert PourErrors.ZeroAddress();
-        if (PoolId.unwrap(tokenToPoolId[cfg.token]) != bytes32(0)) revert PourErrors.AlreadyInitialized();
-        if (cfg.totalFeeBps != 100 && cfg.totalFeeBps != 200 && cfg.totalFeeBps != 300 && cfg.totalFeeBps != 500) {
-            revert PourErrors.InvalidFeeTier();
-        }
-
-        address c0 = Currency.unwrap(key.currency0);
-        address c1 = Currency.unwrap(key.currency1);
-        if (c0 >= c1) revert PourErrors.PoolNotAuthorized();
-        if (cfg.tokenIsCurrency0) {
-            if (c0 != cfg.token || c1 != cfg.quoteAsset) revert PourErrors.PoolNotAuthorized();
-        } else {
-            if (c1 != cfg.token || c0 != cfg.quoteAsset) revert PourErrors.PoolNotAuthorized();
-        }
-
-        if (
-            (cfg.vaultMode == VaultMode.X_HANDLE_SOCIAL || cfg.vaultMode == VaultMode.COMBO_50_50)
-                && cfg.xHandleHash == bytes32(0)
-        ) {
-            revert PourErrors.ZeroAmount();
-        }
-
-        if (cfg.vaultMode == VaultMode.TEAM_CTO_SPLIT) {
-            uint256 len = splits.length;
-            if (len == 0 || len > MAX_TEAM_SPLITS) revert PourErrors.InvalidSplitBps();
-
-            uint256 sumBps = 0;
-            for (uint256 i; i < len; ++i) {
-                // Bounded (`<= MAX_TEAM_SPLITS`) launch validation must revert atomically on bad split entries.
-                // forge-lint: disable-next-line(require-revert-in-loop)
-                if (splits[i].account == address(0)) revert PourErrors.ZeroAddress();
-                // forge-lint: disable-next-line(require-revert-in-loop)
-                if (splits[i].bps == 0) revert PourErrors.InvalidSplitBps();
-                sumBps += splits[i].bps;
-                _teamSplits[poolId].push(splits[i]);
-            }
-            if (sumBps != BPS_DENOMINATOR) revert PourErrors.InvalidSplitBps();
-        }
-
-        if (cfg.vaultMode == VaultMode.POUR_SPLIT) {
-            if (cfg.dividendRewardAsset != address(0)) revert PourErrors.AssetNotRewardEnabled();
-            if (splits.length != 2) revert PourErrors.InvalidSplitBps();
-            if (splits[0].account == address(0) || splits[1].account == address(0)) {
-                revert PourErrors.ZeroAddress();
-            }
-            if (splits[0].account == splits[1].account) {
-                revert PourErrors.InvalidSplitBps();
-            }
-            if (
-                splits[0].bps != POUR_SPLIT_MARKETING_BPS || splits[1].bps != POUR_SPLIT_TREASURY_BPS
-                    || uint256(POUR_SPLIT_BURN_BPS) + POUR_SPLIT_DIVIDEND_BPS + splits[0].bps + splits[1].bps
-                        != BPS_DENOMINATOR
-            ) {
-                revert PourErrors.InvalidSplitBps();
-            }
-            _teamSplits[poolId].push(splits[0]);
-            _teamSplits[poolId].push(splits[1]);
-        }
-
-        PoolConfig memory storedCfg = cfg;
-        // uint40 unix timestamp will not overflow for >34,000 years.
-        // forge-lint: disable-next-line(unsafe-typecast)
-        storedCfg.launchedAt = uint40(block.timestamp);
-
-        poolAuthorized[poolId] = true;
-        poolConfigs[poolId] = storedCfg;
-        poolKeys[poolId] = key;
-        tokenToPoolId[cfg.token] = poolId;
-
-        emit PoolRegistered(poolId, cfg.token, cfg.quoteAsset, cfg.creator, cfg.totalFeeBps, cfg.vaultMode);
+        LaunchHookFeeRouter.registerPool(
+            key, cfg, splits, poolAuthorized, poolConfigs, poolKeys, tokenToPoolId, _teamSplits
+        );
     }
 
     /// @inheritdoc ILaunchHook
@@ -545,19 +523,91 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
     /// @notice Permissionlessly redeems and routes all deferred ERC-6909 creator fees for `poolId` in `O(1)`.
     /// @param poolId Authorized Uniswap V4 pool identifier.
     function flushPoolCreatorFees(PoolId poolId) external nonReentrant {
-        uint256 amount = pendingPoolCreatorFees[poolId];
-        if (amount == 0) revert PourErrors.NothingToClaim();
+        if (pendingPoolCreatorFees[poolId] == 0) revert PourErrors.NothingToClaim();
+        _flushPoolCreatorFees(poolId);
+    }
 
-        pendingPoolCreatorFees[poolId] = 0;
+    /// @notice Proposes a timelocked native community takeover (CTO) for `token`.
+    /// @param token Launched token address whose creator authority (and Mode 4 splits) will transfer.
+    /// @param newCtoLead Proposed replacement creator wallet (must differ from current creator).
+    /// @param newTeamSplits Replacement Mode 4 split entries (1..5 unique summing to 10,000 bps; empty for Modes 0-3).
+    function proposeCtoTakeover(address token, address newCtoLead, SplitRecipient[] calldata newTeamSplits)
+        external
+        nonReentrant
+        onlyGovernance
+    {
+        // Compile-time linked library executes in-context with zero untrusted external calls.
+        // forge-lint: disable-start(reentrancy-no-eth)
+        LaunchHookFeeRouter.proposeCtoTakeover(
+            token,
+            newCtoLead,
+            newTeamSplits,
+            activeCtoProposalCount,
+            tokenToPoolId,
+            poolAuthorized,
+            poolConfigs,
+            pendingCtoTakeovers,
+            _pendingCtoSplits,
+            ctoVetoCooldownUntil
+        );
+        // forge-lint: disable-end(reentrancy-no-eth)
+        activeCtoProposalCount += 1;
+    }
 
-        PoolConfig storage cfg = poolConfigs[poolId];
-        address quoteAsset = cfg.quoteAsset;
-        _redeemClaim(quoteAsset, amount);
-        _routeCreatorFee(poolId, cfg, uint8(cfg.vaultMode), quoteAsset, amount);
+    /// @notice Vetoes a pending native CTO proposal for `token`; callable strictly by current `cfg.creator`.
+    /// @param token Launched token address with an active CTO proposal.
+    function vetoCtoTakeover(address token) external nonReentrant {
+        LaunchHookFeeRouter.vetoCtoTakeover(
+            token,
+            tokenToPoolId,
+            poolAuthorized,
+            poolConfigs,
+            pendingCtoTakeovers,
+            _pendingCtoSplits,
+            ctoVetoCooldownUntil
+        );
+        activeCtoProposalCount -= 1;
+    }
 
-        // Emitted under `nonReentrant` after pending balance is zeroed and claims redeemed.
-        // forge-lint: disable-next-line(reentrancy-events)
-        emit PoolCreatorFeesFlushed(poolId, quoteAsset, amount);
+    /// @notice Cancels a pending native CTO proposal for `token` without starting the veto cooldown.
+    /// @param token Launched token address with an active CTO proposal.
+    function cancelCtoTakeover(address token) external nonReentrant onlyGovernance {
+        LaunchHookFeeRouter.cancelCtoTakeover(
+            token, tokenToPoolId, poolAuthorized, pendingCtoTakeovers, _pendingCtoSplits
+        );
+        activeCtoProposalCount -= 1;
+    }
+
+    /// @notice Executes a matured native CTO proposal after flushing any deferred pre-CTO Mode 4 creator fees.
+    /// @param token Launched token address whose 48-hour CTO timelock has elapsed.
+    function executeCtoTakeover(address token) external nonReentrant onlyGovernance {
+        PoolId id = tokenToPoolId[token];
+        if (!poolAuthorized[id]) revert PourErrors.PoolNotAuthorized();
+        PendingCtoTakeover storage pending = pendingCtoTakeovers[id];
+        if (!pending.active) revert PourErrors.NoPendingCto();
+        // 48-hour timelock tolerates minor validator timestamp drift.
+        // forge-lint: disable-next-line(block-timestamp)
+        if (block.timestamp < uint256(pending.executableAt)) revert PourErrors.TimelockNotElapsed();
+
+        activeCtoProposalCount -= 1;
+
+        PoolConfig storage cfg = poolConfigs[id];
+        if (cfg.vaultMode == VaultMode.TEAM_CTO_SPLIT && pendingPoolCreatorFees[id] > 0) {
+            _flushPoolCreatorFees(id);
+        }
+
+        LaunchHookFeeRouter.executeCtoTakeover(id, token, cfg, pending, _teamSplits, _pendingCtoSplits);
+    }
+
+    /// @notice Returns the pending CTO proposal, proposed replacement splits, and veto cooldown timestamp for `token`.
+    /// @param token Launched token address.
+    function getPendingCtoTakeover(address token)
+        external
+        view
+        returns (PendingCtoTakeover memory proposal, SplitRecipient[] memory splits, uint40 cooldownUntil)
+    {
+        PoolId id = tokenToPoolId[token];
+        return (pendingCtoTakeovers[id], _pendingCtoSplits[id], ctoVetoCooldownUntil[id]);
     }
 
     /// @notice Permissionlessly redeems and routes all deferred ERC-6909 protocol and treasury fees for `quoteAsset`.
@@ -1183,6 +1233,21 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         // `_handleRedeemClaim` always returns empty bytes; no return payload is expected.
         // forge-lint: disable-next-line(unused-return)
         poolManager.unlock(abi.encode(CallbackAction.REDEEM_CLAIM, abi.encode(quoteAsset, amount)));
+    }
+
+    /// @dev Redeems and routes deferred ERC-6909 creator fees for `poolId` (caller checks `nonReentrant` and non-zero).
+    function _flushPoolCreatorFees(PoolId poolId) internal {
+        uint256 amount = pendingPoolCreatorFees[poolId];
+        pendingPoolCreatorFees[poolId] = 0;
+
+        PoolConfig storage cfg = poolConfigs[poolId];
+        address quoteAsset = cfg.quoteAsset;
+        _redeemClaim(quoteAsset, amount);
+        _routeCreatorFee(poolId, cfg, uint8(cfg.vaultMode), quoteAsset, amount);
+
+        // Emitted under `nonReentrant` after pending balance is zeroed and claims redeemed.
+        // forge-lint: disable-next-line(reentrancy-events)
+        emit PoolCreatorFeesFlushed(poolId, quoteAsset, amount);
     }
 
     /// @dev Validates pool authorization, creator caller, and unlocked fee state.

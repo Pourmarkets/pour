@@ -10,7 +10,7 @@ import { zeroAddress } from 'viem';
 import { PourMark } from '@/components/brand/PourMark';
 import { TokenCard } from '@/components/home/TokenCard';
 import { ActivityMeter } from '@/components/ui/ActivityMeter';
-import { AssetBadge } from '@/components/ui/AssetBadge';
+import { AssetBadge, getCtoBadgeTag } from '@/components/ui/AssetBadge';
 import { TokenAvatar } from '@/components/ui/TokenAvatar';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { fetchStats, fetchTokens } from '@/lib/api';
@@ -471,7 +471,14 @@ export function TokenDirectory({ className = '' }: TokenDirectoryProps) {
                       <td className="px-4 py-3 text-right font-mono font-medium tabular-nums text-[var(--pour-positive)]">
                         {formatUsd(token.totalDividendsUsd)}
                       </td>
-                      <td className="px-4 py-3">{renderVaultPill(token)}</td>
+                      <td className="px-4 py-3">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {renderVaultPill(token)}
+                          {token.isCto && (
+                            <AssetBadge tag={getCtoBadgeTag(token.ctoOriginAddress)} size="sm" />
+                          )}
+                        </div>
+                      </td>
                       <td className="px-4 py-3">
                         <div className="flex justify-end">
                           <ActivityMeter

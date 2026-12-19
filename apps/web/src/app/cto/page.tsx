@@ -1,12 +1,13 @@
 import type { Metadata } from 'next';
-import { CtoVerifyFlow } from '@/components/cto/CtoVerifyFlow';
+import { Suspense } from 'react';
+import { CtoHubView } from '@/components/cto/CtoHubView';
 import { OpeningSoonGate } from '@/components/layout/OpeningSoonGate';
 import { getWebConfig } from '@/lib/config';
 
 export const metadata: Metadata = {
-  title: 'Migrate from Montra · Verified CTO',
+  title: 'Community Takeover · CTO Hub',
   description:
-    'Verify an original Montra token on-chain and relaunch on POUR with a Verified CTO badge and a 1.2x Day-1 Arena boost.',
+    'Apply for a native POUR community takeover or verify an original Montra token on-chain to relaunch on POUR with a 1.2x Day-1 Arena boost.',
 };
 
 export default function CtoPage() {
@@ -14,7 +15,7 @@ export default function CtoPage() {
     return (
       <OpeningSoonGate
         section="Verified CTO"
-        description="Montra CTO verification and relaunches open once Pour contracts deploy on Elysium."
+        description="Native POUR CTO applications and Montra CTO verification open once Pour contracts deploy on Elysium."
       />
     );
   }
@@ -22,7 +23,15 @@ export default function CtoPage() {
   return (
     <div className="pour-page" data-tone="paper">
       <div className="mx-auto w-full max-w-[1240px] px-6">
-        <CtoVerifyFlow />
+        <Suspense
+          fallback={
+            <div className="pour-ph">
+              <h1>Native POUR Community Takeover</h1>
+            </div>
+          }
+        >
+          <CtoHubView />
+        </Suspense>
       </div>
     </div>
   );

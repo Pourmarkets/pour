@@ -425,14 +425,57 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
       case 'cto':
         return (
           <section data-doc-section="cto">
-            <h2>Community takeover from Montra</h2>
+            <h2>Community takeovers</h2>
+            <p>
+              Pour supports two distinct takeover badges so traders can tell provenance at a glance:
+              {' '}<strong>Montra CTO</strong> for abandoned tokens migrated from Montra, and{' '}
+              <strong>Community CTO</strong> for native Pour tokens taken over on-chain.
+            </p>
+            <h3>Native POUR CTO (Community CTO)</h3>
+            <p>
+              When a Pour token appears abandoned, a community member can apply at{' '}
+              <code>/cto</code> to take over stewardship. Eligibility and safety rules are enforced
+              on-chain:
+            </p>
+            <ul className="pour-dlist">
+              <li>
+                The token must be at least <strong>7 days old</strong>, and the applicant must hold
+                at least <strong>0.10%</strong> of supply.
+              </li>
+              <li>
+                Only Modes 0 to 4 are eligible. Mode 5 (<strong>$POUR Split</strong>) is permanently
+                ineligible for CTO takeovers.
+              </li>
+              <li>
+                <strong>0% creator supply is never automatic grounds for takeover.</strong>{' '}
+                Governance reviews abandonment evidence and community proof before proposing.
+              </li>
+              <li>
+                In Mode 4 (<code>TEAM_CTO_SPLIT</code>), execution redirects future creator fees and
+                transfers creator authority (logo, details, and lowering or locking the swap fee).
+                In Modes 0 to 3, only creator authority transfers; Dividends, X-Handle escrow, and
+                Buyback-and-Burn routing stay untouched. Already-accrued and pending pre-CTO fees
+                always go to the original creator or team.
+              </li>
+              <li>
+                Every proposal enters a <strong>48-hour public on-chain timelock</strong>. The
+                current creator has an unstoppable <strong>veto</strong> during the timelock, which
+                triggers a <strong>14-day cooldown</strong> before another proposal can be filed for
+                that token.
+              </li>
+              <li>
+                At most <strong>3 active CTO proposals</strong> can be open globally across Pour at
+                the same time.
+              </li>
+            </ul>
+            <h3>Migrated from Montra (Montra CTO)</h3>
             <p>
               If a token launched on Montra was abandoned, its community can relaunch it on Pour. You
               paste the original address, and Pour checks on-chain that it is a real Montra token.
             </p>
             <ul className="pour-dlist">
               <li>Each original token can be relaunched once.</li>
-              <li>The new token is marked as a takeover.</li>
+              <li>The new token carries the Montra CTO badge.</li>
               <li>It gets a 1.2x boost in the Daily Arena ranking on its first day.</li>
             </ul>
           </section>
@@ -714,7 +757,10 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
                     <td>
                       Lists assets and pairs, sets conversion limits and filler rate ranges, and
                       replaces the keeper. Locking the $POUR buyback pool or changing the buyback
-                      router before lock requires a 48-hour public timelock.
+                      router before lock requires a 48-hour public timelock. For native CTOs
+                      (Modes 0 to 4 only), governance can reject applications or propose and execute
+                      eligible takeovers after a 48-hour timelock (up to 3 active globally, blocked
+                      by creator veto and a 14-day cooldown).
                     </td>
                   </tr>
                   <tr>
@@ -737,8 +783,12 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
                     </td>
                   </tr>
                   <tr>
-                    <td>Creator</td>
-                    <td>Can lower their token&apos;s swap fee. Nothing else after launch.</td>
+                    <td>Creator (or CTO lead)</td>
+                    <td>
+                      Can update the token logo and details, lower the swap fee down to 0.40% (never
+                      raise it), permanently lock the swap fee, and veto any pending native CTO
+                      proposal during its 48-hour timelock. Nothing else after launch.
+                    </td>
                   </tr>
                 </tbody>
               </table>
@@ -757,7 +807,11 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
               <li>Mint more of any token, or pause, freeze or blacklist anyone.</li>
               <li>Withdraw from the dividend, X, referral, Arena or burn vaults.</li>
               <li>Change the 0.40% protocol fee or its split.</li>
-              <li>Change a token&apos;s fee mode, reward asset, wallets or X account after launch.</li>
+              <li>
+                Change a token&apos;s fee mode, reward asset or X account after launch (Mode 4 team
+                wallets can only change through an executed native CTO after the 48-hour timelock
+                with no creator veto).
+              </li>
               <li>Raise a token&apos;s swap fee.</li>
               <li>Take back an X account once it&apos;s linked to a wallet.</li>
             </ul>

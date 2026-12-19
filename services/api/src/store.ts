@@ -9,6 +9,7 @@ import { createIndexerDb, type IndexerDbHandle } from '@pour/indexer/db';
 import * as schema from '@pour/indexer/schema';
 import {
   candles1m,
+  ctoApplications,
   dailyArenaEntries,
   dailyArenaEpochs,
   dividendConversions,
@@ -31,6 +32,9 @@ import {
   type CanonicalStats,
   type Candle1m,
   type ClaimEventItem,
+  type CtoApplicationStatus,
+  type CtoSplitRecipient,
+  CtoSplitRecipientSchema,
   CursorStringSchema,
   DecimalStringSchema,
   ELYSIUM_ADDRESSES,
@@ -181,6 +185,47 @@ export interface TokenMetadataAuthMeta {
   readonly lastMetadataUpdatedAt: number | null;
 }
 
+export interface TokenCtoMeta {
+  readonly address: Address;
+  readonly creator: Address;
+  readonly vaultMode: number;
+  readonly launchedAt: number;
+}
+
+export interface CtoApplicationRecord {
+  readonly id: string;
+  readonly tokenAddress: Address;
+  readonly applicant: Address;
+  readonly status: CtoApplicationStatus;
+  readonly reason: string;
+  readonly proofUrl: string;
+  readonly xUrl: string | null;
+  readonly websiteUrl: string | null;
+  readonly telegramUrl: string | null;
+  readonly proposedSplits: readonly CtoSplitRecipient[];
+  readonly creatorBalanceWei: string;
+  readonly applicantBalanceWei: string;
+  readonly reviewNote: string | null;
+  readonly proposeTxHash: Hex | null;
+  readonly executeTxHash: Hex | null;
+  readonly executableAt: number | null;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
+export interface CtoApplicationListQuery {
+  readonly token?: Address;
+  readonly status?: CtoApplicationStatus;
+  readonly applicant?: Address;
+  readonly cursor?: string;
+  readonly limit: number;
+}
+
+export interface CtoApplicationPageResult {
+  readonly items: readonly CtoApplicationRecord[];
+  readonly nextCursor: string | null;
+}
+
 export interface StoredTokenImage {
   readonly mimeType: string;
   readonly sha256: string;
@@ -261,6 +306,12 @@ export interface PourApiRepository {
   listRecentSwaps?(limit?: number): Promise<readonly RecentGlobalSwapItem[]>;
   listRecentDividendConversions(limit?: number): Promise<readonly RecentDividendConversion[]>;
   listRecentClaims(query?: ClaimsQuery): Promise<readonly ClaimEventItem[]>;
+  getTokenCtoMeta(address: Address): Promise<TokenCtoMeta | null>;
+  hasActiveCtoApplication(tokenAddress: Address, applicant: Address): Promise<boolean>;
+  createCtoApplication(record: CtoApplicationRecord): Promise<boolean>;
+  getCtoApplicationById(id: string): Promise<CtoApplicationRecord | null>;
+  listCtoApplications(query: CtoApplicationListQuery): Promise<CtoApplicationPageResult>;
+  rejectCtoApplication(id: string, reviewNote: string | null, updatedAt: number): Promise<CtoApplicationRecord | null>;
 }
 
 interface NormalizedRepoContext {
@@ -357,6 +408,71 @@ function buildTokenImageUrl(address: Address, hasImage: boolean, imageSha256?: s
   return `/v1/tokens/${address}/image`;
 }
 
+const CTO_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+
+function parseCtoSplitsJson(raw: string | null): CtoSplitRecipient[] {
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const splits: CtoSplitRecipient[] = [];
+    for (const entry of parsed) {
+      const checked = CtoSplitRecipientSchema.safeParse(entry);
+      if (!checked.success) return [];
+      splits.push({
+        account: getAddress(checked.data.account),
+        bps: checked.data.bps,
+      });
+    }
+    return splits;
+  } catch {
+    return [];
+  }
+}
+
+function mapCtoApplicationRow(row: schema.CtoApplicationRow): CtoApplicationRecord {
+  return {
+    id: row.id,
+    tokenAddress: getAddress(row.tokenAddress),
+    applicant: getAddress(row.applicant),
+    status: row.status,
+    reason: row.reason,
+    proofUrl: row.proofUrl,
+    xUrl: row.xUrl ?? null,
+    websiteUrl: row.websiteUrl ?? null,
+    telegramUrl: row.telegramUrl ?? null,
+    proposedSplits: parseCtoSplitsJson(row.proposedSplitsJson),
+    creatorBalanceWei: row.creatorBalanceWei,
+    applicantBalanceWei: row.applicantBalanceWei,
+    reviewNote: row.reviewNote ?? null,
+    proposeTxHash: row.proposeTxHash ? (row.proposeTxHash.toLowerCase() as Hex) : null,
+    executeTxHash: row.executeTxHash ? (row.executeTxHash.toLowerCase() as Hex) : null,
+    executableAt: row.executableAt != null ? Number(row.executableAt) : null,
+    createdAt: Number(row.createdAt),
+    updatedAt: Number(row.updatedAt),
+  };
+}
+
+function encodeCtoCursor(record: Pick<CtoApplicationRecord, 'createdAt' | 'id'>): string {
+  return CursorStringSchema.parse(`cto:${record.createdAt}:${record.id}`);
+}
+
+function decodeCtoCursor(rawCursor: string): { readonly createdAt: number; readonly id: string } {
+  if (!CursorStringSchema.safeParse(rawCursor).success) {
+    throw new ApiError(400, 'INVALID_CURSOR', 'Malformed CTO pagination cursor');
+  }
+  const parts = rawCursor.split(':');
+  if (parts.length !== 3 || parts[0] !== 'cto') {
+    throw new ApiError(400, 'INVALID_CURSOR', 'Malformed CTO pagination cursor');
+  }
+  const createdAt = parseSafeUint(parts[1] ?? '');
+  const id = parts[2] ?? '';
+  if (createdAt === null || !CTO_ID_PATTERN.test(id)) {
+    throw new ApiError(400, 'INVALID_CURSOR', 'Malformed CTO pagination cursor');
+  }
+  return { createdAt, id };
+}
+
 function mapTokenSummary(
   row: schema.TokenRow,
   imageSha256?: string | null,
@@ -386,6 +502,15 @@ function mapTokenSummary(
     volume24hUsd: normalizeDecimalString(row.volume24hUsd),
     totalDividendsUsd: normalizeDecimalString(row.totalDividendsUsd),
     imageUrl: buildTokenImageUrl(address, row.hasImage, imageSha256),
+    pendingCto:
+      row.pendingCtoLead && row.pendingCtoExecutableAt != null
+        ? {
+            proposedLead: getAddress(row.pendingCtoLead),
+            executableAt: Number(row.pendingCtoExecutableAt),
+            proposedSplits: parseCtoSplitsJson(row.pendingCtoSplitsJson),
+          }
+        : null,
+    ctoVetoCooldownUntil: row.ctoVetoCooldownUntil != null ? Number(row.ctoVetoCooldownUntil) : null,
   };
 }
 
@@ -1742,6 +1867,155 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
     }
     return items;
   }
+
+  async getTokenCtoMeta(address: Address): Promise<TokenCtoMeta | null> {
+    const normalized = getAddress(address);
+    const [row] = await this.db
+      .select({
+        address: tokens.address,
+        creator: tokens.creator,
+        vaultMode: tokens.vaultMode,
+        launchedAt: tokens.launchedAt,
+      })
+      .from(tokens)
+      .where(eq(tokens.address, normalized))
+      .limit(1);
+    if (!row) return null;
+    return {
+      address: getAddress(row.address),
+      creator: getAddress(row.creator),
+      vaultMode: row.vaultMode,
+      launchedAt: Number(row.launchedAt),
+    };
+  }
+
+  async hasActiveCtoApplication(tokenAddress: Address, applicant: Address): Promise<boolean> {
+    const [row] = await this.db
+      .select({ id: ctoApplications.id })
+      .from(ctoApplications)
+      .where(
+        and(
+          eq(ctoApplications.tokenAddress, tokenAddress.toLowerCase()),
+          eq(ctoApplications.applicant, applicant.toLowerCase()),
+          inArray(ctoApplications.status, ['pending', 'proposed']),
+        ),
+      )
+      .limit(1);
+    return row !== undefined;
+  }
+
+  async createCtoApplication(record: CtoApplicationRecord): Promise<boolean> {
+    const tokenLower = record.tokenAddress.toLowerCase();
+    const applicantLower = record.applicant.toLowerCase();
+    const lockKey = `cto_app:${tokenLower}:${applicantLower}`;
+
+    return this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`);
+      const [existing] = await tx
+        .select({ id: ctoApplications.id })
+        .from(ctoApplications)
+        .where(
+          and(
+            eq(ctoApplications.tokenAddress, tokenLower),
+            eq(ctoApplications.applicant, applicantLower),
+            inArray(ctoApplications.status, ['pending', 'proposed']),
+          ),
+        )
+        .limit(1);
+      if (existing) {
+        return false;
+      }
+
+      await tx.insert(ctoApplications).values({
+        id: record.id,
+        tokenAddress: tokenLower,
+        applicant: applicantLower,
+        status: record.status,
+        reason: record.reason,
+        proofUrl: record.proofUrl,
+        xUrl: record.xUrl,
+        websiteUrl: record.websiteUrl,
+        telegramUrl: record.telegramUrl,
+        proposedSplitsJson: JSON.stringify(
+          record.proposedSplits.map((split) => ({
+            account: getAddress(split.account),
+            bps: split.bps,
+          })),
+        ),
+        creatorBalanceWei: record.creatorBalanceWei,
+        applicantBalanceWei: record.applicantBalanceWei,
+        reviewNote: record.reviewNote,
+        proposeTxHash: record.proposeTxHash ? record.proposeTxHash.toLowerCase() : null,
+        executeTxHash: record.executeTxHash ? record.executeTxHash.toLowerCase() : null,
+        executableAt: record.executableAt,
+        createdAt: record.createdAt,
+        updatedAt: record.updatedAt,
+      });
+      return true;
+    });
+  }
+
+  async getCtoApplicationById(id: string): Promise<CtoApplicationRecord | null> {
+    const [row] = await this.db
+      .select()
+      .from(ctoApplications)
+      .where(eq(ctoApplications.id, id))
+      .limit(1);
+    return row ? mapCtoApplicationRow(row) : null;
+  }
+
+  async listCtoApplications(query: CtoApplicationListQuery): Promise<CtoApplicationPageResult> {
+    const conditions: SQL[] = [];
+    if (query.token) {
+      conditions.push(eq(ctoApplications.tokenAddress, query.token.toLowerCase()));
+    }
+    if (query.status) {
+      conditions.push(eq(ctoApplications.status, query.status));
+    }
+    if (query.applicant) {
+      conditions.push(eq(ctoApplications.applicant, query.applicant.toLowerCase()));
+    }
+    if (query.cursor !== undefined) {
+      const cursor = decodeCtoCursor(query.cursor);
+      conditions.push(
+        or(
+          lt(ctoApplications.createdAt, cursor.createdAt),
+          and(eq(ctoApplications.createdAt, cursor.createdAt), lt(ctoApplications.id, cursor.id)),
+        )!,
+      );
+    }
+
+    const baseQuery = this.db.select().from(ctoApplications);
+    const filtered = conditions.length > 0 ? baseQuery.where(and(...conditions)) : baseQuery;
+    const rows = await filtered
+      .orderBy(desc(ctoApplications.createdAt), desc(ctoApplications.id))
+      .limit(query.limit + 1);
+
+    const hasMore = rows.length > query.limit;
+    const items = rows.slice(0, query.limit).map(mapCtoApplicationRow);
+    const last = items[items.length - 1];
+    return {
+      items,
+      nextCursor: hasMore && last ? encodeCtoCursor(last) : null,
+    };
+  }
+
+  async rejectCtoApplication(
+    id: string,
+    reviewNote: string | null,
+    updatedAt: number,
+  ): Promise<CtoApplicationRecord | null> {
+    const [updated] = await this.db
+      .update(ctoApplications)
+      .set({
+        status: 'rejected',
+        reviewNote,
+        updatedAt,
+      })
+      .where(and(eq(ctoApplications.id, id), eq(ctoApplications.status, 'pending')))
+      .returning();
+    return updated ? mapCtoApplicationRow(updated) : null;
+  }
 }
 
 function mapSaltRow(row: schema.PreminedSaltRow): ReservedSaltRecord {
@@ -1797,6 +2071,7 @@ export class InMemoryApiRepository implements PourApiRepository {
     readonly blockTimestamp: number;
   }> = [];
   readonly claimEvents: ClaimEventItem[] = [];
+  readonly ctoApplicationsMap = new Map<string, schema.CtoApplicationRow>();
 
   dbDown = false;
   freshnessState: FreshnessState = 'live';
@@ -1849,6 +2124,10 @@ export class InMemoryApiRepository implements PourApiRepository {
       totalDividendsUsd: input.totalDividendsUsd ?? '0',
       totalBurnedTokens: input.totalBurnedTokens ?? '0',
       hasImage: input.hasImage ?? false,
+      pendingCtoLead: input.pendingCtoLead ? getAddress(input.pendingCtoLead) : null,
+      pendingCtoExecutableAt: input.pendingCtoExecutableAt ?? null,
+      pendingCtoSplitsJson: input.pendingCtoSplitsJson ?? null,
+      ctoVetoCooldownUntil: input.ctoVetoCooldownUntil ?? null,
     };
     this.tokensMap.set(address, row);
   }
@@ -2388,6 +2667,129 @@ export class InMemoryApiRepository implements PourApiRepository {
         .sort((a, b) => b.blockNumber - a.blockNumber || b.id.localeCompare(a.id))
         .slice(0, safeLimit),
     );
+  }
+
+  getTokenCtoMeta(address: Address): Promise<TokenCtoMeta | null> {
+    const normalized = getAddress(address);
+    const row = this.tokensMap.get(normalized);
+    if (!row) return Promise.resolve(null);
+    return Promise.resolve({
+      address: normalized,
+      creator: getAddress(row.creator),
+      vaultMode: row.vaultMode,
+      launchedAt: Number(row.launchedAt),
+    });
+  }
+
+  hasActiveCtoApplication(tokenAddress: Address, applicant: Address): Promise<boolean> {
+    const tokenLower = tokenAddress.toLowerCase();
+    const applicantLower = applicant.toLowerCase();
+    for (const row of this.ctoApplicationsMap.values()) {
+      if (
+        row.tokenAddress === tokenLower &&
+        row.applicant === applicantLower &&
+        (row.status === 'pending' || row.status === 'proposed')
+      ) {
+        return Promise.resolve(true);
+      }
+    }
+    return Promise.resolve(false);
+  }
+
+  createCtoApplication(record: CtoApplicationRecord): Promise<boolean> {
+    const tokenLower = record.tokenAddress.toLowerCase();
+    const applicantLower = record.applicant.toLowerCase();
+    for (const row of this.ctoApplicationsMap.values()) {
+      if (
+        row.tokenAddress === tokenLower &&
+        row.applicant === applicantLower &&
+        (row.status === 'pending' || row.status === 'proposed')
+      ) {
+        return Promise.resolve(false);
+      }
+    }
+    this.ctoApplicationsMap.set(record.id, {
+      id: record.id,
+      tokenAddress: tokenLower,
+      applicant: applicantLower,
+      status: record.status,
+      reason: record.reason,
+      proofUrl: record.proofUrl,
+      xUrl: record.xUrl,
+      websiteUrl: record.websiteUrl,
+      telegramUrl: record.telegramUrl,
+      proposedSplitsJson: JSON.stringify(
+        record.proposedSplits.map((split) => ({
+          account: getAddress(split.account),
+          bps: split.bps,
+        })),
+      ),
+      creatorBalanceWei: record.creatorBalanceWei,
+      applicantBalanceWei: record.applicantBalanceWei,
+      reviewNote: record.reviewNote,
+      proposeTxHash: record.proposeTxHash ? record.proposeTxHash.toLowerCase() : null,
+      executeTxHash: record.executeTxHash ? record.executeTxHash.toLowerCase() : null,
+      executableAt: record.executableAt,
+      createdAt: record.createdAt,
+      updatedAt: record.updatedAt,
+    });
+    return Promise.resolve(true);
+  }
+
+  getCtoApplicationById(id: string): Promise<CtoApplicationRecord | null> {
+    const row = this.ctoApplicationsMap.get(id);
+    return Promise.resolve(row ? mapCtoApplicationRow(row) : null);
+  }
+
+  listCtoApplications(query: CtoApplicationListQuery): Promise<CtoApplicationPageResult> {
+    return Promise.resolve().then(() => {
+      const tokenLower = query.token?.toLowerCase();
+      const applicantLower = query.applicant?.toLowerCase();
+      const cursor = query.cursor !== undefined ? decodeCtoCursor(query.cursor) : null;
+
+      const filtered = [...this.ctoApplicationsMap.values()]
+        .filter((row) => {
+          if (tokenLower && row.tokenAddress !== tokenLower) return false;
+          if (query.status && row.status !== query.status) return false;
+          if (applicantLower && row.applicant !== applicantLower) return false;
+          if (cursor) {
+            if (row.createdAt > cursor.createdAt) return false;
+            if (row.createdAt === cursor.createdAt && row.id >= cursor.id) return false;
+          }
+          return true;
+        })
+        .sort((a, b) => {
+          if (b.createdAt !== a.createdAt) return b.createdAt - a.createdAt;
+          return a.id > b.id ? -1 : a.id < b.id ? 1 : 0;
+        });
+
+      const hasMore = filtered.length > query.limit;
+      const items = filtered.slice(0, query.limit).map(mapCtoApplicationRow);
+      const last = items[items.length - 1];
+      return {
+        items,
+        nextCursor: hasMore && last ? encodeCtoCursor(last) : null,
+      };
+    });
+  }
+
+  rejectCtoApplication(
+    id: string,
+    reviewNote: string | null,
+    updatedAt: number,
+  ): Promise<CtoApplicationRecord | null> {
+    const row = this.ctoApplicationsMap.get(id);
+    if (!row || row.status !== 'pending') {
+      return Promise.resolve(null);
+    }
+    const updated: schema.CtoApplicationRow = {
+      ...row,
+      status: 'rejected',
+      reviewNote,
+      updatedAt,
+    };
+    this.ctoApplicationsMap.set(id, updated);
+    return Promise.resolve(mapCtoApplicationRow(updated));
   }
 }
 

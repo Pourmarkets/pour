@@ -4,7 +4,7 @@ import { Lock } from 'lucide-react';
 import Link from 'next/link';
 import { zeroAddress } from 'viem';
 import { ActivityMeter } from '@/components/ui/ActivityMeter';
-import { AssetBadge } from '@/components/ui/AssetBadge';
+import { AssetBadge, getCtoBadgeTag } from '@/components/ui/AssetBadge';
 import { CopyAddress } from '@/components/ui/CopyAddress';
 import { TokenAvatar } from '@/components/ui/TokenAvatar';
 import { formatBps, formatCompactUsd, formatUsd } from '@/lib/format';
@@ -88,7 +88,9 @@ export function TokenCard({ token, className = '' }: TokenCardProps) {
             />
           )}
 
-          {token.isCto && <AssetBadge tag="cto" size="sm" />}
+          {token.isCto && (
+            <AssetBadge tag={getCtoBadgeTag(token.ctoOriginAddress)} size="sm" />
+          )}
         </div>
       </div>
 
