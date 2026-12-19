@@ -219,6 +219,8 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     chainId: webConfig.chainId,
     query: {
       enabled: mounted && contractsReady,
+      staleTime: Infinity,
+      meta: { skipBlockRefresh: true },
     },
   });
 
@@ -233,6 +235,8 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     chainId: webConfig.chainId,
     query: {
       enabled: mounted && contractsReady,
+      staleTime: Infinity,
+      meta: { skipBlockRefresh: true },
     },
   });
 
@@ -248,6 +252,8 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     chainId: webConfig.chainId,
     query: {
       enabled: mounted && contractsReady && dividendVaultAddress !== zeroAddress,
+      staleTime: Infinity,
+      meta: { skipBlockRefresh: true },
     },
   });
 
@@ -395,8 +401,12 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     isFetching: isFetchingRegistry,
   } = useReadContracts({
     contracts: registryContracts,
+    batchSize: 32_768,
     query: {
       enabled: mounted && contractsReady && Boolean(assetRegistryAddress) && Boolean(fillerAddress),
+      staleTime: 30_000,
+      refetchInterval: 30_000,
+      meta: { skipBlockRefresh: true },
     },
   });
 

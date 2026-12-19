@@ -26,11 +26,11 @@ export function isOnChainQueryKey(queryKey: QueryKey): boolean {
   return typeof root === 'string' && ON_CHAIN_QUERY_ROOTS.has(root);
 }
 
-/** Invalidates active on-chain read queries for the current view without disturbing indexer queries. */
+/** Invalidates active on-chain read queries for the current view without disturbing indexer or static-config queries. */
 export function invalidateOnChainQueries(queryClient: QueryClient): Promise<void> {
   return queryClient.invalidateQueries({
     type: 'active',
-    predicate: (query) => isOnChainQueryKey(query.queryKey),
+    predicate: (query) => query.meta?.skipBlockRefresh !== true && isOnChainQueryKey(query.queryKey),
   });
 }
 
