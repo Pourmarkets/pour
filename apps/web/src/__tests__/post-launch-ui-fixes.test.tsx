@@ -311,3 +311,110 @@ describe('Part 1 — ZapTradePanel reset after swap, readable sell amounts, and 
     expect(screen.getByRole('button', { name: '100%' })).toBeDisabled();
   });
 });
+
+describe('Part 2 — Approve button visibility and allowance refetch', () => {
+  it('hides Approve when balance is 0, amount is 0, allowance is loading, or allowance already covers amount', () => {
+    // 1. Balance is 0, even if user types an amount -> Approve stays hidden
+    wagmiMock.balanceWei = 0n;
+    wagmiMock.allowanceWei = 0n;
+    const { rerender, qc } = renderWithQueryClient(<ZapTradePanel token={TEST_TOKEN} />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Sell' }));
+    fireEvent.change(screen.getByLabelText('You sell ($WINK)'), { target: { value: '100' } });
+    expect(screen.queryByRole('button', { name: /Approve \$WINK/i })).not.toBeInTheDocument();
+
+    // 2. Balance > 0, amount > 0, allowance still loading (undefined) -> Approve stays hidden
+    wagmiMock.balanceWei = parseEther('1000');
+    wagmiMock.allowanceWei = undefined;
+    rerender(
+      <Providers queryClient={qc}>
+        <ZapTradePanel token={TEST_TOKEN} />
+      </Providers>,
+    );
+    expect(screen.queryByRole('button', { name: /Approve \$WINK/i })).not.toBeInTheDocument();
+
+    // 3. Allowance loaded and covers amount -> Approve stays hidden
+    wagmiMock.allowanceWei = parseEther('100');
+    rerender(
+      <Providers queryClient={qc}>
+        <ZapTradePanel token={TEST_TOKEN} />
+      </Providers>,
+    );
+    expect(screen.queryByRole('button', { name: /Approve \$WINK/i })).not.toBeInTheDocument();
+
+    // 4. Amount cleared to 0 while allowance is 0 -> Approve stays hidden
+    wagmiMock.allowanceWei = 0n;
+    fireEvent.change(screen.getByLabelText('You sell ($WINK)'), { target: { value: '' } });
+    rerender(
+      <Providers queryClient={qc}>
+        <ZapTradePanel token={TEST_TOKEN} />
+      </Providers>,
+    );
+    expect(screen.queryByRole('button', { name: /Approve \$WINK/i })).not.toBeInTheDocument();
+  });
+
+  it('shows Approve only when amount > 0 and allowance < amount, refetches on approve and swap, and never reappears after full sell', async () => {
+    const balance = parseEther('500');
+    const approveHash = `0x${'cc'.repeat(32)}` as `0x${string}`;
+    const sellHash = `0x${'dd'.repeat(32)}` as `0x${string}`;
+    wagmiMock.balanceWei = balance;
+    wagmiMock.allowanceWei = 0n;
+    wagmiMock.writeContractAsync
+      .mockResolvedValueOnce(approveHash)
+      .mockResolvedValueOnce(sellHash);
+    wagmiMock.receiptByHash.set(approveHash, { isLoading: true, isSuccess: false });
+    wagmiMock.receiptByHash.set(sellHash, { isLoading: true, isSuccess: false });
+
+    const { rerender, qc } = renderWithQueryClient(<ZapTradePanel token={TEST_TOKEN} />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Sell' }));
+    fireEvent.click(screen.getByRole('button', { name: '100%' }));
+
+    // Needs approval -> Approve button visible
+    const approveBtn = screen.getByRole('button', { name: 'Approve $WINK' });
+    expect(approveBtn).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Sell $WINK' })).toBeDisabled();
+
+    fireEvent.click(approveBtn);
+    await waitFor(() => {
+      expect(wagmiMock.writeContractAsync).toHaveBeenCalledTimes(1);
+    });
+
+    // Confirm approve -> refetches allowance and hides Approve once allowance covers amount
+    wagmiMock.receiptByHash.set(approveHash, { isLoading: false, isSuccess: true });
+    wagmiMock.allowanceWei = balance;
+    rerender(
+      <Providers queryClient={qc}>
+        <ZapTradePanel token={TEST_TOKEN} />
+      </Providers>,
+    );
+
+    await waitFor(() => {
+      expect(wagmiMock.refetchAllowance).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.queryByRole('button', { name: /Approve \$WINK/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Sell $WINK' })).toBeEnabled();
+
+    // Execute full sell and confirm -> allowance drops to 0, balance drops to 0
+    await waitFor(() => {
+      expect(screen.getByTestId('zap-estimated-out')).toHaveTextContent(/0\.099 HYPE/i);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Sell $WINK' }));
+    await waitFor(() => {
+      expect(wagmiMock.writeContractAsync).toHaveBeenCalledTimes(2);
+    });
+
+    wagmiMock.receiptByHash.set(sellHash, { isLoading: false, isSuccess: true });
+    wagmiMock.balanceWei = 0n;
+    wagmiMock.allowanceWei = 0n;
+    rerender(
+      <Providers queryClient={qc}>
+        <ZapTradePanel token={TEST_TOKEN} />
+      </Providers>,
+    );
+
+    await waitFor(() => {
+      expect(wagmiMock.refetchAllowance).toHaveBeenCalledTimes(2);
+    });
+    expect(screen.queryByRole('button', { name: /Approve \$WINK/i })).not.toBeInTheDocument();
+    expect(screen.queryByText('Approval confirmed!')).not.toBeInTheDocument();
+  });
+});

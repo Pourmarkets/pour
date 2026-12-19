@@ -119,6 +119,7 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
   const [nowSeconds, setNowSeconds] = useState<number | null>(null);
   const amountInputRef = useRef<HTMLInputElement | null>(null);
   const lastSubmittedSideRef = useRef<'buy' | 'sell'>('buy');
+  const handledApproveHashRef = useRef<Hex | null>(null);
   const handledSwapHashRef = useRef<Hex | null>(null);
 
   const decayEndSeconds = token.launchedAt + Number(SNIPER_DECAY_DURATION);
@@ -252,6 +253,7 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
     writeContractAsync: writeApproveAsync,
     data: approveTxHash,
     isPending: isApproveWriting,
+    reset: resetApprove,
   } = useWriteContract();
   const {
     isLoading: isApproveConfirming,
@@ -261,10 +263,12 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
   });
 
   useEffect(() => {
-    if (isApproveConfirmed) {
-      void refetchAllowance();
+    if (!isApproveConfirmed || !approveTxHash || handledApproveHashRef.current === approveTxHash) {
+      return;
     }
-  }, [isApproveConfirmed, refetchAllowance]);
+    handledApproveHashRef.current = approveTxHash;
+    void refetchAllowance();
+  }, [approveTxHash, isApproveConfirmed, refetchAllowance]);
 
   const {
     writeContractAsync: writeSwapAsync,
@@ -287,6 +291,7 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
       setExactSellWei(null);
     }
     setDebouncedWei(0n);
+    resetApprove();
     queryClient.removeQueries({ queryKey: ['zap-quote', tokenAddress] });
     void refetchBalance();
     void refetchAllowance();
@@ -296,7 +301,15 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
     void queryClient.invalidateQueries({ queryKey: pourQueryKeys.stats() });
     void queryClient.invalidateQueries({ queryKey: pourQueryKeys.arenaAll() });
     void queryClient.invalidateQueries({ queryKey: pourQueryKeys.unclaimedXAll() });
-  }, [isConfirmed, queryClient, refetchAllowance, refetchBalance, swapTxHash, tokenAddress]);
+  }, [
+    isConfirmed,
+    queryClient,
+    refetchAllowance,
+    refetchBalance,
+    resetApprove,
+    swapTxHash,
+    tokenAddress,
+  ]);
 
   const resolvedPoolKey: V4PoolKey = useMemo(() => {
     if (Array.isArray(onChainPoolKeyData) && onChainPoolKeyData.length === 5) {
@@ -462,11 +475,15 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
   const minSellOut = estimatedSellOut > 0n ? applySlippageMinOut(estimatedSellOut, slippageBps) : 0n;
   const highPriceImpact = priceImpactPct !== null && priceImpactPct > HIGH_PRICE_IMPACT_PCT;
 
+  const allowanceLoaded = typeof allowanceData === 'bigint';
   const needsApproval =
     side === 'sell' &&
-    memeSellWei > 0n &&
+    walletReady &&
     contractsReady &&
     onConfiguredChain &&
+    tokenBalanceWei > 0n &&
+    memeSellWei > 0n &&
+    allowanceLoaded &&
     currentAllowanceWei < memeSellWei;
   const isApproving = isApproveWriting || isApproveConfirming;
   const isSwapping = isWriting || isConfirming;
