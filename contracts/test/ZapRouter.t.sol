@@ -255,7 +255,14 @@ contract ZapRouterTest is Test {
         );
         dailyArena = new DailyArena();
         pourBuybackVault = new PourBuybackVault(
-            governance, keeper, address(registry), address(v3Router), address(whype), 50 ether, 300
+            governance,
+            keeper,
+            address(registry),
+            address(poolManager),
+            address(v3Router),
+            address(whype),
+            50 ether,
+            300
         );
         memeImpl = new MemeToken();
         hookDeployer = new ZapHookCreate2Deployer();

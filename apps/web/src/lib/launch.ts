@@ -567,7 +567,8 @@ export function isLaunchPairOptionAvailable(params: {
 }
 
 export const LAUNCH_PAIR_GROUPS = [
-  { label: 'Crypto', symbols: ['HYPE', 'USDC'] },
+  { label: 'Crypto', symbols: ['HYPE', 'USDC', 'kHYPE', 'KNTQ', 'UBTC'] },
+  { label: 'Stocks', symbols: ['wNVDAx', 'EQSPCX', 'wSPYx', 'EQTSLA', 'wQQQx'] },
 ] as const;
 
 export const LAUNCH_PAIR_DISPLAY: Readonly<

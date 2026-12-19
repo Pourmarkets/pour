@@ -352,7 +352,14 @@ contract DailyArenaAndPourBuybackTest is Test {
         );
 
         vault = new PourBuybackVault(
-            governance, keeper, address(registry), address(swapRouter), address(whype), 25 ether, 10 minutes
+            governance,
+            keeper,
+            address(registry),
+            makeAddr("poolManager"),
+            address(swapRouter),
+            address(whype),
+            25 ether,
+            10 minutes
         );
         mockHook.setMockFactoryAndBurner(makeAddr("launchFactory"), buybackBurner);
         mockHook.authorizeMockPourPool(address(pourToken), pourPoolId, address(0));

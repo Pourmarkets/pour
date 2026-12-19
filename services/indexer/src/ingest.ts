@@ -12,7 +12,11 @@ import { type Address, type Hex, type PublicClient, getAddress, zeroAddress, zer
 import type { IndexerConfig } from './config.js';
 import { type DecodedPourEvent, type RawRpcLog, decodePourLog, getWatchedAddresses } from './decoder.js';
 import { type MulticallClient, batchReadPoolStates, batchReadTokenMetadata } from './multicall.js';
-import { type LiveHypeUsdQuote, readLiveHypeUsdPrice } from './price.js';
+import {
+  type LiveHypeUsdQuote,
+  type LiveQuoteUsdSnapshot,
+  readLiveQuoteUsdPrices,
+} from './price.js';
 import type { BlockRecord, IndexerStore, TokenMetadataInput } from './store.js';
 
 const MAX_REORG_RETRIES_PER_CYCLE = 4;
@@ -44,6 +48,7 @@ export interface ElysiumIndexerOptions {
   readonly retryOptions?: RetryOptions;
   readonly quoteUsdPrices?: ReadonlyMap<Address, string>;
   readonly readHypeUsdPrice?: () => Promise<LiveHypeUsdQuote | null>;
+  readonly readQuoteUsdPrices?: () => Promise<LiveQuoteUsdSnapshot | null>;
   readonly onError?: (error: unknown) => void;
 }
 
@@ -168,11 +173,12 @@ export class ElysiumIndexer {
   private readonly store: IndexerStore;
   private readonly retryOptions: RetryOptions;
   private readonly baseQuoteUsdPrices: ReadonlyMap<Address, string>;
-  private readonly readHypeUsdPriceFn: () => Promise<LiveHypeUsdQuote | null>;
+  private readonly readQuoteUsdPricesFn: () => Promise<LiveQuoteUsdSnapshot | null>;
   private readonly watchedAddresses: readonly Address[];
   private readonly onError?: (error: unknown) => void;
 
   private liveHypeUsd: { readonly priceUsd: string; readonly asOf: number } | null = null;
+  private liveQuoteUsdPrices: Readonly<Record<Address, string>> | null = null;
   private lastPriceBlock: bigint | null = null;
   private batchSize: bigint;
   private consecutiveSuccesses = 0;
@@ -201,8 +207,26 @@ export class ElysiumIndexer {
       }
     }
     this.baseQuoteUsdPrices = prices;
-    this.readHypeUsdPriceFn =
-      options.readHypeUsdPrice ?? (() => readLiveHypeUsdPrice(this.rpc));
+    if (options.readQuoteUsdPrices) {
+      this.readQuoteUsdPricesFn = options.readQuoteUsdPrices;
+    } else if (options.readHypeUsdPrice) {
+      const legacyRead = options.readHypeUsdPrice;
+      this.readQuoteUsdPricesFn = async () => {
+        const quote = await legacyRead();
+        if (!quote) return null;
+        return {
+          hypeUsdPrice: quote.priceUsd,
+          asOf: quote.asOf,
+          quoteUsdPrices: {
+            [zeroAddress]: quote.priceUsd,
+            [ELYSIUM_ADDRESSES.WHYPE]: quote.priceUsd,
+            [ELYSIUM_ADDRESSES.USDC]: '1',
+          },
+        };
+      };
+    } else {
+      this.readQuoteUsdPricesFn = () => readLiveQuoteUsdPrices(this.rpc);
+    }
   }
 
   private async refreshLiveHypeUsd(headBlock: bigint): Promise<void> {
@@ -214,21 +238,36 @@ export class ElysiumIndexer {
       nowSec - this.liveHypeUsd.asOf >= 30;
     if (!shouldRefresh) return;
 
-    const quote = await this.readHypeUsdPriceFn();
-    if (quote) {
-      this.liveHypeUsd = { priceUsd: quote.priceUsd, asOf: quote.asOf };
+    const snapshot = await this.readQuoteUsdPricesFn();
+    if (snapshot) {
+      this.liveHypeUsd = { priceUsd: snapshot.hypeUsdPrice, asOf: snapshot.asOf };
+      this.liveQuoteUsdPrices = snapshot.quoteUsdPrices;
       this.lastPriceBlock = headBlock;
     }
   }
 
   private getEffectiveQuoteUsdPrices(): ReadonlyMap<Address, string> {
-    if (!this.liveHypeUsd) {
+    if (!this.liveHypeUsd && !this.liveQuoteUsdPrices) {
       return this.baseQuoteUsdPrices;
     }
     const merged = new Map<Address, string>(this.baseQuoteUsdPrices);
-    merged.set(zeroAddress, this.liveHypeUsd.priceUsd);
-    merged.set(ELYSIUM_ADDRESSES.WHYPE, this.liveHypeUsd.priceUsd);
+    if (this.liveHypeUsd) {
+      merged.set(zeroAddress, this.liveHypeUsd.priceUsd);
+      merged.set(ELYSIUM_ADDRESSES.WHYPE, this.liveHypeUsd.priceUsd);
+    }
+    if (this.liveQuoteUsdPrices) {
+      for (const [asset, usd] of Object.entries(this.liveQuoteUsdPrices)) {
+        merged.set(getAddress(asset), usd);
+      }
+    }
     return merged;
+  }
+
+  private getSerializedLiveQuoteUsdPrices(): string | undefined {
+    if (!this.liveQuoteUsdPrices) {
+      return undefined;
+    }
+    return JSON.stringify(this.liveQuoteUsdPrices);
   }
 
   get currentBatchSize(): bigint {
@@ -317,6 +356,7 @@ export class ElysiumIndexer {
         freshnessState: 'live',
         hypeUsdPrice: this.liveHypeUsd?.priceUsd,
         hypeUsdAsOf: this.liveHypeUsd?.asOf,
+        quoteUsdPricesJson: this.getSerializedLiveQuoteUsdPrices(),
         updatedAt: Math.floor(Date.now() / 1000),
       });
       return {
@@ -412,6 +452,7 @@ export class ElysiumIndexer {
         quoteUsdPrices: this.getEffectiveQuoteUsdPrices(),
         hypeUsdPrice: this.liveHypeUsd?.priceUsd,
         hypeUsdAsOf: this.liveHypeUsd?.asOf,
+        quoteUsdPricesJson: this.getSerializedLiveQuoteUsdPrices(),
       });
 
       this.consecutiveSuccesses += 1;

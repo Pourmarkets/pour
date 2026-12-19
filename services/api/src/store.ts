@@ -803,6 +803,7 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
     readonly ctx: NormalizedRepoContext;
     readonly hypeUsdPrice: string | null;
     readonly hypeUsdAsOf: number | null;
+    readonly quoteUsdPrices: Record<Address, string> | null;
   }> {
     const stateRow =
       existingStateRow !== undefined
@@ -815,8 +816,20 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
     const hypeUsdPrice = dbHypeUsd ?? this.ctx.hypeUsdPrice;
     const hypeUsdAsOf = stateRow?.hypeUsdAsOf ?? this.ctx.hypeUsdAsOf;
 
-    if (hypeUsdPrice === this.ctx.hypeUsdPrice) {
-      return { ctx: this.ctx, hypeUsdPrice, hypeUsdAsOf };
+    const parsedQuotePrices: Record<Address, string> = {};
+    if (stateRow?.quoteUsdPricesJson) {
+      try {
+        const raw = JSON.parse(stateRow.quoteUsdPricesJson) as Record<string, unknown>;
+        if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+          for (const [key, val] of Object.entries(raw)) {
+            if (typeof val === 'string' && /^\d+(?:\.\d+)?$/.test(val.trim())) {
+              parsedQuotePrices[getAddress(key)] = normalizeDecimalString(val);
+            }
+          }
+        }
+      } catch {
+        // Ignore malformed JSON; fall back cleanly to known HYPE/USDC prices only.
+      }
     }
 
     const mergedPrices = new Map<Address, string>(this.ctx.quoteUsdPrices);
@@ -824,6 +837,14 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
     if (hypeUsdPrice !== null) {
       mergedPrices.set(zeroAddress, hypeUsdPrice);
       mergedPrices.set(ELYSIUM_ADDRESSES.WHYPE, hypeUsdPrice);
+    }
+    for (const [addr, usd] of Object.entries(parsedQuotePrices)) {
+      mergedPrices.set(getAddress(addr), usd);
+    }
+
+    const quoteUsdRecord: Record<Address, string> = {};
+    for (const [addr, usd] of mergedPrices.entries()) {
+      quoteUsdRecord[addr] = usd;
     }
 
     return {
@@ -835,6 +856,7 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
       },
       hypeUsdPrice,
       hypeUsdAsOf,
+      quoteUsdPrices: Object.keys(quoteUsdRecord).length > 0 ? quoteUsdRecord : null,
     };
   }
 
@@ -886,7 +908,9 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
       .where(gt(xVaultBalances.unclaimedAmount, '0'))
       .groupBy(xVaultBalances.quoteAsset);
 
-    const { ctx: liveCtx, hypeUsdPrice, hypeUsdAsOf } = await this.resolveLivePriceContext(stateRow ?? null);
+    const { ctx: liveCtx, hypeUsdPrice, hypeUsdAsOf, quoteUsdPrices } = await this.resolveLivePriceContext(
+      stateRow ?? null,
+    );
 
     let totalUnclaimedXUsd = '0';
     for (const row of vaultRows) {
@@ -909,6 +933,7 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
       totalVolume24hUsd: normalizeDecimalString(tokenAgg?.totalVolume24h ?? '0'),
       hypeUsdPrice,
       hypeUsdAsOf,
+      quoteUsdPrices,
       freshnessState: stateRow?.freshnessState ?? 'syncing',
       indexedBlock: stateRow ? Number(stateRow.lastIndexedBlock) : 0,
     };
@@ -1797,6 +1822,10 @@ export class InMemoryApiRepository implements PourApiRepository {
     }
 
     const dailyPotHype = epochSeed?.potHype ?? '0';
+    const quoteUsdPrices: Record<Address, string> = {};
+    for (const [addr, usd] of this.ctx.quoteUsdPrices.entries()) {
+      quoteUsdPrices[addr] = usd;
+    }
     return {
       dailyPotUsd: computeUsdFromWei(dailyPotHype, zeroAddress, this.ctx),
       dailyPotHype,
@@ -1807,6 +1836,7 @@ export class InMemoryApiRepository implements PourApiRepository {
       totalVolume24hUsd: normalizeDecimalString(totalVolume24hUsd),
       hypeUsdPrice: this.ctx.hypeUsdPrice,
       hypeUsdAsOf: this.ctx.hypeUsdAsOf ?? (this.ctx.hypeUsdPrice ? chainNow : null),
+      quoteUsdPrices: Object.keys(quoteUsdPrices).length > 0 ? quoteUsdPrices : null,
       freshnessState: this.freshnessState,
       indexedBlock: this.indexedBlock,
     };

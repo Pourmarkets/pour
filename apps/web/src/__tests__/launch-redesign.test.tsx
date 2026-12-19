@@ -385,10 +385,21 @@ beforeEach(() => {
 });
 
 describe('Launch params builder — dynamic reward options & LaunchFactory._validate parity', () => {
-  it('restricts DIRECT_QUOTE_OPTIONS to HYPE and USDC while keeping all 22 dividend assets separate', () => {
+  it('exposes all 10 live V4 DIRECT_QUOTE_OPTIONS grouped as Crypto and Stocks while keeping all 22 dividend assets separate', () => {
     const symbols = DIRECT_QUOTE_OPTIONS.map((opt) => opt.symbol);
-    expect(symbols).toEqual(['HYPE', 'USDC']);
-    expect(LAUNCH_PAIR_GROUPS.map((g) => g.label)).toEqual(['Crypto']);
+    expect(symbols).toEqual([
+      'HYPE',
+      'USDC',
+      'kHYPE',
+      'KNTQ',
+      'UBTC',
+      'wNVDAx',
+      'EQSPCX',
+      'wSPYx',
+      'EQTSLA',
+      'wQQQx',
+    ]);
+    expect(LAUNCH_PAIR_GROUPS.map((g) => g.label)).toEqual(['Crypto', 'Stocks']);
     expect(DIVIDEND_REWARD_OPTIONS).toHaveLength(22);
   });
 
@@ -592,7 +603,8 @@ describe('LaunchForm redesign — registry filtering, preview card, validation, 
 
       await waitFor(() => {
         expect(screen.queryByText('Gold')).not.toBeInTheDocument();
-        expect(screen.queryByText('Stocks')).not.toBeInTheDocument();
+        const rewardGroup = screen.getByRole('radiogroup', { name: 'Pay holders in' });
+        expect(rewardGroup).not.toHaveTextContent('Stocks');
       });
 
       // Verify all lookup types (including block timestamp and pair market checks) were bundled into one multicall batch
@@ -617,11 +629,23 @@ describe('LaunchForm redesign — registry filtering, preview card, validation, 
       const pairRadios = Array.from(
         document.querySelectorAll<HTMLInputElement>('input[name="pair"]'),
       );
-      expect(pairRadios.map((r) => r.value)).toEqual(['HYPE', 'USDC']);
-      // HYPE is enabled, while USDC has no live market on testnet and shows disabled with "No Elysium market yet"
+      expect(pairRadios.map((r) => r.value)).toEqual([
+        'HYPE',
+        'USDC',
+        'kHYPE',
+        'KNTQ',
+        'UBTC',
+        'wNVDAx',
+        'EQSPCX',
+        'wSPYx',
+        'EQTSLA',
+        'wQQQx',
+      ]);
+      // HYPE is enabled, while non-HYPE pairs have no live market on testnet and show disabled with "No Elysium market yet"
       expect(pairRadios.find((r) => r.value === 'HYPE')?.disabled).toBe(false);
       expect(pairRadios.find((r) => r.value === 'USDC')?.disabled).toBe(true);
-      expect(screen.getByText('No Elysium market yet')).toBeInTheDocument();
+      expect(pairRadios.find((r) => r.value === 'kHYPE')?.disabled).toBe(true);
+      expect(screen.getAllByText('No Elysium market yet')).toHaveLength(9);
 
       // EQAAPL is enabled but unrouted -> hidden
       const rewardRadios = document.querySelectorAll<HTMLInputElement>('input[name="asset"]');
@@ -995,7 +1019,7 @@ describe('LaunchForm redesign — registry filtering, preview card, validation, 
         );
         expect(usdcRadio?.disabled).toBe(true);
       });
-      expect(screen.getByText('No Elysium market yet')).toBeInTheDocument();
+      expect(screen.getAllByText('No Elysium market yet').length).toBeGreaterThanOrEqual(1);
     });
   });
 

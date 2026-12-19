@@ -742,7 +742,7 @@ describe('On-chain writeContract parity & SSR safety', () => {
       expect(buyCall.value).toBe(parseEther('1'));
       expect(buyCall.args[1]).toBe(parseEther('990')); // 1% slippage on 1000 simulated tokens
       expect(buyCall.args[2]).toBe(refAddr);
-      expect(buyCall.args[3]).toBe(500); // USDC canonical V3 tier
+      expect(buyCall.args[3]).toBe(3000); // USDC canonical V4 HYPE/USDC pool tier
 
       // Switch to Sell with keepQuote enabled
       wagmiMock.publicClientCall.mockResolvedValue({
@@ -771,7 +771,7 @@ describe('On-chain writeContract parity & SSR safety', () => {
       expect(sellCall.args[2]).toBe(24_750_000n); // 1% slippage on 25 USDC simulated proceeds
       expect(sellCall.args[3]).toBe(refAddr);
       expect(sellCall.args[4]).toBe(true);
-      expect(sellCall.args[5]).toBe(500);
+      expect(sellCall.args[5]).toBe(3000);
     });
   });
 

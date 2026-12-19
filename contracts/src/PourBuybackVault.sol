@@ -4,7 +4,14 @@ pragma solidity 0.8.28;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {IUnlockCallback} from "@uniswap/v4-core/src/interfaces/callback/IUnlockCallback.sol";
+import {SafeCast} from "@uniswap/v4-core/src/libraries/SafeCast.sol";
+import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
+import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
+import {Currency, CurrencyLibrary} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
+import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {
     AssetConfig,
     IAssetRegistry,
@@ -20,8 +27,9 @@ import {PourErrors} from "./libraries/PourErrors.sol";
 /// @title PourBuybackVault
 /// @notice Immutable walk-away accumulator that converts protocol fees to native `HYPE` and burns `$POUR`.
 /// @dev Strictly omits any owner or governance withdraw/sweep function; funds can only flow to `DEAD_ADDRESS` burns.
-contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
+contract PourBuybackVault is IPourBuybackVault, IUnlockCallback, ReentrancyGuard {
     using SafeERC20 for IERC20;
+    using CurrencyLibrary for Currency;
 
     /// @notice Canonical burn address verified on-chain for every protocol token buyback-and-burn.
     address public constant DEAD_ADDRESS = 0x000000000000000000000000000000000000dEaD;
@@ -29,17 +37,23 @@ contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
     /// @notice Mandatory timelock delay before a proposed `$POUR` pool or buyback router takes effect.
     uint256 public constant CONFIG_TIMELOCK = 48 hours;
 
-    /// @notice Canonical asset registry supplying clip bounds and Uniswap V3 routing tiers for ERC-20 fees.
+    /// @notice Canonical asset registry supplying clip bounds and Uniswap V4/V3 routes for ERC-20 fees.
     IAssetRegistry public immutable assetRegistry;
 
-    /// @notice Uniswap V3 `SwapRouter02` used to convert accrued ERC-20 fees into `WHYPE`.
+    /// @notice Canonical Uniswap V4 `PoolManager` used to convert accrued ERC-20 fees directly into native `HYPE`.
+    IPoolManager public immutable poolManager;
+
+    /// @notice Uniswap V3 `SwapRouter02` fallback used to convert accrued ERC-20 fees into `WHYPE`.
     ISwapRouter02 public immutable swapRouter;
 
-    /// @notice Wrapped native `HYPE` contract unwrapped after ERC-20 fee conversions.
+    /// @notice Wrapped native `HYPE` contract unwrapped after V3 or direct `WHYPE` fee conversions.
     IWHYPE public immutable whype;
 
     /// @notice Immutable deployer authorized to bind `launchHook` strictly once.
     address public immutable deployer;
+
+    /// @dev Transient guard authenticating `unlockCallback` strictly during an in-flight `poolManager.unlock`.
+    bool private transient _unlockInFlight;
 
     /// @notice Active governance address authorized to rotate `keeper`, tune clip bounds, and bind the pool once.
     address public governance;
@@ -142,6 +156,7 @@ contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
     /// @param governance_ Non-zero address granted initial governance authority.
     /// @param keeper_ Non-zero keeper address authorized to run bounded conversions and burns.
     /// @param assetRegistry_ Non-zero `AssetRegistry` address.
+    /// @param poolManager_ Non-zero Uniswap V4 `PoolManager` address.
     /// @param swapRouter_ Non-zero Uniswap V3 `SwapRouter02` address.
     /// @param whype_ Non-zero `WHYPE` contract address.
     /// @param maxClipHype_ Non-zero maximum native `HYPE` spent per buyback clip.
@@ -150,6 +165,7 @@ contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
         address governance_,
         address keeper_,
         address assetRegistry_,
+        address poolManager_,
         address swapRouter_,
         address whype_,
         uint128 maxClipHype_,
@@ -157,7 +173,7 @@ contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
     ) {
         if (
             governance_ == address(0) || keeper_ == address(0) || assetRegistry_ == address(0)
-                || swapRouter_ == address(0) || whype_ == address(0)
+                || poolManager_ == address(0) || swapRouter_ == address(0) || whype_ == address(0)
         ) {
             revert PourErrors.ZeroAddress();
         }
@@ -167,6 +183,7 @@ contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
         governance = governance_;
         keeper = keeper_;
         assetRegistry = IAssetRegistry(assetRegistry_);
+        poolManager = IPoolManager(poolManager_);
         swapRouter = ISwapRouter02(swapRouter_);
         whype = IWHYPE(whype_);
         maxClipHype = maxClipHype_;
@@ -177,9 +194,9 @@ contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
         emit BurnParamsUpdated(maxClipHype_, cooldownSeconds_);
     }
 
-    /// @notice Accepts native `HYPE` strictly from `whype` during `WHYPE.withdraw()` unwraps.
+    /// @notice Accepts native `HYPE` strictly from `whype` unwraps or `poolManager` V4 swap settlements.
     receive() external payable {
-        if (msg.sender != address(whype)) revert PourErrors.Unauthorized();
+        if (msg.sender != address(whype) && msg.sender != address(poolManager)) revert PourErrors.Unauthorized();
     }
 
     /// @notice Starts a two-step governance transfer to `newGovernance`.
@@ -355,8 +372,13 @@ contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
             whypeToUnwrap = clipAmount;
         } else {
             AssetConfig memory assetCfg = assetRegistry.getAssetConfig(asset);
-            if (assetCfg.maxClipQuote == 0) revert PourErrors.InvalidClipConfig();
-            if (clipAmount > assetCfg.maxClipQuote) revert PourErrors.ExceedsMaxClip();
+            PairRoute memory route = assetRegistry.getPairRoute(asset, address(0));
+            uint256 effectiveMaxClip = assetCfg.maxClipQuote;
+            if (route.maxClipQuote != 0 && (effectiveMaxClip == 0 || route.maxClipQuote < effectiveMaxClip)) {
+                effectiveMaxClip = route.maxClipQuote;
+            }
+            if (effectiveMaxClip == 0) revert PourErrors.InvalidClipConfig();
+            if (clipAmount > effectiveMaxClip) revert PourErrors.ExceedsMaxClip();
 
             uint40 lastConvert = lastConvertAt[asset];
             if (
@@ -368,7 +390,20 @@ contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
                 revert PourErrors.CooldownActive();
             }
 
-            PairRoute memory route = assetRegistry.getPairRoute(asset, address(0));
+            if (route.venue == RouteVenue.V4) {
+                pendingErc20[asset] -= clipAmount;
+                // uint40 unix timestamp will not overflow for >34,000 years.
+                // forge-lint: disable-next-line(unsafe-typecast)
+                lastConvertAt[asset] = uint40(block.timestamp);
+
+                uint256 v4Received = _swapViaV4ToHype(asset, route, clipAmount, minHypeOut);
+                pendingHype += v4Received;
+                // Emitted under `nonReentrant` after V4 swap settles exact `v4Received` native HYPE.
+                // forge-lint: disable-next-line(reentrancy-events)
+                emit Erc20ConvertedToHype(asset, clipAmount, v4Received);
+                return;
+            }
+
             uint24 v3FeeTier = route.venue == RouteVenue.V3 ? route.v3FeeTier : 0;
             if (v3FeeTier == 0) {
                 v3FeeTier = assetCfg.v3FeeTier;
@@ -420,6 +455,91 @@ contract PourBuybackVault is IPourBuybackVault, ReentrancyGuard {
         // Emitted under `nonReentrant` after swap and unwrap settle exact `received` HYPE.
         // forge-lint: disable-next-line(reentrancy-events)
         emit Erc20ConvertedToHype(asset, clipAmount, received);
+    }
+
+    /// @inheritdoc IUnlockCallback
+    function unlockCallback(bytes calldata data) external override returns (bytes memory) {
+        if (msg.sender != address(poolManager) || !_unlockInFlight) revert PourErrors.Unauthorized();
+        // Transient single-transaction callback flag; emitting an event per swap would waste gas.
+        // forge-lint: disable-next-line(missing-events-access-control)
+        _unlockInFlight = false;
+
+        (address asset, PairRoute memory route, uint256 amountIn) = abi.decode(data, (address, PairRoute, uint256));
+
+        (address outAsset, uint256 amountOut) = _swapSingleV4Hop(route.hop1, asset, amountIn);
+        if (route.hasHop2) {
+            (outAsset, amountOut) = _swapSingleV4Hop(route.hop2, outAsset, amountOut);
+        }
+        if (outAsset != address(0)) revert PourErrors.InvalidRoute();
+
+        Currency inCurrency = Currency.wrap(asset);
+        poolManager.sync(inCurrency);
+        IERC20(asset).safeTransfer(address(poolManager), amountIn);
+        if (poolManager.settle() != amountIn) revert PourErrors.InsufficientLiquidity();
+
+        poolManager.take(CurrencyLibrary.ADDRESS_ZERO, address(this), amountOut);
+        return abi.encode(amountOut);
+    }
+
+    /// @dev Converts `clipAmount` of `asset` directly into native `HYPE` through one or two hookless V4 pools.
+    function _swapViaV4ToHype(address asset, PairRoute memory route, uint256 clipAmount, uint256 minHypeOut)
+        internal
+        returns (uint256 received)
+    {
+        uint256 assetBefore = IERC20(asset).balanceOf(address(this));
+        uint256 nativeBefore = address(this).balance;
+
+        _unlockInFlight = true;
+        // Protected by `nonReentrant`; post-unlock balance delta verifies exact received native HYPE.
+        // forge-lint: disable-next-line(reentrancy-balance)
+        bytes memory res = poolManager.unlock(abi.encode(asset, route, clipAmount));
+        _unlockInFlight = false;
+
+        uint256 swapOut = abi.decode(res, (uint256));
+        uint256 assetAfter = IERC20(asset).balanceOf(address(this));
+        if (assetAfter > assetBefore || assetBefore - assetAfter != clipAmount) {
+            revert PourErrors.InsufficientLiquidity();
+        }
+        received = address(this).balance - nativeBefore;
+        if (received < minHypeOut || swapOut < minHypeOut) revert PourErrors.SlippageExceeded();
+    }
+
+    /// @dev Executes a single exact-input hop inside `unlockCallback` and verifies full input consumption.
+    function _swapSingleV4Hop(PoolKey memory key, address tokenIn, uint256 amountIn)
+        internal
+        returns (address tokenOut, uint256 amountOut)
+    {
+        address c0 = Currency.unwrap(key.currency0);
+        address c1 = Currency.unwrap(key.currency1);
+        bool zeroForOne;
+        if (tokenIn == c0) {
+            zeroForOne = true;
+            tokenOut = c1;
+        } else if (tokenIn == c1) {
+            zeroForOne = false;
+            tokenOut = c0;
+        } else {
+            revert PourErrors.InvalidRoute();
+        }
+
+        BalanceDelta delta = poolManager.swap(
+            key,
+            IPoolManager.SwapParams({
+                zeroForOne: zeroForOne,
+                amountSpecified: -SafeCast.toInt256(amountIn),
+                sqrtPriceLimitX96: zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
+            }),
+            ""
+        );
+
+        int128 inputDelta = zeroForOne ? delta.amount0() : delta.amount1();
+        int128 outputDelta = zeroForOne ? delta.amount1() : delta.amount0();
+        if (inputDelta >= 0 || outputDelta <= 0) revert PourErrors.InsufficientLiquidity();
+        // Sign checks above guarantee `-int256(inputDelta) > 0` and `int256(outputDelta) > 0`.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        if (uint256(-int256(inputDelta)) != amountIn) revert PourErrors.InsufficientLiquidity();
+        // forge-lint: disable-next-line(unsafe-typecast)
+        amountOut = uint256(int256(outputDelta));
     }
 
     /// @notice Executes a clipped native `HYPE -> $POUR` buyback-and-burn, verifying exact `DEAD_ADDRESS` delta.

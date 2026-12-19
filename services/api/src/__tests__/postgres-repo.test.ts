@@ -618,16 +618,24 @@ describe('PostgresApiRepository against real PostgreSQL (PGlite)', () => {
     expect(unknownStats.hypeUsdAsOf).toBeNull();
     expect(unknownStats.dailyPotUsd).toBe('0');
 
-    // Update indexer_state with live WHYPE/USDC V3 price (61.651504 USD)
+    // Update indexer_state with live WHYPE/USDC V3 price (61.651504 USD) and live V4 quote prices
     await db.update(schema.indexerState).set({
       hypeUsdPrice: '61.651504',
       hypeUsdAsOf: now - 5,
+      quoteUsdPricesJson: JSON.stringify({
+        [zeroAddress]: '61.651504',
+        [ELYSIUM_ADDRESSES.USDC]: '1',
+        [ELYSIUM_ADDRESSES.KHYPE]: '63.4012',
+        [ELYSIUM_ADDRESSES.UBTC]: '47091.78',
+      }),
     });
 
     const liveStats = await liveRepo.getCanonicalStats();
     expect(liveStats.hypeUsdPrice).toBe('61.651504');
     expect(liveStats.hypeUsdAsOf).toBe(now - 5);
     expect(liveStats.dailyPotUsd).toBe('616.51504');
+    expect(liveStats.quoteUsdPrices?.[ELYSIUM_ADDRESSES.KHYPE]).toBe('63.4012');
+    expect(liveStats.quoteUsdPrices?.[ELYSIUM_ADDRESSES.UBTC]).toBe('47091.78');
 
     const arena = await liveRepo.getArenaLeaderboard();
     expect(arena.potUsd).toBe('616.51504');

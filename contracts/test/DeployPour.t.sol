@@ -116,7 +116,11 @@ contract DeployPourTest is Test {
         assertEq(configured.length, 22);
         uint256 directQuoteEnabledCount;
         for (uint256 i; i < configured.length; ++i) {
-            bool expectedDirectQuote = configured[i] == address(0) || configured[i] == script.ELYSIUM_USDC();
+            bool expectedDirectQuote = configured[i] == address(0) || configured[i] == script.ELYSIUM_USDC()
+                || configured[i] == script.ELYSIUM_KHYPE() || configured[i] == script.ELYSIUM_KNTQ()
+                || configured[i] == script.ELYSIUM_UBTC() || configured[i] == script.ELYSIUM_WNVDAX()
+                || configured[i] == script.ELYSIUM_EQSPCX() || configured[i] == script.ELYSIUM_WSPYX()
+                || configured[i] == script.ELYSIUM_EQTSLA() || configured[i] == script.ELYSIUM_WQQQX();
             assertEq(
                 AssetRegistry(d.assetRegistry).isDirectQuoteEnabled(configured[i]),
                 expectedDirectQuote,
@@ -130,7 +134,7 @@ contract DeployPourTest is Test {
                 ++directQuoteEnabledCount;
             }
         }
-        assertEq(directQuoteEnabledCount, 2, "only HYPE and USDC should be directQuoteEnabled");
+        assertEq(directQuoteEnabledCount, 10, "all 10 live V4 quote assets should be directQuoteEnabled");
         assertEq(SocialFeeVault(d.socialFeeVault).governance(), deployer);
         assertEq(SocialFeeVault(d.socialFeeVault).oauthAttestor(), keeper);
         assertEq(HardAssetFiller(d.hardAssetFiller).governance(), deployer);
@@ -145,8 +149,9 @@ contract DeployPourTest is Test {
         assertEq(LaunchFactory(payable(d.launchFactory)).governance(), deployer);
         assertEq(LaunchFactory(payable(d.launchFactory)).saltSigner(), keeper);
 
-        // Verify HYPE <-> USDC and all 8 HYPE/USDC -> V4 dividend routes + per-route maxClipQuote caps were applied directly.
+        // Verify all 90 V4 routes (1-hop HYPE <-> asset and 2-hop cross-asset) were applied directly via batch.
         AssetRegistry reg = AssetRegistry(d.assetRegistry);
+        assertEq(script.canonicalMainnetV4Routes().length, 90);
         PairRoute memory hypeToUsdc = reg.getPairRoute(address(0), script.ELYSIUM_USDC());
         assertEq(uint8(hypeToUsdc.venue), uint8(RouteVenue.V4));
         assertFalse(hypeToUsdc.hasHop2);
@@ -157,6 +162,17 @@ contract DeployPourTest is Test {
         assertEq(uint8(usdcToHype.venue), uint8(RouteVenue.V4));
         assertFalse(usdcToHype.hasHop2);
         assertEq(usdcToHype.maxClipQuote, script.MAX_CLIP_USDC_HYPE());
+
+        PairRoute memory khypeToHype = reg.getPairRoute(script.ELYSIUM_KHYPE(), address(0));
+        assertEq(uint8(khypeToHype.venue), uint8(RouteVenue.V4));
+        assertFalse(khypeToHype.hasHop2);
+        assertEq(khypeToHype.hop1.fee, script.ELYSIUM_V4_KHYPE_FEE());
+        assertEq(khypeToHype.hop1.tickSpacing, script.ELYSIUM_V4_KHYPE_TICK_SPACING());
+
+        PairRoute memory khypeToUbtc = reg.getPairRoute(script.ELYSIUM_KHYPE(), script.ELYSIUM_UBTC());
+        assertEq(uint8(khypeToUbtc.venue), uint8(RouteVenue.V4));
+        assertTrue(khypeToUbtc.hasHop2);
+        assertGt(khypeToUbtc.maxClipQuote, 0);
 
         PairRoute memory hypeToUbtc = reg.getPairRoute(address(0), script.ELYSIUM_UBTC());
         assertEq(uint8(hypeToUbtc.venue), uint8(RouteVenue.V4));
