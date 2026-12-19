@@ -4,10 +4,15 @@ import { type WebConfig, getWebConfig } from './config';
 
 /** Creates the Wagmi config with EIP-6963 multi-wallet discovery, browser localStorage (no wallet cookies), and Elysium transports. */
 export function createWagmiConfig(webConfig: WebConfig = getWebConfig()) {
+  const rpcBatch = { batchSize: 10, wait: 25 } as const;
   const mainnetTransport =
-    webConfig.chainId === ELYSIUM_MAINNET.id ? http(webConfig.rpcUrl) : http();
+    webConfig.chainId === ELYSIUM_MAINNET.id
+      ? http(webConfig.rpcUrl, { batch: rpcBatch })
+      : http(undefined, { batch: rpcBatch });
   const testnetTransport =
-    webConfig.chainId === ELYSIUM_TESTNET.id ? http(webConfig.rpcUrl) : http();
+    webConfig.chainId === ELYSIUM_TESTNET.id
+      ? http(webConfig.rpcUrl, { batch: rpcBatch })
+      : http(undefined, { batch: rpcBatch });
 
   return createConfig({
     chains: [ELYSIUM_MAINNET, ELYSIUM_TESTNET],

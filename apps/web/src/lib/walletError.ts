@@ -34,6 +34,9 @@ export function formatWalletError(error: unknown, fallback: string): string {
   if (getWalletErrorCode(error) === -32002) {
     return 'A request is already open in your wallet extension. Click its icon in your browser toolbar to approve it.';
   }
+  if (getWalletErrorCode(error) === -32005) {
+    return 'Elysium RPC rate limit reached. Wait a few seconds and try again.';
+  }
   if (typeof error === 'object' && error !== null && 'shortMessage' in error) {
     const shortMessage = (error as { shortMessage?: unknown }).shortMessage;
     if (typeof shortMessage === 'string' && shortMessage.trim().length > 0) {

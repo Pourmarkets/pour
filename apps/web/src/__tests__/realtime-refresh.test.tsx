@@ -7,10 +7,12 @@ import { getAddress, zeroAddress } from 'viem';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CHAIN_REFRESH_THROTTLE_MS,
+  invalidateOnChainQueries,
   isOnChainQueryKey,
   useBlockChainRefresh,
 } from '@/hooks/useChainRefresh';
 import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
+import { formatWalletError } from '@/lib/walletError';
 import type { WsLike } from '@/lib/ws';
 
 let mockBlockNumber: bigint | undefined = 100n;
@@ -261,5 +263,49 @@ describe('Block-driven chain refresh and dividend/claim WS topics (M2)', () => {
     expect(invalidateSpy).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'active', predicate: expect.any(Function) }),
     );
+  });
+
+  it('skips on-chain queries marked meta.skipBlockRefresh during block invalidation while refreshing live balances', async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const liveBalanceFetch = vi.fn(() => Promise.resolve('live-bal'));
+    const staticConfigFetch = vi.fn(() => Promise.resolve('static-cfg'));
+
+    function Harness() {
+      useQuery({
+        queryKey: ['balance', { address: HOLDER }],
+        queryFn: liveBalanceFetch,
+      });
+      useQuery({
+        queryKey: ['readContracts', { scope: 'launch-registry' }],
+        queryFn: staticConfigFetch,
+        meta: { skipBlockRefresh: true },
+      });
+      return null;
+    }
+
+    render(<Harness />, { wrapper: makeWrapper(client) });
+    await waitFor(() => {
+      expect(liveBalanceFetch).toHaveBeenCalledTimes(1);
+      expect(staticConfigFetch).toHaveBeenCalledTimes(1);
+    });
+
+    await act(async () => {
+      await invalidateOnChainQueries(client);
+    });
+
+    await waitFor(() => {
+      expect(liveBalanceFetch).toHaveBeenCalledTimes(2);
+    });
+    expect(staticConfigFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('formats EIP-1474 -32005 rate-limit errors with an actionable RPC message', () => {
+    const rpcErr = Object.assign(new Error('Request exceeds defined limit.'), {
+      shortMessage: 'Request exceeds defined limit.',
+      cause: { code: -32005, message: 'Request exceeds defined limit.' },
+    });
+    expect(formatWalletError(rpcErr, 'Launch transaction failed.')).toMatch(/rate limit/i);
   });
 });
