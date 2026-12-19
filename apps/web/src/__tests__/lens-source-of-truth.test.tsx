@@ -6,6 +6,7 @@ import { type Address, getAddress, parseEther, zeroAddress, zeroHash } from 'vie
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Providers } from '@/components/Providers';
 import { ArenaView } from '@/components/arena/ArenaView';
+import { MarketsDirectory } from '@/components/markets/MarketsDirectory';
 import { PortfolioView } from '@/components/portfolio/PortfolioView';
 import { TokenDetailView } from '@/components/token/TokenDetailView';
 import {
@@ -106,9 +107,9 @@ const CONTRACT_ENV_KEYS = [
 
 const envBackup = new Map<string, string | undefined>();
 
-function renderWithProviders(ui: ReactElement) {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(<Providers queryClient={qc}>{ui}</Providers>);
+function renderWithProviders(ui: ReactElement, qc?: QueryClient) {
+  const client = qc ?? new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return { ...render(<Providers queryClient={client}>{ui}</Providers>), queryClient: client };
 }
 
 const SAMPLE_TOKEN = getAddress('0x347DC1E2a5Df9a31f1CaB1369Fafb82f1a07901d');
@@ -319,5 +320,137 @@ describe('PourLens on-chain source of truth (H6)', () => {
       expect(screen.getByTestId('arena-history-unavailable')).toBeInTheDocument();
     });
     expect(screen.getByText(/6 HYPE/i)).toBeInTheDocument();
+  });
+
+  it('does not collide in React Query cache when navigating Markets -> Portfolio -> Markets', async () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const tokenListResponse = {
+      items: [
+        {
+          address: SAMPLE_TOKEN,
+          poolId: `0x${'11'.repeat(32)}`,
+          name: 'Sample Token',
+          symbol: 'SMPL',
+          creator: SAMPLE_CREATOR,
+          quoteAsset: ELYSIUM_ADDRESSES.KNTQ,
+          vaultMode: 3,
+          dividendRewardAsset: zeroAddress,
+          xHandleHash: zeroHash,
+          xHandle: null,
+          isCto: false,
+          ctoOriginAddress: null,
+          totalFeeBps: 100,
+          feeLocked: false,
+          antiSniperEnabled: false,
+          launchedAt: nowSec - 60,
+          priceUsd: '0.00000285',
+          price24hRefUsd: '0.00000285',
+          marketCapUsd: '2850',
+          volume24hUsd: '8.22',
+          totalDividendsUsd: '0',
+          imageUrl: null,
+        },
+      ],
+      nextCursor: null,
+      hasMore: false,
+      limit: 24,
+    };
+    const statsResponse = {
+      dailyPotUsd: '0',
+      dailyPotHype: '0',
+      totalUnclaimedXUsd: '0',
+      totalDividendsPaidUsd: '0',
+      totalPourBurned: '0',
+      totalLaunches: 1,
+      totalVolume24hUsd: '8.22',
+      hypeUsdPrice: '66.00',
+      hypeUsdAsOf: nowSec,
+      quoteUsdPrices: {
+        [zeroAddress]: '66.00',
+        [ELYSIUM_ADDRESSES.KNTQ]: '0.21',
+      },
+      freshnessState: 'live',
+      indexedBlock: 100,
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/v1/tokens')) {
+        return Promise.resolve(
+          new Response(JSON.stringify(tokenListResponse), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      if (url.includes('/v1/stats')) {
+        return Promise.resolve(
+          new Response(JSON.stringify(statsResponse), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      if (url.includes('/v1/claims')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ items: [] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      return Promise.resolve(new Response('{}', { status: 404 }));
+    });
+
+    wagmiMock.isConnected = true;
+    wagmiMock.address = SAMPLE_CREATOR;
+    const portfolio: PourLensAccountPortfolio = {
+      account: SAMPLE_CREATOR,
+      nativeBalance: parseEther('1.127'),
+      arenaClaimablePrize: 0n,
+      tokenPositions: [
+        {
+          token: SAMPLE_TOKEN,
+          balance: parseEther('1717607'),
+          pendingDividend: 0n,
+          dividendRewardAsset: zeroAddress,
+          dividendExcluded: false,
+        },
+      ],
+      assetClaims: [
+        {
+          asset: zeroAddress,
+          referralClaimable: 0n,
+          pendingDeferredReferral: 0n,
+          teamClaimable: 0n,
+        },
+      ],
+    };
+    wagmiMock.readContractByFn.set('getAccountPortfolio', portfolio);
+
+    // 1. Visit /markets first (populates infinite token list cache)
+    const sharedQc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const first = renderWithProviders(<MarketsDirectory />, sharedQc);
+    await waitFor(() => {
+      expect(screen.getByText('Sample Token')).toBeInTheDocument();
+    });
+    first.unmount();
+
+    // 2. Navigate SPA to /portfolio sharing the exact same QueryClient
+    const second = renderWithProviders(<PortfolioView />, sharedQc);
+    await waitFor(() => {
+      expect(screen.getByTestId('portfolio-native-balance')).toHaveTextContent('1.127 HYPE');
+      expect(screen.getByTestId(`portfolio-balance-${SAMPLE_TOKEN.toLowerCase()}`)).toHaveTextContent(
+        '1,717,607 $SMPL',
+      );
+    });
+    second.unmount();
+
+    // 3. Navigate SPA back to /markets sharing the exact same QueryClient
+    const third = renderWithProviders(<MarketsDirectory />, sharedQc);
+    await waitFor(() => {
+      expect(screen.getByText('Sample Token')).toBeInTheDocument();
+    });
+    third.unmount();
   });
 });

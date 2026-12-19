@@ -40,6 +40,8 @@ export const pourQueryKeys = {
   stats: () => ['pour', 'stats'] as const,
   tokensAll: () => ['pour', 'tokens'] as const,
   tokens: (query?: TokensQuery) => ['pour', 'tokens', query ?? {}] as const,
+  // Distinct suffix keeps useInfiniteQuery ({ pages }) from colliding with useQuery ({ data }) entries.
+  tokensInfinite: (query?: TokensQuery) => ['pour', 'tokens', query ?? {}, 'infinite'] as const,
   tokenDetail: (address: string) => ['pour', 'token', address.toLowerCase()] as const,
   tokenCandlesAll: (address: string) => ['pour', 'candles', address.toLowerCase()] as const,
   tokenCandles: (address: string, query?: CandlesQuery) =>
