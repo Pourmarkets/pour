@@ -311,7 +311,7 @@ export function SegmentedPill<T extends string>({
     <div
       role={role}
       aria-label={ariaLabel}
-      className={`inline-flex items-center rounded-xl border border-hairline bg-[var(--sand)] p-1 ${className}`.trim()}
+      className={`inline-flex max-w-full items-center overflow-x-auto rounded-xl border border-hairline bg-[var(--sand)] p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${className}`.trim()}
     >
       {options.map((option) => {
         const active = option.value === value;
@@ -328,7 +328,7 @@ export function SegmentedPill<T extends string>({
             aria-selected={isTabList ? active : undefined}
             aria-pressed={isTabList ? undefined : active}
             onClick={() => onChange(option.value)}
-            className={`relative z-0 inline-flex cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${resolvedBtn} ${
+            className={`relative z-0 inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${resolvedBtn} ${
               active ? resolvedActiveText : resolvedInactiveText
             }`.trim()}
           >

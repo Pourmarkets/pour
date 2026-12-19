@@ -224,7 +224,7 @@ export function ArenaOverview({
         </div>
 
         <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--line)] pt-4">
-          <div className="overflow-x-auto pb-1 sm:pb-0">
+          <div className="max-w-full overflow-x-auto pb-1 sm:pb-0">
             <SegmentedPill<string>
               layoutId="pour-arena-epoch-pill"
               ariaLabel="Epoch selector"
@@ -256,14 +256,14 @@ export function ArenaOverview({
           const Icon = rule.icon;
           return (
             <div key={rule.title} className="pour-card p-4">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
+                <div className="flex min-w-0 items-center gap-2">
                   <Icon className={`h-4 w-4 shrink-0 ${rule.tone}`} aria-hidden="true" />
-                  <h2 className="font-display text-sm font-extrabold text-[var(--ink)]">
+                  <h2 className="font-display text-sm font-extrabold leading-tight text-[var(--ink)]">
                     {rule.title}
                   </h2>
                 </div>
-                <span className="rounded-full border border-[var(--line)] bg-[var(--paper)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--ink2)]">
+                <span className="shrink-0 whitespace-nowrap rounded-full border border-[var(--line)] bg-[var(--paper)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--ink2)]">
                   {rule.cap}
                 </span>
               </div>
