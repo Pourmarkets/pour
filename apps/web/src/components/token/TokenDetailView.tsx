@@ -59,16 +59,24 @@ interface ParsedOnChainPendingCto {
   readonly cooldownUntil: number;
 }
 
+function isPourLensAccountPortfolio(raw: unknown): raw is PourLensAccountPortfolio {
+  return (
+    raw !== null &&
+    typeof raw === 'object' &&
+    Array.isArray((raw as { tokenPositions?: unknown }).tokenPositions) &&
+    Array.isArray((raw as { assetClaims?: unknown }).assetClaims)
+  );
+}
+
 function parsePendingCtoTakeoverResult(raw: unknown): ParsedOnChainPendingCto | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const tuple = Array.isArray(raw) ? raw : null;
-  const proposalRaw = (tuple ? tuple[0] : (raw as { proposal?: unknown }).proposal) as
+  if (!Array.isArray(raw) || raw.length !== 3) return null;
+  const proposalRaw = raw[0] as
     | { proposedLead?: unknown; executableAt?: unknown; active?: unknown }
     | undefined;
-  const splitsRaw = (tuple ? tuple[1] : (raw as { splits?: unknown }).splits) as
+  const splitsRaw = raw[1] as
     | readonly { account?: unknown; bps?: unknown }[]
     | undefined;
-  const cooldownRaw = tuple ? tuple[2] : (raw as { cooldownUntil?: unknown }).cooldownUntil;
+  const cooldownRaw = raw[2];
   if (!proposalRaw || typeof proposalRaw !== 'object') return null;
 
   const active = proposalRaw.active === true;
@@ -309,12 +317,14 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
   const lensBatchData = lensBatchQuery.data as
     | readonly { readonly status?: string; readonly result?: unknown }[]
     | undefined;
+  const lensBatchAligned =
+    lensBatchData !== undefined && lensBatchData.length === lensContracts.length;
   const onChainPendingCto = useMemo(() => {
-    if (pendingCtoCallIndex < 0) return null;
-    const entry = lensBatchData?.[pendingCtoCallIndex];
+    if (!lensBatchAligned || pendingCtoCallIndex < 0) return null;
+    const entry = lensBatchData[pendingCtoCallIndex];
     if (entry?.status !== 'success') return null;
     return parsePendingCtoTakeoverResult(entry.result);
-  }, [lensBatchData, pendingCtoCallIndex]);
+  }, [lensBatchAligned, lensBatchData, pendingCtoCallIndex]);
   const hasActiveCtoProposal =
     onChainPendingCto !== null
       ? onChainPendingCto.active
@@ -370,7 +380,7 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
     );
   }
 
-  const lensBatch = lensBatchData;
+  const lensBatch = lensBatchAligned ? lensBatchData : undefined;
   const lensOverview =
     lensConfigured && lensBatch?.[0]?.status === 'success'
       ? (lensBatch[0].result as PourLensTokenOverview)
@@ -390,8 +400,11 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
   const onChainHypeSqrtPriceX96 =
     onChainSlot0 && typeof onChainSlot0[0] === 'bigint' ? onChainSlot0[0] : null;
   const lensPortfolio =
-    lensConfigured && pendingCtoCallIndex !== 4 && lensBatch?.[4]?.status === 'success'
-      ? (lensBatch[4].result as PourLensAccountPortfolio)
+    lensConfigured &&
+    pendingCtoCallIndex !== 4 &&
+    lensBatch?.[4]?.status === 'success' &&
+    isPourLensAccountPortfolio(lensBatch[4].result)
+      ? lensBatch[4].result
       : undefined;
 
   const indexerDetail = detailQuery.data?.data ?? null;

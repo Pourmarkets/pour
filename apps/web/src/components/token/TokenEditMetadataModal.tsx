@@ -128,7 +128,10 @@ export function TokenEditMetadataModal({
   const [newFeeBpsInput, setNewFeeBpsInput] = useState('');
   const [lockConfirmed, setLockConfirmed] = useState(false);
   const [feeError, setFeeError] = useState<string | null>(null);
-  const lastFeeActionRef = useRef<'lower' | 'lock' | null>(null);
+  const [lastFeeTx, setLastFeeTx] = useState<{
+    readonly hash: Hex;
+    readonly action: 'lower' | 'lock';
+  } | null>(null);
   const handledFeeHashRef = useRef<Hex | null>(null);
 
   const revokeLogoPreview = useCallback((): void => {
@@ -164,7 +167,7 @@ export function TokenEditMetadataModal({
       );
       setLockConfirmed(false);
       setFeeError(null);
-      lastFeeActionRef.current = null;
+      setLastFeeTx(null);
       if (typeof resetFeeWriteRef.current === 'function') {
         resetFeeWriteRef.current();
       }
@@ -321,14 +324,14 @@ export function TokenEditMetadataModal({
       setFeeError(`Switch wallet to ${webConfig.chain.name} (${webConfig.chainId}) to update fees.`);
       return;
     }
-    lastFeeActionRef.current = 'lower';
     try {
-      await writeFeeAsync({
+      const hash = await writeFeeAsync({
         address: launchHookAddress,
         abi: LAUNCH_HOOK_ABI,
         functionName: 'lowerTotalFee',
         args: [poolId, parsed],
       });
+      setLastFeeTx({ hash, action: 'lower' });
     } catch (err) {
       setFeeError(formatWalletError(err, 'Could not lower swap fee.'));
     }
@@ -345,14 +348,14 @@ export function TokenEditMetadataModal({
       setFeeError(`Switch wallet to ${webConfig.chain.name} (${webConfig.chainId}) to lock fees.`);
       return;
     }
-    lastFeeActionRef.current = 'lock';
     try {
-      await writeFeeAsync({
+      const hash = await writeFeeAsync({
         address: launchHookAddress,
         abi: LAUNCH_HOOK_ABI,
         functionName: 'lockFeePermanently',
         args: [poolId],
       });
+      setLastFeeTx({ hash, action: 'lock' });
     } catch (err) {
       setFeeError(formatWalletError(err, 'Could not lock swap fee.'));
     }
@@ -679,7 +682,7 @@ export function TokenEditMetadataModal({
                   <span className="inline-flex items-center gap-1.5 text-[var(--up)]">
                     <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>
-                      {lastFeeActionRef.current === 'lock'
+                      {lastFeeTx?.hash === feeTxHash && lastFeeTx.action === 'lock'
                         ? 'Swap fee permanently locked.'
                         : 'Swap fee lowered.'}
                     </span>

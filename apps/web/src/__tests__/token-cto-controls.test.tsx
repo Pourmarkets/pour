@@ -589,6 +589,57 @@ describe('TokenDetailView 48h CTO challenge banner, single multicall, and creato
       expect(wagmiMock.refetchReadContracts).not.toHaveBeenCalled();
     });
   });
+
+  it('does not crash when connecting a wallet shifts lensContracts while keepPreviousData still returns the 5-item disconnected batch', async () => {
+    const token = makeToken({ vaultMode: 4 });
+    const executableAt = Math.floor(Date.now() / 1000) + 3600;
+    installTokenApiMock({ token, metadata: null, recentSwaps: [], recentConversions: [] });
+
+    const staleFiveItemBatch: readonly { status: 'success' | 'failure'; result?: unknown }[] = [
+      { status: 'success', result: makeLensOverview(token) },
+      { status: 'success', result: token.name },
+      { status: 'success', result: token.symbol },
+      { status: 'success', result: [1n << 96n, 0] },
+      {
+        status: 'success',
+        result: [
+          {
+            proposedLead: SAMPLE_LEAD,
+            proposedAt: BigInt(executableAt - 48 * 3600),
+            executableAt: BigInt(executableAt),
+            active: true,
+          },
+          [{ account: SAMPLE_LEAD, bps: 10000 }],
+          0n,
+        ],
+      },
+    ];
+
+    wagmiMock.isConnected = false;
+    wagmiMock.address = undefined;
+    wagmiMock.readContractsHandler = () => staleFiveItemBatch;
+
+    await withConfiguredEnv(async () => {
+      const { rerender, queryClient } = renderWithProviders(
+        <TokenDetailView address={SAMPLE_TOKEN_ADDR} />,
+      );
+
+      expect(await screen.findByTestId('cto-challenge-banner')).toBeInTheDocument();
+
+      // Simulate connecting wallet: lensContracts grows to 6 items, while placeholderData is still the stale 5-item array
+      wagmiMock.isConnected = true;
+      wagmiMock.address = SAMPLE_OTHER;
+      rerender(
+        <Providers queryClient={queryClient}>
+          <TokenDetailView address={SAMPLE_TOKEN_ADDR} />
+        </Providers>,
+      );
+
+      expect(await screen.findByRole('heading', { name: token.name })).toBeInTheDocument();
+      // Stale 5-item batch must not crash or mis-parse index 4 tuple as PourLensAccountPortfolio
+      expect(screen.queryByTestId('cto-challenge-banner')).not.toBeInTheDocument();
+    });
+  });
 });
 
 describe('Badge differentiation (Montra CTO vs Community CTO)', () => {
@@ -853,6 +904,41 @@ describe('Expanded Edit details modal (logo upload + collapsible swap fee lower/
       expect(screen.getByText('Swap fee is permanently locked at 1.00%')).toBeInTheDocument();
       expect(screen.getByRole('button', { name: 'Lower swap fee' })).toBeDisabled();
       expect(screen.getByRole('button', { name: 'Lock fee permanently' })).toBeDisabled();
+    });
+  });
+
+  it('does not show "Swap fee permanently locked." when lockFeePermanently is rejected after a confirmed lowerTotalFee', async () => {
+    const token = makeToken({ vaultMode: 0, totalFeeBps: 100, feeLocked: false });
+    const lowerHash = `0x${'44'.repeat(32)}` as Hex;
+    installTokenApiMock({ token, metadata: null, recentSwaps: [], recentConversions: [] });
+
+    wagmiMock.isConnected = true;
+    wagmiMock.address = SAMPLE_CREATOR;
+    wagmiMock.writeContractAsync
+      .mockResolvedValueOnce(lowerHash)
+      .mockRejectedValueOnce(new Error('User rejected the request.'));
+    wagmiMock.receiptByHash.set(lowerHash, { isLoading: false, isSuccess: true });
+
+    await withConfiguredEnv(async () => {
+      renderWithProviders(<TokenDetailView address={SAMPLE_TOKEN_ADDR} />);
+      fireEvent.click(await screen.findByRole('button', { name: /Edit details/i }));
+      const dialog = await screen.findByRole('dialog');
+      const detailsEl = dialog.querySelector('details') as HTMLDetailsElement;
+      detailsEl.open = true;
+
+      fireEvent.change(screen.getByLabelText(/New swap fee \(bps\)/i), { target: { value: '50' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Lower swap fee' }));
+      await waitFor(() => {
+        expect(screen.getByText('Swap fee lowered.')).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByLabelText(/cannot be undone/i));
+      fireEvent.click(screen.getByRole('button', { name: 'Lock fee permanently' }));
+      await waitFor(() => {
+        expect(screen.getByRole('alert')).toHaveTextContent(/rejected|cancelled/i);
+      });
+      expect(screen.queryByText('Swap fee permanently locked.')).not.toBeInTheDocument();
+      expect(screen.getByText('Swap fee lowered.')).toBeInTheDocument();
     });
   });
 });
