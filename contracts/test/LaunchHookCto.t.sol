@@ -2,7 +2,9 @@
 pragma solidity 0.8.28;
 
 import {Test} from "forge-std/Test.sol";
+import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
@@ -34,6 +36,40 @@ import {
     MockLaunchFactory,
     TestSwapRouter
 } from "./LaunchHook.t.sol";
+
+/// @dev Callback-enabled ERC-20 quote attempting cross-function reentrancy into `vetoCtoTakeover` during claim flush.
+contract ReentrantVetoQuoteERC20 is ERC20 {
+    LaunchHook public hook;
+    address public targetToken;
+    bool public armed;
+    bool public attempted;
+    bool public blocked;
+    bytes4 public revertSelector;
+
+    constructor() ERC20("Reentrant Quote", "RQT") {}
+
+    function mint(address to, uint256 amount) external {
+        _mint(to, amount);
+    }
+
+    function arm(LaunchHook hook_, address targetToken_) external {
+        hook = hook_;
+        targetToken = targetToken_;
+        armed = true;
+    }
+
+    function _update(address from, address to, uint256 value) internal override {
+        super._update(from, to, value);
+        if (armed && !attempted && to == address(hook)) {
+            attempted = true;
+            try hook.vetoCtoTakeover(targetToken) {}
+            catch (bytes memory reason) {
+                blocked = true;
+                if (reason.length >= 4) revertSelector = bytes4(reason);
+            }
+        }
+    }
+}
 
 contract LaunchHookCtoTest is Test {
     using PoolIdLibrary for PoolKey;
@@ -879,5 +915,96 @@ contract LaunchHookCtoTest is Test {
         assertEq(uint8(aModeAfter), uint8(aMode));
         assertEq(aRewAfter, aRew);
         assertEq(aHandleAfter, aHandle);
+    }
+
+    function test_execute_blocks_reentrant_veto_during_erc20_claim_redemption() public {
+        ReentrantVetoQuoteERC20 quote = new ReentrantVetoQuoteERC20();
+        address quoteAddr = address(quote);
+        vm.prank(governance);
+        registry.setAssetConfig(
+            quoteAddr,
+            AssetConfig({
+                directQuoteEnabled: true,
+                dividendRewardEnabled: true,
+                startTick: 60_000,
+                lpRangeTicks: 60_000,
+                maxImpactBps: 300,
+                cooldownSeconds: 300,
+                minConvertAmount: 0.1 ether,
+                maxClipQuote: 10 ether,
+                twapPool: address(0),
+                v3FeeTier: 3000
+            })
+        );
+
+        address token = factory.deployCloneWithOrder(keccak256("reentrant-cto"), quoteAddr, false);
+        PoolKey memory key = PoolKey({
+            currency0: Currency.wrap(quoteAddr), currency1: Currency.wrap(token), fee: 0, tickSpacing: 60, hooks: hook
+        });
+        PoolId poolId = key.toId();
+
+        SplitRecipient[] memory oldSplits = new SplitRecipient[](1);
+        oldSplits[0] = SplitRecipient({account: quoteAddr, bps: 10_000});
+        PoolConfig memory cfg = PoolConfig({
+            token: token,
+            quoteAsset: quoteAddr,
+            creator: quoteAddr,
+            launchedAt: 0,
+            totalFeeBps: 200,
+            feeLocked: false,
+            antiSniperEnabled: false,
+            isCto: false,
+            tokenIsCurrency0: false,
+            vaultMode: VaultMode.TEAM_CTO_SPLIT,
+            dividendRewardAsset: address(0),
+            xHandleHash: bytes32(0)
+        });
+        factory.launchPool(
+            token, key, cfg, oldSplits, TickMath.getSqrtPriceAtTick(60_000), 0, 60_000, 10_000_000e18, false
+        );
+
+        // First swap on empty PoolManager balance mints ERC-6909 deferred creator fee.
+        quote.mint(trader, 5 ether);
+        vm.startPrank(trader, trader);
+        quote.approve(address(swapRouter), 5 ether);
+        swapRouter.swap(
+            key,
+            IPoolManager.SwapParams({
+                zeroForOne: true, amountSpecified: -int256(5 ether), sqrtPriceLimitX96: TickMath.MIN_SQRT_PRICE + 1
+            }),
+            ""
+        );
+        vm.stopPrank();
+        uint256 deferred = hook.pendingPoolCreatorFees(poolId);
+        assertGt(deferred, 0);
+
+        skip(7 days);
+        SplitRecipient[] memory newSplits = _defaultNewSplits();
+        vm.prank(governance);
+        hook.proposeCtoTakeover(token, ctoLead, newSplits);
+
+        skip(48 hours);
+        quote.arm(hook, token);
+
+        vm.prank(governance);
+        hook.executeCtoTakeover(token);
+
+        assertTrue(quote.attempted(), "reentrancy callback did not fire");
+        assertTrue(quote.blocked(), "reentrant vetoCtoTakeover must be blocked");
+        assertEq(quote.revertSelector(), ReentrancyGuard.ReentrancyGuardReentrantCall.selector);
+        assertEq(hook.activeCtoProposalCount(), 0);
+        assertEq(hook.pendingPoolCreatorFees(poolId), 0);
+        assertEq(hook.teamClaimable(quoteAddr, quoteAddr), deferred);
+
+        (,, address newCreator,,,,, bool isCto,,,,) = hook.poolConfigs(poolId);
+        assertEq(newCreator, ctoLead);
+        assertTrue(isCto);
+
+        SplitRecipient[] memory liveSplits = hook.getTeamSplits(poolId);
+        assertEq(liveSplits.length, 2);
+        assertEq(liveSplits[0].account, ctoLead);
+        assertEq(liveSplits[0].bps, 6000);
+        assertEq(liveSplits[1].account, ctoPartner);
+        assertEq(liveSplits[1].bps, 4000);
     }
 }

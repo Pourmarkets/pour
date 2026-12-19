@@ -533,6 +533,7 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
     /// @param newTeamSplits Replacement Mode 4 split entries (1..5 unique summing to 10,000 bps; empty for Modes 0-3).
     function proposeCtoTakeover(address token, address newCtoLead, SplitRecipient[] calldata newTeamSplits)
         external
+        nonReentrant
         onlyGovernance
     {
         // Compile-time linked library executes in-context with zero untrusted external calls.
@@ -555,7 +556,7 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
 
     /// @notice Vetoes a pending native CTO proposal for `token`; callable strictly by current `cfg.creator`.
     /// @param token Launched token address with an active CTO proposal.
-    function vetoCtoTakeover(address token) external {
+    function vetoCtoTakeover(address token) external nonReentrant {
         LaunchHookFeeRouter.vetoCtoTakeover(
             token,
             tokenToPoolId,
@@ -570,7 +571,7 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
 
     /// @notice Cancels a pending native CTO proposal for `token` without starting the veto cooldown.
     /// @param token Launched token address with an active CTO proposal.
-    function cancelCtoTakeover(address token) external onlyGovernance {
+    function cancelCtoTakeover(address token) external nonReentrant onlyGovernance {
         LaunchHookFeeRouter.cancelCtoTakeover(
             token, tokenToPoolId, poolAuthorized, pendingCtoTakeovers, _pendingCtoSplits
         );
