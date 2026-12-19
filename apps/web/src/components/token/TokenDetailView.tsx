@@ -42,12 +42,15 @@ import type { TokenSummary } from '@/lib/schemas';
 
 const BADGE_DOT_COLORS: Record<string, string> = {
   Gold: '#E9B10C',
-  Bitcoin: '#EE8A1B',
+  Bitcoin: '#F7931A',
+  UBTC: '#F7931A',
   Ether: '#8A93D8',
   NVIDIA: '#76B82A',
   SpaceX: '#574E42',
   'S&P 500': '#3B78E0',
   Tesla: '#C81E1E',
+  'Nasdaq 100': '#2563EB',
+  'Nasdaq-100': '#2563EB',
   HYPE: '#5FD6B5',
   kHYPE: '#3FB89A',
   KNTQ: '#7C6CF0',
@@ -361,12 +364,8 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
     (c) => c.asset.toLowerCase() === token.quoteAsset.toLowerCase(),
   );
 
-  const changeSourceToken = indexerDetail?.token ?? token;
-  const referencePriceUsd =
-    changeSourceToken.price24hRefUsd !== undefined
-      ? changeSourceToken.price24hRefUsd
-      : (candles[0]?.open ?? null);
-  const change24hPct = computePriceChange24hPct(changeSourceToken.priceUsd, referencePriceUsd);
+  const referencePriceUsd = token.price24hRefUsd ?? candles[0]?.open ?? null;
+  const change24hPct = computePriceChange24hPct(token.priceUsd, referencePriceUsd);
   const isUp = change24hPct !== null && change24hPct >= 0;
 
   return (
@@ -452,7 +451,7 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
                 {formatPriceChange24h(change24hPct)} today
               </span>
             ) : (
-              <span data-testid="token-change-24h" className="pour-chg pour-num text-[var(--muted)]">
+              <span data-testid="token-change-24h" className="pour-chg pour-num text-[var(--ink2)]">
                 —
               </span>
             )}

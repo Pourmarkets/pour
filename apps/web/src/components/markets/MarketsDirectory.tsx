@@ -20,10 +20,8 @@ export type MarketsSortId = 'trend' | 'new' | 'mc' | 'vol' | 'paid';
 
 const MARKETS_FILTERS: ReadonlyArray<{ readonly id: MarketsFilterId; readonly label: string }> = [
   { id: 'all', label: 'All' },
-  { id: 'gold', label: 'Gold' },
   { id: 'bitcoin', label: 'Bitcoin' },
   { id: 'stocks', label: 'Stocks' },
-  { id: 'ether', label: 'Ether' },
   { id: 'x', label: 'X accounts' },
   { id: 'burn', label: 'Burn' },
 ];
@@ -37,9 +35,9 @@ const MARKETS_SORTS: ReadonlyArray<{ readonly id: MarketsSortId; readonly label:
 ];
 
 const STOCK_ADDRESSES = new Set<string>(
-  HARD_ASSET_CATALOG.filter((asset) => asset.category === 'equity').map((asset) =>
-    asset.address.toLowerCase(),
-  ),
+  HARD_ASSET_CATALOG.filter(
+    (asset) => asset.category === 'equity' || asset.category === 'preipo',
+  ).map((asset) => asset.address.toLowerCase()),
 );
 
 const GOLD_ADDRESSES = new Set<string>([
@@ -120,11 +118,15 @@ export interface LiveStatusPillProps {
 
 /** Honest stream badge: "Live" only while connected and data arrived within 15s, otherwise "Delayed" with elapsed age. */
 export function LiveStatusPill({ status, lastDataAtMs, nowMs, onRetry }: LiveStatusPillProps) {
-  const [tickMs, setTickMs] = useState<number>(() => nowMs ?? Date.now());
+  const [tickMs, setTickMs] = useState<number | null>(() => nowMs ?? null);
 
   useEffect(() => {
-    if (nowMs !== undefined || lastDataAtMs === undefined) return;
+    if (nowMs !== undefined) {
+      setTickMs(nowMs);
+      return;
+    }
     setTickMs(Date.now());
+    if (lastDataAtMs === undefined) return;
     const timer = window.setInterval(() => {
       setTickMs(Date.now());
     }, 1_000);
@@ -135,7 +137,7 @@ export function LiveStatusPill({ status, lastDataAtMs, nowMs, onRetry }: LiveSta
 
   const effectiveNowMs = nowMs ?? tickMs;
   const ageMs =
-    typeof lastDataAtMs === 'number' && lastDataAtMs > 0
+    typeof lastDataAtMs === 'number' && lastDataAtMs > 0 && effectiveNowMs !== null
       ? Math.max(0, effectiveNowMs - lastDataAtMs)
       : null;
 
@@ -197,7 +199,7 @@ export function LiveStatusPill({ status, lastDataAtMs, nowMs, onRetry }: LiveSta
   );
 }
 
-/** Full /markets directory with live stats, search, 7 filter chips, 5 sorts, WS live pill, and in-place row patching. */
+/** Full /markets directory with live stats, debounced search, filter chips, 5 sorts, WS live pill, and in-place row patching. */
 export function MarketsDirectory() {
   const mounted = useMounted();
   const { connected, status, lastDataAtMs: wsLastDataAtMs } = useLiveStream({
@@ -208,7 +210,22 @@ export function MarketsDirectory() {
   const [filter, setFilter] = useState<MarketsFilterId>('all');
   const [sort, setSort] = useState<MarketsSortId>('trend');
   const [searchInput, setSearchInput] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [nowSeconds, setNowSeconds] = useState<number>(0);
+
+  useEffect(() => {
+    const trimmed = searchInput.trim();
+    if (trimmed.length === 0) {
+      setDebouncedSearch('');
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(trimmed);
+    }, 200);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [searchInput]);
 
   const statsQuery = useQuery({
     queryKey: pourQueryKeys.stats(),
@@ -229,14 +246,21 @@ export function MarketsDirectory() {
             ? 'dividends'
             : 'trending';
 
+  const searchParam = debouncedSearch.length > 0 ? debouncedSearch : undefined;
   const tokensQuery = useInfiniteQuery({
-    queryKey: pourQueryKeys.tokensInfinite({ filter: 'all', sort: apiSort, limit: 24 }),
+    queryKey: pourQueryKeys.tokensInfinite({
+      filter: 'all',
+      sort: apiSort,
+      limit: 24,
+      ...(searchParam ? { q: searchParam } : {}),
+    }),
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam }) =>
       fetchTokens({
         filter: 'all',
         sort: apiSort,
         limit: 24,
+        q: searchParam,
         cursor: pageParam,
       }),
     getNextPageParam: (lastPage) =>

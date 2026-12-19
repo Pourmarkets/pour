@@ -70,7 +70,7 @@ Every token locks its creator fee route immutably at launch across one of six no
 | :--- | :--- |
 | **Launch Fee** | `0 HYPE` (gas only; fixed `1,000,000,000` token supply) |
 | **Swap Fee Tiers** | `1.00%` · `2.00%` · `3.00%` · `5.00%` (creators may only lower fees post-launch, never raise) |
-| **Protocol Fee** | Fixed `0.40%` (`40 bps`) — split across `25%` instant on-chain referrer kickbacks, `15%` Daily Buyback Arena pot (HYPE pools), `$POUR` buyback-and-burn, and treasury |
+| **Protocol Fee** | Fixed `0.40%` (`40 bps`): split across `35%` `$POUR` buyback-and-burn (`0.14%`), `25%` instant on-chain referrer kickbacks (`0.10%`), `25%` treasury (`0.10%`), and `15%` Daily Buyback Arena pot (`0.06%` on HYPE pools; routes to `$POUR` buyback-and-burn on non-HYPE pools for `0.20%` total) |
 | **Anti-Sniper Shield** | Optional 15-minute launch decay (`99%` → base fee on buys) with rounding-up dust protection |
 | **Daily Buyback Arena** | 24h UTC leaderboard settled via a permissionless 15-minute challenge window with strict anti-wash-trade payout caps (`≤ 50%` winning token buyback, `≤ 20%` top-5 referrers) |
 | **Montra CTO Migration** | Verified on-chain via `MontraRegistryAdapter` for a transparent `1.2x` Day-1 Arena ranking boost |
@@ -109,7 +109,7 @@ Every token locks its creator fee route immutably at launch across one of six no
 | [`services/indexer/`](services/indexer/) | Node 22 · Drizzle · Postgres | ~100 ms blocks Elysium event ingester, 11-table schema, adaptive log halving, atomic reorg rollback |
 | [`services/api/`](services/api/) | Fastify 5 · WebSocket | REST + live WebSocket broadcaster, image validator, X OAuth2 PKCE attestor, salt reservation |
 | [`services/keeper/`](services/keeper/) | TypeScript · Viem | Arena settlement, clipped dividend conversions, ERC-6909 flusher, `$POUR` buybacks |
-| [`apps/web/`](apps/web/) | Next.js 15 · Wagmi · Three.js | `pourmarkets.xyz` web app — Explore, Launch Wizard, Token Terminal, Portfolio, Arena, Claim X, Docs |
+| [`apps/web/`](apps/web/) | Next.js 15 · Wagmi · WebGL Hero Canvas | `pourmarkets.xyz` web app: Markets, Launch, Token Terminal, Portfolio, Arena, Fees, Claim, CTO, Docs |
 | [`docs/`](docs/) | Markdown | Mainnet pre-TGE launch checklist and DEX/social metadata submission guides |
 
 ## Quickstart

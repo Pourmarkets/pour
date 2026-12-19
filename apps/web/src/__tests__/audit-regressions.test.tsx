@@ -89,6 +89,7 @@ vi.mock('wagmi', async (importOriginal) => {
       isConnected: wagmiMock.isConnected,
       chainId: wagmiMock.chainId,
     }),
+    useBalance: () => ({ data: undefined }),
     useChainId: () => wagmiMock.chainId,
     usePublicClient: () => ({ call: wagmiMock.publicClientCall }),
     useReadContract: (config: {
@@ -205,7 +206,10 @@ function renderWithProviders(ui: ReactElement) {
       queries: { retry: false },
     },
   });
-  return render(<Providers queryClient={queryClient}>{ui}</Providers>);
+  return {
+    queryClient,
+    ...render(<Providers queryClient={queryClient}>{ui}</Providers>),
+  };
 }
 
 const CONTRACT_ENV_KEYS = [
@@ -581,7 +585,7 @@ describe('Whole-branch audit regressions', () => {
 
           wagmiMock.writeContractAsync.mockResolvedValueOnce(approveHash);
 
-          renderWithProviders(<LaunchForm />);
+          const { rerender, queryClient } = renderWithProviders(<LaunchForm />);
 
           // Select USDC quote pair & attach PNG artwork
           fireEvent.click(document.querySelector<HTMLInputElement>('input[name="pair"][value="USDC"]')!);
@@ -630,6 +634,13 @@ describe('Whole-branch audit regressions', () => {
           await waitFor(() => {
             expect(allowanceRefetch).toHaveBeenCalledTimes(1);
           });
+
+          // Simulate wagmi delivering the refetched allowance (100 USDC)
+          rerender(
+            <Providers queryClient={queryClient}>
+              <LaunchForm />
+            </Providers>,
+          );
 
           expect(screen.queryByTestId('launch-success-state')).not.toBeInTheDocument();
           expect(screen.queryByText(/Open the token page/i)).not.toBeInTheDocument();

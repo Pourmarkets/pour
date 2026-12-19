@@ -648,14 +648,14 @@ export async function simulateZapSell(params: {
       ? zeroAddress
       : getAddress(params.referrer);
 
-  const runSellCall = async (amountInWei: bigint): Promise<bigint> => {
+  const runSellCall = async (amountInWei: bigint, minOut: bigint): Promise<bigint> => {
     const data = encodeFunctionData({
       abi: ZAP_ROUTER_ABI,
       functionName: 'sellExactMeme',
       args: [
         params.poolKey,
         amountInWei,
-        1n,
+        minOut,
         referrer,
         params.keepQuote,
         params.v3FeeTier,
@@ -686,16 +686,17 @@ export async function simulateZapSell(params: {
   const refIn = params.memeInWei >= 200n ? params.memeInWei / 200n : 0n;
 
   const [amountOut, refOut] = await Promise.all([
-    runSellCall(params.memeInWei),
-    refIn > 0n && refIn < params.memeInWei ? runSellCall(refIn).catch(() => 0n) : Promise.resolve(0n),
+    runSellCall(params.memeInWei, 1n),
+    refIn > 0n && refIn < params.memeInWei ? runSellCall(refIn, 0n).catch(() => 0n) : Promise.resolve(0n),
   ]);
 
   if (amountOut <= 0n) {
     return { amountOut: 0n, priceImpactPct: null };
   }
 
+  // Guard tiny 6d/8d keepQuote outputs where refIn = memeIn / 200 suffers severe integer truncation.
   const priceImpactPct =
-    refIn > 0n && refOut > 0n
+    amountOut >= 1_000n && refIn > 0n && refOut > 0n
       ? computePriceImpactPct({
           amountIn: params.memeInWei,
           actualOut: amountOut,

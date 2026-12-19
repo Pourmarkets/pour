@@ -115,7 +115,8 @@ export function FeesSection({ headingAs = 'h2' }: FeesSectionProps = {}) {
 
         <p className="pour-fees-fine">
           The 0.40 protocol part is fixed in the contract. Nobody can raise it, lower it or
-          redirect it. Creators can lower their own fee down to 0.40%, never raise it.
+          redirect it. Creators can lower their own fee down to 0.40%, never raise it. On non-HYPE
+          pairs, the 0.06 Arena share routes into $POUR buyback and burn instead (0.20 total).
         </p>
       </div>
     </section>

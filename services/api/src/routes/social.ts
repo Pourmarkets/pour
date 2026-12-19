@@ -36,6 +36,7 @@ export const CLAIM_ATTESTATION_CLOCK_SKEW_BUFFER_SECONDS = 15;
 export const CLAIM_ATTESTATION_DEADLINE_SECONDS =
   MAX_CLAIM_ATTESTATION_TTL_SECONDS - CLAIM_ATTESTATION_CLOCK_SKEW_BUFFER_SECONDS;
 export const MAX_OAUTH_STATES_PER_RECIPIENT = 5;
+export const MAX_OAUTH_STATES_PER_IP = 20;
 export const OAUTH_STATE_COOKIE_NAME = 'pour_oauth_state';
 const DEFAULT_MAX_OAUTH_STATES = 10_000;
 const MAX_UINT256 = (1n << 256n) - 1n;
@@ -83,6 +84,7 @@ function buildOAuthStateCookie(value: string, maxAgeSeconds: number, isProductio
 
 export interface OAuthStateRecord {
   readonly recipient: Address;
+  readonly ip: string;
   readonly codeVerifier: string;
   readonly expiresAt: number;
 }
@@ -97,6 +99,7 @@ export interface OAuthStateStoreOptions {
   readonly ttlSeconds?: number;
   readonly maxEntries?: number;
   readonly maxPerRecipient?: number;
+  readonly maxPerIp?: number;
   readonly now?: () => number;
 }
 
@@ -105,6 +108,7 @@ export class OAuthStateStore {
   private readonly ttlSeconds: number;
   private readonly maxEntries: number;
   private readonly maxPerRecipient: number;
+  private readonly maxPerIp: number;
   private readonly now: () => number;
   private readonly entries = new Map<string, OAuthStateRecord>();
 
@@ -112,6 +116,7 @@ export class OAuthStateStore {
     this.ttlSeconds = options.ttlSeconds ?? MAX_CLAIM_ATTESTATION_TTL_SECONDS;
     this.maxEntries = options.maxEntries ?? DEFAULT_MAX_OAUTH_STATES;
     this.maxPerRecipient = options.maxPerRecipient ?? MAX_OAUTH_STATES_PER_RECIPIENT;
+    this.maxPerIp = options.maxPerIp ?? MAX_OAUTH_STATES_PER_IP;
     this.now = options.now ?? (() => Math.floor(Date.now() / 1000));
   }
 
@@ -123,22 +128,35 @@ export class OAuthStateStore {
     }
   }
 
-  create(recipient: Address): CreatedOAuthState {
+  create(recipient: Address, clientIp: string = 'unknown'): CreatedOAuthState {
     const nowSeconds = this.now();
     this.pruneExpired(nowSeconds);
     const normalizedRecipient = getAddress(recipient);
+    const normalizedIp = clientIp.trim() || 'unknown';
 
-    let recipientActive = 0;
+    // Key per-recipient cap by (ip, recipient) so an attacker from another IP cannot lock out a victim wallet.
+    let pairActive = 0;
+    let ipActive = 0;
     for (const entry of this.entries.values()) {
-      if (entry.recipient === normalizedRecipient) {
-        recipientActive += 1;
+      if (entry.ip === normalizedIp) {
+        ipActive += 1;
+        if (entry.recipient === normalizedRecipient) {
+          pairActive += 1;
+        }
       }
     }
-    if (recipientActive >= this.maxPerRecipient) {
+    if (pairActive >= this.maxPerRecipient) {
       throw new ApiError(
         429,
         'OAUTH_RECIPIENT_LIMIT_EXCEEDED',
         'Too many pending OAuth sessions for this wallet; complete or wait for existing session',
+      );
+    }
+    if (ipActive >= this.maxPerIp) {
+      throw new ApiError(
+        429,
+        'OAUTH_IP_LIMIT_EXCEEDED',
+        'Too many pending OAuth sessions from this IP; complete or wait for existing session',
       );
     }
 
@@ -153,6 +171,7 @@ export class OAuthStateStore {
 
     this.entries.set(state, {
       recipient: normalizedRecipient,
+      ip: normalizedIp,
       codeVerifier,
       expiresAt,
     });
@@ -410,7 +429,7 @@ export function registerSocialRoutes(app: FastifyInstance, deps: SocialRouteDeps
         throw new ApiError(503, 'OAUTH_NOT_CONFIGURED', 'X OAuth2 claim attestor is not fully configured');
       }
 
-      const { state, codeChallenge, expiresAt } = deps.oauthStateStore.create(recipient);
+      const { state, codeChallenge, expiresAt } = deps.oauthStateStore.create(recipient, request.ip);
       const authorizeParams = new URLSearchParams({
         response_type: 'code',
         client_id: deps.config.xClientId,

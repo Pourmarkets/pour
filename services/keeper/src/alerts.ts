@@ -183,8 +183,7 @@ export class LowGasAlerter {
 
     const now = this.nowMs();
     const suppressedBeforeClear = existing.suppressedCount;
-    existing.active = false;
-    existing.suppressedCount = 0;
+    this.opsBuckets.delete(resolvedKey);
 
     const baseDetail = message ?? existing.lastMessage;
     const summary =

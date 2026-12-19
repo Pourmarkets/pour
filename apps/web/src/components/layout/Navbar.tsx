@@ -100,7 +100,7 @@ export function Navbar({ className = '' }: NavbarProps) {
     let nextTone: NavTone = 'paper';
 
     for (const section of sections) {
-      if (section === navEl) continue;
+      if (section === navEl || section.tagName === 'SPAN') continue;
       const rect = section.getBoundingClientRect();
       if (rect.height === 0 && rect.width === 0) continue;
       if (rect.top <= probeY && rect.bottom > probeY) {

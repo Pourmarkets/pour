@@ -267,7 +267,13 @@ export function ArenaView() {
         freshnessState={statsQuery.data?.data.freshnessState ?? (statsQuery.isError ? 'stale' : undefined)}
         indexedBlock={statsQuery.data?.data.indexedBlock}
       />
-      <ArenaTokenTable arena={arena} status={status} />
+      <ArenaTokenTable
+        arena={arena}
+        status={status}
+        onRefetchLens={() => {
+          void lensQuery.refetch();
+        }}
+      />
       <ArenaReferrerTable
         arena={arena}
         status={status}

@@ -411,7 +411,7 @@ export function WalletModal({ open, onClose, backdropClassName = 'z-[90]' }: Wal
                 setFeedback(null);
                 disconnect();
               }}
-              className="pour-btn pour-btn-sm w-full text-[#B42318]"
+              className="pour-btn pour-btn-sm w-full text-[var(--down)]"
             >
               <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Disconnect</span>

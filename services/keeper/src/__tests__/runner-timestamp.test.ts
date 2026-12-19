@@ -153,4 +153,70 @@ describe('KeeperRunner chain timestamp resolution', () => {
     expect(report.startedAt).toBe(localTs);
     expect(seenTargetsTs).toEqual([localTs]);
   });
+
+  it('advances dynamic tick clock using chainOffset instead of freezing loop deadlines at startedAt (BK-M1)', async () => {
+    vi.useFakeTimers();
+    try {
+      const baseWallMs = 1_700_000_000_000;
+      vi.setSystemTime(baseWallMs);
+      const warpedChainTs = 1_900_000_000; // +200,000,000s offset
+      const gateways = createEmptyGateways();
+
+      const seenBuybackDeadlines: bigint[] = [];
+      gateways.hookGateway.getPendingProtocolFees.mockImplementation(() => {
+        // Simulate 45 seconds of tx work elapsing before buybackLoop executes
+        vi.advanceTimersByTime(45_000);
+        return Promise.resolve({ pour: 0n, treasury: 0n });
+      });
+      gateways.buybackGateway.getVaultState.mockResolvedValue({
+        configLocked: true,
+        pourToken: '0x900000000000000000000000000000000000901d',
+        pourPoolId: `0x${'11'.repeat(32)}`,
+        pendingHype: 2n * 10n ** 18n,
+        maxClipHype: 10n ** 18n,
+        cooldownSeconds: 60,
+        lastBurnAt: 0,
+        whype: zeroAddress,
+      });
+      gateways.buybackGateway.quoteHypeToPourOut.mockResolvedValue(10n ** 18n);
+      gateways.buybackGateway.sendExecuteBuybackBurn.mockImplementation((params: { deadline: bigint }) => {
+        seenBuybackDeadlines.push(params.deadline);
+        return Promise.resolve(`0x${'ab'.repeat(32)}`);
+      });
+
+      const runner = new KeeperRunner({
+        keeperAddress: null,
+        getKeeperBalance: () => Promise.resolve(10n ** 18n),
+        getChainTimestamp: () => Promise.resolve(warpedChainTs),
+        lowGasAlerter: new LowGasAlerter({ chainId: 99901, dryRun: true }),
+        targetsProvider: {
+          getTargets: () =>
+            Promise.resolve({
+              quoteAssets: [zeroAddress],
+              erc20QuoteAssets: [],
+              arenaEpochs: [],
+              poolIds: [],
+              referralTargets: [],
+              dividendTokens: [],
+              buybackCandidates: [],
+              arenaCandidateTokens: [],
+              arenaCandidateReferrers: [],
+            }),
+        },
+        ...gateways,
+        loopIntervalMs: 10_000,
+        minFlushWei: 1n,
+        minBurnHypeWei: 1n,
+        slippageBps: 100,
+        txDeadlineSeconds: 120,
+        dryRun: false,
+      });
+
+      await runner.runOnce();
+      // Deadline reflects warpedChainTs + 45s elapsed + 120s deadline (NOT frozen at warpedChainTs + 120)
+      expect(seenBuybackDeadlines).toEqual([BigInt(warpedChainTs + 45 + 120)]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

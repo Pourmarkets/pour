@@ -44,7 +44,12 @@ import type {
   QuoteAssetClipConfig,
 } from './dividendLoop.js';
 import type { FillerLoopGateway, FillerRecentFillsStats } from './fillerLoop.js';
-import type { HookLoopGateway, ReferralBucketTarget, TokenBuybackCandidate } from './hookLoop.js';
+import type {
+  HookLoopGateway,
+  PoolCreatorTarget,
+  ReferralBucketTarget,
+  TokenBuybackCandidate,
+} from './hookLoop.js';
 import { createOnChainQuoteProvider } from './quoter.js';
 import type { KeeperTargetsProvider, KeeperTargetsSnapshot } from './runner.js';
 import {
@@ -131,6 +136,15 @@ export function createViemKeeperGateway(
       transport: http(config.rpcUrl, { timeout: 15_000 }),
     });
 
+  const account = config.privateKey ? privateKeyToAccount(config.privateKey) : null;
+  const walletClient: WalletClient | null = account
+    ? createWalletClient({
+        account,
+        chain,
+        transport: http(config.rpcUrl, { timeout: 15_000 }),
+      })
+    : null;
+
   const resolvedQuoteProvider =
     quoteProvider ??
     createOnChainQuoteProvider({
@@ -141,17 +155,9 @@ export function createViemKeeperGateway(
       swapRouter: ELYSIUM_ADDRESSES.SwapRouter02,
       zapRouter: config.contracts.zapRouter,
       pourBuybackVault: config.contracts.pourBuybackVault,
+      keeperAddress: account?.address ?? config.keeperAddress ?? undefined,
       whype: ELYSIUM_ADDRESSES.WHYPE,
     });
-
-  const account = config.privateKey ? privateKeyToAccount(config.privateKey) : null;
-  const walletClient: WalletClient | null = account
-    ? createWalletClient({
-        account,
-        chain,
-        transport: http(config.rpcUrl, { timeout: 15_000 }),
-      })
-    : null;
 
   const readLimiter = createConcurrencyLimiter(3);
 
@@ -214,6 +220,22 @@ export function createViemKeeperGateway(
     };
   };
 
+  const getPairRoute = async (quoteAsset: Address, rewardAsset: Address) => {
+    if (config.contracts.assetRegistry === zeroAddress) return null;
+    const route = await boundedRead(() =>
+      publicClient.readContract({
+        address: config.contracts.assetRegistry,
+        abi: ASSET_REGISTRY_ABI,
+        functionName: 'getPairRoute',
+        args: [getAddress(quoteAsset), getAddress(rewardAsset)],
+      }),
+    );
+    return {
+      venue: Number(route.venue),
+      maxClipQuote: route.maxClipQuote,
+    };
+  };
+
   const dividendGateway: DividendLoopGateway = {
     async getTokenState(token: Address): Promise<DividendTokenOnChainState | null> {
       if (config.contracts.dividendVault === zeroAddress) return null;
@@ -237,21 +259,7 @@ export function createViemKeeperGateway(
       };
     },
     getQuoteAssetConfig,
-    async getPairRoute(quoteAsset: Address, rewardAsset: Address) {
-      if (config.contracts.assetRegistry === zeroAddress) return null;
-      const route = await boundedRead(() =>
-        publicClient.readContract({
-          address: config.contracts.assetRegistry,
-          abi: ASSET_REGISTRY_ABI,
-          functionName: 'getPairRoute',
-          args: [getAddress(quoteAsset), getAddress(rewardAsset)],
-        }),
-      );
-      return {
-        venue: Number(route.venue),
-        maxClipQuote: route.maxClipQuote,
-      };
-    },
+    getPairRoute,
     async getFillerQuoteState(quoteAsset: Address, rewardAsset: Address): Promise<FillerPairQuoteState | null> {
       if (config.contracts.hardAssetFiller === zeroAddress || rewardAsset === zeroAddress) return null;
       const [rate, bounds, inventoryBalance] = await Promise.all([
@@ -726,6 +734,7 @@ export function createViemKeeperGateway(
       return { pending, lastConvertAt: Number(lastConvertAt) };
     },
     getQuoteAssetConfig,
+    getPairRoute,
     quoteErc20ToHypeOut: (asset, clipAmount) => resolvedQuoteProvider.quoteErc20ToHypeOut(asset, clipAmount),
     quoteHypeToPourOut: (pourToken, clipAmount) =>
       resolvedQuoteProvider.quoteHypeToPourOut(pourToken, clipAmount),
@@ -904,6 +913,9 @@ export async function queryRecentFillerFillsSummary<
   return summary;
 }
 
+export const MAX_KEEPER_TARGET_TOKENS = 5_000;
+export const MAX_KEEPER_REFERRAL_TARGETS = 1_000;
+
 /** Reads active pools, tokens, referrers, and unfinalized arena epochs from the indexed PostgreSQL database. */
 export class PostgresKeeperTargetsProvider<TQueryResult extends PgQueryResultHKT = PostgresJsQueryResultHKT>
   implements KeeperTargetsProvider
@@ -911,6 +923,7 @@ export class PostgresKeeperTargetsProvider<TQueryResult extends PgQueryResultHKT
   constructor(private readonly db: PgDatabase<TQueryResult, typeof schema>) {}
 
   async getTargets(nowSeconds: number): Promise<KeeperTargetsSnapshot> {
+    // shortcut: capped at 5,000 tokens per tick, switch to event-driven dirty tracking if total launches exceed 5,000
     const tokenRows = await this.db
       .select({
         address: tokens.address,
@@ -919,8 +932,8 @@ export class PostgresKeeperTargetsProvider<TQueryResult extends PgQueryResultHKT
         vaultMode: tokens.vaultMode,
       })
       .from(tokens)
-      .orderBy(desc(tokens.launchedAt))
-      .limit(500);
+      .orderBy(desc(tokens.volume24hUsd), desc(tokens.launchedAt))
+      .limit(MAX_KEEPER_TARGET_TOKENS);
 
     const quoteSet = new Set<Address>([
       zeroAddress,
@@ -935,7 +948,7 @@ export class PostgresKeeperTargetsProvider<TQueryResult extends PgQueryResultHKT
       ELYSIUM_ADDRESSES.EQTSLA,
       ELYSIUM_ADDRESSES.WQQQX,
     ]);
-    const poolIds: Hex[] = [];
+    const poolIds: PoolCreatorTarget[] = [];
     const dividendTokens: Address[] = [];
     const buybackCandidates: TokenBuybackCandidate[] = [];
 
@@ -943,24 +956,24 @@ export class PostgresKeeperTargetsProvider<TQueryResult extends PgQueryResultHKT
       const tokenAddr = getAddress(row.address);
       const quoteAddr = getAddress(row.quoteAsset);
       quoteSet.add(quoteAddr);
-      poolIds.push(row.poolId.toLowerCase() as Hex);
+      poolIds.push({ poolId: row.poolId.toLowerCase() as Hex, quoteAsset: quoteAddr });
       if (row.vaultMode === 0 || row.vaultMode === 2 || row.vaultMode === 5) {
         dividendTokens.push(tokenAddr);
       }
-      if (row.vaultMode === 3 || quoteAddr === zeroAddress) {
+      // Include Mode 1/2 (expired SocialFeeVault sweeps), Mode 3 (buyback-burn), and HYPE-quoted Arena winners
+      if (row.vaultMode === 1 || row.vaultMode === 2 || row.vaultMode === 3 || quoteAddr === zeroAddress) {
         buybackCandidates.push({ token: tokenAddr, quoteAsset: quoteAddr });
       }
     }
 
     const recentRefSwaps = await this.db
-      .select({
+      .selectDistinct({
         referrer: swaps.referrer,
         quoteAsset: swaps.quoteAsset,
       })
       .from(swaps)
       .where(isNotNull(swaps.referrer))
-      .orderBy(desc(swaps.blockNumber))
-      .limit(200);
+      .limit(MAX_KEEPER_REFERRAL_TARGETS);
 
     const refKeys = new Set<string>();
     const referralTargets: ReferralBucketTarget[] = [];

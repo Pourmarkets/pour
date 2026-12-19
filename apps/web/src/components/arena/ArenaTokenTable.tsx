@@ -27,11 +27,17 @@ const MIN_BUYERS = Number(MIN_UNIQUE_BUYERS_TOKEN);
 export interface ArenaTokenTableProps {
   readonly arena: ArenaLeaderboard;
   readonly status: ArenaEpochStatus;
+  readonly onRefetchLens?: () => void;
   readonly className?: string;
 }
 
 /** Responsive token contender leaderboard with CTO 1.2x tags and permissionless propose/finalize actions. */
-export function ArenaTokenTable({ arena, status, className = '' }: ArenaTokenTableProps) {
+export function ArenaTokenTable({
+  arena,
+  status,
+  onRefetchLens,
+  className = '',
+}: ArenaTokenTableProps) {
   const mounted = useMounted();
   const queryClient = useQueryClient();
   const { isConnected, chainId: accountChainId } = useAccount();
@@ -44,9 +50,10 @@ export function ArenaTokenTable({ arena, status, className = '' }: ArenaTokenTab
 
   useEffect(() => {
     if (!isConfirmed) return;
+    onRefetchLens?.();
     void queryClient.invalidateQueries({ queryKey: pourQueryKeys.arenaAll() });
     void queryClient.invalidateQueries({ queryKey: pourQueryKeys.stats() });
-  }, [isConfirmed, queryClient]);
+  }, [isConfirmed, onRefetchLens, queryClient]);
 
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
   const [activeActionLabel, setActiveActionLabel] = useState<string | null>(null);

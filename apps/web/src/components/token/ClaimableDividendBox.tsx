@@ -47,12 +47,15 @@ const STREAM_DURATION_SECONDS = 6 * 3600;
 
 const REWARD_FILL_COLORS: Record<string, string> = {
   Gold: '#E9B10C',
-  Bitcoin: '#EE8A1B',
+  Bitcoin: '#F7931A',
+  UBTC: '#F7931A',
   Ether: '#8A93D8',
   NVIDIA: '#76B82A',
   SpaceX: '#574E42',
   'S&P 500': '#3B78E0',
   Tesla: '#C81E1E',
+  'Nasdaq 100': '#2563EB',
+  'Nasdaq-100': '#2563EB',
   HYPE: '#5FD6B5',
   kHYPE: '#3FB89A',
   KNTQ: '#7C6CF0',

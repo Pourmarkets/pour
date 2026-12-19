@@ -258,7 +258,7 @@ describe('Portfolio Page (/portfolio)', () => {
         );
       });
 
-      expect(screen.getByText('Active Dividend Pools')).toBeInTheDocument();
+      expect(screen.getByText('Your Pools & Dividends')).toBeInTheDocument();
       await waitFor(() => {
         expect(screen.getByText('Aurelia Bullion')).toBeInTheDocument();
       });

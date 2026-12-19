@@ -3,7 +3,6 @@ import {
   ELYSIUM_ADDRESSES,
   LAUNCH_HOOK_ABI,
   V4_QUOTER_ABI,
-  ZAP_ROUTER_ABI,
   createConcurrencyLimiter,
   withRetry,
 } from '@pour/shared';
@@ -12,6 +11,7 @@ import {
   type Hex,
   type PublicClient,
   type StateOverride,
+  decodeAbiParameters,
   decodeFunctionResult,
   encodeAbiParameters,
   encodeFunctionData,
@@ -28,6 +28,31 @@ const Q192 = 1n << 192n;
 const SIM_CALLER: Address = getAddress('0x000000000000000000000000000000000000cAfE');
 const SIM_GAS_BUFFER_WEI = 10n * 10n ** 18n;
 const SIM_DEADLINE = (1n << 64n) - 1n;
+
+// Stateless pre-Shanghai EVM runtime shim mounted at `keeperAddress` via `eth_call` `stateOverride`.
+// `LaunchHook.executeTokenBuybackBurn(address,uint256,uint256,uint256)` is `onlyKeeper` and returns void,
+// so this shim reads `totalTokenBurned(token)` before and after executing it as `keeperAddress` and returns the delta.
+// Input calldata: abi.encode(address launchHook, address token, uint256 clipAmount, uint256 deadline).
+export const BUYBACK_QUOTE_SHIM_CODE: Hex = (`0x` +
+  // 00..2a: mem[0x00..0x23] = totalTokenBurned(address) (0x18dfcdbd) || token
+  `7f18dfcdbd00000000000000000000000000000000000000000000000000000000` +
+  `60005260206020600437` +
+  // 2b..3b: staticcall(gas, launchHook, 0x00, 0x24, 0xc0, 0x20); revert@0xd1 on failure
+  `602060c0602460006000355afa1560d157` +
+  // 3c..72: mem[0x00..0x83] = executeTokenBuybackBurn(0x47456699) || token || clipAmount || 1 || deadline
+  `7f4745669900000000000000000000000000000000000000000000000000000000` +
+  `60005260406020600437600160445260206060606437` +
+  // 73..85: call(gas, launchHook, 0, 0x00, 0x84, 0x00, 0x00); revert@0xd1 on failure
+  `600060006084600060006000355af11560d157` +
+  // 86..b0: mem[0x00..0x23] = totalTokenBurned(address) (0x18dfcdbd) || token
+  `7f18dfcdbd00000000000000000000000000000000000000000000000000000000` +
+  `60005260206020600437` +
+  // b1..c1: staticcall(gas, launchHook, 0x00, 0x24, 0xe0, 0x20); revert@0xd1 on failure
+  `602060e0602460006000355afa1560d157` +
+  // c2..d0: return abi.encode(mload(0xe0) - mload(0xc0))
+  `60c05160e0510360005260206000f3` +
+  // d1..db: JUMPDEST; bubble revert data
+  `5b3d600060003e3d6000fd`) as Hex;
 
 // Standard ERC-20 (balanceOfSlot, allowanceSlot) pairs: OZ v5 (0/1), WETH9/Solmate (3/4), FiatTokenV2 (9/10), OZ v4 Upgradeable (51/52), ERC-7201
 const ERC7201_ERC20_BALANCES_SLOT =
@@ -103,6 +128,7 @@ export interface OnChainQuoterOptions {
   readonly swapRouter?: Address;
   readonly zapRouter?: Address;
   readonly pourBuybackVault?: Address;
+  readonly keeperAddress?: Address;
   readonly whype?: Address;
 }
 
@@ -126,10 +152,10 @@ interface PairRouteStructLike {
 const MAX_UINT128 = (1n << 128n) - 1n;
 
 /**
- * On-chain swap quoter that executes real Uniswap V4 Quoter and router calls via `eth_call`
+ * On-chain swap quoter that executes real Uniswap V4 Quoter and hook simulations via `eth_call`
  * (`V4Quoter.quoteExactInputSingle` / `quoteExactInput`, `SwapRouter02.exactInputSingle`,
- * `LaunchHook.executePourBuybackBurn`, `ZapRouter.buyExactHype`) so quotes reflect exact curve
- * price impact and hook fees.
+ * `LaunchHook.executeTokenBuybackBurn`, `LaunchHook.executePourBuybackBurn`) so quotes reflect
+ * exact curve price impact and hook fees.
  */
 export function createOnChainQuoteProvider(options: OnChainQuoterOptions): KeeperQuoteProvider {
   const readLimiter = createConcurrencyLimiter(3);
@@ -137,8 +163,8 @@ export function createOnChainQuoteProvider(options: OnChainQuoterOptions): Keepe
   const whype = getAddress(options.whype ?? ELYSIUM_ADDRESSES.WHYPE);
   const v4Quoter = getAddress(options.v4Quoter ?? ELYSIUM_ADDRESSES.V4Quoter);
   const swapRouter = getAddress(options.swapRouter ?? ELYSIUM_ADDRESSES.SwapRouter02);
-  const zapRouter = options.zapRouter ? getAddress(options.zapRouter) : zeroAddress;
   const pourBuybackVault = options.pourBuybackVault ? getAddress(options.pourBuybackVault) : zeroAddress;
+  const keeperAddress = options.keeperAddress ? getAddress(options.keeperAddress) : zeroAddress;
 
   async function quoteV4Route(
     quoteAsset: Address,
@@ -427,6 +453,29 @@ export function createOnChainQuoteProvider(options: OnChainQuoterOptions): Keepe
     return 0n;
   }
 
+  async function simulateDirectTokenBuybackBurn(
+    token: Address,
+    clipAmount: bigint,
+  ): Promise<bigint> {
+    if (keeperAddress === zeroAddress || options.launchHook === zeroAddress) {
+      return 0n;
+    }
+    const shimData = encodeAbiParameters(
+      [{ type: 'address' }, { type: 'address' }, { type: 'uint256' }, { type: 'uint256' }],
+      [getAddress(options.launchHook), token, clipAmount, SIM_DEADLINE],
+    );
+    const res = await boundedRead(() =>
+      options.publicClient.call({
+        to: keeperAddress,
+        data: shimData,
+        stateOverride: [{ address: keeperAddress, code: BUYBACK_QUOTE_SHIM_CODE }],
+      }),
+    );
+    if (!res.data || res.data === '0x') return 0n;
+    const [tokensBurned] = decodeAbiParameters([{ type: 'uint256' }], res.data);
+    return tokensBurned;
+  }
+
   async function quoteTokenBuyback(params: {
     readonly token: Address;
     readonly quoteAsset: Address;
@@ -438,6 +487,21 @@ export function createOnChainQuoteProvider(options: OnChainQuoterOptions): Keepe
     const token = getAddress(params.token);
     const quoteAsset = getAddress(params.quoteAsset);
 
+    if (keeperAddress !== zeroAddress) {
+      try {
+        const directBurned = await simulateDirectTokenBuybackBurn(token, params.clipAmount);
+        if (directBurned > 0n) {
+          return directBurned;
+        }
+      } catch {
+        // Fall through to native HYPE fallback below when applicable
+      }
+    }
+
+    if (quoteAsset !== zeroAddress) {
+      return 0n;
+    }
+
     try {
       const poolId = await boundedRead(() =>
         options.publicClient.readContract({
@@ -448,82 +512,28 @@ export function createOnChainQuoteProvider(options: OnChainQuoterOptions): Keepe
         }),
       );
       if (poolId === `0x${'00'.repeat(32)}`) return 0n;
+      return await simulateNativeHookBuyback(poolId, token, params.clipAmount);
+    } catch {
+      return 0n;
+    }
+  }
 
-      if (quoteAsset === zeroAddress) {
-        return await simulateNativeHookBuyback(poolId, token, params.clipAmount);
-      }
-
-      if (zapRouter === zeroAddress) return 0n;
-
-      const [poolKeyRaw, hypeEquiv, routeRaw] = await Promise.all([
-        boundedRead(() =>
-          options.publicClient.readContract({
-            address: options.launchHook,
-            abi: LAUNCH_HOOK_ABI,
-            functionName: 'poolKeys',
-            args: [poolId],
-          }),
-        ),
-        quoteErc20ToHype(quoteAsset, params.clipAmount),
-        options.assetRegistry !== zeroAddress
-          ? boundedRead(() =>
-              options.publicClient.readContract({
-                address: options.assetRegistry,
-                abi: ASSET_REGISTRY_ABI,
-                functionName: 'getPairRoute',
-                args: [zeroAddress, quoteAsset],
-              }),
-            )
-          : Promise.resolve({ venue: 0, v3FeeTier: 0, hop1: { fee: 0 } }),
-      ]);
-
-      const routeVenue = Number(routeRaw.venue);
-      let v3FeeTier =
-        routeVenue === 2
-          ? Number(routeRaw.hop1?.fee ?? 0)
-          : routeVenue === 1
-            ? Number(routeRaw.v3FeeTier)
-            : 0;
-      if (v3FeeTier === 0 && options.assetRegistry !== zeroAddress) {
-        const cfg = await boundedRead(() =>
-          options.publicClient.readContract({
-            address: options.assetRegistry,
-            abi: ASSET_REGISTRY_ABI,
-            functionName: 'getAssetConfig',
-            args: [quoteAsset],
-          }),
-        );
-        v3FeeTier = Number(cfg.v3FeeTier);
-      }
-      if (hypeEquiv <= 0n || v3FeeTier === 0) return 0n;
-
-      const poolKey = {
-        currency0: getAddress(poolKeyRaw[0]),
-        currency1: getAddress(poolKeyRaw[1]),
-        fee: Number(poolKeyRaw[2]),
-        tickSpacing: Number(poolKeyRaw[3]),
-        hooks: getAddress(poolKeyRaw[4]),
-      };
-      const data = encodeFunctionData({
-        abi: ZAP_ROUTER_ABI,
-        functionName: 'buyExactHype',
-        args: [poolKey, 1n, zeroAddress, v3FeeTier, SIM_DEADLINE],
-      });
-      const res = await boundedRead(() =>
-        options.publicClient.call({
-          account: SIM_CALLER,
-          to: zapRouter,
-          data,
-          value: hypeEquiv,
-          stateOverride: [{ address: SIM_CALLER, balance: hypeEquiv + SIM_GAS_BUFFER_WEI }],
+  async function quoteHypeToPour(pourToken: Address, clipAmount: bigint): Promise<bigint> {
+    if (clipAmount <= 0n || options.launchHook === zeroAddress) {
+      return 0n;
+    }
+    const token = getAddress(pourToken);
+    try {
+      const poolId = await boundedRead(() =>
+        options.publicClient.readContract({
+          address: options.launchHook,
+          abi: LAUNCH_HOOK_ABI,
+          functionName: 'tokenToPoolId',
+          args: [token],
         }),
       );
-      if (!res.data || res.data === '0x') return 0n;
-      return decodeFunctionResult({
-        abi: ZAP_ROUTER_ABI,
-        functionName: 'buyExactHype',
-        data: res.data,
-      });
+      if (poolId === `0x${'00'.repeat(32)}`) return 0n;
+      return await simulateNativeHookBuyback(poolId, token, clipAmount);
     } catch {
       return 0n;
     }
@@ -534,8 +544,7 @@ export function createOnChainQuoteProvider(options: OnChainQuoterOptions): Keepe
       quoteDexPair(quoteAsset, rewardAsset, clipAmount),
     quoteTokenBuybackOut: (params) => quoteTokenBuyback(params),
     quoteErc20ToHypeOut: (asset, clipAmount) => quoteErc20ToHype(asset, clipAmount),
-    quoteHypeToPourOut: (pourToken, clipAmount) =>
-      quoteTokenBuyback({ token: pourToken, quoteAsset: zeroAddress, clipAmount }),
+    quoteHypeToPourOut: (pourToken, clipAmount) => quoteHypeToPour(pourToken, clipAmount),
   };
 }
 

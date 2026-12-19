@@ -190,8 +190,8 @@ describe('0x...901d vanity salt reservation & stats routes', () => {
     await app.close();
   }, 20_000);
 
-  it('isolates active reservations across different IPs, enforces 10 req/min limit, and returns 503 SALT_POOL_BUSY when mining queue is full', async () => {
-    const nowSeconds = 1_700_000_000;
+  it('prevents cross-IP creator lockout, refreshes near-expiry salts (<60s), enforces 10 req/min limit, and returns 503 SALT_POOL_BUSY when mining queue is full (BK-H5, BK-M11)', async () => {
+    let nowSeconds = 1_700_000_000;
     const now = () => nowSeconds;
     const config = loadApiConfig({
       NODE_ENV: 'test',
@@ -202,6 +202,11 @@ describe('0x...901d vanity salt reservation & stats routes', () => {
     });
     const repo = new InMemoryApiRepository({ now });
     const pre1 = mineVanitySalt({ implementation: MEME_IMPL, deployer: LAUNCH_FACTORY, startNonce: 1n });
+    const pre2 = mineVanitySalt({
+      implementation: MEME_IMPL,
+      deployer: LAUNCH_FACTORY,
+      startNonce: BigInt(pre1.iterations) + 1n,
+    });
     await repo.upsertReservedSalt({
       userSalt: pre1.userSalt,
       predictedAddress: pre1.predictedAddress,
@@ -211,10 +216,19 @@ describe('0x...901d vanity salt reservation & stats routes', () => {
       consumedTxHash: null,
       createdAt: nowSeconds - 10,
     });
+    await repo.upsertReservedSalt({
+      userSalt: pre2.userSalt,
+      predictedAddress: pre2.predictedAddress,
+      creatorAddress: null,
+      reservedAt: null,
+      reservationExpiresAt: null,
+      consumedTxHash: null,
+      createdAt: nowSeconds - 5,
+    });
 
     const { app } = buildApiApp({ config, repo, now });
 
-    // IP 1 reserves CREATOR_A's salt
+    // IP 1 reserves CREATOR_A's salt (e.g., attacker probing victim's creator address)
     const ip1Res = await app.inject({
       method: 'POST',
       url: '/v1/salts/reserve',
@@ -223,16 +237,30 @@ describe('0x...901d vanity salt reservation & stats routes', () => {
     });
     expect(ip1Res.statusCode).toBe(200);
     expect(ip1Res.headers['cache-control']).toBe('no-store');
+    const ip1Body = ip1Res.json<{ userSalt: Hex; deadline: number }>();
 
-    // Different IP cannot read CREATOR_A's active reservation
+    // Legitimate CREATOR_A at IP 2 is NOT 409-locked out (SaltReservation is EIP-712 bound to creator) (BK-H5)
     const ip2Res = await app.inject({
       method: 'POST',
       url: '/v1/salts/reserve',
       remoteAddress: '203.0.113.2',
       payload: { creator: CREATOR_A },
     });
-    expect(ip2Res.statusCode).toBe(409);
-    expect(ip2Res.json<{ error: { code: string } }>().error.code).toBe('SALT_RESERVATION_CONFLICT');
+    expect(ip2Res.statusCode).toBe(200);
+    expect(ip2Res.json<{ userSalt: Hex }>().userSalt).toBe(ip1Body.userSalt);
+
+    // Near-expiry reservation (<= 60s remaining) is NOT reused; a fresh reservation is issued (BK-M11)
+    nowSeconds = ip1Body.deadline - 60;
+    const freshRes = await app.inject({
+      method: 'POST',
+      url: '/v1/salts/reserve',
+      remoteAddress: '203.0.113.2',
+      payload: { creator: CREATOR_A },
+    });
+    expect(freshRes.statusCode).toBe(200);
+    const freshBody = freshRes.json<{ userSalt: Hex; deadline: number }>();
+    expect(freshBody.userSalt).not.toBe(ip1Body.userSalt);
+    expect(freshBody.deadline).toBeGreaterThan(ip1Body.deadline);
 
     // Tightened per-IP rate limit (10 req/min): 9 more from IP 1 succeed, 11th returns 429
     for (let i = 0; i < 9; i += 1) {

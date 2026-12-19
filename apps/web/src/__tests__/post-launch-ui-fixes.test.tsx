@@ -43,6 +43,7 @@ vi.mock('wagmi', async (importOriginal) => {
       isConnected: wagmiMock.isConnected,
       chainId: wagmiMock.chainId,
     }),
+    useBalance: () => ({ data: undefined }),
     useChainId: () => wagmiMock.chainId,
     usePublicClient: () => ({ call: wagmiMock.publicClientCall }),
     useReadContract: (config?: { functionName?: string; query?: { enabled?: boolean } }) => {
@@ -700,8 +701,8 @@ describe('Part 4 — Dividend box copy without active stream and no em-dash insi
             if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) {
               return;
             }
-            // Catch em-dash used inside prose sentences (space-emdash-space followed by sentence text ending in .) or "— <UNIT>"
-            if (/\s—\s[a-z0-9]/i.test(line) && !trimmed.includes('Expired — Sweepable') && !trimmed.includes('POUR — ')) {
+            // Catch em-dash used inside prose sentences or titles (standalone missing-value placeholder is allowed)
+            if (/\s—\s[a-z0-9]/i.test(line)) {
               offenders.push(`${path.relative(srcRoot, full)}:${idx + 1}: ${trimmed}`);
             }
             if (/[`'"]—\s+(HYPE|\$\{)/i.test(line)) {

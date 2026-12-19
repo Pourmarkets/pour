@@ -105,7 +105,11 @@ describe('DocsView (/docs) — 22 section routes in 7 groups, search, links, and
     expect(
       screen.getByText(/Pour's contract addresses will be listed here after mainnet deployment/i),
     ).toBeInTheDocument();
-    expect(screen.getByText('Network: Elysium mainnet, chain ID 99901.')).toBeInTheDocument();
+    expect(screen.getByText('Network: Kinetiq Elysium, chain ID 99901.')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Ask on X.' })).toHaveAttribute(
+      'href',
+      'https://x.com/pourmarketsxyz',
+    );
     expect(container.innerHTML).not.toContain('data:');
   });
 

@@ -21,6 +21,8 @@ import { registerTokenRoutes } from './routes/tokens.js';
 import type { PourApiRepository } from './store.js';
 import { MAX_WS_MESSAGE_BYTES, type WsHub, createWsHub } from './ws.js';
 
+export const DEFAULT_HEALTHZ_CACHE_TTL_MS = 5_000;
+
 export interface RpcHealthCheckResult {
   readonly ok: boolean;
   readonly blockNumber?: string;
@@ -36,6 +38,7 @@ export interface BuildApiAppDeps {
   readonly usedSaltChecker?: UsedSaltChecker | null;
   readonly fillerOnChainReader?: FillerOnChainReader | null;
   readonly rpcHealthCheck?: () => Promise<RpcHealthCheckResult>;
+  readonly healthzCacheTtlMs?: number;
   readonly now?: () => number;
   readonly logger?: FastifyServerOptions['logger'];
 }
@@ -222,19 +225,54 @@ export function buildApiApp(deps: BuildApiAppDeps): BuiltApiApp {
       return reply.code(status.ok ? 200 : 503).send(status);
     });
 
+    const healthzCacheTtlMs =
+      deps.healthzCacheTtlMs ?? (deps.config.nodeEnv === 'test' ? 0 : DEFAULT_HEALTHZ_CACHE_TTL_MS);
+    const getHealthzNowMs = () => (deps.now ? deps.now() * 1_000 : Date.now());
+    interface HealthzResponse {
+      readonly ok: boolean;
+      readonly db: unknown;
+      readonly rpc: RpcHealthCheckResult;
+    }
+    let healthzCache: { readonly response: HealthzResponse; readonly expiresAtMs: number } | null = null;
+    let healthzInFlight: Promise<HealthzResponse> | null = null;
+
     app.get('/healthz', { config: { rateLimit: false } }, async (_request, reply) => {
-      const [dbStatus, rpcStatus] = await Promise.all([
-        deps.repo.healthCheck().catch(() => ({ ok: false, latestBlock: null, lagSeconds: null })),
-        deps.rpcHealthCheck
-          ? deps.rpcHealthCheck().catch((): RpcHealthCheckResult => ({ ok: false }))
-          : Promise.resolve<RpcHealthCheckResult>({ ok: true }),
-      ]);
-      const ok = dbStatus.ok && rpcStatus.ok;
-      return reply.code(ok ? 200 : 503).send({
-        ok,
-        db: dbStatus,
-        rpc: rpcStatus,
-      });
+      const nowMs = getHealthzNowMs();
+      if (healthzCacheTtlMs > 0 && healthzCache && nowMs < healthzCache.expiresAtMs) {
+        return reply.code(healthzCache.response.ok ? 200 : 503).send(healthzCache.response);
+      }
+
+      if (!healthzInFlight) {
+        const pending = Promise.all([
+          deps.repo.healthCheck().catch(() => ({ ok: false, latestBlock: null, lagSeconds: null })),
+          deps.rpcHealthCheck
+            ? deps.rpcHealthCheck().catch((): RpcHealthCheckResult => ({ ok: false }))
+            : Promise.resolve<RpcHealthCheckResult>({ ok: true }),
+        ])
+          .then(([dbStatus, rpcStatus]): HealthzResponse => {
+            const response: HealthzResponse = {
+              ok: dbStatus.ok && rpcStatus.ok,
+              db: dbStatus,
+              rpc: rpcStatus,
+            };
+            if (healthzCacheTtlMs > 0) {
+              healthzCache = {
+                response,
+                expiresAtMs: getHealthzNowMs() + healthzCacheTtlMs,
+              };
+            }
+            return response;
+          })
+          .finally(() => {
+            if (healthzInFlight === pending) {
+              healthzInFlight = null;
+            }
+          });
+        healthzInFlight = pending;
+      }
+
+      const result = await healthzInFlight;
+      return reply.code(result.ok ? 200 : 503).send(result);
     });
 
     app.get('/version', async (_request, reply) => {

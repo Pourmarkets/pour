@@ -189,5 +189,13 @@ describe('LowGasAlerter (< 0.25 HYPE Telegram ops alerts)', () => {
     now += 61_000;
     expect(await alerter.sendOpsAlert('distinct alert D', 'key:d')).toBe(true);
     expect(sentBodies).toHaveLength(6);
+
+    // Resolved keys are deleted from opsBuckets so long-running keepers do not leak unbounded map entries (BK-L6)
+    await alerter.resolveOpsAlert('key:a', 'done');
+    await alerter.resolveOpsAlert('key:b', 'done');
+    await alerter.resolveOpsAlert('key:c', 'done');
+    await alerter.resolveOpsAlert('key:d', 'done');
+    const bucketMap = (alerter as unknown as { opsBuckets: Map<string, unknown> }).opsBuckets;
+    expect(bucketMap.size).toBe(0);
   });
 });

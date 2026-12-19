@@ -27,6 +27,7 @@ import {
 } from '@/lib/api';
 import { getWebConfig } from '@/lib/config';
 import { formatTokenAmount, formatUsd, shortenAddress } from '@/lib/format';
+import { type LiveHypeUsdStatus, formatUsdForAsset } from '@/lib/pool';
 import type { ClaimAttestationResponse } from '@/lib/schemas';
 import { formatWalletError } from '@/lib/walletError';
 
@@ -41,6 +42,7 @@ export interface OAuthCallbackParams {
 export interface XClaimModalProps {
   readonly open: boolean;
   readonly vault: UnclaimedXVault | null;
+  readonly livePrice?: LiveHypeUsdStatus;
   readonly oauthCallback?: OAuthCallbackParams | null;
   readonly onSelectVaultByHandleHash?: (handleHash: string) => void;
   readonly onClearCallback?: () => void;
@@ -51,6 +53,7 @@ export interface XClaimModalProps {
 export function XClaimModal({
   open,
   vault,
+  livePrice,
   oauthCallback = null,
   onSelectVaultByHandleHash,
   onClearCallback,
@@ -315,8 +318,11 @@ export function XClaimModal({
                   Claim Fees for {handleDisplay}
                 </h2>
                 <p className="font-mono text-xs tabular-nums text-ink-secondary">
-                  {formatUsd(vault.unclaimedUsd)} ({formatTokenAmount(vault.unclaimedAmount, quoteDecimals, 4)}{' '}
-                  {quoteMeta.symbol}) · ${vault.tokenSymbol}
+                  {livePrice
+                    ? formatUsdForAsset(vault.unclaimedUsd, vault.quoteAsset, livePrice)
+                    : formatUsd(vault.unclaimedUsd)}{' '}
+                  ({formatTokenAmount(vault.unclaimedAmount, quoteDecimals, 4)} {quoteMeta.symbol}) · $
+                  {vault.tokenSymbol}
                 </p>
               </div>
 
@@ -497,7 +503,7 @@ export function XClaimModal({
       <WalletModal
         open={walletModalOpen}
         onClose={() => setWalletModalOpen(false)}
-        backdropClassName="z-[60]"
+        backdropClassName="z-[100]"
       />
     </>
   );

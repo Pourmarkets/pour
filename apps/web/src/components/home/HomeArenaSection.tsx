@@ -25,6 +25,13 @@ function parseHypePot(weiString: string | undefined): number {
   }
 }
 
+function formatArenaPotDisplay(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return '0.0';
+  if (value >= 1) return value.toFixed(1);
+  if (value >= 0.001) return value.toFixed(3);
+  return value >= 0.0001 ? value.toFixed(4) : '<0.0001';
+}
+
 function prefersReducedMotion(): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
     return false;
@@ -76,19 +83,19 @@ export function HomeArenaSection() {
 
   const isEmpty = hasData && targetPot === 0 && (arenaQuery.data?.data.tokens.length ?? 0) === 0;
 
-  const [displayPot, setDisplayPot] = useState<string>(() => targetPot.toFixed(1));
+  const [displayPot, setDisplayPot] = useState<string>(() => formatArenaPotDisplay(targetPot));
   const countdown = useUtcCountdown();
   const [hours, minutes, seconds] = countdown.formatted.split(':') as [string, string, string];
 
   useEffect(() => {
     if (!hasData || isEmpty) return;
     if (rolledRef.current) {
-      setDisplayPot(targetPot.toFixed(1));
+      setDisplayPot(formatArenaPotDisplay(targetPot));
       return;
     }
     if (prefersReducedMotion() || typeof IntersectionObserver === 'undefined') {
       rolledRef.current = true;
-      setDisplayPot(targetPot.toFixed(1));
+      setDisplayPot(formatArenaPotDisplay(targetPot));
       return;
     }
 
@@ -102,7 +109,7 @@ export function HomeArenaSection() {
       const tick = (now: number): void => {
         const k = Math.min(1, Math.max(0, (now - startedAt) / 1600));
         const eased = 1 - Math.pow(1 - k, 3);
-        setDisplayPot((targetPot * eased).toFixed(1));
+        setDisplayPot(formatArenaPotDisplay(targetPot * eased));
         if (k < 1) {
           rafId = window.requestAnimationFrame(tick);
         }
@@ -141,8 +148,9 @@ export function HomeArenaSection() {
         <div className="pour-arena-copy">
           <WordReveal text="Today's Arena." as="h2" />
           <p>
-            Every UTC day, the top token and its best referrers split the pot. Score is fees times
-            the square root of real buyers, so wash trading can&apos;t win back what it pays.
+            Every day at midnight UTC, the top HYPE token and the day&apos;s top 5 referrers split
+            the pot. Score is fees times the square root of real buyers, so wash trading can&apos;t
+            win back what it pays.
           </p>
 
           {isLoading ? (

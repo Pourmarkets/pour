@@ -214,6 +214,27 @@ export class KeeperTxManager {
         }
         const nextGasPrice = this.computeBumpedFee(gasPrice, freshGas);
         if (nextGasPrice <= gasPrice) {
+          if (submittedHashes.length > 0) {
+            const racedReceipt = await this.waitForAnyReceipt(submittedHashes, this.pollIntervalMs);
+            if (racedReceipt) {
+              this.localNonce = nonce + 1;
+              if (racedReceipt.status !== 'success') {
+                throw new Error(`Transaction ${racedReceipt.transactionHash} reverted on-chain`);
+              }
+              if (replaced && this.onResolveAlert) {
+                try {
+                  await this.onResolveAlert(
+                    alertKey,
+                    `${job.priority} tx ${job.label} (nonce ${nonce}) confirmed in ${racedReceipt.transactionHash}`,
+                  );
+                } catch {
+                  // Ignore resolve errors
+                }
+              }
+              return racedReceipt.transactionHash;
+            }
+          }
+          this.localNonce = null;
           throw new Error(
             `Stuck ${job.priority} tx (${job.label}, nonce ${nonce}) reached fee ceiling ${this.maxFeePerGasWei.toString()} wei without confirming`,
           );

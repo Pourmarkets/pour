@@ -142,9 +142,43 @@ describe('KeeperTxManager (single-key local nonce, arena priority, same-nonce fe
       }),
     ).rejects.toThrow(/reached fee ceiling/i);
 
-    // Attempt 0 at 1 gwei, attempt 1 capped at 1.1 gwei, then stops because ceiling reached
+    // Attempt 0 at 1 gwei, attempt 1 capped at 1.1 gwei, then stops and clears localNonce for chain resync (BK-M2)
     expect(seenGas).toEqual([parseGwei('1'), parseGwei('1.1')]);
-    expect(manager.getTrackedNonce()).toBe(3);
+    expect(manager.getTrackedNonce()).toBeNull();
+  });
+
+  it('recovers raced receipt before throwing when hitting maxFeePerGasWei ceiling (BK-M2)', async () => {
+    const receipts = new Map<Hex, KeeperTxReceipt>();
+    let receiptChecks = 0;
+
+    const manager = new KeeperTxManager({
+      accountAddress: KEEPER,
+      maxFeePerGasWei: parseGwei('1'),
+      getPendingNonce: () => Promise.resolve(9),
+      getGasPrice: () => Promise.resolve(parseGwei('1')),
+      getTransactionReceipt: (hash) => {
+        receiptChecks += 1;
+        // Miss during initial timeout window, then mine right as fee ceiling check runs
+        if (receiptChecks >= 3) {
+          return Promise.resolve(receipts.get(hash) ?? null);
+        }
+        return Promise.resolve(null);
+      },
+      receiptTimeoutMs: 50,
+      pollIntervalMs: 25,
+      feeBumpBps: 12_500n,
+      maxReplacements: 3,
+      logger: { warn: vi.fn() },
+    });
+
+    const txHash = txHashFor(250);
+    const confirmed = await manager.enqueue('routine', 'flushProtocolFees', () => {
+      receipts.set(txHash, { transactionHash: txHash, status: 'success' });
+      return Promise.resolve(txHash);
+    });
+
+    expect(confirmed).toBe(txHash);
+    expect(manager.getTrackedNonce()).toBe(10);
   });
 
   it('resyncs local nonce once when RPC rejects with nonce too low', async () => {

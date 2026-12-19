@@ -1,5 +1,6 @@
 import { PGlite } from '@electric-sql/pglite';
 import { ELYSIUM_ADDRESSES, MIN_BUYER_THRESHOLD } from '@pour/shared';
+import { eq } from 'drizzle-orm';
 import { drizzle, type PgliteQueryResultHKT } from 'drizzle-orm/pglite';
 import { createRequire } from 'node:module';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -442,5 +443,74 @@ describe('PostgresIndexerStore against real PostgreSQL (PGlite)', () => {
     expect((await store.getState())?.totalLaunches).toBe(1);
     const [after] = await db.select().from(schema.tokens);
     expect(normalizeDecimalString(after?.volume24hUsd ?? '0')).toBe('0');
+  });
+
+  it('preserves existing xHandle across Postgres x_vault_balances rewrites/rollbacks and materializes audit indexes (BK-M7, BK-H2)', async () => {
+    const idxRes = await pg.query<{ indexname: string }>(
+      `SELECT indexname FROM pg_indexes WHERE indexname IN ('indexed_events_kind_block_idx', 'swaps_token_block_idx')`,
+    );
+    expect(idxRes.rows.map((r) => r.indexname).sort()).toEqual([
+      'indexed_events_kind_block_idx',
+      'swaps_token_block_idx',
+    ]);
+
+    const t0 = 1_750_000_000;
+    await store.applyBatch({
+      chainId: 99901,
+      headBlock: 1n,
+      finalizedBlock: 0n,
+      freshnessState: 'live',
+      blocks: [{ blockNumber: 1n, blockHash: h(201), parentHash: h(200), timestamp: t0 }],
+      events: [
+        {
+          id: `${h(201)}:0`,
+          kind: 'SocialFeeCredited',
+          blockNumber: 1n,
+          blockTimestamp: t0,
+          txHash: h(201),
+          logIndex: 0,
+          address: SOCIAL_VAULT,
+          args: { token: TOKEN, handleHash: HANDLE_HASH, quoteAsset: zeroAddress, amount: 1_000n },
+        },
+      ],
+      tokenMetadata: new Map(),
+      quoteUsdPrices: QUOTE_PRICES,
+    });
+
+    await db
+      .update(schema.xVaultBalances)
+      .set({ xHandle: 'pg_kol' })
+      .where(eq(schema.xVaultBalances.handleHash, HANDLE_HASH));
+
+    await store.applyBatch({
+      chainId: 99901,
+      headBlock: 2n,
+      finalizedBlock: 0n,
+      freshnessState: 'live',
+      blocks: [{ blockNumber: 2n, blockHash: h(202), parentHash: h(201), timestamp: t0 + 10 }],
+      events: [
+        {
+          id: `${h(202)}:0`,
+          kind: 'SocialFeeCredited',
+          blockNumber: 2n,
+          blockTimestamp: t0 + 10,
+          txHash: h(202),
+          logIndex: 0,
+          address: SOCIAL_VAULT,
+          args: { token: TOKEN, handleHash: HANDLE_HASH, quoteAsset: zeroAddress, amount: 2_500n },
+        },
+      ],
+      tokenMetadata: new Map(),
+      quoteUsdPrices: QUOTE_PRICES,
+    });
+
+    const [afterRewrite] = await db.select().from(schema.xVaultBalances);
+    expect(afterRewrite?.unclaimedAmount).toBe('3500');
+    expect(afterRewrite?.xHandle).toBe('pg_kol');
+
+    await store.rollbackFromBlock(2n);
+    const [afterRollback] = await db.select().from(schema.xVaultBalances);
+    expect(afterRollback?.unclaimedAmount).toBe('1000');
+    expect(afterRollback?.xHandle).toBe('pg_kol');
   });
 });

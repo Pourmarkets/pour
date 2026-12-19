@@ -72,6 +72,7 @@ vi.mock('wagmi', async (importOriginal) => {
       isConnected: wagmiMock.isConnected,
       chainId: wagmiMock.chainId,
     }),
+    useBalance: () => ({ data: undefined }),
     useChainId: () => wagmiMock.chainId,
     usePublicClient: () => ({ call: wagmiMock.publicClientCall }),
     useReadContract: (params?: { functionName?: string }) => ({
@@ -690,7 +691,7 @@ describe('On-chain writeContract parity & SSR safety', () => {
         );
       });
 
-      fireEvent.click(screen.getByRole('button', { name: 'Launch for gas only' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Launch & buy (0.5 HYPE)' }));
 
       await waitFor(() => {
         expect(wagmiMock.writeContractAsync).toHaveBeenCalledTimes(1);

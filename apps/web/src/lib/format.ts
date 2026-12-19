@@ -21,6 +21,12 @@ const USD_MICRO_FORMATTER = new Intl.NumberFormat('en-US', {
   maximumFractionDigits: 6,
 });
 
+const USD_TINY_FORMATTER = new Intl.NumberFormat('en-US', {
+  style: 'currency',
+  currency: 'USD',
+  maximumSignificantDigits: 4,
+});
+
 const USD_COMPACT_FORMATTER = new Intl.NumberFormat('en-US', {
   style: 'currency',
   currency: 'USD',
@@ -61,7 +67,10 @@ export function formatUsd(value: string | number, decimals?: number): string {
   if (num >= 0.01) {
     return USD_SUBCENT_FORMATTER.format(num);
   }
-  return USD_MICRO_FORMATTER.format(num);
+  if (num >= 0.0001) {
+    return USD_MICRO_FORMATTER.format(num);
+  }
+  return USD_TINY_FORMATTER.format(num);
 }
 
 /** Formats USD values with compact notation (`$14.25K`, `$1.25M`) pinned to `'en-US'`. */

@@ -1,11 +1,21 @@
 import { ELYSIUM_ADDRESSES, computeV4PoolStateSlot, decodeV4SqrtPriceX96 } from '@pour/shared';
 import { describe, expect, it, vi } from 'vitest';
-import { type Address, type Hex, encodeAbiParameters, getAddress, parseEther, zeroAddress } from 'viem';
+import {
+  type Address,
+  type Hex,
+  decodeAbiParameters,
+  encodeAbiParameters,
+  getAddress,
+  parseEther,
+  toFunctionSelector,
+  zeroAddress,
+} from 'viem';
 import { runArenaLoop } from '../arenaLoop.js';
 import { runBuybackLoop } from '../buybackLoop.js';
 import { runDividendLoop } from '../dividendLoop.js';
 import * as quoterModule from '../quoter.js';
 import {
+  BUYBACK_QUOTE_SHIM_CODE,
   Q96,
   buildErc20SimulationStateOverride,
   createOnChainQuoteProvider,
@@ -371,5 +381,113 @@ describe('Keeper audit regressions (eth_call router quoter, reward cooldown, WHY
     expect(hypeOut).toBe(parseEther('10.28'));
     expect(seenCalls).toHaveLength(1);
     expect(seenCalls[0]?.to).toBe(getAddress(ELYSIUM_ADDRESSES.V4Quoter));
+  });
+
+  it('simulates direct fee-free LaunchHook.executeTokenBuybackBurn for ERC-20 (KNTQ, USDC) and native HYPE quotes without ZapRouter (BK-C2)', async () => {
+    const registry = getAddress('0x6666666666666666666666666666666666666666');
+    const hook = getAddress('0x777777777777777777777777777777777777901d');
+    const keeper = getAddress('0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266');
+    const buybackVault = getAddress('0x8888888888888888888888888888888888888888');
+
+    // Verify shim bytecode embeds exact LaunchHook selectors and JUMPDEST at 0xd1
+    const totalBurnedSel = toFunctionSelector('totalTokenBurned(address)').slice(2);
+    const execBuybackSel = toFunctionSelector('executeTokenBuybackBurn(address,uint256,uint256,uint256)').slice(2);
+    expect(BUYBACK_QUOTE_SHIM_CODE).toContain(totalBurnedSel);
+    expect(BUYBACK_QUOTE_SHIM_CODE).toContain(execBuybackSel);
+    const shimBytes = Buffer.from(BUYBACK_QUOTE_SHIM_CODE.slice(2), 'hex');
+    expect(shimBytes[0xd1]).toBe(0x5b); // JUMPDEST target for all revert branches
+
+    const seenCalls: Array<{
+      to?: Address;
+      account?: Address;
+      data?: Hex;
+      stateOverride?: Array<{ address: Address; code?: Hex }>;
+    }> = [];
+
+    const readContract = vi.fn((req: { functionName: string }) => {
+      if (req.functionName === 'tokenToPoolId') {
+        return Promise.resolve(`0x${'ab'.repeat(32)}` as Hex);
+      }
+      return Promise.resolve(0n);
+    });
+
+    const call = vi.fn(
+      (req: {
+        to?: Address;
+        account?: Address;
+        data?: Hex;
+        stateOverride?: Array<{ address: Address; code?: Hex }>;
+      }) => {
+        seenCalls.push(req);
+        if (req.to === keeper && req.data) {
+          const [simHook, simToken, simClip] = decodeAbiParameters(
+            [{ type: 'address' }, { type: 'address' }, { type: 'uint256' }, { type: 'uint256' }],
+            req.data,
+          );
+          expect(getAddress(simHook)).toBe(hook);
+          expect(getAddress(simToken)).toBe(TOK_A);
+          // Exact fee-free output scaled from clipAmount
+          return Promise.resolve({ data: encodeUint256(simClip * 100n) });
+        }
+        if (req.to === hook) {
+          // Fallback executePourBuybackBurn path
+          return Promise.resolve({ data: encodeUint256(parseEther('555')) });
+        }
+        return Promise.resolve({ data: '0x' as Hex });
+      },
+    );
+
+    // ZapRouter intentionally omitted: direct hook simulation must work with zero ZapRouter dependency
+    const quoter = createOnChainQuoteProvider({
+      publicClient: { readContract, call } as never,
+      assetRegistry: registry,
+      launchHook: hook,
+      poolManager: ELYSIUM_ADDRESSES.PoolManager,
+      pourBuybackVault: buybackVault,
+      keeperAddress: keeper,
+    });
+
+    const kntqBurned = await quoter.quoteTokenBuybackOut({
+      token: TOK_A,
+      quoteAsset: ELYSIUM_ADDRESSES.KNTQ,
+      clipAmount: parseEther('5'),
+    });
+    expect(kntqBurned).toBe(parseEther('500'));
+
+    const usdcBurned = await quoter.quoteTokenBuybackOut({
+      token: TOK_A,
+      quoteAsset: ELYSIUM_ADDRESSES.USDC,
+      clipAmount: 25_000_000n,
+    });
+    expect(usdcBurned).toBe(2_500_000_000n);
+
+    const hypeBurned = await quoter.quoteTokenBuybackOut({
+      token: TOK_A,
+      quoteAsset: zeroAddress,
+      clipAmount: parseEther('2'),
+    });
+    expect(hypeBurned).toBe(parseEther('200'));
+
+    expect(seenCalls).toHaveLength(3);
+    for (const c of seenCalls) {
+      expect(c.to).toBe(keeper);
+      expect(c.stateOverride?.[0]).toEqual({ address: keeper, code: BUYBACK_QUOTE_SHIM_CODE });
+    }
+
+    // Without keeperAddress, native HYPE cleanly falls back to simulateNativeHookBuyback (executePourBuybackBurn)
+    const fallbackQuoter = createOnChainQuoteProvider({
+      publicClient: { readContract, call } as never,
+      assetRegistry: registry,
+      launchHook: hook,
+      poolManager: ELYSIUM_ADDRESSES.PoolManager,
+      pourBuybackVault: buybackVault,
+    });
+    const fallbackHype = await fallbackQuoter.quoteTokenBuybackOut({
+      token: TOK_A,
+      quoteAsset: zeroAddress,
+      clipAmount: parseEther('2'),
+    });
+    expect(fallbackHype).toBe(parseEther('555'));
+    expect(seenCalls[3]?.to).toBe(hook);
   });
 });

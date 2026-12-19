@@ -5,7 +5,7 @@ import {
   EPOCH_DURATION,
   computeArenaPayouts,
 } from '@pour/shared';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { getAddress, zeroAddress } from 'viem';
 import { buildApiApp } from '../app.js';
 import { loadApiConfig } from '../config.js';
@@ -342,6 +342,54 @@ describe('Stats, Daily Arena, Health, Version, and CORS routes', () => {
     const dbDownRes = await app.inject({ method: 'GET', url: '/healthz' });
     expect(dbDownRes.statusCode).toBe(503);
     expect(dbDownRes.json()).toMatchObject({ ok: false, db: { ok: false }, rpc: { ok: true } });
+
+    await app.close();
+  });
+
+  it('caches /healthz DB+RPC checks for 5s with single-flight coalescing (BK-M5)', async () => {
+    let nowSeconds = 1_750_000_000;
+    const config = loadApiConfig({
+      NODE_ENV: 'test',
+      DATABASE_URL: 'postgres://pour:pour@localhost:5432/pour',
+    });
+    const repo = new InMemoryApiRepository({ now: () => nowSeconds });
+    const healthSpy = vi.spyOn(repo, 'healthCheck');
+    const rpcHealthCheck = vi.fn(async () => {
+      await new Promise((r) => setTimeout(r, 15));
+      return { ok: true, blockNumber: '555' };
+    });
+
+    const { app } = buildApiApp({
+      config,
+      repo,
+      rpcHealthCheck,
+      healthzCacheTtlMs: 5_000,
+      now: () => nowSeconds,
+    });
+
+    // Concurrent probes coalesce into 1 DB check + 1 RPC check
+    const [r1, r2] = await Promise.all([
+      app.inject({ method: 'GET', url: '/healthz' }),
+      app.inject({ method: 'GET', url: '/healthz' }),
+    ]);
+    expect(r1.statusCode).toBe(200);
+    expect(r2.statusCode).toBe(200);
+    expect(healthSpy).toHaveBeenCalledTimes(1);
+    expect(rpcHealthCheck).toHaveBeenCalledTimes(1);
+
+    // Within 5s window: served from cache
+    nowSeconds += 4;
+    const r3 = await app.inject({ method: 'GET', url: '/healthz' });
+    expect(r3.statusCode).toBe(200);
+    expect(healthSpy).toHaveBeenCalledTimes(1);
+    expect(rpcHealthCheck).toHaveBeenCalledTimes(1);
+
+    // After 5s TTL expires: re-checks DB & RPC
+    nowSeconds += 2;
+    const r4 = await app.inject({ method: 'GET', url: '/healthz' });
+    expect(r4.statusCode).toBe(200);
+    expect(healthSpy).toHaveBeenCalledTimes(2);
+    expect(rpcHealthCheck).toHaveBeenCalledTimes(2);
 
     await app.close();
   });

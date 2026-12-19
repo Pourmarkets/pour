@@ -433,6 +433,8 @@ function applyTokenMetadataEvent(
   tokenMetadata: ReadonlyMap<Hex, TokenMetadataInput>,
   pendingDividendRewards: Map<Address, Address>,
   devBuyBypassByPool: Map<Hex, boolean>,
+  quoteUsdPrices: ReadonlyMap<Address, string>,
+  defaultQuoteUsdPrice: string,
 ): void {
   if (event.kind === 'PoolRegistered') {
     const poolId = event.args.poolId.toLowerCase() as Hex;
@@ -538,6 +540,21 @@ function applyTokenMetadataEvent(
     if (token) {
       token.sqrtPriceX96 = event.args.sqrtPriceX96.toString();
       token.currentTick = event.args.tick;
+      if (token.priceQuote === '0' && event.args.sqrtPriceX96 > 0n) {
+        const quoteDecimals = getAssetDecimals(token.quoteAsset);
+        const quotePriceUsd = getQuotePrice(token.quoteAsset, quoteUsdPrices, defaultQuoteUsdPrice);
+        const priceQuote = computeSwapPriceQuote({
+          sqrtPriceX96: event.args.sqrtPriceX96,
+          amountToken: 0n,
+          amountQuote: 0n,
+          tokenIsCurrency0: token.tokenIsCurrency0,
+          quoteDecimals,
+        });
+        const priceUsd = multiplyDecimals(priceQuote, quotePriceUsd, 18);
+        token.priceQuote = priceQuote;
+        token.priceUsd = priceUsd;
+        token.marketCapUsd = multiplyDecimals(priceUsd, FIXED_SUPPLY_WHOLE_TOKENS, 18);
+      }
     }
     return;
   }
@@ -816,6 +833,8 @@ function processIncomingBatchEvents(
         tokenMetadata,
         pendingDividendRewards,
         devBuyBypassByPool,
+        quoteUsdPrices,
+        defaultQuoteUsdPrice,
       );
 
       if (event.kind === 'PoolSwap' && !poolToToken.has(event.args.id.toLowerCase() as Hex)) {
@@ -1084,7 +1103,10 @@ function reconstructTokenStateFromEvents(
   };
 }
 
-function reduceSocialEvents(events: readonly DecodedPourEvent[]): XVaultBalanceRecord[] {
+function reduceSocialEvents(
+  events: readonly DecodedPourEvent[],
+  knownHandles?: ReadonlyMap<Hex, string>,
+): XVaultBalanceRecord[] {
   const sorted = [...events].sort(compareEvents);
   const bindings = new Map<Hex, { boundWallet: Address | null; boundXUserId: string | null }>();
   const balances = new Map<string, XVaultBalanceRecord>();
@@ -1103,7 +1125,7 @@ function reduceSocialEvents(events: readonly DecodedPourEvent[]): XVaultBalanceR
         handleHash,
         tokenAddress,
         quoteAsset,
-        xHandle: null,
+        xHandle: knownHandles?.get(handleHash) ?? null,
         boundWallet: binding?.boundWallet ?? null,
         boundXUserId: binding?.boundXUserId ?? null,
         unclaimedAmount: '0',
@@ -1628,8 +1650,17 @@ export class InMemoryIndexerStore implements IndexerStore {
     const { handles, epochs } = collectAffectedScopes(newEvents);
 
     if (handles.size > 0) {
+      const knownHandles = new Map<Hex, string>();
+      for (const token of this.tokens.values()) {
+        if (token.xHandle && handles.has(token.xHandleHash)) {
+          knownHandles.set(token.xHandleHash, token.xHandle);
+        }
+      }
       for (const [key, row] of this.xVaultBalances.entries()) {
         if (handles.has(row.handleHash)) {
+          if (row.xHandle) {
+            knownHandles.set(row.handleHash, row.xHandle);
+          }
           this.xVaultBalances.delete(key);
         }
       }
@@ -1639,7 +1670,7 @@ export class InMemoryIndexerStore implements IndexerStore {
           handleEvents.push(entry.event);
         }
       }
-      for (const row of reduceSocialEvents(handleEvents)) {
+      for (const row of reduceSocialEvents(handleEvents, knownHandles)) {
         this.xVaultBalances.set(`${row.handleHash}:${row.tokenAddress}:${row.quoteAsset}`, row);
       }
     }
@@ -1784,8 +1815,17 @@ export class InMemoryIndexerStore implements IndexerStore {
 
     // Rebuild affected X-vault balances from remaining events
     if (handles.size > 0) {
+      const knownHandles = new Map<Hex, string>();
+      for (const token of this.tokens.values()) {
+        if (token.xHandle && handles.has(token.xHandleHash)) {
+          knownHandles.set(token.xHandleHash, token.xHandle);
+        }
+      }
       for (const [key, row] of this.xVaultBalances.entries()) {
         if (handles.has(row.handleHash)) {
+          if (row.xHandle) {
+            knownHandles.set(row.handleHash, row.xHandle);
+          }
           this.xVaultBalances.delete(key);
         }
       }
@@ -1795,7 +1835,7 @@ export class InMemoryIndexerStore implements IndexerStore {
           remainingHandleEvents.push(entry.event);
         }
       }
-      for (const row of reduceSocialEvents(remainingHandleEvents)) {
+      for (const row of reduceSocialEvents(remainingHandleEvents, knownHandles)) {
         this.xVaultBalances.set(`${row.handleHash}:${row.tokenAddress}:${row.quoteAsset}`, row);
       }
     }
@@ -2298,13 +2338,31 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
 
         if (handles.size > 0) {
           const handleList = [...handles];
+          const knownHandles = new Map<Hex, string>();
+          for (const token of tokensByAddress.values()) {
+            if (token.xHandle && handles.has(token.xHandleHash)) {
+              knownHandles.set(token.xHandleHash, token.xHandle);
+            }
+          }
+          const existingHandleRows = await tx
+            .select({ handleHash: xVaultBalances.handleHash, xHandle: xVaultBalances.xHandle })
+            .from(xVaultBalances)
+            .where(inArray(xVaultBalances.handleHash, handleList));
+          for (const row of existingHandleRows) {
+            if (row.xHandle) {
+              knownHandles.set(row.handleHash.toLowerCase() as Hex, row.xHandle);
+            }
+          }
           await tx.delete(xVaultBalances).where(inArray(xVaultBalances.handleHash, handleList));
           const rows = await tx
             .select()
             .from(indexedEvents)
             .where(inArray(indexedEvents.handleHash, handleList))
             .orderBy(asc(indexedEvents.blockNumber), asc(indexedEvents.logIndex));
-          const reduced = reduceSocialEvents(rows.map((r) => deserializeEvent(r.payloadJson)));
+          const reduced = reduceSocialEvents(
+            rows.map((r) => deserializeEvent(r.payloadJson)),
+            knownHandles,
+          );
           for (const socialChunk of chunkArray(reduced)) {
             await tx.insert(xVaultBalances).values(socialChunk);
           }
@@ -2485,13 +2543,26 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
 
       if (handles.size > 0) {
         const handleList = [...handles];
+        const knownHandles = new Map<Hex, string>();
+        const existingHandleRows = await tx
+          .select({ handleHash: xVaultBalances.handleHash, xHandle: xVaultBalances.xHandle })
+          .from(xVaultBalances)
+          .where(inArray(xVaultBalances.handleHash, handleList));
+        for (const row of existingHandleRows) {
+          if (row.xHandle) {
+            knownHandles.set(row.handleHash.toLowerCase() as Hex, row.xHandle);
+          }
+        }
         await tx.delete(xVaultBalances).where(inArray(xVaultBalances.handleHash, handleList));
         const remainingRows = await tx
           .select()
           .from(indexedEvents)
           .where(inArray(indexedEvents.handleHash, handleList))
           .orderBy(asc(indexedEvents.blockNumber), asc(indexedEvents.logIndex));
-        const reduced = reduceSocialEvents(remainingRows.map((r) => deserializeEvent(r.payloadJson)));
+        const reduced = reduceSocialEvents(
+          remainingRows.map((r) => deserializeEvent(r.payloadJson)),
+          knownHandles,
+        );
         for (const socialChunk of chunkArray(reduced)) {
           await tx.insert(xVaultBalances).values(socialChunk);
         }

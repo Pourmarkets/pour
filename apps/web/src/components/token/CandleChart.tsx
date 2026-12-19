@@ -85,10 +85,10 @@ export function CandleChart({
     }
 
     const baseSpan = rawMax - rawMin;
-    const pad = baseSpan > 0 ? baseSpan * 0.14 : Math.max(rawMax * 0.08, 0.0001);
+    const pad = baseSpan > 0 ? baseSpan * 0.14 : rawMax > 0 ? rawMax * 0.08 : 1e-9;
     const minPrice = Math.max(0, rawMin - pad);
     const maxPrice = rawMax + pad;
-    const span = Math.max(maxPrice - minPrice, 1e-9);
+    const span = Math.max(maxPrice - minPrice, 1e-12);
     const ticks = [0, 0.33, 0.66, 1].map((t) => maxPrice - t * span);
 
     return { minPrice, maxPrice, ticks };
@@ -96,7 +96,7 @@ export function CandleChart({
 
   const priceToY = useCallback(
     (price: number): number => {
-      const span = Math.max(scale.maxPrice - scale.minPrice, 1e-9);
+      const span = Math.max(scale.maxPrice - scale.minPrice, 1e-12);
       const ratio = (price - scale.minPrice) / span;
       return PRICE_BOTTOM - ratio * PRICE_HEIGHT;
     },

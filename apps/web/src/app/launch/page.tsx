@@ -5,7 +5,7 @@ import { OpeningSoonGate } from '@/components/layout/OpeningSoonGate';
 import { getWebConfig } from '@/lib/config';
 
 export const metadata: Metadata = {
-  title: 'Launch a token · POUR',
+  title: 'Launch a token',
   description:
     'One transaction, gas only. Launch a vanity 0x...901d token directly into a permanently locked Uniswap V4 pool on Elysium.',
 };

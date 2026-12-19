@@ -342,8 +342,13 @@ describe('runFillerRateLoop', () => {
     expect(v4Res.lowStockWarnings).toHaveLength(0);
     expect(warn).not.toHaveBeenCalled();
     expect(onAlert).not.toHaveBeenCalled();
+    // V4 primary route clears any previously active filler low-stock alert (BK-M10)
+    expect(onResolveAlert).toHaveBeenCalledWith(
+      'filler-low-stock:UBTC',
+      expect.stringContaining('routed via V4'),
+    );
 
-    // Filler-only asset (venue 0) with zero stock triggers keyed alert
+    // Filler-only asset (venue 0) with zero stock triggers keyed alert without spamming raw logger.warn (BK-M10)
     const fillerOnlyGateway: FillerLoopGateway = {
       ...gateway,
       getPairRoute: vi.fn(() => Promise.resolve({ venue: 0 })),
@@ -359,6 +364,7 @@ describe('runFillerRateLoop', () => {
     });
     expect(fillerRes.lowStockWarnings).toHaveLength(1);
     expect(onAlert).toHaveBeenCalledWith(expect.stringContaining('LOW STOCK (UBTC'), 'filler-low-stock:UBTC');
+    expect(warn).not.toHaveBeenCalled();
 
     // Once restocked, resolveOpsAlert fires for the same key
     const restockedGateway: FillerLoopGateway = {

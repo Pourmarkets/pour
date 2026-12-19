@@ -1,17 +1,49 @@
 import {
   ELYSIUM_ADDRESSES,
   ELYSIUM_V3_WHYPE_USDC_500,
+  MULTICALL3_ABI,
+  V4_HYPE_USDC_POOL_ID,
   computeV4PoolLiquiditySlot,
   computeV4PoolStateSlot,
 } from '@pour/shared';
-import { encodeAbiParameters, getAddress, keccak256, toHex, zeroAddress } from 'viem';
+import {
+  type Address,
+  type Hex,
+  decodeFunctionData,
+  encodeAbiParameters,
+  encodeFunctionResult,
+  getAddress,
+  keccak256,
+  toHex,
+  zeroAddress,
+} from 'viem';
 import { describe, expect, it, vi } from 'vitest';
 import {
   deriveHypeUsdFromV3SqrtPriceX96,
+  deriveHypeUsdFromV4SqrtPriceX96,
   deriveQuoteUsdFromV4HypeSqrtPriceX96,
   readLiveHypeUsdPrice,
   readLiveQuoteUsdPrices,
 } from '../price.js';
+
+function createMulticall3Mock(
+  dispatch: (target: Address, callData: Hex) => { success: boolean; returnData: Hex },
+) {
+  return vi.fn(({ to, data }: { to: Hex; data: Hex }) => {
+    expect(getAddress(to)).toBe(getAddress(ELYSIUM_ADDRESSES.Multicall3));
+    const decoded = decodeFunctionData({ abi: MULTICALL3_ABI, data });
+    expect(decoded.functionName).toBe('aggregate3');
+    const calls = decoded.args[0] as readonly { target: Address; callData: Hex }[];
+    const results = calls.map((entry) => dispatch(getAddress(entry.target), entry.callData));
+    return Promise.resolve({
+      data: encodeFunctionResult({
+        abi: MULTICALL3_ABI,
+        functionName: 'aggregate3',
+        result: results,
+      }),
+    });
+  });
+}
 
 describe('WHYPE/USDC V3 pool live price service', () => {
   it('converts a known Elysium WHYPE/USDC sqrtPriceX96 (token0=USDC, token1=WHYPE) to exact HYPE/USD', () => {
@@ -116,7 +148,7 @@ describe('WHYPE/USDC V3 pool live price service', () => {
     expect(ubtcUsd).toBeLessThan(600_001);
   });
 
-  it('reads live multi-quote USD prices from V3 WHYPE/USDC + V4 PoolManager extsload and omits zero-liquidity pools', async () => {
+  it('batches V3 WHYPE/USDC + V4 HYPE/USDC fallback + all V4 quote pools into ONE Multicall3 call and omits zero-liquidity pools (BK-H1)', async () => {
     const slot0Data = encodeAbiParameters(
       [
         { type: 'uint160' },
@@ -140,26 +172,29 @@ describe('WHYPE/USDC V3 pool live price service', () => {
     const khypeLiqSlot = computeV4PoolLiquiditySlot(khypePoolId);
     const q96 = 1n << 96n;
 
-    const call = vi.fn(({ to, data }: { to: `0x${string}`; data: `0x${string}` }) => {
-      const target = getAddress(to);
+    const call = createMulticall3Mock((target, data) => {
       if (target === ELYSIUM_V3_WHYPE_USDC_500) {
-        if (data.startsWith('0x3850c7bd')) return Promise.resolve({ data: slot0Data });
-        if (data.startsWith('0x1a686502')) return Promise.resolve({ data: liqData });
+        if (data.startsWith('0x3850c7bd')) return { success: true, returnData: slot0Data };
+        if (data.startsWith('0x1a686502')) return { success: true, returnData: liqData };
       }
       if (target === ELYSIUM_ADDRESSES.PoolManager) {
         const slotArg = `0x${data.slice(-64)}`.toLowerCase();
         if (slotArg === khypeStateSlot.toLowerCase()) {
-          return Promise.resolve({ data: toHex(q96, { size: 32 }) });
+          return { success: true, returnData: toHex(q96, { size: 32 }) };
         }
         if (slotArg === khypeLiqSlot.toLowerCase()) {
-          return Promise.resolve({ data: toHex(500_000n, { size: 32 }) });
+          return { success: true, returnData: toHex(500_000n, { size: 32 }) };
         }
-        return Promise.resolve({ data: toHex(0n, { size: 32 }) });
+        return { success: true, returnData: toHex(0n, { size: 32 }) };
       }
-      return Promise.resolve({ data: '0x' as const });
+      return { success: false, returnData: '0x' };
     });
 
-    const snapshot = await readLiveQuoteUsdPrices({ call }, { nowSeconds: () => 1_797_420_000 });
+    const snapshot = await readLiveQuoteUsdPrices(
+      { call },
+      { nowSeconds: () => 1_797_420_000, retryOptions: { maxAttempts: 1, baseDelayMs: 0, maxDelayMs: 0 } },
+    );
+    expect(call).toHaveBeenCalledTimes(1);
     expect(snapshot).not.toBeNull();
     expect(snapshot?.hypeUsdPrice).toBe('61.651504');
     expect(snapshot?.quoteUsdPrices[zeroAddress]).toBe('61.651504');
@@ -167,5 +202,56 @@ describe('WHYPE/USDC V3 pool live price service', () => {
     expect(snapshot?.quoteUsdPrices[ELYSIUM_ADDRESSES.KHYPE]).toBe('61.651504');
     // Unpopulated V4 pools with zero liquidity must be omitted, never guessed.
     expect(snapshot?.quoteUsdPrices[ELYSIUM_ADDRESSES.UBTC]).toBeUndefined();
+  });
+
+  it('falls back automatically to V4 HYPE/USDC when V3 WHYPE/USDC has zero liquidity or fails (BK-H1)', async () => {
+    // V4 HYPE/USDC: currency0=HYPE(18), currency1=USDC(6); sqrtPriceX96 = 8e-6 * 2^96 => $64/HYPE
+    const v4HypeSqrt64 = (8n * (1n << 96n)) / 1_000_000n;
+    expect(Number(deriveHypeUsdFromV4SqrtPriceX96(v4HypeSqrt64))).toBeCloseTo(64, 4);
+
+    const v4HypeStateSlot = computeV4PoolStateSlot(V4_HYPE_USDC_POOL_ID);
+    const v4HypeLiqSlot = computeV4PoolLiquiditySlot(V4_HYPE_USDC_POOL_ID);
+    const khypePoolId = keccak256(
+      encodeAbiParameters(
+        [{ type: 'address' }, { type: 'address' }, { type: 'uint24' }, { type: 'int24' }, { type: 'address' }],
+        [zeroAddress, ELYSIUM_ADDRESSES.KHYPE, 100, 1, zeroAddress],
+      ),
+    );
+    const khypeStateSlot = computeV4PoolStateSlot(khypePoolId);
+    const khypeLiqSlot = computeV4PoolLiquiditySlot(khypePoolId);
+    const q96 = 1n << 96n;
+
+    const call = createMulticall3Mock((target, data) => {
+      if (target === ELYSIUM_V3_WHYPE_USDC_500) {
+        // V3 pool reverted / zero liquidity
+        return { success: false, returnData: '0x' };
+      }
+      if (target === ELYSIUM_ADDRESSES.PoolManager) {
+        const slotArg = `0x${data.slice(-64)}`.toLowerCase();
+        if (slotArg === v4HypeStateSlot.toLowerCase()) {
+          return { success: true, returnData: toHex(v4HypeSqrt64, { size: 32 }) };
+        }
+        if (slotArg === v4HypeLiqSlot.toLowerCase()) {
+          return { success: true, returnData: toHex(1_000_000n, { size: 32 }) };
+        }
+        if (slotArg === khypeStateSlot.toLowerCase()) {
+          return { success: true, returnData: toHex(q96, { size: 32 }) };
+        }
+        if (slotArg === khypeLiqSlot.toLowerCase()) {
+          return { success: true, returnData: toHex(500_000n, { size: 32 }) };
+        }
+        return { success: true, returnData: toHex(0n, { size: 32 }) };
+      }
+      return { success: false, returnData: '0x' };
+    });
+
+    const snapshot = await readLiveQuoteUsdPrices(
+      { call },
+      { nowSeconds: () => 1_797_420_000, retryOptions: { maxAttempts: 1, baseDelayMs: 0, maxDelayMs: 0 } },
+    );
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(snapshot).not.toBeNull();
+    expect(Number(snapshot?.hypeUsdPrice)).toBeCloseTo(64, 4);
+    expect(Number(snapshot?.quoteUsdPrices[ELYSIUM_ADDRESSES.KHYPE])).toBeCloseTo(64, 4);
   });
 });

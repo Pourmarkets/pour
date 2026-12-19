@@ -500,4 +500,41 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
     await new Promise((r) => setTimeout(r, 10));
     expect(calledUrls.some((u) => u.includes('/2/oauth2/revoke'))).toBe(true);
   });
+
+  it('keys per-recipient OAuth session limit by (ip, recipient) so an attacker cannot lock out a victim wallet (BK-H6)', async () => {
+    const now = 1_700_000_000;
+    const { app } = createSocialTestHarness(now);
+
+    // Attacker at IP 1 exhausts the 5-session cap for RECIPIENT
+    for (let i = 0; i < 5; i += 1) {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/v1/social/oauth/start',
+        remoteAddress: '198.51.100.1',
+        payload: { recipient: RECIPIENT },
+      });
+      expect(res.statusCode).toBe(200);
+    }
+
+    // 6th attempt from attacker IP 1 is rate-limited (429)
+    const blockedAttacker = await app.inject({
+      method: 'POST',
+      url: '/v1/social/oauth/start',
+      remoteAddress: '198.51.100.1',
+      payload: { recipient: RECIPIENT },
+    });
+    expect(blockedAttacker.statusCode).toBe(429);
+    expect(blockedAttacker.json<{ error: { code: string } }>().error.code).toBe('OAUTH_RECIPIENT_LIMIT_EXCEEDED');
+
+    // Legitimate victim at IP 2 can still start OAuth for RECIPIENT cleanly!
+    const victimRes = await app.inject({
+      method: 'POST',
+      url: '/v1/social/oauth/start',
+      remoteAddress: '198.51.100.2',
+      payload: { recipient: RECIPIENT },
+    });
+    expect(victimRes.statusCode).toBe(200);
+    expect(victimRes.json<{ state: string }>().state).toHaveLength(64);
+    await app.close();
+  });
 });

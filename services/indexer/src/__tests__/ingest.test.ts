@@ -628,4 +628,80 @@ describe('ElysiumIndexer (~100 ms blocks adaptive ingester & reorg rollback)', (
     expect(indexer.currentPollDelayMs).toBe(5_000);
     await indexer.stop();
   });
+
+  it('throttles price refreshes to 10s and merges partial snapshots without erasing cached quote USD prices (BK-H1)', async () => {
+    const config = makeConfig({ START_BLOCK: '100', INDEXER_BATCH_SIZE: '500' });
+    const store = new InMemoryIndexerStore();
+    let head = 100n;
+    let nowMs = 1_700_000_000_000;
+    let priceReads = 0;
+
+    const rpc: IndexerRpcClient = {
+      getBlockNumber: () => Promise.resolve(head),
+      getLogs: () => Promise.resolve([]),
+      getBlock: ({ blockNumber }) =>
+        Promise.resolve({
+          number: blockNumber,
+          hash: hashFor(`p-${blockNumber}`),
+          parentHash: hashFor(`p-${blockNumber - 1n}`),
+          timestamp: Math.floor(nowMs / 1000),
+        }),
+    };
+
+    const indexer = new ElysiumIndexer({
+      config,
+      rpc,
+      store,
+      nowMs: () => nowMs,
+      readQuoteUsdPrices: () => {
+        priceReads += 1;
+        if (priceReads === 1) {
+          return Promise.resolve({
+            hypeUsdPrice: '60',
+            asOf: Math.floor(nowMs / 1000),
+            quoteUsdPrices: {
+              [zeroAddress]: '60',
+              [ELYSIUM_ADDRESSES.WHYPE]: '60',
+              [ELYSIUM_ADDRESSES.USDC]: '1',
+              [ELYSIUM_ADDRESSES.UBTC]: '90000',
+              [ELYSIUM_ADDRESSES.KHYPE]: '61',
+            },
+          });
+        }
+        // Partial refresh: UBTC missing due to transient sub-call failure
+        return Promise.resolve({
+          hypeUsdPrice: '62',
+          asOf: Math.floor(nowMs / 1000),
+          quoteUsdPrices: {
+            [zeroAddress]: '62',
+            [ELYSIUM_ADDRESSES.WHYPE]: '62',
+            [ELYSIUM_ADDRESSES.USDC]: '1',
+            [ELYSIUM_ADDRESSES.KHYPE]: '63',
+          },
+        });
+      },
+    });
+
+    // Cycle 1: initial price load
+    await indexer.syncOnce();
+    expect(priceReads).toBe(1);
+
+    // Cycle 2 (head moved, only 3s elapsed): throttled, no extra price RPC call
+    head = 101n;
+    nowMs += 3_000;
+    await indexer.syncOnce();
+    expect(priceReads).toBe(1);
+
+    // Cycle 3 (10s elapsed): partial refresh updates HYPE/kHYPE and preserves cached UBTC!
+    head = 102n;
+    nowMs += 7_000;
+    await indexer.syncOnce();
+    expect(priceReads).toBe(2);
+
+    const state = await store.getState();
+    expect(state?.hypeUsdPrice).toBe('62');
+    const cachedMap = JSON.parse(state?.quoteUsdPricesJson ?? '{}') as Record<string, string>;
+    expect(cachedMap[ELYSIUM_ADDRESSES.KHYPE]).toBe('63');
+    expect(cachedMap[ELYSIUM_ADDRESSES.UBTC]).toBe('90000');
+  });
 });
