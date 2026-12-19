@@ -8,6 +8,7 @@ import type { ApiConfig } from './config.js';
 import { ApiError } from './errors.js';
 import { MAX_TOKEN_IMAGE_BYTES } from './images.js';
 import { registerArenaRoutes } from './routes/arena.js';
+import { type CtoOnChainReader, registerCtoRoutes } from './routes/cto.js';
 import { type FillerOnChainReader, registerFillerRoutes } from './routes/filler.js';
 import { type UsedSaltChecker, registerSaltRoutes } from './routes/salts.js';
 import {
@@ -37,6 +38,7 @@ export interface BuildApiAppDeps {
   readonly socialNonceReader?: SocialNonceReader | null;
   readonly usedSaltChecker?: UsedSaltChecker | null;
   readonly fillerOnChainReader?: FillerOnChainReader | null;
+  readonly ctoOnChainReader?: CtoOnChainReader | null;
   readonly rpcHealthCheck?: () => Promise<RpcHealthCheckResult>;
   readonly healthzCacheTtlMs?: number;
   readonly now?: () => number;
@@ -292,6 +294,12 @@ export function buildApiApp(deps: BuildApiAppDeps): BuiltApiApp {
       now,
     });
     registerTokenRoutes(app, { config: deps.config, repo: deps.repo, now });
+    registerCtoRoutes(app, {
+      config: deps.config,
+      repo: deps.repo,
+      ctoOnChainReader: deps.ctoOnChainReader ?? null,
+      now,
+    });
     registerArenaRoutes(app, { repo: deps.repo });
     registerSocialRoutes(app, {
       config: deps.config,

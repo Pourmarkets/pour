@@ -6,6 +6,7 @@ import { type PublicClient, createPublicClient, http, zeroAddress } from 'viem';
 import { buildApiApp } from './app.js';
 import { loadApiConfig } from './config.js';
 import { type RealtimeBroadcaster, createRealtimeBroadcaster } from './realtime.js';
+import { createViemCtoOnChainReader } from './routes/cto.js';
 import { createViemFillerOnChainReader } from './routes/filler.js';
 import { createViemUsedSaltChecker } from './routes/salts.js';
 import { createViemSocialNonceReader, createXOAuthClient } from './routes/social.js';
@@ -22,6 +23,7 @@ export * from './app.js';
 export * from './routes/stats.js';
 export * from './routes/filler.js';
 export * from './routes/tokens.js';
+export * from './routes/cto.js';
 export * from './routes/arena.js';
 export * from './routes/social.js';
 export * from './routes/salts.js';
@@ -138,6 +140,11 @@ export async function startApiService(
         })
       : null;
 
+  const ctoOnChainReader =
+    config.contracts.launchHook !== zeroAddress
+      ? createViemCtoOnChainReader(publicClient, config.contracts.launchHook)
+      : null;
+
   const rpcHealthCheck = async () => {
     try {
       const blockNumber = await publicClient.getBlockNumber();
@@ -154,6 +161,7 @@ export async function startApiService(
     socialNonceReader,
     usedSaltChecker,
     fillerOnChainReader,
+    ctoOnChainReader,
     rpcHealthCheck,
     logger: config.nodeEnv !== 'test' ? createApiLoggerOptions() : false,
   });
