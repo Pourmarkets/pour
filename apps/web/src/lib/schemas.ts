@@ -7,7 +7,12 @@ import {
   ClaimEventItemSchema,
   ClaimKindSchema,
   ClaimsResponseSchema,
+  CtoApplicationPageSchema,
+  CtoApplicationSchema,
+  CtoApplicationStatusSchema,
+  CtoSplitRecipientSchema,
   DecimalStringSchema,
+  PendingCtoTakeoverSchema,
   TokenFilterSchema,
   TokenMetadataSchema,
   TokenSortSchema,
@@ -167,6 +172,10 @@ export const UpdateTokenMetadataResponseSchema = z.object({
   metadata: TokenMetadataSchema,
 });
 
+export const CtoApplicationResponseSchema = z.object({
+  application: CtoApplicationSchema,
+});
+
 export const ApiErrorPayloadSchema = z.object({
   error: z.object({
     code: z.string().min(1),
@@ -181,6 +190,11 @@ export {
   ClaimEventItemSchema,
   ClaimKindSchema,
   ClaimsResponseSchema,
+  CtoApplicationPageSchema,
+  CtoApplicationSchema,
+  CtoApplicationStatusSchema,
+  CtoSplitRecipientSchema,
+  PendingCtoTakeoverSchema,
   TokenFilterSchema,
   TokenMetadataSchema,
   TokenSortSchema,
@@ -194,6 +208,11 @@ export type {
   ClaimEventItem,
   ClaimKind,
   ClaimsResponse,
+  CtoApplication,
+  CtoApplicationPage,
+  CtoApplicationStatus,
+  CtoSplitRecipient,
+  PendingCtoTakeover,
   TokenFilter,
   TokenMetadata,
   TokenSort,
@@ -213,3 +232,4 @@ export type ClaimAttestationResponse = z.infer<typeof ClaimAttestationResponseSc
 export type ReserveSaltResponse = z.infer<typeof ReserveSaltResponseSchema>;
 export type UploadTokenImageResponse = z.infer<typeof UploadTokenImageResponseSchema>;
 export type UpdateTokenMetadataResponse = z.infer<typeof UpdateTokenMetadataResponseSchema>;
+export type CtoApplicationResponse = z.infer<typeof CtoApplicationResponseSchema>;

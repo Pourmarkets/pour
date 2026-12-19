@@ -1,4 +1,4 @@
-import { type Address, getAddress, isAddress, zeroAddress } from 'viem';
+import { type Address, type Hex, getAddress, isAddress, zeroAddress } from 'viem';
 import type { z } from 'zod';
 import { getWebConfig } from './config';
 import {
@@ -11,6 +11,11 @@ import {
   ClaimAttestationResponseSchema,
   type ClaimsResponse,
   ClaimsResponseSchema,
+  type CtoApplication,
+  type CtoApplicationPage,
+  CtoApplicationPageSchema,
+  CtoApplicationResponseSchema,
+  type CtoApplicationStatus,
   type OAuthStartResponse,
   OAuthStartResponseSchema,
   type ReserveSaltResponse,
@@ -107,6 +112,38 @@ export interface UpdateTokenMetadataInput {
   readonly websiteUrl?: string | null;
   readonly telegramUrl?: string | null;
   readonly signature: string;
+  readonly timestamp: number;
+}
+
+export interface CtoApplicationsQuery {
+  readonly token?: Address | string;
+  readonly status?: CtoApplicationStatus | string;
+  readonly applicant?: Address | string;
+  readonly cursor?: string;
+  readonly limit?: number;
+}
+
+export interface SubmitCtoApplicationBody {
+  readonly tokenAddress: Address | string;
+  readonly applicant: Address | string;
+  readonly reason: string;
+  readonly proofUrl: string;
+  readonly xUrl?: string | null;
+  readonly websiteUrl?: string | null;
+  readonly telegramUrl?: string | null;
+  readonly proposedTeamSplits?: readonly { account: string; bps: number }[];
+}
+
+export interface SubmitCtoApplicationInput {
+  readonly body: SubmitCtoApplicationBody;
+  readonly signature: Hex;
+  readonly timestamp: number;
+}
+
+export interface RejectCtoApplicationInput {
+  readonly applicationId: string;
+  readonly reviewNote?: string;
+  readonly signature: Hex;
   readonly timestamp: number;
 }
 
@@ -460,6 +497,102 @@ export function createApiClient(options: ApiClientOptions = {}) {
         'token metadata update',
       );
     },
+
+    async listCtoApplications(query: CtoApplicationsQuery = {}): Promise<CtoApplicationPage> {
+      const search = new URLSearchParams();
+      if (query.token) {
+        search.set('token', normalizeNonZeroAddress(query.token, 'token'));
+      }
+      if (query.status && query.status.trim().length > 0) {
+        search.set('status', query.status.trim());
+      }
+      if (query.applicant) {
+        search.set('applicant', normalizeNonZeroAddress(query.applicant, 'applicant'));
+      }
+      if (query.cursor && query.cursor.trim().length > 0) {
+        search.set('cursor', query.cursor.trim());
+      }
+      if (query.limit !== undefined) {
+        search.set('limit', String(query.limit));
+      }
+
+      const result = await readJson({
+        path: '/v1/cto/applications',
+        search,
+        schema: CtoApplicationPageSchema,
+        context: 'CTO applications',
+      });
+      return result.data!;
+    },
+
+    async submitCtoApplication(input: SubmitCtoApplicationInput): Promise<CtoApplication> {
+      const tokenAddress = normalizeNonZeroAddress(input.body.tokenAddress, 'tokenAddress');
+      const applicant = normalizeNonZeroAddress(input.body.applicant, 'applicant');
+      const liveUrl = requireLiveBaseUrl();
+      const payload: Record<string, unknown> = {
+        tokenAddress,
+        applicant,
+        reason: input.body.reason,
+        proofUrl: input.body.proofUrl,
+      };
+      if (input.body.xUrl !== undefined) payload.xUrl = input.body.xUrl;
+      if (input.body.websiteUrl !== undefined) payload.websiteUrl = input.body.websiteUrl;
+      if (input.body.telegramUrl !== undefined) payload.telegramUrl = input.body.telegramUrl;
+      if (input.body.proposedTeamSplits !== undefined) {
+        payload.proposedTeamSplits = input.body.proposedTeamSplits;
+      }
+
+      const res = await fetchFn(buildUrl(liveUrl, '/v1/cto/applications'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-pour-signature': input.signature,
+          'x-pour-timestamp': String(input.timestamp),
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(WRITE_TIMEOUT_MS),
+      });
+      if (!res.ok) {
+        throw await parseErrorResponse(res);
+      }
+      const parsed = parseWithSchema(
+        CtoApplicationResponseSchema,
+        await readJsonBody(res, 'CTO application submit'),
+        'CTO application submit',
+      );
+      return parsed.application;
+    },
+
+    async rejectCtoApplication(input: RejectCtoApplicationInput): Promise<CtoApplication> {
+      const id = input.applicationId.trim();
+      if (id.length === 0) {
+        throw new ApiClientError(400, 'INVALID_APPLICATION_ID', 'Application id is required');
+      }
+      const liveUrl = requireLiveBaseUrl();
+      const trimmedNote = input.reviewNote?.trim();
+      const res = await fetchFn(
+        buildUrl(liveUrl, `/v1/cto/applications/${encodeURIComponent(id)}/reject`),
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-pour-signature': input.signature,
+            'x-pour-timestamp': String(input.timestamp),
+          },
+          body: JSON.stringify(trimmedNote ? { reviewNote: trimmedNote } : {}),
+          signal: AbortSignal.timeout(WRITE_TIMEOUT_MS),
+        },
+      );
+      if (!res.ok) {
+        throw await parseErrorResponse(res);
+      }
+      const parsed = parseWithSchema(
+        CtoApplicationResponseSchema,
+        await readJsonBody(res, 'CTO application reject'),
+        'CTO application reject',
+      );
+      return parsed.application;
+    },
   };
 }
 
@@ -483,3 +616,9 @@ export const uploadTokenImage = (input: UploadTokenImageInput) =>
   defaultApiClient.uploadTokenImage(input);
 export const updateTokenMetadata = (input: UpdateTokenMetadataInput) =>
   defaultApiClient.updateTokenMetadata(input);
+export const listCtoApplications = (query?: CtoApplicationsQuery) =>
+  defaultApiClient.listCtoApplications(query);
+export const submitCtoApplication = (input: SubmitCtoApplicationInput) =>
+  defaultApiClient.submitCtoApplication(input);
+export const rejectCtoApplication = (input: RejectCtoApplicationInput) =>
+  defaultApiClient.rejectCtoApplication(input);
