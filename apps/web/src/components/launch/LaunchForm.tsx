@@ -184,8 +184,10 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
   const [formError, setFormError] = useState<string | null>(null);
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
   const [uploadedImageUrl, setUploadedImageUrl] = useState<string | null>(null);
+  const [isUploadingIcon, setIsUploadingIcon] = useState(false);
   const [metadataStatus, setMetadataStatus] = useState<string | null>(null);
   const [savedMetadata, setSavedMetadata] = useState(false);
+  const [isSavingMetadata, setIsSavingMetadata] = useState(false);
 
   const autoPostLaunchTokenRef = useRef<string | null>(null);
   const prependedTokenRef = useRef<string | null>(null);
@@ -939,6 +941,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
         return;
       }
 
+      setIsUploadingIcon(true);
       try {
         const timestamp = Math.floor(Date.now() / 1000);
         const message = buildImageUploadMessage({
@@ -948,7 +951,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
           timestamp,
         });
         const signature = await signMessageAsync({ message });
-        const maxRetries = 3;
+        const maxRetries = 8;
         let uploaded: Awaited<ReturnType<typeof uploadTokenImage>> | null = null;
         for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
           try {
@@ -982,6 +985,8 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
             formatWalletError(error, 'Artwork upload failed. Click retry below.'),
           );
         }
+      } finally {
+        setIsUploadingIcon(false);
       }
     },
     [preparedIcon, queryClient, signMessageAsync, webConfig.apiUrl, webConfig.chainId],
@@ -1078,6 +1083,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
         return;
       }
 
+      setIsSavingMetadata(true);
       try {
         const normalized = normalizeTokenMetadataInput({
           description,
@@ -1096,7 +1102,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
           timestamp,
         });
         const signature = await signMessageAsync({ message });
-        const maxRetries = 3;
+        const maxRetries = 8;
         for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
           try {
             await updateTokenMetadata({
@@ -1127,6 +1133,8 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
             formatWalletError(error, 'Could not save token description and links. Click retry below.'),
           );
         }
+      } finally {
+        setIsSavingMetadata(false);
       }
     },
     [
@@ -1998,9 +2006,15 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                     {shortenAddress(launchedTokenAddress)}
                   </p>
 
+                  {isUploadingIcon && !uploadedImageUrl && (
+                    <p className="mt-2 text-xs opacity-80">Uploading token artwork…</p>
+                  )}
                   {uploadStatus && <p className="mt-2 text-xs opacity-80">{uploadStatus}</p>}
                   {uploadedImageUrl && (
                     <p className="mt-1 text-xs text-emerald-300">Token artwork uploaded.</p>
+                  )}
+                  {isSavingMetadata && !savedMetadata && (
+                    <p className="mt-2 text-xs opacity-80">Saving description and links…</p>
                   )}
                   {metadataStatus && <p className="mt-2 text-xs opacity-80">{metadataStatus}</p>}
                   {savedMetadata && (
@@ -2027,10 +2041,10 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                           <ExternalLink className="h-3 w-3" aria-hidden="true" />
                         </a>
                       )}
-                      {preparedIcon && !uploadedImageUrl && webConfig.apiUrl && (
+                      {preparedIcon && !uploadedImageUrl && !isUploadingIcon && webConfig.apiUrl && (
                         <button
                           type="button"
-                          disabled={isSigningImage}
+                          disabled={isSigningImage || isUploadingIcon}
                           onClick={() => {
                             void handleIconUploadForToken(launchedTokenAddress);
                           }}
@@ -2039,10 +2053,10 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                           {isSigningImage ? 'Signing…' : 'Retry artwork upload'}
                         </button>
                       )}
-                      {hasPendingMetadata && !savedMetadata && webConfig.apiUrl && (
+                      {hasPendingMetadata && !savedMetadata && !isSavingMetadata && webConfig.apiUrl && (
                         <button
                           type="button"
-                          disabled={isSigningImage}
+                          disabled={isSigningImage || isSavingMetadata}
                           onClick={() => {
                             void handleSaveMetadataForToken(launchedTokenAddress);
                           }}
