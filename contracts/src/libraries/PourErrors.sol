@@ -120,8 +120,29 @@ library PourErrors {
     /// @notice Thrown when team/CTO split recipients are empty, exceed 5 entries, or do not sum to 10,000 bps.
     error InvalidSplitBps();
 
+    /// @notice Thrown when a CTO split list contains duplicates, non-empty entries on modes 0-3, or targets the current creator.
+    error InvalidTeamSplit();
+
     /// @notice Thrown when a pool references an unsupported vault routing mode.
     error InvalidVaultMode();
+
+    /// @notice Thrown when proposing a native CTO takeover before the 7-day minimum token age elapses.
+    error CtoTooEarly();
+
+    /// @notice Thrown when proposing a native CTO takeover during the 14-day post-veto cooldown window.
+    error CtoVetoCooldownActive();
+
+    /// @notice Thrown when proposing a native CTO takeover on a pool that already has an active proposal.
+    error CtoAlreadyPending();
+
+    /// @notice Thrown when vetoing, cancelling, or executing a native CTO takeover with no active proposal.
+    error NoPendingCto();
+
+    /// @notice Thrown when the global cap of active native CTO proposals has been reached.
+    error CtoProposalLimitReached();
+
+    /// @notice Thrown when attempting to execute a timelocked action before its execution timestamp.
+    error TimelockNotElapsed();
 
     /*//////////////////////////////////////////////////////////////
                            DAILY ARENA

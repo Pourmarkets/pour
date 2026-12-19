@@ -134,6 +134,18 @@ struct PoolConfig {
     bytes32 xHandleHash;
 }
 
+/// @notice Pending timelocked native community takeover (CTO) proposal stored per pool in `LaunchHook`.
+struct PendingCtoTakeover {
+    /// @notice Proposed replacement creator wallet (and primary lead for `TEAM_CTO_SPLIT`).
+    address proposedLead;
+    /// @notice Unix timestamp when governance submitted the proposal.
+    uint40 proposedAt;
+    /// @notice Earliest unix timestamp when governance may execute the takeover after the 48-hour timelock.
+    uint40 executableAt;
+    /// @notice True while the proposal awaits execution, veto, or cancellation.
+    bool active;
+}
+
 /// @title IAssetRegistry
 /// @notice Read-only interface to the canonical quote and hard-asset reward registry.
 interface IAssetRegistry {

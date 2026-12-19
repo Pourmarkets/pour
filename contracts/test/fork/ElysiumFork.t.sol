@@ -1515,6 +1515,170 @@ contract ElysiumForkTest is Test {
         verifier.verifyWithInput(vInput);
     }
 
+    /// @notice Verifies full native CTO lifecycle for Mode 4 (`TEAM_CTO_SPLIT`) and Mode 0 (`HARD_ASSET_DIVIDEND`)
+    ///         on the pinned Elysium mainnet fork (`99901`), including age gate, cap=3, veto+14d cooldown, and fee routing.
+    function test_fork_nativeCtoTakeoverMode4AndMode0EndToEnd() public {
+        ForkStack memory s = _deployForkStack();
+        address oldDev2 = makeAddr("forkOldDev2");
+        address ctoLead = makeAddr("forkCtoLead");
+        address ctoPartner = makeAddr("forkCtoPartner");
+
+        vm.deal(creator, 20 ether);
+        vm.deal(trader, 50 ether);
+
+        SplitRecipient[] memory oldSplits = new SplitRecipient[](2);
+        oldSplits[0] = SplitRecipient({account: creator, bps: 7000});
+        oldSplits[1] = SplitRecipient({account: oldDev2, bps: 3000});
+        SplitRecipient[] memory newSplits = new SplitRecipient[](2);
+        newSplits[0] = SplitRecipient({account: ctoLead, bps: 6000});
+        newSplits[1] = SplitRecipient({account: ctoPartner, bps: 4000});
+
+        (address teamToken, bytes32 rawTeamPoolId) =
+            _launchForkPool(s, VaultMode.TEAM_CTO_SPLIT, address(0), oldSplits, 2_100_000);
+        (address divToken, bytes32 rawDivPoolId) =
+            _launchForkPool(s, VaultMode.HARD_ASSET_DIVIDEND, WNVDAX, new SplitRecipient[](0), 2_400_000);
+        (address capToken1,) = _launchForkPool(s, VaultMode.TEAM_CTO_SPLIT, address(0), oldSplits, 2_700_000);
+        (address capToken2,) = _launchForkPool(s, VaultMode.TEAM_CTO_SPLIT, address(0), oldSplits, 3_000_000);
+
+        PoolId teamPoolId = PoolId.wrap(rawTeamPoolId);
+        PoolId divPoolId = PoolId.wrap(rawDivPoolId);
+        (Currency t0, Currency t1, uint24 tf, int24 tts, IHooks th) = s.hook.poolKeys(teamPoolId);
+        PoolKey memory teamKey = PoolKey({currency0: t0, currency1: t1, fee: tf, tickSpacing: tts, hooks: th});
+        (Currency d0, Currency d1, uint24 df, int24 dts, IHooks dh) = s.hook.poolKeys(divPoolId);
+        PoolKey memory divKey = PoolKey({currency0: d0, currency1: d1, fee: df, tickSpacing: dts, hooks: dh});
+
+        // Pre-CTO swap accrues fees to original Mode 4 team splits.
+        vm.prank(trader, trader);
+        assertGt(s.zapRouter.buyExactHype{value: 5 ether}(teamKey, 1, address(0), 0, vm.getBlockTimestamp() + 60), 0);
+        if (s.hook.pendingPoolCreatorFees(teamPoolId) > 0) {
+            s.hook.flushPoolCreatorFees(teamPoolId);
+        }
+        uint256 old1Before = s.hook.teamClaimable(creator, address(0));
+        uint256 old2Before = s.hook.teamClaimable(oldDev2, address(0));
+        assertGt(old1Before, 0);
+        assertGt(old2Before, 0);
+
+        // < 7 days reverts CtoTooEarly.
+        vm.prank(governance);
+        vm.expectRevert(PourErrors.CtoTooEarly.selector);
+        s.hook.proposeCtoTakeover(teamToken, ctoLead, newSplits);
+
+        // Warp 7 days, fill global proposal cap of 3, and verify 4th proposal reverts.
+        skip(7 days);
+        vm.startPrank(governance);
+        s.hook.proposeCtoTakeover(teamToken, ctoLead, newSplits);
+        s.hook.proposeCtoTakeover(capToken1, ctoLead, newSplits);
+        s.hook.proposeCtoTakeover(capToken2, ctoLead, newSplits);
+        assertEq(s.hook.activeCtoProposalCount(), 3);
+        vm.expectRevert(PourErrors.CtoProposalLimitReached.selector);
+        s.hook.proposeCtoTakeover(divToken, ctoLead, new SplitRecipient[](0));
+        vm.stopPrank();
+
+        // Creator veto clears teamToken proposal and enforces 14-day cooldown.
+        vm.prank(creator);
+        s.hook.vetoCtoTakeover(teamToken);
+        assertEq(s.hook.activeCtoProposalCount(), 2);
+
+        vm.prank(governance);
+        vm.expectRevert(PourErrors.CtoVetoCooldownActive.selector);
+        s.hook.proposeCtoTakeover(teamToken, ctoLead, newSplits);
+
+        // Freed slot accepts Mode 0 proposal; wait 14d cooldown and re-propose Mode 4.
+        vm.prank(governance);
+        s.hook.proposeCtoTakeover(divToken, ctoLead, new SplitRecipient[](0));
+        assertEq(s.hook.activeCtoProposalCount(), 3);
+
+        skip(14 days);
+        vm.prank(governance);
+        s.hook.cancelCtoTakeover(capToken2);
+        vm.prank(governance);
+        s.hook.proposeCtoTakeover(teamToken, ctoLead, newSplits);
+
+        // Execute both after 48h timelock.
+        skip(48 hours);
+        vm.prank(governance);
+        s.hook.executeCtoTakeover(teamToken);
+        vm.prank(governance);
+        s.hook.executeCtoTakeover(divToken);
+
+        // Verify Mode 4 state transfer, untouched old claimables, and post-CTO swap routing to new team splits.
+        (,, address teamCreator,,,,, bool teamIsCto,,,,) = s.hook.poolConfigs(teamPoolId);
+        assertEq(teamCreator, ctoLead);
+        assertTrue(teamIsCto);
+        assertEq(s.hook.teamClaimable(creator, address(0)), old1Before);
+        assertEq(s.hook.teamClaimable(oldDev2, address(0)), old2Before);
+        assertEq(s.hook.teamClaimable(ctoLead, address(0)), 0);
+
+        vm.prank(trader, trader);
+        assertGt(s.zapRouter.buyExactHype{value: 5 ether}(teamKey, 1, address(0), 0, vm.getBlockTimestamp() + 60), 0);
+        if (s.hook.pendingPoolCreatorFees(teamPoolId) > 0) {
+            s.hook.flushPoolCreatorFees(teamPoolId);
+        }
+        assertEq(s.hook.teamClaimable(creator, address(0)), old1Before);
+        assertEq(s.hook.teamClaimable(oldDev2, address(0)), old2Before);
+        uint256 new1After = s.hook.teamClaimable(ctoLead, address(0));
+        uint256 new2After = s.hook.teamClaimable(ctoPartner, address(0));
+        assertGt(new1After, 0);
+        assertGt(new2After, 0);
+        assertApproxEqAbs(new1After * 4000, new2After * 6000, 10_000);
+
+        // Old creator loses fee authority; new CTO lead can lower fee.
+        vm.prank(creator);
+        vm.expectRevert(PourErrors.Unauthorized.selector);
+        s.hook.lowerTotalFee(rawTeamPoolId, 100);
+        vm.prank(ctoLead);
+        s.hook.lowerTotalFee(rawTeamPoolId, 100);
+
+        // Verify Mode 0 transferred creator without altering wNVDAx dividend routing.
+        (,, address divCreator,,,,, bool divIsCto,, VaultMode divMode, address divReward,) =
+            s.hook.poolConfigs(divPoolId);
+        assertEq(divCreator, ctoLead);
+        assertTrue(divIsCto);
+        assertEq(uint8(divMode), uint8(VaultMode.HARD_ASSET_DIVIDEND));
+        assertEq(divReward, WNVDAX);
+
+        uint256 ctoLeadClaimBeforeDiv = s.hook.teamClaimable(ctoLead, address(0));
+        vm.prank(trader, trader);
+        assertGt(s.zapRouter.buyExactHype{value: 4 ether}(divKey, 1, address(0), 0, vm.getBlockTimestamp() + 60), 0);
+        if (s.hook.pendingPoolCreatorFees(divPoolId) > 0) {
+            s.hook.flushPoolCreatorFees(divPoolId);
+        }
+        (,,,, uint256 pendingDiv,,,,,) = s.dividendVault.tokenStates(divToken);
+        assertGt(pendingDiv, 0, "Mode 0 post-CTO fee must still route to dividendVault");
+        assertEq(s.hook.teamClaimable(ctoLead, address(0)), ctoLeadClaimBeforeDiv);
+    }
+
+    function _launchForkPool(
+        ForkStack memory s,
+        VaultMode mode,
+        address rewardAsset,
+        SplitRecipient[] memory splits,
+        uint256 saltStart
+    ) internal returns (address token, bytes32 rawPoolId) {
+        (bytes32 userSalt,) = _mineClientSalt(address(s.memeImpl), address(s.factory), creator, saltStart);
+        vm.prank(creator);
+        (token, rawPoolId) = s.factory
+            .launch(
+                LaunchParams({
+                    name: "Fork CTO Pool",
+                    symbol: "FCTO",
+                    quoteAsset: address(0),
+                    totalFeeBps: 200,
+                    antiSniperEnabled: false,
+                    vaultMode: mode,
+                    dividendRewardAsset: rewardAsset,
+                    xHandleHash: bytes32(0),
+                    teamSplits: splits,
+                    ctoOriginAddress: address(0),
+                    userSalt: userSalt,
+                    saltSig: "",
+                    saltDeadline: 0,
+                    devBuyQuote: 0,
+                    minDevTokensOut: 0
+                })
+            );
+    }
+
     function _deployForkStack() internal returns (ForkStack memory s) {
         vm.deal(governance, 50 ether);
         DeployPour deploy = new DeployPour();
