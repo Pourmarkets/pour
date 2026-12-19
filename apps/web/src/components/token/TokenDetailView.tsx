@@ -8,7 +8,7 @@ import {
   formatPriceChange24h,
 } from '@pour/shared';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { ExternalLink, Globe, Send, ShieldAlert } from 'lucide-react';
+import { ExternalLink, Globe, Pencil, Send, ShieldAlert } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
 import { type Address, getAddress, isAddress, zeroAddress } from 'viem';
@@ -17,6 +17,7 @@ import { PourMark } from '@/components/brand/PourMark';
 import { CandleChart } from '@/components/token/CandleChart';
 import { ClaimableDividendBox } from '@/components/token/ClaimableDividendBox';
 import { ReferralShareBox } from '@/components/token/ReferralShareBox';
+import { TokenEditMetadataModal } from '@/components/token/TokenEditMetadataModal';
 import { TradeAndDividendFeed } from '@/components/token/TradeAndDividendFeed';
 import { XBeneficiaryCard } from '@/components/token/XBeneficiaryCard';
 import { ZapTradePanel } from '@/components/token/ZapTradePanel';
@@ -102,6 +103,7 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
   const pourLensAddress = webConfig.contracts.pourLens;
   const lensConfigured = pourLensAddress !== zeroAddress;
   const [nowSeconds, setNowSeconds] = useState<number>(0);
+  const [editDetailsOpen, setEditDetailsOpen] = useState<boolean>(false);
   const trimmed = address.trim();
   const normalizedAddress =
     trimmed.length > 0 && isAddress(trimmed) && getAddress(trimmed) !== zeroAddress
@@ -119,6 +121,10 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
       window.clearInterval(timer);
     };
   }, [mounted]);
+
+  useEffect(() => {
+    setEditDetailsOpen(false);
+  }, [account, normalizedAddress]);
 
   const { status: wsStatus, lastDataAtMs: wsLastDataAtMs } = useLiveStream({
     tokenAddress: normalizedAddress,
@@ -367,6 +373,12 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
   const referencePriceUsd = token.price24hRefUsd ?? candles[0]?.open ?? null;
   const change24hPct = computePriceChange24hPct(token.priceUsd, referencePriceUsd);
   const isUp = change24hPct !== null && change24hPct >= 0;
+  const canEditMetadata =
+    mounted &&
+    isConnected &&
+    Boolean(account) &&
+    token.creator !== zeroAddress &&
+    account!.toLowerCase() === token.creator.toLowerCase();
 
   return (
     <div className={`min-h-[85vh] min-w-0 pb-16 lg:pb-0 ${className}`.trim()}>
@@ -421,6 +433,16 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
               ${token.symbol} · {formatShortMonoAddress(token.address)}
             </p>
             <CopyAddress address={token.address} className="px-2 py-0.5 text-[11px]" />
+            {canEditMetadata && (
+              <button
+                type="button"
+                onClick={() => setEditDetailsOpen(true)}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--line)] bg-[var(--raise)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--ink)] transition-colors hover:border-[var(--ink)]"
+              >
+                <Pencil className="h-3 w-3" aria-hidden="true" />
+                <span>Edit details</span>
+              </button>
+            )}
           </div>
           {indexerDetail?.metadata?.description && (
             <p
@@ -551,6 +573,15 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
           />
         </div>
       </div>
+      {canEditMetadata && (
+        <TokenEditMetadataModal
+          open={editDetailsOpen && canEditMetadata}
+          tokenAddress={getAddress(token.address)}
+          tokenSymbol={token.symbol}
+          initialMetadata={indexerDetail?.metadata ?? null}
+          onClose={() => setEditDetailsOpen(false)}
+        />
+      )}
     </div>
   );
 }
