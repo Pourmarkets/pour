@@ -27,6 +27,8 @@ import {
   type TokenSort,
   type UnclaimedXVaultPage,
   UnclaimedXVaultPageSchema,
+  type UpdateTokenMetadataResponse,
+  UpdateTokenMetadataResponseSchema,
   type UploadTokenImageResponse,
   UploadTokenImageResponseSchema,
 } from './schemas';
@@ -94,6 +96,16 @@ export interface ClaimAttestationInput {
 export interface UploadTokenImageInput {
   readonly tokenAddress: Address | string;
   readonly file: Blob | Uint8Array;
+  readonly signature: string;
+  readonly timestamp: number;
+}
+
+export interface UpdateTokenMetadataInput {
+  readonly tokenAddress: Address | string;
+  readonly description?: string | null;
+  readonly xUrl?: string | null;
+  readonly websiteUrl?: string | null;
+  readonly telegramUrl?: string | null;
   readonly signature: string;
   readonly timestamp: number;
 }
@@ -420,6 +432,34 @@ export function createApiClient(options: ApiClientOptions = {}) {
         'token image upload',
       );
     },
+
+    async updateTokenMetadata(input: UpdateTokenMetadataInput): Promise<UpdateTokenMetadataResponse> {
+      const normalized = normalizeNonZeroAddress(input.tokenAddress, 'token');
+      const liveUrl = requireLiveBaseUrl();
+      const res = await fetchFn(buildUrl(liveUrl, `/v1/tokens/${normalized}/metadata`), {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-pour-signature': input.signature,
+          'x-pour-timestamp': String(input.timestamp),
+        },
+        body: JSON.stringify({
+          description: input.description ?? null,
+          xUrl: input.xUrl ?? null,
+          websiteUrl: input.websiteUrl ?? null,
+          telegramUrl: input.telegramUrl ?? null,
+        }),
+        signal: AbortSignal.timeout(WRITE_TIMEOUT_MS),
+      });
+      if (!res.ok) {
+        throw await parseErrorResponse(res);
+      }
+      return parseWithSchema(
+        UpdateTokenMetadataResponseSchema,
+        await readJsonBody(res, 'token metadata update'),
+        'token metadata update',
+      );
+    },
   };
 }
 
@@ -441,3 +481,5 @@ export const requestClaimAttestation = (payload: ClaimAttestationInput) =>
 export const reserveVanitySalt = (creator: Address | string) => defaultApiClient.reserveVanitySalt(creator);
 export const uploadTokenImage = (input: UploadTokenImageInput) =>
   defaultApiClient.uploadTokenImage(input);
+export const updateTokenMetadata = (input: UpdateTokenMetadataInput) =>
+  defaultApiClient.updateTokenMetadata(input);

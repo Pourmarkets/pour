@@ -8,7 +8,7 @@ import {
   formatPriceChange24h,
 } from '@pour/shared';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { ShieldAlert } from 'lucide-react';
+import { ExternalLink, Globe, Send, ShieldAlert } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
 import { type Address, getAddress, isAddress, zeroAddress } from 'viem';
@@ -422,6 +422,55 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
             </p>
             <CopyAddress address={token.address} className="px-2 py-0.5 text-[11px]" />
           </div>
+          {indexerDetail?.metadata?.description && (
+            <p
+              data-testid="token-description"
+              className="mt-2 max-w-2xl text-sm leading-relaxed text-[var(--ink2)]"
+            >
+              {indexerDetail.metadata.description}
+            </p>
+          )}
+          {(indexerDetail?.metadata?.xUrl?.startsWith('https://') ||
+            indexerDetail?.metadata?.websiteUrl?.startsWith('https://') ||
+            indexerDetail?.metadata?.telegramUrl?.startsWith('https://')) && (
+            <div data-testid="token-social-links" className="mt-2.5 flex flex-wrap items-center gap-2">
+              {indexerDetail.metadata.xUrl?.startsWith('https://') && (
+                <a
+                  href={indexerDetail.metadata.xUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[var(--line)] bg-[var(--raise)] px-3 py-1 text-xs font-semibold text-[var(--ink)] transition-colors hover:border-[var(--ink)]"
+                >
+                  <span>X</span>
+                  <ExternalLink className="h-3 w-3 opacity-70" aria-hidden="true" />
+                </a>
+              )}
+              {indexerDetail.metadata.websiteUrl?.startsWith('https://') && (
+                <a
+                  href={indexerDetail.metadata.websiteUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[var(--line)] bg-[var(--raise)] px-3 py-1 text-xs font-semibold text-[var(--ink)] transition-colors hover:border-[var(--ink)]"
+                >
+                  <Globe className="h-3 w-3 opacity-70" aria-hidden="true" />
+                  <span>Website</span>
+                  <ExternalLink className="h-3 w-3 opacity-70" aria-hidden="true" />
+                </a>
+              )}
+              {indexerDetail.metadata.telegramUrl?.startsWith('https://') && (
+                <a
+                  href={indexerDetail.metadata.telegramUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[var(--line)] bg-[var(--raise)] px-3 py-1 text-xs font-semibold text-[var(--ink)] transition-colors hover:border-[var(--ink)]"
+                >
+                  <Send className="h-3 w-3 opacity-70" aria-hidden="true" />
+                  <span>Telegram</span>
+                  <ExternalLink className="h-3 w-3 opacity-70" aria-hidden="true" />
+                </a>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
