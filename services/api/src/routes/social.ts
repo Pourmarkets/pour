@@ -68,16 +68,17 @@ function timingSafeEqualStrings(a: string, b: string): boolean {
   return timingSafeEqual(bufA, bufB);
 }
 
-function buildOAuthStateCookie(value: string, maxAgeSeconds: number, isProduction: boolean): string {
+/** Builds the OAuth state cookie: SameSite=None; Secure; Partitioned in prod so cross-site web->API fetch sends it. */
+export function buildOAuthStateCookie(value: string, maxAgeSeconds: number, isProduction: boolean): string {
   const parts = [
     `${OAUTH_STATE_COOKIE_NAME}=${value}`,
     `Max-Age=${maxAgeSeconds}`,
     'Path=/',
     'HttpOnly',
-    'SameSite=Lax',
+    isProduction ? 'SameSite=None' : 'SameSite=Lax',
   ];
   if (isProduction) {
-    parts.push('Secure');
+    parts.push('Secure', 'Partitioned');
   }
   return parts.join('; ');
 }

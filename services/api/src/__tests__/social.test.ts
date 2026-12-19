@@ -12,6 +12,7 @@ import {
   MAX_CLAIM_ATTESTATION_TTL_SECONDS,
   OAUTH_STATE_COOKIE_NAME,
   OAuthStateStore,
+  buildOAuthStateCookie,
   createXOAuthClient,
 } from '../routes/social.js';
 import { InMemoryApiRepository } from '../store.js';
@@ -466,6 +467,14 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
     });
     expect(matchedRes.statusCode).toBe(200);
     expect(String(matchedRes.headers['set-cookie'] ?? '')).toContain('Max-Age=0');
+
+    // Production uses SameSite=None; Secure; Partitioned so cross-site pourmarkets.xyz -> Railway API works
+    const prodCookie = buildOAuthStateCookie('abc123', 600, true);
+    expect(prodCookie).toContain('HttpOnly');
+    expect(prodCookie).toContain('SameSite=None');
+    expect(prodCookie).toContain('Secure');
+    expect(prodCookie).toContain('Partitioned');
+
     await app.close();
   });
 
