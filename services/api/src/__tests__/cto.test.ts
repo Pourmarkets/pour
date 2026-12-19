@@ -659,6 +659,54 @@ describe('CTO API routes (/v1/cto/applications)', () => {
     await app.close();
   });
 
+  it('prevents concurrent duplicate active applications during the RPC check window (InMemory)', async () => {
+    let release!: () => void;
+    let resolveBoth!: () => void;
+    let entered = 0;
+    const bothEntered = new Promise<void>((resolve) => {
+      resolveBoth = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const reader: CtoOnChainReader = {
+      checkApplicationEligibility: vi.fn(async () => {
+        entered += 1;
+        if (entered >= 2) resolveBoth();
+        await gate;
+        return {
+          applicantBalanceWei: CTO_MIN_APPLICANT_BALANCE_WEI,
+          creatorBalanceWei: 0n,
+          pendingProposalActive: false,
+          vetoCooldownUntil: 0,
+        };
+      }),
+      getHookGovernance: vi.fn(() => Promise.resolve(GOVERNANCE.address)),
+    };
+    const { app, repo } = makeTestApp({ reader });
+    const req = await signApplicationBody({
+      signer: APPLICANT,
+      tokenAddress: TOKEN_MODE0,
+      applicant: APPLICANT.address,
+      vaultMode: 0,
+      timestamp: BASE_NOW,
+      body: { reason: VALID_REASON, proofUrl: VALID_PROOF, xUrl: '@community' },
+    });
+
+    const p1 = app.inject({ method: 'POST', url: '/v1/cto/applications', headers: req.headers, payload: req.payload });
+    const p2 = app.inject({ method: 'POST', url: '/v1/cto/applications', headers: req.headers, payload: req.payload });
+    await bothEntered;
+    release();
+
+    const [r1, r2] = await Promise.all([p1, p2]);
+    const statuses = [r1.statusCode, r2.statusCode].sort((a, b) => a - b);
+    expect(statuses).toEqual([201, 409]);
+    const conflict = r1.statusCode === 409 ? r1 : r2;
+    expect(conflict.json().error.code).toBe('DUPLICATE_APPLICATION');
+    expect(repo.ctoApplicationsMap.size).toBe(1);
+    await app.close();
+  });
+
   it('allows governance wallet to reject pending application and blocks non-governance or non-pending', async () => {
     const { app } = makeTestApp();
     const createReq = await signApplicationBody({
@@ -1021,5 +1069,81 @@ describe('PostgresApiRepository CTO persistence against real PostgreSQL (PGlite)
     expect(rejected?.status).toBe('rejected');
     expect(rejected?.reviewNote).toBe('Duplicate');
     expect(await repo.rejectCtoApplication('app-1', 'Again', BASE_NOW + 11)).toBeNull();
+  });
+
+  it('serializes concurrent POST /v1/cto/applications via advisory lock in Postgres (PGlite)', async () => {
+    await db.insert(schema.tokens).values({
+      address: TOKEN_MODE0,
+      poolId: b32(20),
+      name: 'PG Race',
+      symbol: 'RACE',
+      creator: CREATOR.address,
+      quoteAsset: zeroAddress,
+      vaultMode: 0,
+      dividendRewardAsset: zeroAddress,
+      xHandleHash: b32(0),
+      xHandle: null,
+      isCto: false,
+      ctoOriginAddress: null,
+      totalFeeBps: 200,
+      feeLocked: false,
+      antiSniperEnabled: false,
+      tokenIsCurrency0: true,
+      launchedAt: OLD_LAUNCH,
+      launchBlock: 10n,
+      launchTxHash: b32(21),
+    });
+
+    let release!: () => void;
+    let resolveBoth!: () => void;
+    let entered = 0;
+    const bothEntered = new Promise<void>((resolve) => {
+      resolveBoth = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const reader: CtoOnChainReader = {
+      checkApplicationEligibility: vi.fn(async () => {
+        entered += 1;
+        if (entered >= 2) resolveBoth();
+        await gate;
+        return {
+          applicantBalanceWei: CTO_MIN_APPLICANT_BALANCE_WEI,
+          creatorBalanceWei: 0n,
+          pendingProposalActive: false,
+          vetoCooldownUntil: 0,
+        };
+      }),
+      getHookGovernance: vi.fn(() => Promise.resolve(GOVERNANCE.address)),
+    };
+    const config = loadApiConfig({
+      NODE_ENV: 'test',
+      CHAIN_ID: String(CHAIN_ID),
+      DATABASE_URL: 'postgres://localhost:5432/pour_test',
+    });
+    const { app } = buildApiApp({ config, repo, ctoOnChainReader: reader, now: () => BASE_NOW });
+    const req = await signApplicationBody({
+      signer: APPLICANT,
+      tokenAddress: TOKEN_MODE0,
+      applicant: APPLICANT.address,
+      vaultMode: 0,
+      timestamp: BASE_NOW,
+      body: { reason: VALID_REASON, proofUrl: VALID_PROOF, xUrl: '@race' },
+    });
+
+    const p1 = app.inject({ method: 'POST', url: '/v1/cto/applications', headers: req.headers, payload: req.payload });
+    const p2 = app.inject({ method: 'POST', url: '/v1/cto/applications', headers: req.headers, payload: req.payload });
+    await bothEntered;
+    release();
+
+    const [r1, r2] = await Promise.all([p1, p2]);
+    const statuses = [r1.statusCode, r2.statusCode].sort((a, b) => a - b);
+    expect(statuses).toEqual([201, 409]);
+    const conflict = r1.statusCode === 409 ? r1 : r2;
+    expect(conflict.json().error.code).toBe('DUPLICATE_APPLICATION');
+    const rows = await db.select().from(schema.ctoApplications);
+    expect(rows).toHaveLength(1);
+    await app.close();
   });
 });

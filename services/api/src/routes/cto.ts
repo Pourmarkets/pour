@@ -354,7 +354,14 @@ export function registerCtoRoutes(app: FastifyInstance, deps: CtoRouteDeps): voi
         updatedAt: nowSeconds,
       };
 
-      await deps.repo.createCtoApplication(record);
+      const created = await deps.repo.createCtoApplication(record);
+      if (!created) {
+        throw new ApiError(
+          409,
+          'DUPLICATE_APPLICATION',
+          'An active CTO application already exists for this wallet and token',
+        );
+      }
       return reply.code(201).send({
         application: formatCtoApplicationResponse(record),
       });

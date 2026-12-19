@@ -308,7 +308,7 @@ export interface PourApiRepository {
   listRecentClaims(query?: ClaimsQuery): Promise<readonly ClaimEventItem[]>;
   getTokenCtoMeta(address: Address): Promise<TokenCtoMeta | null>;
   hasActiveCtoApplication(tokenAddress: Address, applicant: Address): Promise<boolean>;
-  createCtoApplication(record: CtoApplicationRecord): Promise<void>;
+  createCtoApplication(record: CtoApplicationRecord): Promise<boolean>;
   getCtoApplicationById(id: string): Promise<CtoApplicationRecord | null>;
   listCtoApplications(query: CtoApplicationListQuery): Promise<CtoApplicationPageResult>;
   rejectCtoApplication(id: string, reviewNote: string | null, updatedAt: number): Promise<CtoApplicationRecord | null>;
@@ -1904,31 +1904,54 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
     return row !== undefined;
   }
 
-  async createCtoApplication(record: CtoApplicationRecord): Promise<void> {
-    await this.db.insert(ctoApplications).values({
-      id: record.id,
-      tokenAddress: record.tokenAddress.toLowerCase(),
-      applicant: record.applicant.toLowerCase(),
-      status: record.status,
-      reason: record.reason,
-      proofUrl: record.proofUrl,
-      xUrl: record.xUrl,
-      websiteUrl: record.websiteUrl,
-      telegramUrl: record.telegramUrl,
-      proposedSplitsJson: JSON.stringify(
-        record.proposedSplits.map((split) => ({
-          account: getAddress(split.account),
-          bps: split.bps,
-        })),
-      ),
-      creatorBalanceWei: record.creatorBalanceWei,
-      applicantBalanceWei: record.applicantBalanceWei,
-      reviewNote: record.reviewNote,
-      proposeTxHash: record.proposeTxHash ? record.proposeTxHash.toLowerCase() : null,
-      executeTxHash: record.executeTxHash ? record.executeTxHash.toLowerCase() : null,
-      executableAt: record.executableAt,
-      createdAt: record.createdAt,
-      updatedAt: record.updatedAt,
+  async createCtoApplication(record: CtoApplicationRecord): Promise<boolean> {
+    const tokenLower = record.tokenAddress.toLowerCase();
+    const applicantLower = record.applicant.toLowerCase();
+    const lockKey = `cto_app:${tokenLower}:${applicantLower}`;
+
+    return this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`);
+      const [existing] = await tx
+        .select({ id: ctoApplications.id })
+        .from(ctoApplications)
+        .where(
+          and(
+            eq(ctoApplications.tokenAddress, tokenLower),
+            eq(ctoApplications.applicant, applicantLower),
+            inArray(ctoApplications.status, ['pending', 'proposed']),
+          ),
+        )
+        .limit(1);
+      if (existing) {
+        return false;
+      }
+
+      await tx.insert(ctoApplications).values({
+        id: record.id,
+        tokenAddress: tokenLower,
+        applicant: applicantLower,
+        status: record.status,
+        reason: record.reason,
+        proofUrl: record.proofUrl,
+        xUrl: record.xUrl,
+        websiteUrl: record.websiteUrl,
+        telegramUrl: record.telegramUrl,
+        proposedSplitsJson: JSON.stringify(
+          record.proposedSplits.map((split) => ({
+            account: getAddress(split.account),
+            bps: split.bps,
+          })),
+        ),
+        creatorBalanceWei: record.creatorBalanceWei,
+        applicantBalanceWei: record.applicantBalanceWei,
+        reviewNote: record.reviewNote,
+        proposeTxHash: record.proposeTxHash ? record.proposeTxHash.toLowerCase() : null,
+        executeTxHash: record.executeTxHash ? record.executeTxHash.toLowerCase() : null,
+        executableAt: record.executableAt,
+        createdAt: record.createdAt,
+        updatedAt: record.updatedAt,
+      });
+      return true;
     });
   }
 
@@ -2673,11 +2696,22 @@ export class InMemoryApiRepository implements PourApiRepository {
     return Promise.resolve(false);
   }
 
-  createCtoApplication(record: CtoApplicationRecord): Promise<void> {
+  createCtoApplication(record: CtoApplicationRecord): Promise<boolean> {
+    const tokenLower = record.tokenAddress.toLowerCase();
+    const applicantLower = record.applicant.toLowerCase();
+    for (const row of this.ctoApplicationsMap.values()) {
+      if (
+        row.tokenAddress === tokenLower &&
+        row.applicant === applicantLower &&
+        (row.status === 'pending' || row.status === 'proposed')
+      ) {
+        return Promise.resolve(false);
+      }
+    }
     this.ctoApplicationsMap.set(record.id, {
       id: record.id,
-      tokenAddress: record.tokenAddress.toLowerCase(),
-      applicant: record.applicant.toLowerCase(),
+      tokenAddress: tokenLower,
+      applicant: applicantLower,
       status: record.status,
       reason: record.reason,
       proofUrl: record.proofUrl,
@@ -2699,7 +2733,7 @@ export class InMemoryApiRepository implements PourApiRepository {
       createdAt: record.createdAt,
       updatedAt: record.updatedAt,
     });
-    return Promise.resolve();
+    return Promise.resolve(true);
   }
 
   getCtoApplicationById(id: string): Promise<CtoApplicationRecord | null> {
