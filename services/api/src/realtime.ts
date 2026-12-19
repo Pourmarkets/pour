@@ -43,7 +43,9 @@ export function createRealtimeBroadcaster(
   let dividendsInitialized = false;
   let claimsInitialized = false;
   let lastStatsKey: string | null = null;
+  let lastActivityKey: string | null = null;
   let lastStatsBroadcastMs = 0;
+  let lastFanoutMs = 0;
   let prevStatsSubscribers = 0;
   let lastArenaKey: string | null = null;
   const seenLaunches = new Set<string>();
@@ -104,12 +106,31 @@ export function createRealtimeBroadcaster(
         stats.dailyPotHype,
         stats.totalDividendsPaidUsd,
         stats.totalUnclaimedXUsd,
+        stats.totalPourBurned,
         stats.freshnessState,
+      ].join('|');
+      // Decouple heavy DB fanout from indexedBlock ticks (~10 blocks/s on Elysium)
+      const activityKey = [
+        stats.totalLaunches,
+        stats.totalVolume24hUsd,
+        stats.totalDividendsPaidUsd,
+        stats.totalUnclaimedXUsd,
+        stats.totalPourBurned,
+        stats.dailyPotHype,
       ].join('|');
 
       const nowMs = getNowMs();
       const statsChanged = statsKey !== lastStatsKey;
       lastStatsKey = statsKey;
+      const activityChanged = activityKey !== lastActivityKey;
+      lastActivityKey = activityKey;
+      const fanoutSafetyDue =
+        statsHeartbeatMs > 0 && nowMs - lastFanoutMs >= statsHeartbeatMs;
+      const shouldFanout = !initialized || activityChanged || fanoutSafetyDue;
+      if (shouldFanout) {
+        lastFanoutMs = nowMs;
+      }
+
       const statsSubscribers = wsHub.getChannelSubscriberCount('stats');
       const statsHeartbeatDue =
         statsHeartbeatMs > 0 && nowMs - lastStatsBroadcastMs >= statsHeartbeatMs;
@@ -127,7 +148,7 @@ export function createRealtimeBroadcaster(
       }
       prevStatsSubscribers = statsSubscribers;
 
-      if (wsHub.getChannelSubscriberCount('launches') > 0) {
+      if (wsHub.getChannelSubscriberCount('launches') > 0 && shouldFanout) {
         const latestPage = await repo.listTokens({
           filter: 'all',
           sort: 'newest',
@@ -148,7 +169,7 @@ export function createRealtimeBroadcaster(
         }
       }
 
-      if (wsHub.getChannelSubscriberCount('arena') > 0 && (statsChanged || lastArenaKey === null)) {
+      if (wsHub.getChannelSubscriberCount('arena') > 0 && (shouldFanout || lastArenaKey === null)) {
         const arena = await repo.getArenaLeaderboard();
         const arenaKey = [
           arena.epoch,
@@ -166,65 +187,77 @@ export function createRealtimeBroadcaster(
         }
       }
 
-      const hasGlobalSwapReader = typeof repo.listRecentSwaps === 'function';
-      if (hasGlobalSwapReader && wsHub.getChannelSubscriberCount('trades') > 0) {
-        const recentGlobalSwaps = await repo.listRecentSwaps!(MAX_EVENT_BATCH);
-        if (!globalSwapsInitialized) {
-          for (const swap of recentGlobalSwaps) {
-            recordBounded(seenGlobalSwaps, swap.id, MAX_SEEN_EVENTS);
-          }
-          globalSwapsInitialized = true;
-        } else {
-          const freshGlobalSwaps = recentGlobalSwaps
-            .filter((swap) => !seenGlobalSwaps.has(swap.id))
-            .reverse();
-          for (const swap of freshGlobalSwaps) {
-            recordBounded(seenGlobalSwaps, swap.id, MAX_SEEN_EVENTS);
-            wsHub.broadcastTrade(swap.token, swap);
-          }
-        }
-      }
-
       const subscribedTokens = wsHub.getSubscribedTokenAddresses();
-      const activeLower = new Set(subscribedTokens.map((addr) => addr.toLowerCase()));
-      for (const tracked of seenSwapsByToken.keys()) {
-        if (!activeLower.has(tracked)) {
-          seenSwapsByToken.delete(tracked);
-        }
-      }
+      const hasTradesSubscribers = wsHub.getChannelSubscriberCount('trades') > 0;
+      const hasGlobalSwapReader = typeof repo.listRecentSwaps === 'function';
 
-      for (const tokenAddress of subscribedTokens) {
-        const key = tokenAddress.toLowerCase();
-        const missingUntil = missingTokenCache.get(key);
-        if (missingUntil !== undefined) {
-          if (missingUntil > nowMs) continue;
-          missingTokenCache.delete(key);
-        }
-        const seen = seenSwapsByToken.get(key);
-        if (!seen || statsChanged) {
-          const detail = await repo.getTokenDetail(tokenAddress as Address);
-          if (!detail) {
-            recordMissingToken(key, nowMs);
-            continue;
-          }
-          if (!seen) {
-            const initialSet = new Set<string>();
-            for (const swap of detail.recentSwaps) {
-              initialSet.add(swap.id);
+      if (hasGlobalSwapReader) {
+        if (hasTradesSubscribers || subscribedTokens.length > 0) {
+          const recentGlobalSwaps = await repo.listRecentSwaps!(MAX_EVENT_BATCH);
+          if (!globalSwapsInitialized) {
+            for (const swap of recentGlobalSwaps) {
+              recordBounded(seenGlobalSwaps, swap.id, MAX_SEEN_EVENTS);
             }
-            seenSwapsByToken.set(key, initialSet);
+            globalSwapsInitialized = true;
           } else {
-            const newSwaps = detail.recentSwaps.filter((swap) => !seen.has(swap.id)).reverse();
-            for (const swap of newSwaps) {
-              seen.add(swap.id);
-              wsHub.broadcastTokenSwap(tokenAddress, swap);
-              if (!hasGlobalSwapReader) {
-                wsHub.broadcastTrade(tokenAddress, swap);
+            const subscribedTokenMap = new Map<string, Address>();
+            for (const addr of subscribedTokens) {
+              subscribedTokenMap.set(addr.toLowerCase(), addr);
+            }
+            const freshGlobalSwaps = recentGlobalSwaps
+              .filter((swap) => !seenGlobalSwaps.has(swap.id))
+              .reverse();
+            for (const swap of freshGlobalSwaps) {
+              recordBounded(seenGlobalSwaps, swap.id, MAX_SEEN_EVENTS);
+              if (hasTradesSubscribers) {
+                wsHub.broadcastTrade(swap.token, swap);
+              }
+              const subAddr = subscribedTokenMap.get(swap.token.toLowerCase());
+              if (subAddr) {
+                wsHub.broadcastTokenSwap(subAddr, swap);
               }
             }
-            if (seen.size > 200) {
-              const keep = new Set(detail.recentSwaps.map((swap) => swap.id));
-              seenSwapsByToken.set(key, keep);
+          }
+        }
+      } else {
+        const activeLower = new Set(subscribedTokens.map((addr) => addr.toLowerCase()));
+        for (const tracked of seenSwapsByToken.keys()) {
+          if (!activeLower.has(tracked)) {
+            seenSwapsByToken.delete(tracked);
+          }
+        }
+
+        for (const tokenAddress of subscribedTokens) {
+          const key = tokenAddress.toLowerCase();
+          const missingUntil = missingTokenCache.get(key);
+          if (missingUntil !== undefined) {
+            if (missingUntil > nowMs) continue;
+            missingTokenCache.delete(key);
+          }
+          const seen = seenSwapsByToken.get(key);
+          if (!seen || shouldFanout) {
+            const detail = await repo.getTokenDetail(tokenAddress as Address);
+            if (!detail) {
+              recordMissingToken(key, nowMs);
+              continue;
+            }
+            if (!seen) {
+              const initialSet = new Set<string>();
+              for (const swap of detail.recentSwaps) {
+                initialSet.add(swap.id);
+              }
+              seenSwapsByToken.set(key, initialSet);
+            } else {
+              const newSwaps = detail.recentSwaps.filter((swap) => !seen.has(swap.id)).reverse();
+              for (const swap of newSwaps) {
+                seen.add(swap.id);
+                wsHub.broadcastTokenSwap(tokenAddress, swap);
+                wsHub.broadcastTrade(tokenAddress, swap);
+              }
+              if (seen.size > 200) {
+                const keep = new Set(detail.recentSwaps.map((swap) => swap.id));
+                seenSwapsByToken.set(key, keep);
+              }
             }
           }
         }
@@ -232,7 +265,7 @@ export function createRealtimeBroadcaster(
 
       if (
         (wsHub.getChannelSubscriberCount('dividend') > 0 || subscribedTokens.length > 0) &&
-        (!dividendsInitialized || statsChanged)
+        (!dividendsInitialized || shouldFanout)
       ) {
         const recentDividends = await repo.listRecentDividendConversions(MAX_EVENT_BATCH);
         if (!dividendsInitialized) {
@@ -251,7 +284,7 @@ export function createRealtimeBroadcaster(
 
       if (
         (wsHub.getChannelSubscriberCount('claim') > 0 || subscribedTokens.length > 0) &&
-        (!claimsInitialized || statsChanged)
+        (!claimsInitialized || shouldFanout)
       ) {
         const recentClaims = await repo.listRecentClaims({ limit: MAX_EVENT_BATCH });
         if (!claimsInitialized) {

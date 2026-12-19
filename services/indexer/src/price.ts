@@ -2,6 +2,8 @@ import {
   ELYSIUM_ADDRESSES,
   ELYSIUM_V3_WHYPE_USDC_500,
   POOL_MANAGER_ABI,
+  type RetryOptions,
+  V4_HYPE_USDC_POOL_ID,
   computeV4PoolLiquiditySlot,
   computeV4PoolStateSlot,
 } from '@pour/shared';
@@ -16,7 +18,7 @@ import {
   zeroAddress,
 } from 'viem';
 import { formatDecimalFromBigInt, normalizeDecimalString } from './candles.js';
-import type { MulticallClient } from './multicall.js';
+import { type MulticallCallRequest, type MulticallClient, executeMulticall3 } from './multicall.js';
 
 const Q192 = 1n << 192n;
 const WHYPE_USDC_DECIMAL_SHIFT = 10n ** 12n; // WHYPE (18 dec) - USDC (6 dec) = 12
@@ -269,15 +271,61 @@ export function deriveQuoteUsdFromV4HypeSqrtPriceX96(params: {
   return normalizeDecimalString(formatDecimalFromBigInt(scaledUsd, precision, precision));
 }
 
+/**
+ * Converts a Uniswap V4 native `HYPE/USDC` (`currency0 = address(0)` 18d, `currency1 = USDC` 6d)
+ * `sqrtPriceX96` into exact human-unit HYPE/USD decimal string.
+ */
+export function deriveHypeUsdFromV4SqrtPriceX96(
+  sqrtPriceX96: bigint,
+  precision: number = DEFAULT_USD_PRECISION,
+): string | null {
+  if (sqrtPriceX96 <= 0n) {
+    return null;
+  }
+  const scale = 10n ** BigInt(precision);
+  const spSq = sqrtPriceX96 * sqrtPriceX96;
+  if (spSq <= 0n) {
+    return null;
+  }
+  // raw(USDC)/raw(HYPE) = spSq / 2^192 -> human USDC per HYPE = (spSq * 10^12) / 2^192
+  const scaledPrice = (spSq * WHYPE_USDC_DECIMAL_SHIFT * scale) / Q192;
+  if (scaledPrice <= 0n) {
+    return null;
+  }
+  return normalizeDecimalString(formatDecimalFromBigInt(scaledPrice, precision, precision));
+}
+
 export interface ReadLiveQuoteUsdOptions extends ReadLiveHypeUsdOptions {
   readonly poolManager?: Address;
+  readonly v4HypeUsdcPoolId?: Hex;
   readonly v4Pools?: readonly V4QuotePricePoolSpec[];
+  readonly multicallAddress?: Address;
+  readonly retryOptions?: RetryOptions;
+}
+
+function decodeV4SlotWords(
+  slot0Data: Hex | undefined,
+  liqData: Hex | undefined,
+): { readonly sqrtPriceX96: bigint; readonly liquidity: bigint } | null {
+  if (!slot0Data || slot0Data === '0x' || !liqData || liqData === '0x') {
+    return null;
+  }
+  try {
+    const sqrtPriceX96 = BigInt(slot0Data) & MASK_160;
+    const liquidity = BigInt(liqData) & MASK_128;
+    if (sqrtPriceX96 <= 0n || liquidity <= 0n) {
+      return null;
+    }
+    return { sqrtPriceX96, liquidity };
+  } catch {
+    return null;
+  }
 }
 
 /**
- * Reads live `HYPE/USD` from WHYPE/USDC V3 and derives live USD prices for every liquid hookless
- * `HYPE / <asset>` Uniswap V4 quote pool via `PoolManager.extsload`. Zero-liquidity or unreachable
- * pools are omitted rather than guessed.
+ * Reads live `HYPE/USD` (V3 WHYPE/USDC with automatic V4 `HYPE/USDC` fallback) and derives live USD prices
+ * for every liquid hookless `HYPE / <asset>` Uniswap V4 quote pool in ONE `Multicall3.aggregate3` call.
+ * Zero-liquidity or unreachable quote pools are omitted rather than guessed.
  */
 export async function readLiveQuoteUsdPrices(
   rpc: { call?: MulticallClient['call'] },
@@ -286,89 +334,154 @@ export async function readLiveQuoteUsdPrices(
   if (!rpc.call) {
     return null;
   }
-  const hypeQuote = await readLiveHypeUsdPrice(rpc, options);
-  if (!hypeQuote) {
-    return null;
-  }
 
+  const v3Pool = getAddress(options.pool ?? WHYPE_USDC_V3_POOL);
   const whype = getAddress(options.whype ?? ELYSIUM_ADDRESSES.WHYPE);
   const usdc = getAddress(options.usdc ?? ELYSIUM_ADDRESSES.USDC);
   const poolManager = getAddress(options.poolManager ?? ELYSIUM_ADDRESSES.PoolManager);
+  const v4HypeUsdcPoolId = options.v4HypeUsdcPoolId ?? V4_HYPE_USDC_POOL_ID;
   const v4Pools = options.v4Pools ?? LIVE_V4_QUOTE_PRICE_POOLS;
 
+  const calls: MulticallCallRequest[] = [
+    { target: v3Pool, callData: SLOT0_CALLDATA },
+    { target: v3Pool, callData: LIQUIDITY_CALLDATA },
+    {
+      target: poolManager,
+      callData: encodeFunctionData({
+        abi: POOL_MANAGER_ABI,
+        functionName: 'extsload',
+        args: [computeV4PoolStateSlot(v4HypeUsdcPoolId)],
+      }),
+    },
+    {
+      target: poolManager,
+      callData: encodeFunctionData({
+        abi: POOL_MANAGER_ABI,
+        functionName: 'extsload',
+        args: [computeV4PoolLiquiditySlot(v4HypeUsdcPoolId)],
+      }),
+    },
+  ];
+
+  for (const spec of v4Pools) {
+    const asset = getAddress(spec.asset);
+    const poolId = keccak256(
+      encodeAbiParameters(
+        [
+          { type: 'address' },
+          { type: 'address' },
+          { type: 'uint24' },
+          { type: 'int24' },
+          { type: 'address' },
+        ],
+        [zeroAddress, asset, spec.fee, spec.tickSpacing, zeroAddress],
+      ),
+    );
+    calls.push(
+      {
+        target: poolManager,
+        callData: encodeFunctionData({
+          abi: POOL_MANAGER_ABI,
+          functionName: 'extsload',
+          args: [computeV4PoolStateSlot(poolId)],
+        }),
+      },
+      {
+        target: poolManager,
+        callData: encodeFunctionData({
+          abi: POOL_MANAGER_ABI,
+          functionName: 'extsload',
+          args: [computeV4PoolLiquiditySlot(poolId)],
+        }),
+      },
+    );
+  }
+
+  let rawResults;
+  try {
+    rawResults = await executeMulticall3({ call: rpc.call }, calls, {
+      multicallAddress: options.multicallAddress,
+      retryOptions: options.retryOptions,
+    });
+  } catch {
+    return null;
+  }
+
+  let hypeUsdPrice: string | null = null;
+  const v3Slot0Res = rawResults[0];
+  const v3LiqRes = rawResults[1];
+  if (
+    v3Slot0Res?.success &&
+    v3Slot0Res.returnData !== '0x' &&
+    v3LiqRes?.success &&
+    v3LiqRes.returnData !== '0x'
+  ) {
+    try {
+      const slot0 = decodeFunctionResult({
+        abi: UNISWAP_V3_POOL_PRICE_ABI,
+        functionName: 'slot0',
+        data: v3Slot0Res.returnData,
+      });
+      const liquidity = decodeFunctionResult({
+        abi: UNISWAP_V3_POOL_PRICE_ABI,
+        functionName: 'liquidity',
+        data: v3LiqRes.returnData,
+      });
+      if (slot0[0] > 0n && liquidity > 0n) {
+        hypeUsdPrice = deriveHypeUsdFromV3SqrtPriceX96({
+          sqrtPriceX96: slot0[0],
+          whype,
+          usdc,
+        });
+      }
+    } catch {
+      hypeUsdPrice = null;
+    }
+  }
+
+  // Fallback to live V4 HYPE/USDC pool if V3 WHYPE/USDC is illiquid or fails
+  if (!hypeUsdPrice) {
+    const v4Slot0Res = rawResults[2];
+    const v4LiqRes = rawResults[3];
+    if (v4Slot0Res?.success && v4LiqRes?.success) {
+      const decoded = decodeV4SlotWords(v4Slot0Res.returnData, v4LiqRes.returnData);
+      if (decoded) {
+        hypeUsdPrice = deriveHypeUsdFromV4SqrtPriceX96(decoded.sqrtPriceX96);
+      }
+    }
+  }
+
+  if (!hypeUsdPrice) {
+    return null;
+  }
+
   const quoteUsdPrices: Record<Address, string> = {
-    [zeroAddress]: hypeQuote.priceUsd,
-    [whype]: hypeQuote.priceUsd,
+    [zeroAddress]: hypeUsdPrice,
+    [whype]: hypeUsdPrice,
     [usdc]: '1',
   };
 
-  await Promise.all(
-    v4Pools.map(async (spec) => {
-      try {
-        const asset = getAddress(spec.asset);
-        const poolId = keccak256(
-          encodeAbiParameters(
-            [
-              { type: 'address' },
-              { type: 'address' },
-              { type: 'uint24' },
-              { type: 'int24' },
-              { type: 'address' },
-            ],
-            [zeroAddress, asset, spec.fee, spec.tickSpacing, zeroAddress],
-          ),
-        );
-        const stateSlot = computeV4PoolStateSlot(poolId);
-        const liqSlot = computeV4PoolLiquiditySlot(poolId);
+  for (let i = 0; i < v4Pools.length; i += 1) {
+    const spec = v4Pools[i]!;
+    const s0Res = rawResults[4 + i * 2];
+    const liqRes = rawResults[4 + i * 2 + 1];
+    if (!s0Res?.success || !liqRes?.success) continue;
+    const decoded = decodeV4SlotWords(s0Res.returnData, liqRes.returnData);
+    if (!decoded) continue;
+    const assetUsd = deriveQuoteUsdFromV4HypeSqrtPriceX96({
+      sqrtPriceX96: decoded.sqrtPriceX96,
+      hypeUsdPrice,
+      assetDecimals: spec.decimals,
+    });
+    if (assetUsd) {
+      quoteUsdPrices[getAddress(spec.asset)] = assetUsd;
+    }
+  }
 
-        const [s0Res, liqRes] = await Promise.all([
-          rpc.call!({
-            to: poolManager,
-            data: encodeFunctionData({
-              abi: POOL_MANAGER_ABI,
-              functionName: 'extsload',
-              args: [stateSlot],
-            }),
-          }),
-          rpc.call!({
-            to: poolManager,
-            data: encodeFunctionData({
-              abi: POOL_MANAGER_ABI,
-              functionName: 'extsload',
-              args: [liqSlot],
-            }),
-          }),
-        ]);
-
-        if (!s0Res.data || s0Res.data === '0x' || !liqRes.data || liqRes.data === '0x') {
-          return;
-        }
-
-        const slot0Word = BigInt(s0Res.data);
-        const liqWord = BigInt(liqRes.data);
-        const sqrtPriceX96 = slot0Word & MASK_160;
-        const liquidity = liqWord & MASK_128;
-        if (sqrtPriceX96 <= 0n || liquidity <= 0n) {
-          return;
-        }
-
-        const assetUsd = deriveQuoteUsdFromV4HypeSqrtPriceX96({
-          sqrtPriceX96,
-          hypeUsdPrice: hypeQuote.priceUsd,
-          assetDecimals: spec.decimals,
-        });
-        if (assetUsd) {
-          quoteUsdPrices[asset] = assetUsd;
-        }
-      } catch {
-        // Omit unreachable pool; never fabricate a fallback price.
-      }
-    }),
-  );
-
+  const asOf = Math.floor((options.nowSeconds ?? (() => Date.now() / 1000))());
   return {
-    hypeUsdPrice: hypeQuote.priceUsd,
-    asOf: hypeQuote.asOf,
+    hypeUsdPrice,
+    asOf,
     quoteUsdPrices,
   };
 }

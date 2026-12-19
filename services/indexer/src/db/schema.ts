@@ -121,6 +121,7 @@ export const swaps = pgTable(
   (table) => [
     index('swaps_block_number_idx').on(table.blockNumber),
     index('swaps_token_time_idx').on(table.tokenAddress, table.blockTimestamp, table.blockNumber, table.logIndex),
+    index('swaps_token_block_idx').on(table.tokenAddress, table.blockNumber, table.logIndex),
     index('swaps_pool_idx').on(table.poolId),
   ],
 );
@@ -294,6 +295,7 @@ export const indexedEvents = pgTable(
   },
   (table) => [
     index('indexed_events_block_idx').on(table.blockNumber, table.logIndex),
+    index('indexed_events_kind_block_idx').on(table.kind, table.blockNumber, table.logIndex),
     index('indexed_events_token_idx').on(table.tokenAddress, table.blockNumber, table.logIndex),
     index('indexed_events_handle_idx').on(table.handleHash, table.blockNumber, table.logIndex),
     index('indexed_events_epoch_idx').on(table.epoch, table.blockNumber, table.logIndex),

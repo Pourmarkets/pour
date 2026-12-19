@@ -18,6 +18,10 @@ export interface BuybackLoopGateway {
   getVaultState(): Promise<PourBuybackOnChainState>;
   getPendingErc20State(asset: Address): Promise<{ readonly pending: bigint; readonly lastConvertAt: number }>;
   getQuoteAssetConfig(asset: Address): Promise<QuoteAssetClipConfig | null>;
+  getPairRoute?(
+    quoteAsset: Address,
+    rewardAsset: Address,
+  ): Promise<{ readonly venue: number; readonly maxClipQuote: bigint } | null>;
   quoteErc20ToHypeOut(asset: Address, clipAmount: bigint): Promise<bigint>;
   quoteHypeToPourOut(pourToken: Address, clipAmount: bigint): Promise<bigint>;
   sendConvertErc20ToHype(params: {
@@ -113,8 +117,19 @@ export async function runBuybackLoop(options: BuybackLoopOptions): Promise<reado
         continue;
       }
 
-      const quoteCfg = await options.gateway.getQuoteAssetConfig(asset);
-      if (!quoteCfg || quoteCfg.maxClipQuote <= 0n) {
+      const [quoteCfg, pairRoute] = await Promise.all([
+        options.gateway.getQuoteAssetConfig(asset),
+        options.gateway.getPairRoute
+          ? options.gateway.getPairRoute(asset, zeroAddress)
+          : Promise.resolve(null),
+      ]);
+      const baseMaxClip = quoteCfg?.maxClipQuote ?? 0n;
+      const routeMaxClip = pairRoute?.maxClipQuote ?? 0n;
+      const effectiveMaxClip =
+        routeMaxClip > 0n && (baseMaxClip === 0n || routeMaxClip < baseMaxClip)
+          ? routeMaxClip
+          : baseMaxClip;
+      if (!quoteCfg || effectiveMaxClip <= 0n) {
         reports.push({ kind: 'convert_erc20', asset, status: 'skipped_invalid_clip_config' });
         continue;
       }
@@ -131,7 +146,7 @@ export async function runBuybackLoop(options: BuybackLoopOptions): Promise<reado
         continue;
       }
 
-      const clipAmount = pending > quoteCfg.maxClipQuote ? quoteCfg.maxClipQuote : pending;
+      const clipAmount = pending > effectiveMaxClip ? effectiveMaxClip : pending;
       const expectedOut = await options.gateway.quoteErc20ToHypeOut(asset, clipAmount);
       const minHypeOut = applySlippageBps(expectedOut, options.slippageBps);
 
@@ -241,7 +256,7 @@ export async function runBuybackLoop(options: BuybackLoopOptions): Promise<reado
       kind: 'burn_pour',
       asset: pourToken,
       status: 'failed',
-      error: error instanceof Error ? error.message : String(error),
+      error: formatKeeperError(error),
     });
   }
 

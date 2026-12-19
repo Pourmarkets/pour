@@ -108,9 +108,12 @@ function isValidIpOrCidr(entry: string): boolean {
   return false;
 }
 
-function parseTrustProxy(raw: string | undefined): TrustProxyConfig {
+function parseTrustProxy(
+  raw: string | undefined,
+  nodeEnv: 'development' | 'test' | 'production',
+): TrustProxyConfig {
   const trimmed = optionalNonEmpty(raw);
-  if (!trimmed) return false;
+  if (!trimmed) return nodeEnv === 'production' ? 1 : false;
 
   const lower = trimmed.toLowerCase();
   if (lower === 'false') return false;
@@ -325,7 +328,7 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
   const rawRedirect = optionalNonEmpty(parsed.X_REDIRECT_URI);
   const xRedirectUri = rawRedirect ? parseHttpUrl(rawRedirect, 'X_REDIRECT_URI').toString() : null;
 
-  const trustProxy = parseTrustProxy(parsed.TRUST_PROXY);
+  const trustProxy = parseTrustProxy(parsed.TRUST_PROXY, parsed.NODE_ENV);
   const hypeUsdPrice =
     parsed.NODE_ENV === 'test' && parsed.HYPE_USD_PRICE
       ? normalizeDecimalString(parsed.HYPE_USD_PRICE)

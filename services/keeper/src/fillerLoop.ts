@@ -290,17 +290,21 @@ export async function runFillerRateLoop(options: FillerLoopOptions): Promise<Fil
         stockEval.reason === 'zero_main_stock'
           ? `[keeper][filler] LOW STOCK (${spec.symbol} ${rewardAsset}): main asset inventory is 0 with no fills yet`
           : `[keeper][filler] LOW STOCK (${spec.symbol} ${rewardAsset}): balance=${balance.toString()} covers ${stockEval.daysRemaining ?? 0}d (< ${lowStockDays}d threshold, avgDailyOut=${stockEval.avgDailyOut.toString()} over ${fills.count} recent fills)`;
-      logger.warn(alertMsg);
       if (!options.dryRun && options.onAlert) {
         try {
           await options.onAlert(alertMsg, alertKey);
         } catch {
           // Never fail filler loop on ops alert error
         }
+      } else {
+        logger.warn(alertMsg);
       }
-    } else if (!stockEval.lowStock && options.onResolveAlert) {
+    } else if ((!stockEval.lowStock || suppressZeroMainForV4) && options.onResolveAlert) {
+      const resolveDetail = suppressZeroMainForV4
+        ? `${spec.symbol} routed via V4 primary pool`
+        : `${spec.symbol} filler stock healthy (balance=${balance.toString()})`;
       try {
-        await options.onResolveAlert(alertKey, `${spec.symbol} filler stock healthy (balance=${balance.toString()})`);
+        await options.onResolveAlert(alertKey, resolveDetail);
       } catch {
         // Ignore alert resolution errors
       }

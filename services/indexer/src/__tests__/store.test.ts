@@ -843,4 +843,111 @@ describe('IndexerStore determinism, idempotency, and reorg rollback', () => {
     expect(row?.firstAccruedAt).toBe(tTranche2);
     expect(row?.expiresAt).toBe(tTranche2 + 60 * 86_400);
   });
+
+  it('preserves existing xHandle across x_vault_balances rewrites and computes initial PoolInitialized spot price (BK-M7, BK-L1)', async () => {
+    const store = new InMemoryIndexerStore();
+    const t0 = 1_700_000_040;
+    const q96 = 1n << 96n;
+    // TOKEN > zeroAddress => tokenIsCurrency0 = false => priceQuote = Q192 / sqrtPriceX96^2
+    // Choose sqrtPriceX96 = 100 * 2^96 => priceQuote = 1 / 10,000 = 0.0001 HYPE per token
+    const initSqrtPrice = q96 * 100n;
+
+    await store.applyBatch({
+      chainId: 99901,
+      headBlock: 100n,
+      finalizedBlock: 50n,
+      freshnessState: 'live',
+      blocks: [{ blockNumber: 100n, blockHash: blockHash(100), parentHash: blockHash(99), timestamp: t0 }],
+      events: [
+        {
+          id: `${txHash(1)}:0`,
+          kind: 'PoolRegistered',
+          blockNumber: 100n,
+          blockTimestamp: t0,
+          txHash: txHash(1),
+          logIndex: 0,
+          address: HOOK,
+          args: {
+            poolId: POOL_ID,
+            token: TOKEN,
+            quoteAsset: zeroAddress,
+            creator: CREATOR,
+            totalFeeBps: 200,
+            vaultMode: 1,
+          },
+        },
+        {
+          id: `${txHash(1)}:1`,
+          kind: 'PoolInitialized',
+          blockNumber: 100n,
+          blockTimestamp: t0,
+          txHash: txHash(1),
+          logIndex: 1,
+          address: POOL_MGR,
+          args: {
+            id: POOL_ID,
+            currency0: zeroAddress,
+            currency1: TOKEN,
+            fee: 0,
+            tickSpacing: 200,
+            hooks: HOOK,
+            sqrtPriceX96: initSqrtPrice,
+            tick: 92108,
+          },
+        },
+        {
+          id: `${txHash(1)}:2`,
+          kind: 'SocialFeeCredited',
+          blockNumber: 100n,
+          blockTimestamp: t0,
+          txHash: txHash(1),
+          logIndex: 2,
+          address: SOCIAL,
+          args: { token: TOKEN, handleHash: HANDLE_HASH, quoteAsset: zeroAddress, amount: 1_000n },
+        },
+      ],
+      tokenMetadata: new Map(),
+      quoteUsdPrices: QUOTE_PRICES,
+    });
+
+    // BK-L1: initial spot price & market cap are populated immediately on PoolInitialized with zero swaps
+    const token = store.tokens.get(TOKEN)!;
+    expect(token.priceQuote).toBe('0.0001');
+    expect(token.priceUsd).toBe('0.0025'); // 0.0001 HYPE * $25
+    expect(token.marketCapUsd).toBe('2500000'); // 0.0025 * 1e9 FIXED_SUPPLY
+
+    // Simulate resolved plaintext xHandle stored on x_vault_balances before a subsequent social event arrives
+    const vaultKey = `${HANDLE_HASH}:${TOKEN}:${zeroAddress}`;
+    store.xVaultBalances.get(vaultKey)!.xHandle = 'kol_alpha';
+
+    await store.applyBatch({
+      chainId: 99901,
+      headBlock: 101n,
+      finalizedBlock: 50n,
+      freshnessState: 'live',
+      blocks: [{ blockNumber: 101n, blockHash: blockHash(101), parentHash: blockHash(100), timestamp: t0 + 10 }],
+      events: [
+        {
+          id: `${txHash(2)}:0`,
+          kind: 'SocialFeeCredited',
+          blockNumber: 101n,
+          blockTimestamp: t0 + 10,
+          txHash: txHash(2),
+          logIndex: 0,
+          address: SOCIAL,
+          args: { token: TOKEN, handleHash: HANDLE_HASH, quoteAsset: zeroAddress, amount: 2_000n },
+        },
+      ],
+      tokenMetadata: new Map(),
+      quoteUsdPrices: QUOTE_PRICES,
+    });
+
+    // BK-M7: existing xHandle survives rewrite and rollback!
+    expect(store.xVaultBalances.get(vaultKey)?.unclaimedAmount).toBe('3000');
+    expect(store.xVaultBalances.get(vaultKey)?.xHandle).toBe('kol_alpha');
+
+    await store.rollbackFromBlock(101n);
+    expect(store.xVaultBalances.get(vaultKey)?.unclaimedAmount).toBe('1000');
+    expect(store.xVaultBalances.get(vaultKey)?.xHandle).toBe('kol_alpha');
+  });
 });

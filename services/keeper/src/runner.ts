@@ -14,17 +14,17 @@ import {
 import {
   type HookActionReport,
   type HookLoopGateway,
+  type PoolCreatorTarget,
   type ReferralBucketTarget,
   type TokenBuybackCandidate,
   runHookLoop,
 } from './hookLoop.js';
-import type { Hex } from 'viem';
 
 export interface KeeperTargetsSnapshot {
   readonly quoteAssets: readonly Address[];
   readonly erc20QuoteAssets: readonly Address[];
   readonly arenaEpochs: readonly bigint[];
-  readonly poolIds: readonly Hex[];
+  readonly poolIds: readonly PoolCreatorTarget[];
   readonly referralTargets: readonly ReferralBucketTarget[];
   readonly dividendTokens: readonly Address[];
   readonly buybackCandidates: readonly TokenBuybackCandidate[];
@@ -137,6 +137,8 @@ export class KeeperRunner {
 
   private async executeTick(): Promise<KeeperTickReport> {
     const startedAt = await this.resolveTickNowSeconds();
+    const chainOffset = startedAt - Math.floor(Date.now() / 1000);
+    const tickNow = (): number => Math.floor(Date.now() / 1000) + chainOffset;
     const errors: string[] = [];
     let gasCheck: GasCheckResult | null = null;
     let hookActions: readonly HookActionReport[] = [];
@@ -185,7 +187,7 @@ export class KeeperRunner {
         candidateTokens: targets.arenaCandidateTokens,
         candidateReferrers: targets.arenaCandidateReferrers,
         dryRun: this.options.dryRun,
-        now: () => startedAt,
+        now: tickNow,
         onAlert: async (message, key) => {
           await this.options.lowGasAlerter.sendOpsAlert(message, key);
         },
@@ -200,7 +202,7 @@ export class KeeperRunner {
     // Defer routine loops during an active 15-minute arena challenge window so routine work never blocks arena proposals
     const arenaWindowActive = hasActiveArenaChallengeWindow(
       targets.arenaEpochs,
-      startedAt,
+      tickNow(),
       arenaActions,
     );
 
@@ -217,7 +219,7 @@ export class KeeperRunner {
           slippageBps: this.options.slippageBps,
           txDeadlineSeconds: this.options.txDeadlineSeconds,
           dryRun: this.options.dryRun,
-          now: () => startedAt,
+          now: tickNow,
         });
       } catch (error: unknown) {
         errors.push(`hook_loop: ${formatKeeperError(error)}`);
@@ -232,7 +234,7 @@ export class KeeperRunner {
             moveThresholdBps: this.options.fillerRateMoveBps,
             lowStockDays: this.options.fillerLowStockDays,
             dryRun: this.options.dryRun,
-            now: () => startedAt,
+            now: tickNow,
             onAlert: async (message, key) => {
               await this.options.lowGasAlerter.sendOpsAlert(message, key);
             },
@@ -255,7 +257,7 @@ export class KeeperRunner {
           txDeadlineSeconds: this.options.txDeadlineSeconds,
           dryRun: this.options.dryRun,
           enableEmergencyFallback: this.options.enableEmergencyFallback,
-          now: () => startedAt,
+          now: tickNow,
         });
       } catch (error: unknown) {
         errors.push(`dividend_loop: ${formatKeeperError(error)}`);
@@ -269,7 +271,7 @@ export class KeeperRunner {
           slippageBps: this.options.slippageBps,
           txDeadlineSeconds: this.options.txDeadlineSeconds,
           dryRun: this.options.dryRun,
-          now: () => startedAt,
+          now: tickNow,
         });
       } catch (error: unknown) {
         errors.push(`buyback_loop: ${formatKeeperError(error)}`);

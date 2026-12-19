@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { type Hex, getAddress, parseEther, zeroAddress } from 'viem';
 import { LowGasAlerter } from '../alerts.js';
 import { type BuybackLoopGateway, runBuybackLoop } from '../buybackLoop.js';
+import { MAX_KEEPER_TARGET_TOKENS, PostgresKeeperTargetsProvider } from '../gateway.js';
 import { KeeperRunner } from '../runner.js';
 
 const POUR_TOKEN = getAddress('0x900000000000000000000000000000000000901d');
@@ -144,5 +145,127 @@ describe('runBuybackLoop & KeeperRunner', () => {
     expect(rep1.gasCheck?.alertStatus).toBe('skipped_dry_run');
     expect(rep1.buybackActions[0]?.status).toBe('failed');
     await runner.stop();
+  });
+
+  it('caps ERC-20 buyback clipAmount by route.maxClipQuote and sanitizes burn_pour errors (BK-M8, BK-L5)', async () => {
+    const now = 1_700_000_500;
+    const sendConvert = vi.fn(() => Promise.resolve(TX_HASH));
+    const quoteErc20 = vi.fn((_asset, clip: bigint) => Promise.resolve(clip * 3n));
+
+    const gw = makeBuybackGateway({
+      getPendingErc20State: vi.fn(() => Promise.resolve({ pending: parseEther('20'), lastConvertAt: 1_700_000_000 })),
+      getQuoteAssetConfig: vi.fn(() =>
+        Promise.resolve({
+          minConvertAmount: parseEther('1'),
+          maxClipQuote: parseEther('10'),
+          cooldownSeconds: 300,
+          maxImpactBps: 300,
+        }),
+      ),
+      getPairRoute: vi.fn(() => Promise.resolve({ venue: 2, maxClipQuote: parseEther('4') })),
+      quoteErc20ToHypeOut: quoteErc20,
+      sendConvertErc20ToHype: sendConvert,
+      sendExecuteBuybackBurn: vi.fn(() =>
+        Promise.reject(new Error('rpc fail https://user:secret@rpc.example.com/v1/supersecretkey')),
+      ),
+    });
+
+    const reports = await runBuybackLoop({
+      gateway: gw,
+      erc20QuoteAssets: [ELYSIUM_ADDRESSES.KNTQ],
+      minBurnHypeWei: parseEther('0.1'),
+      slippageBps: 100,
+      txDeadlineSeconds: 120,
+      dryRun: false,
+      now: () => now,
+    });
+
+    expect(gw.getPairRoute).toHaveBeenCalledWith(ELYSIUM_ADDRESSES.KNTQ, zeroAddress);
+    expect(quoteErc20).toHaveBeenCalledWith(ELYSIUM_ADDRESSES.KNTQ, parseEther('4'));
+    expect(sendConvert).toHaveBeenCalledWith({
+      asset: ELYSIUM_ADDRESSES.KNTQ,
+      clipAmount: parseEther('4'),
+      minHypeOut: (parseEther('12') * 9900n) / 10000n,
+      deadline: BigInt(now + 120),
+    });
+    expect(reports[0]).toMatchObject({ kind: 'convert_erc20', status: 'executed', clipAmount: parseEther('4') });
+
+    // Phase B error must be sanitized through formatKeeperError
+    expect(reports[1]).toMatchObject({ kind: 'burn_pour', status: 'failed' });
+    expect(reports[1]?.error).not.toContain('secret');
+  });
+
+  it('loads >500 tokens, includes Mode 1/2/3 ERC-20 buyback candidates, and queries distinct referrers (BK-H3, BK-H4)', async () => {
+    const TOK_M1 = getAddress('0x100000000000000000000000000000000000901d');
+    const TOK_M2 = getAddress('0x200000000000000000000000000000000000901d');
+    const TOK_M3 = getAddress('0x300000000000000000000000000000000000901d');
+    const TOK_M0 = getAddress('0x400000000000000000000000000000000000901d');
+    const REF_A = getAddress('0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+
+    const observedLimits: number[] = [];
+    let selectDistinctCalled = false;
+    let queryIdx = 0;
+
+    const makeChain = (rows: unknown[]) => ({
+      from: () => ({
+        orderBy: () => ({
+          limit: (n: number) => {
+            observedLimits.push(n);
+            return Promise.resolve(rows);
+          },
+        }),
+        where: () => ({
+          orderBy: () => ({
+            limit: (n: number) => {
+              observedLimits.push(n);
+              return Promise.resolve(rows);
+            },
+          }),
+          limit: (n: number) => {
+            observedLimits.push(n);
+            return Promise.resolve(rows);
+          },
+        }),
+      }),
+    });
+
+    const mockDb = {
+      select: () => {
+        const idx = queryIdx++;
+        if (idx === 0) {
+          return makeChain([
+            { address: TOK_M1, poolId: `0x${'01'.repeat(32)}`, quoteAsset: ELYSIUM_ADDRESSES.USDC, vaultMode: 1 },
+            { address: TOK_M2, poolId: `0x${'02'.repeat(32)}`, quoteAsset: ELYSIUM_ADDRESSES.UBTC, vaultMode: 2 },
+            { address: TOK_M3, poolId: `0x${'03'.repeat(32)}`, quoteAsset: ELYSIUM_ADDRESSES.KNTQ, vaultMode: 3 },
+            { address: TOK_M0, poolId: `0x${'04'.repeat(32)}`, quoteAsset: ELYSIUM_ADDRESSES.USDC, vaultMode: 0 },
+          ]);
+        }
+        return makeChain([]);
+      },
+      selectDistinct: () => {
+        selectDistinctCalled = true;
+        return makeChain([{ referrer: REF_A, quoteAsset: ELYSIUM_ADDRESSES.USDC }]);
+      },
+    };
+
+    const provider = new PostgresKeeperTargetsProvider(mockDb as never);
+    const snapshot = await provider.getTargets(1_700_000_500);
+
+    expect(MAX_KEEPER_TARGET_TOKENS).toBeGreaterThanOrEqual(5_000);
+    expect(observedLimits[0]).toBe(MAX_KEEPER_TARGET_TOKENS);
+    expect(selectDistinctCalled).toBe(true);
+    expect(snapshot.poolIds).toEqual([
+      { poolId: `0x${'01'.repeat(32)}`, quoteAsset: ELYSIUM_ADDRESSES.USDC },
+      { poolId: `0x${'02'.repeat(32)}`, quoteAsset: ELYSIUM_ADDRESSES.UBTC },
+      { poolId: `0x${'03'.repeat(32)}`, quoteAsset: ELYSIUM_ADDRESSES.KNTQ },
+      { poolId: `0x${'04'.repeat(32)}`, quoteAsset: ELYSIUM_ADDRESSES.USDC },
+    ]);
+    // Mode 1, 2, 3 ERC-20 tokens included; Mode 0 ERC-20 excluded
+    expect(snapshot.buybackCandidates).toEqual([
+      { token: TOK_M1, quoteAsset: ELYSIUM_ADDRESSES.USDC },
+      { token: TOK_M2, quoteAsset: ELYSIUM_ADDRESSES.UBTC },
+      { token: TOK_M3, quoteAsset: ELYSIUM_ADDRESSES.KNTQ },
+    ]);
+    expect(snapshot.referralTargets).toEqual([{ referrer: REF_A, quoteAsset: ELYSIUM_ADDRESSES.USDC }]);
   });
 });

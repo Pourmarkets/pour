@@ -1,6 +1,7 @@
+import { ELYSIUM_ADDRESSES } from '@pour/shared';
 import { describe, expect, it, vi } from 'vitest';
 import { type Hex, getAddress, parseEther, zeroAddress } from 'viem';
-import { type HookLoopGateway, runHookLoop } from '../hookLoop.js';
+import { type HookLoopGateway, runHookLoop, scaleMinFlushForAsset } from '../hookLoop.js';
 
 const TOK_A = getAddress('0x100000000000000000000000000000000000901d');
 const REF_A = getAddress('0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
@@ -99,5 +100,75 @@ describe('runHookLoop', () => {
       now: () => now,
     });
     expect(resCool[0]).toMatchObject({ kind: 'token_buyback', status: 'skipped', reason: 'cooldown_active' });
+  });
+
+  it('scales flush thresholds by asset decimals so small USDC (6d) and UBTC (8d) balances flush cleanly (BK-C1)', async () => {
+    const minFlush18 = parseEther('0.001'); // 10^15
+    expect(scaleMinFlushForAsset(minFlush18, zeroAddress)).toBe(10n ** 15n);
+    expect(scaleMinFlushForAsset(minFlush18, ELYSIUM_ADDRESSES.USDC)).toBe(1_000n);
+    expect(scaleMinFlushForAsset(minFlush18, ELYSIUM_ADDRESSES.UBTC)).toBe(100_000n);
+    expect(scaleMinFlushForAsset(minFlush18, ELYSIUM_ADDRESSES.EQSPCX)).toBe(100_000n);
+    expect(scaleMinFlushForAsset(minFlush18, ELYSIUM_ADDRESSES.EQTSLA)).toBe(100_000n);
+    // Clamps sub-unit thresholds to >= 1n
+    expect(scaleMinFlushForAsset(1n, ELYSIUM_ADDRESSES.USDC)).toBe(1n);
+
+    const POOL_USDC = `0x${'22'.repeat(32)}` as Hex;
+    const POOL_UBTC = `0x${'33'.repeat(32)}` as Hex;
+    const gw = makeHookGateway({
+      getPendingProtocolFees: vi.fn((asset) => {
+        if (asset === ELYSIUM_ADDRESSES.USDC) return Promise.resolve({ pour: 600n, treasury: 400n }); // 1000 raw = 0.001 USDC
+        if (asset === ELYSIUM_ADDRESSES.UBTC) return Promise.resolve({ pour: 100_000n, treasury: 0n }); // 0.001 UBTC
+        return Promise.resolve({ pour: 0n, treasury: 0n });
+      }),
+      getPendingPoolCreatorFees: vi.fn((poolId) => {
+        if (poolId === POOL_USDC) return Promise.resolve(1_000n); // exact 0.001 USDC threshold -> flushes
+        if (poolId === POOL_UBTC) return Promise.resolve(100_000n); // exact 0.001 UBTC threshold -> flushes
+        return Promise.resolve(0n);
+      }),
+      getPendingReferralFees: vi.fn((_ref, quoteAsset) => {
+        if (quoteAsset === ELYSIUM_ADDRESSES.USDC) return Promise.resolve(1_000n); // flushes
+        if (quoteAsset === ELYSIUM_ADDRESSES.UBTC) return Promise.resolve(99_999n); // 1 sat below -> skipped
+        return Promise.resolve(0n);
+      }),
+    });
+
+    const reports = await runHookLoop({
+      gateway: gw,
+      quoteAssets: [ELYSIUM_ADDRESSES.USDC, ELYSIUM_ADDRESSES.UBTC],
+      arenaEpochs: [],
+      poolIds: [
+        { poolId: POOL_USDC, quoteAsset: ELYSIUM_ADDRESSES.USDC },
+        { poolId: POOL_UBTC, quoteAsset: ELYSIUM_ADDRESSES.UBTC },
+      ],
+      referralTargets: [
+        { referrer: REF_A, quoteAsset: ELYSIUM_ADDRESSES.USDC },
+        { referrer: REF_A, quoteAsset: ELYSIUM_ADDRESSES.UBTC },
+      ],
+      buybackCandidates: [],
+      minFlushWei: minFlush18,
+      slippageBps: 100,
+      txDeadlineSeconds: 120,
+      dryRun: false,
+      now: () => 1_700_000_500,
+    });
+
+    expect(reports.filter((r) => r.kind === 'flush_protocol').map((r) => r.status)).toEqual([
+      'executed',
+      'executed',
+    ]);
+    expect(reports.filter((r) => r.kind === 'flush_creator').map((r) => r.status)).toEqual([
+      'executed',
+      'executed',
+    ]);
+    expect(reports.filter((r) => r.kind === 'flush_referral').map((r) => r.status)).toEqual([
+      'executed',
+      'skipped',
+    ]);
+    expect(gw.sendFlushProtocolFees).toHaveBeenCalledWith(ELYSIUM_ADDRESSES.USDC);
+    expect(gw.sendFlushProtocolFees).toHaveBeenCalledWith(ELYSIUM_ADDRESSES.UBTC);
+    expect(gw.sendFlushPoolCreatorFees).toHaveBeenCalledWith(POOL_USDC);
+    expect(gw.sendFlushPoolCreatorFees).toHaveBeenCalledWith(POOL_UBTC);
+    expect(gw.sendFlushReferralFees).toHaveBeenCalledWith(REF_A, ELYSIUM_ADDRESSES.USDC);
+    expect(gw.sendFlushReferralFees).not.toHaveBeenCalledWith(REF_A, ELYSIUM_ADDRESSES.UBTC);
   });
 });

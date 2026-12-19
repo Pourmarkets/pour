@@ -348,4 +348,107 @@ describe('createRealtimeBroadcaster', () => {
     expect(broadcastStats).toHaveBeenCalledTimes(1);
     expect(broadcastStats).toHaveBeenCalledWith(stats);
   });
+
+  it('decouples indexedBlock ticks from heavy DB fanout and routes token:<addr> swaps via single listRecentSwaps query (BK-H2)', async () => {
+    let now = 1_000_000;
+    let block = 100;
+    const swap1 = {
+      id: 'g-1',
+      token: TOKEN_A,
+      blockNumber: 100,
+      logIndex: 0,
+      blockTimestamp: 1_765_400_100,
+      txHash: `0x${'11'.repeat(32)}` as `0x${string}`,
+      isBuy: true,
+      amountQuote: '1000000000000000000',
+      priceQuote: '0.001',
+      priceUsd: '0.064',
+      volumeUsd: '64.00',
+    };
+    const swap2 = {
+      ...swap1,
+      id: 'g-2',
+      token: TOKEN_A,
+      blockNumber: 102,
+      priceUsd: '0.070',
+    };
+    let globalSwaps = [swap1];
+
+    const listTokens = vi.fn(() => Promise.resolve({ items: [], nextCursor: null, hasMore: false, limit: 10 }));
+    const getArenaLeaderboard = vi.fn(() => Promise.resolve(makeArena(20432, '0')));
+    const getTokenDetail = vi.fn(() => Promise.resolve(null));
+    const listRecentSwaps = vi.fn(() => Promise.resolve(globalSwaps));
+    const listRecentDividendConversions = vi.fn(() => Promise.resolve([]));
+    const listRecentClaims = vi.fn(() => Promise.resolve([]));
+
+    const repo = {
+      getCanonicalStats: vi.fn(() => Promise.resolve(makeStats({ indexedBlock: block }))),
+      listTokens,
+      getArenaLeaderboard,
+      getTokenDetail,
+      listRecentSwaps,
+      listRecentDividendConversions,
+      listRecentClaims,
+    } as unknown as PourApiRepository;
+
+    const broadcastStats = vi.fn();
+    const broadcastTokenSwap = vi.fn();
+    const broadcastTrade = vi.fn();
+    const wsHub = {
+      getClientCount: () => 2,
+      getChannelSubscriberCount: () => 1,
+      getSubscribedTokenAddresses: () => [TOKEN_A, TOKEN_B],
+      broadcastStats,
+      broadcastArena: vi.fn(),
+      broadcastLaunch: vi.fn(),
+      broadcastTokenSwap,
+      broadcastTrade,
+      broadcastDividend: vi.fn(),
+      broadcastClaim: vi.fn(),
+    } as unknown as WsHub;
+
+    const broadcaster = createRealtimeBroadcaster({
+      repo,
+      wsHub,
+      statsHeartbeatMs: 10_000,
+      nowMs: () => now,
+    });
+
+    // Seed baseline
+    await broadcaster.pollOnce();
+    expect(listTokens).toHaveBeenCalledTimes(1);
+    expect(getArenaLeaderboard).toHaveBeenCalledTimes(1);
+    expect(listRecentDividendConversions).toHaveBeenCalledTimes(1);
+    expect(listRecentClaims).toHaveBeenCalledTimes(1);
+    expect(getTokenDetail).not.toHaveBeenCalled();
+
+    // Advance indexedBlock twice within 10s with NO activity KPI changes: heavy DB scans stay silent!
+    block = 101;
+    now += 1_000;
+    await broadcaster.pollOnce();
+
+    block = 102;
+    now += 1_000;
+    globalSwaps = [swap2, swap1];
+    await broadcaster.pollOnce();
+
+    // Stats still pushed on block change, and token:<addr> + trades both received swap2 via single listRecentSwaps!
+    expect(broadcastStats).toHaveBeenCalledTimes(2);
+    expect(broadcastTrade).toHaveBeenCalledWith(TOKEN_A, swap2);
+    expect(broadcastTokenSwap).toHaveBeenCalledWith(TOKEN_A, swap2);
+    // ZERO N-token getTokenDetail queries and ZERO repeated claims/dividends/arena/launches scans!
+    expect(getTokenDetail).not.toHaveBeenCalled();
+    expect(listTokens).toHaveBeenCalledTimes(1);
+    expect(getArenaLeaderboard).toHaveBeenCalledTimes(1);
+    expect(listRecentDividendConversions).toHaveBeenCalledTimes(1);
+    expect(listRecentClaims).toHaveBeenCalledTimes(1);
+
+    // After 10s safety-net interval elapses, background fanout refreshes once
+    now += 10_000;
+    await broadcaster.pollOnce();
+    expect(listTokens).toHaveBeenCalledTimes(2);
+    expect(listRecentDividendConversions).toHaveBeenCalledTimes(2);
+    expect(listRecentClaims).toHaveBeenCalledTimes(2);
+    expect(getTokenDetail).not.toHaveBeenCalled();
+  });
 });

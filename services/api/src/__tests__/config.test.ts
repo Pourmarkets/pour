@@ -162,6 +162,20 @@ describe('loadApiConfig', () => {
 
     expect(() => loadApiConfig(createValidEnv({ TRUST_PROXY: '0' }))).toThrow(/trust_proxy/i);
     expect(() => loadApiConfig(createValidEnv({ TRUST_PROXY: 'not-an-ip' }))).toThrow(/trust_proxy/i);
+
+    // Production defaults TRUST_PROXY to 1 hop when unset, while honoring explicit TRUST_PROXY=false
+    const prodDefault = loadApiConfig(
+      createValidEnv({ NODE_ENV: 'production', CORS_ORIGINS: 'https://pourmarkets.xyz' }),
+    );
+    expect(prodDefault.trustProxy).toBe(1);
+    const prodDisabled = loadApiConfig(
+      createValidEnv({
+        NODE_ENV: 'production',
+        CORS_ORIGINS: 'https://pourmarkets.xyz',
+        TRUST_PROXY: 'false',
+      }),
+    );
+    expect(prodDisabled.trustProxy).toBe(false);
   });
 
   it('defaults gold asset filters from catalog metal entries when GOLD_ASSET_ADDRESSES is unset', () => {

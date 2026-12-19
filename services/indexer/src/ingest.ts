@@ -22,6 +22,7 @@ import type { BlockRecord, IndexerStore, TokenMetadataInput } from './store.js';
 const MAX_REORG_RETRIES_PER_CYCLE = 4;
 const BATCH_RECOVERY_SUCCESS_THRESHOLD = 2;
 export const MAX_ERROR_BACKOFF_MS = 15_000;
+export const PRICE_REFRESH_INTERVAL_MS = 10_000;
 
 export interface RpcBlockHeader {
   readonly number: bigint;
@@ -49,6 +50,7 @@ export interface ElysiumIndexerOptions {
   readonly quoteUsdPrices?: ReadonlyMap<Address, string>;
   readonly readHypeUsdPrice?: () => Promise<LiveHypeUsdQuote | null>;
   readonly readQuoteUsdPrices?: () => Promise<LiveQuoteUsdSnapshot | null>;
+  readonly nowMs?: () => number;
   readonly onError?: (error: unknown) => void;
 }
 
@@ -174,12 +176,13 @@ export class ElysiumIndexer {
   private readonly retryOptions: RetryOptions;
   private readonly baseQuoteUsdPrices: ReadonlyMap<Address, string>;
   private readonly readQuoteUsdPricesFn: () => Promise<LiveQuoteUsdSnapshot | null>;
+  private readonly nowMs: () => number;
   private readonly watchedAddresses: readonly Address[];
   private readonly onError?: (error: unknown) => void;
 
   private liveHypeUsd: { readonly priceUsd: string; readonly asOf: number } | null = null;
   private liveQuoteUsdPrices: Readonly<Record<Address, string>> | null = null;
-  private lastPriceBlock: bigint | null = null;
+  private lastPriceRefreshMs: number | null = null;
   private batchSize: bigint;
   private consecutiveSuccesses = 0;
   private consecutiveErrors = 0;
@@ -193,6 +196,7 @@ export class ElysiumIndexer {
     this.store = options.store;
     this.retryOptions = options.retryOptions ?? {};
     this.watchedAddresses = getWatchedAddresses(options.config.contracts);
+    this.nowMs = options.nowMs ?? (() => Date.now());
     this.onError = options.onError;
     this.batchSize = options.config.batchSize;
 
@@ -225,24 +229,36 @@ export class ElysiumIndexer {
         };
       };
     } else {
-      this.readQuoteUsdPricesFn = () => readLiveQuoteUsdPrices(this.rpc);
+      this.readQuoteUsdPricesFn = () =>
+        readLiveQuoteUsdPrices(this.rpc, { retryOptions: this.retryOptions });
     }
   }
 
-  private async refreshLiveHypeUsd(headBlock: bigint): Promise<void> {
-    const nowSec = Math.floor(Date.now() / 1000);
+  private async refreshLiveHypeUsd(): Promise<void> {
+    const currentMs = this.nowMs();
     const shouldRefresh =
-      this.lastPriceBlock === null ||
-      headBlock !== this.lastPriceBlock ||
       this.liveHypeUsd === null ||
-      nowSec - this.liveHypeUsd.asOf >= 30;
+      this.lastPriceRefreshMs === null ||
+      currentMs - this.lastPriceRefreshMs >= PRICE_REFRESH_INTERVAL_MS;
     if (!shouldRefresh) return;
 
-    const snapshot = await this.readQuoteUsdPricesFn();
+    let snapshot: LiveQuoteUsdSnapshot | null = null;
+    try {
+      snapshot = await this.readQuoteUsdPricesFn();
+    } catch {
+      snapshot = null;
+    }
+
     if (snapshot) {
       this.liveHypeUsd = { priceUsd: snapshot.hypeUsdPrice, asOf: snapshot.asOf };
-      this.liveQuoteUsdPrices = snapshot.quoteUsdPrices;
-      this.lastPriceBlock = headBlock;
+      // Merge into cached map so partial pool/RPC failures never erase previously known USD prices
+      this.liveQuoteUsdPrices = {
+        ...(this.liveQuoteUsdPrices ?? {}),
+        ...snapshot.quoteUsdPrices,
+      };
+      this.lastPriceRefreshMs = currentMs;
+    } else if (this.liveHypeUsd !== null) {
+      this.lastPriceRefreshMs = currentMs;
     }
   }
 
@@ -327,7 +343,7 @@ export class ElysiumIndexer {
   /** Executes one adaptive batch sync cycle (including any `-32005` halving or reorg recovery). */
   async syncOnce(): Promise<SyncCycleResult> {
     let headBlock = await withRetry(() => this.rpc.getBlockNumber(), this.retryOptions);
-    await this.refreshLiveHypeUsd(headBlock);
+    await this.refreshLiveHypeUsd();
     let state = await this.store.getState();
 
     let reorgedFromBlock: bigint | undefined;

@@ -1,6 +1,22 @@
-import { type Address, type Hex, getAddress } from 'viem';
+import { HARD_ASSET_CATALOG } from '@pour/shared';
+import { type Address, type Hex, getAddress, zeroAddress } from 'viem';
 import { type QuoteAssetClipConfig, applySlippageBps } from './dividendLoop.js';
 import { formatKeeperError } from './errors.js';
+
+const ASSET_DECIMALS_BY_ADDRESS: ReadonlyMap<Address, number> = new Map(
+  HARD_ASSET_CATALOG.map((asset) => [getAddress(asset.address), asset.decimals]),
+);
+
+/** Scales an 18-decimal flush threshold down to `assetAddress`'s native decimals (clamped to >= 1n). */
+export function scaleMinFlushForAsset(minFlushWei18: bigint, assetAddress: Address): bigint {
+  if (minFlushWei18 <= 0n) return 0n;
+  const decimals = ASSET_DECIMALS_BY_ADDRESS.get(getAddress(assetAddress)) ?? 18;
+  if (decimals >= 18) return minFlushWei18;
+  const scaled = minFlushWei18 / 10n ** BigInt(18 - decimals);
+  return scaled > 0n ? scaled : 1n;
+}
+
+export type PoolCreatorTarget = Hex | { readonly poolId: Hex; readonly quoteAsset: Address };
 
 export interface ReferralBucketTarget {
   readonly referrer: Address;
@@ -43,7 +59,7 @@ export interface HookLoopOptions {
   readonly gateway: HookLoopGateway;
   readonly quoteAssets: readonly Address[];
   readonly arenaEpochs: readonly bigint[];
-  readonly poolIds: readonly Hex[];
+  readonly poolIds: readonly PoolCreatorTarget[];
   readonly referralTargets: readonly ReferralBucketTarget[];
   readonly buybackCandidates: readonly TokenBuybackCandidate[];
   readonly minFlushWei: bigint;
@@ -74,7 +90,8 @@ export async function runHookLoop(options: HookLoopOptions): Promise<readonly Ho
     try {
       const { pour, treasury } = await options.gateway.getPendingProtocolFees(asset);
       const total = pour + treasury;
-      if (total < options.minFlushWei || total <= 0n) {
+      const minFlush = scaleMinFlushForAsset(options.minFlushWei, asset);
+      if (total < minFlush || total <= 0n) {
         reports.push({ kind: 'flush_protocol', target: asset, status: 'skipped', amount: total, reason: 'below_threshold' });
         continue;
       }
@@ -120,11 +137,13 @@ export async function runHookLoop(options: HookLoopOptions): Promise<readonly Ho
   }
 
   // 3. Per-pool creator fee ERC-6909 buckets
-  for (const poolId of options.poolIds) {
-    const target = poolId.toLowerCase() as Hex;
+  for (const poolEntry of options.poolIds) {
+    const target = (typeof poolEntry === 'string' ? poolEntry : poolEntry.poolId).toLowerCase() as Hex;
+    const quoteAsset = typeof poolEntry === 'string' ? zeroAddress : getAddress(poolEntry.quoteAsset);
+    const minFlush = scaleMinFlushForAsset(options.minFlushWei, quoteAsset);
     try {
       const pending = await options.gateway.getPendingPoolCreatorFees(target);
-      if (pending < options.minFlushWei || pending <= 0n) {
+      if (pending < minFlush || pending <= 0n) {
         reports.push({ kind: 'flush_creator', target, status: 'skipped', amount: pending, reason: 'below_threshold' });
         continue;
       }
@@ -151,7 +170,8 @@ export async function runHookLoop(options: HookLoopOptions): Promise<readonly Ho
     const target = `${referrer}:${quoteAsset}`;
     try {
       const pending = await options.gateway.getPendingReferralFees(referrer, quoteAsset);
-      if (pending < options.minFlushWei || pending <= 0n) {
+      const minFlush = scaleMinFlushForAsset(options.minFlushWei, quoteAsset);
+      if (pending < minFlush || pending <= 0n) {
         reports.push({ kind: 'flush_referral', target, status: 'skipped', amount: pending, reason: 'below_threshold' });
         continue;
       }

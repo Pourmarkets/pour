@@ -35,12 +35,12 @@ export const SALT_RESERVATION_TTL_SECONDS = Number(MAX_CLAIM_DEADLINE_WINDOW);
 export const SALT_RESERVATION_CLOCK_SKEW_BUFFER_SECONDS = 15;
 export const SALT_RESERVATION_DEADLINE_SECONDS =
   SALT_RESERVATION_TTL_SECONDS - SALT_RESERVATION_CLOCK_SKEW_BUFFER_SECONDS;
+export const SALT_RESERVATION_MIN_REUSE_REMAINING_SECONDS = 60;
 
 const MAX_MINING_ITERATIONS = 2_000_000;
 const MINING_YIELD_CHUNK = 2_048;
 const MAX_POOL_CLAIM_ATTEMPTS = 8;
 const MAX_MINING_QUEUE = 6;
-const MAX_TRACKED_RESERVATION_IPS = 10_000;
 const ONCHAIN_CONSUMED_SENTINEL: Hex = `0x${'ff'.repeat(32)}`;
 
 export interface UsedSaltChecker {
@@ -155,31 +155,7 @@ function isSaltValidForFactory(params: {
 /** Registers creator-bound `0x...901d` vanity salt reservation and pool stats routes. */
 export function registerSaltRoutes(app: FastifyInstance, deps: SaltRouteDeps): void {
   const miningLimiter = deps.miningLimiter ?? createConcurrencyLimiter(3, MAX_MINING_QUEUE);
-  const inFlightByCreator = new Map<
-    Address,
-    { readonly ip: string; readonly promise: Promise<SaltReservationResponse> }
-  >();
-  const reservedByIp = new Map<
-    Address,
-    { readonly userSalt: Hex; readonly ip: string; readonly expiresAt: number }
-  >();
-
-  function trackReservationOwner(creator: Address, userSalt: Hex, ip: string, expiresAt: number, nowSeconds: number): void {
-    if (reservedByIp.size >= MAX_TRACKED_RESERVATION_IPS) {
-      for (const [key, entry] of reservedByIp.entries()) {
-        if (entry.expiresAt <= nowSeconds) {
-          reservedByIp.delete(key);
-        }
-      }
-      if (reservedByIp.size >= MAX_TRACKED_RESERVATION_IPS) {
-        const oldestKey = reservedByIp.keys().next().value;
-        if (oldestKey !== undefined) {
-          reservedByIp.delete(oldestKey);
-        }
-      }
-    }
-    reservedByIp.set(creator, { userSalt, ip, expiresAt });
-  }
+  const inFlightByCreator = new Map<Address, Promise<SaltReservationResponse>>();
 
   async function isUsedOnChain(userSalt: Hex): Promise<boolean> {
     if (!deps.usedSaltChecker) return false;
@@ -190,7 +166,7 @@ export function registerSaltRoutes(app: FastifyInstance, deps: SaltRouteDeps): v
     }
   }
 
-  async function reserveForCreator(creator: Address, requestIp: string): Promise<SaltReservationResponse> {
+  async function reserveForCreator(creator: Address): Promise<SaltReservationResponse> {
     const { launchFactory, memeTokenImplementation } = deps.config.contracts;
     const signerPrivateKey = deps.config.saltSignerPrivateKey;
     if (!signerPrivateKey || launchFactory === zeroAddress || memeTokenImplementation === zeroAddress) {
@@ -202,23 +178,13 @@ export function registerSaltRoutes(app: FastifyInstance, deps: SaltRouteDeps): v
     let predictedAddress: Address | null = null;
     let deadline = nowSeconds + SALT_RESERVATION_DEADLINE_SECONDS;
 
-    // 1. Idempotent reuse of an existing unexpired, unconsumed reservation for this creator
+    // 1. Idempotent reuse of an existing reservation with > 60s remaining TTL (EIP-712 bound to creator, so safe across IPs)
     const existing = await deps.repo.getReservedSaltForCreator(creator, nowSeconds);
-    if (existing && existing.reservationExpiresAt !== null && existing.reservationExpiresAt > nowSeconds) {
-      const owner = reservedByIp.get(creator);
-      if (
-        owner &&
-        owner.userSalt === existing.userSalt &&
-        owner.expiresAt > nowSeconds &&
-        owner.ip !== requestIp
-      ) {
-        throw new ApiError(
-          409,
-          'SALT_RESERVATION_CONFLICT',
-          'Active vanity salt reservation belongs to another session',
-        );
-      }
-
+    if (
+      existing &&
+      existing.reservationExpiresAt !== null &&
+      existing.reservationExpiresAt > nowSeconds + SALT_RESERVATION_MIN_REUSE_REMAINING_SECONDS
+    ) {
       const valid = isSaltValidForFactory({
         userSalt: existing.userSalt,
         predictedAddress: existing.predictedAddress,
@@ -304,8 +270,6 @@ export function registerSaltRoutes(app: FastifyInstance, deps: SaltRouteDeps): v
       });
     }
 
-    trackReservationOwner(creator, userSalt, requestIp, deadline, nowSeconds);
-
     const typedData = buildSaltReservationTypedData({
       chainId: deps.config.chainId,
       verifyingContract: launchFactory,
@@ -353,27 +317,18 @@ export function registerSaltRoutes(app: FastifyInstance, deps: SaltRouteDeps): v
         throw new ApiError(400, 'INVALID_CREATOR', 'Creator cannot be the zero address');
       }
 
-      const requestIp = request.ip;
       const existingInFlight = inFlightByCreator.get(creator);
       if (existingInFlight) {
-        if (existingInFlight.ip !== requestIp) {
-          throw new ApiError(
-            409,
-            'SALT_RESERVATION_CONFLICT',
-            'Active vanity salt reservation belongs to another session',
-          );
-        }
-        return reply.code(200).send(await existingInFlight.promise);
+        return reply.code(200).send(await existingInFlight);
       }
 
-      const pending = reserveForCreator(creator, requestIp);
-      const entry = { ip: requestIp, promise: pending };
-      inFlightByCreator.set(creator, entry);
+      const pending = reserveForCreator(creator);
+      inFlightByCreator.set(creator, pending);
       try {
         const result = await pending;
         return reply.code(200).send(result);
       } finally {
-        if (inFlightByCreator.get(creator) === entry) {
+        if (inFlightByCreator.get(creator) === pending) {
           inFlightByCreator.delete(creator);
         }
       }
