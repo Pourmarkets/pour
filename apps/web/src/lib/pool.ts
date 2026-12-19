@@ -112,14 +112,18 @@ const V3_FEE_TIER_BY_ASSET = new Map<string, number>([
   [ELYSIUM_ADDRESSES.HYPE.toLowerCase(), 0],
   [ELYSIUM_ADDRESSES.WHYPE.toLowerCase(), 0],
   [ELYSIUM_ADDRESSES.KNTQ.toLowerCase(), 3_000],
-  [ELYSIUM_ADDRESSES.USDC.toLowerCase(), 500],
-  [ELYSIUM_ADDRESSES.KHYPE.toLowerCase(), 500],
+  [ELYSIUM_ADDRESSES.USDC.toLowerCase(), 3_000],
+  [ELYSIUM_ADDRESSES.KHYPE.toLowerCase(), 100],
   [ELYSIUM_ADDRESSES.UBTC.toLowerCase(), 3_000],
   [ELYSIUM_ADDRESSES.WNVDAX.toLowerCase(), 3_000],
   [ELYSIUM_ADDRESSES.EQSPCX.toLowerCase(), 3_000],
   [ELYSIUM_ADDRESSES.WSPYX.toLowerCase(), 3_000],
   [ELYSIUM_ADDRESSES.EQTSLA.toLowerCase(), 3_000],
   [ELYSIUM_ADDRESSES.WQQQX.toLowerCase(), 3_000],
+]);
+
+const V3_FALLBACK_FEE_TIER_BY_ASSET = new Map<string, number>([
+  [ELYSIUM_ADDRESSES.USDC.toLowerCase(), 500],
 ]);
 
 /** Computes `PoolIdLibrary.toId(PoolKey)` = `keccak256(abi.encode(poolKey))`. */
@@ -191,14 +195,16 @@ export interface LiveHypeUsdStatus {
   readonly asOf: number | null;
   readonly ageSeconds: number | null;
   readonly isFresh: boolean;
+  readonly quoteUsdPrices?: Readonly<Record<string, string>> | null;
 }
 
 /**
- * Resolves live on-chain HYPE/USD from `/v1/stats` (`hypeUsdPrice` + `hypeUsdAsOf`).
+ * Resolves live on-chain HYPE/USD and multi-quote V4 USD prices from `/v1/stats`
+ * (`hypeUsdPrice`, `hypeUsdAsOf`, `quoteUsdPrices`).
  * Returns `isFresh: false` and `priceUsd: null` whenever the price is missing or older than 2 minutes.
  */
 export function resolveLiveHypeUsdPrice(
-  stats: Pick<CanonicalStats, 'hypeUsdPrice' | 'hypeUsdAsOf'> | null | undefined,
+  stats: Pick<CanonicalStats, 'hypeUsdPrice' | 'hypeUsdAsOf' | 'quoteUsdPrices'> | null | undefined,
   nowSeconds: number = Math.floor(Date.now() / 1000),
 ): LiveHypeUsdStatus {
   const rawPrice = stats?.hypeUsdPrice;
@@ -210,16 +216,27 @@ export function resolveLiveHypeUsdPrice(
     typeof rawAsOf === 'number' && Number.isFinite(rawAsOf) && rawAsOf > 0 ? Math.floor(rawAsOf) : null;
 
   if (validPrice === null || validAsOf === null) {
-    return { priceUsd: null, asOf: validAsOf, ageSeconds: null, isFresh: false };
+    return { priceUsd: null, asOf: validAsOf, ageSeconds: null, isFresh: false, quoteUsdPrices: null };
   }
 
   const ageSeconds = Math.max(0, Math.floor(nowSeconds) - validAsOf);
   const isFresh = ageSeconds <= MAX_LIVE_PRICE_AGE_SECONDS;
+  let normalizedQuotes: Record<string, string> | null = null;
+  if (isFresh && stats?.quoteUsdPrices) {
+    normalizedQuotes = {};
+    for (const [addr, usd] of Object.entries(stats.quoteUsdPrices)) {
+      const num = Number(usd);
+      if (Number.isFinite(num) && num > 0) {
+        normalizedQuotes[addr.trim().toLowerCase()] = usd;
+      }
+    }
+  }
   return {
     priceUsd: isFresh ? validPrice : null,
     asOf: validAsOf,
     ageSeconds,
     isFresh,
+    quoteUsdPrices: normalizedQuotes,
   };
 }
 
@@ -244,10 +261,14 @@ export function isQuoteUsdKnown(quoteAsset: Address | string, livePrice: LiveHyp
   if (normalized === ELYSIUM_ADDRESSES.USDC.toLowerCase()) {
     return true;
   }
-  if (normalized === zeroAddress || normalized === ELYSIUM_ADDRESSES.WHYPE.toLowerCase()) {
-    return livePrice.isFresh;
+  if (!livePrice.isFresh) {
+    return false;
   }
-  return false;
+  if (normalized === zeroAddress || normalized === ELYSIUM_ADDRESSES.WHYPE.toLowerCase()) {
+    return true;
+  }
+  const derived = livePrice.quoteUsdPrices?.[normalized];
+  return typeof derived === 'string' && Number.isFinite(Number(derived)) && Number(derived) > 0;
 }
 
 /** Formats a USD value backed by `quoteAsset`, returning `"—"` whenever the price is unknown or stale. */
@@ -358,7 +379,8 @@ export function buildPairRouteMulticallContracts(
   if (feeTier === 0 || !v4Slots) {
     return [];
   }
-  const v3Pool = computeUniswapV3PoolAddress(ELYSIUM_ADDRESSES.WHYPE, normalized, feeTier);
+  const v3FallbackFee = V3_FALLBACK_FEE_TIER_BY_ASSET.get(normalized.toLowerCase()) ?? feeTier;
+  const v3Pool = computeUniswapV3PoolAddress(ELYSIUM_ADDRESSES.WHYPE, normalized, v3FallbackFee);
   return [
     {
       address: ELYSIUM_ADDRESSES.PoolManager,

@@ -374,19 +374,42 @@ describe('Whole-branch audit regressions', () => {
       expect(resolveLiveHypeUsdPrice(undefined, now).isFresh).toBe(false);
     });
 
-    it('shows "—" for unknown or stale quote USD values and never guesses', () => {
+    it('shows "—" for unknown or stale quote USD values and formats live V4 multi-quote prices when fresh', () => {
       const now = 1_765_400_000;
       const fresh = resolveLiveHypeUsdPrice({ hypeUsdPrice: '61.65', hypeUsdAsOf: now - 5 }, now);
-      const stale = resolveLiveHypeUsdPrice({ hypeUsdPrice: '61.65', hypeUsdAsOf: now - 300 }, now);
+      const freshWithQuotes = resolveLiveHypeUsdPrice(
+        {
+          hypeUsdPrice: '61.65',
+          hypeUsdAsOf: now - 5,
+          quoteUsdPrices: {
+            [ELYSIUM_ADDRESSES.UBTC]: '47091.78',
+            [ELYSIUM_ADDRESSES.KHYPE]: '63.40',
+          },
+        },
+        now,
+      );
+      const stale = resolveLiveHypeUsdPrice(
+        {
+          hypeUsdPrice: '61.65',
+          hypeUsdAsOf: now - 300,
+          quoteUsdPrices: { [ELYSIUM_ADDRESSES.UBTC]: '47091.78' },
+        },
+        now,
+      );
 
       expect(isQuoteUsdKnown(zeroAddress, fresh)).toBe(true);
       expect(isQuoteUsdKnown(zeroAddress, stale)).toBe(false);
       expect(isQuoteUsdKnown(ELYSIUM_ADDRESSES.USDC, stale)).toBe(true);
       expect(isQuoteUsdKnown(ELYSIUM_ADDRESSES.UBTC, fresh)).toBe(false);
+      expect(isQuoteUsdKnown(ELYSIUM_ADDRESSES.UBTC, freshWithQuotes)).toBe(true);
+      expect(isQuoteUsdKnown(ELYSIUM_ADDRESSES.KHYPE, freshWithQuotes)).toBe(true);
+      expect(isQuoteUsdKnown(ELYSIUM_ADDRESSES.UBTC, stale)).toBe(false);
 
       expect(formatUsdForAsset('1234.56', zeroAddress, fresh)).toBe('$1,234.56');
       expect(formatUsdForAsset('1234.56', zeroAddress, stale)).toBe('—');
       expect(formatUsdForAsset('1234.56', ELYSIUM_ADDRESSES.UBTC, fresh)).toBe('—');
+      expect(formatUsdForAsset('1234.56', ELYSIUM_ADDRESSES.UBTC, freshWithQuotes)).toBe('$1,234.56');
+      expect(formatUsdForAsset('1234.56', ELYSIUM_ADDRESSES.UBTC, stale)).toBe('—');
       expect(formatUsdForAsset('1234.56', ELYSIUM_ADDRESSES.USDC, stale)).toBe('$1,234.56');
     });
   });

@@ -355,13 +355,13 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
                   </tr>
                   <tr>
                     <td>kHYPE</td>
-                    <td>~42.3 kHYPE</td>
-                    <td>~6,026 kHYPE</td>
+                    <td>~41.4 kHYPE</td>
+                    <td>~5,906 kHYPE</td>
                   </tr>
                   <tr>
                     <td>KNTQ</td>
-                    <td>~14,821 KNTQ</td>
-                    <td>~2.11M KNTQ</td>
+                    <td>~13,410 KNTQ</td>
+                    <td>~1.91M KNTQ</td>
                   </tr>
                   <tr>
                     <td>USDC</td>
@@ -370,33 +370,33 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
                   </tr>
                   <tr>
                     <td>Bitcoin (UBTC)</td>
-                    <td>~0.1055 BTC</td>
-                    <td>~15.05 BTC</td>
+                    <td>~0.0591 BTC</td>
+                    <td>~8.43 BTC</td>
                   </tr>
                   <tr>
                     <td>NVIDIA (wNVDAx)</td>
-                    <td>~25.1 shares</td>
-                    <td>~3,583 shares</td>
+                    <td>~19.8 shares</td>
+                    <td>~2,818 shares</td>
                   </tr>
                   <tr>
                     <td>SpaceX (EQSPCX)</td>
-                    <td>~17.7 shares</td>
-                    <td>~2,517 shares</td>
+                    <td>~18.0 shares</td>
+                    <td>~2,568 shares</td>
                   </tr>
                   <tr>
                     <td>S&amp;P 500 (wSPYx)</td>
-                    <td>~6.08 shares</td>
-                    <td>~866 shares</td>
+                    <td>~3.84 shares</td>
+                    <td>~547 shares</td>
                   </tr>
                   <tr>
                     <td>Tesla (EQTSLA)</td>
-                    <td>~11.6 shares</td>
-                    <td>~1,654 shares</td>
+                    <td>~7.18 shares</td>
+                    <td>~1,023 shares</td>
                   </tr>
                   <tr>
                     <td>Nasdaq 100 (wQQQx)</td>
-                    <td>~6.99 shares</td>
-                    <td>~996 shares</td>
+                    <td>~4.16 shares</td>
+                    <td>~592 shares</td>
                   </tr>
                 </tbody>
               </table>
