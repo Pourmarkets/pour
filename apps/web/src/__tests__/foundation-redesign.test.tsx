@@ -22,29 +22,6 @@ vi.mock('next/navigation', () => ({
   }),
 }));
 
-const lenisMock = vi.hoisted(() => ({
-  instances: [] as Array<{
-    options: Record<string, unknown>;
-    raf: ReturnType<typeof vi.fn>;
-    destroy: ReturnType<typeof vi.fn>;
-    scrollTo: ReturnType<typeof vi.fn>;
-  }>,
-}));
-
-vi.mock('lenis', () => ({
-  default: class MockLenis {
-    readonly raf = vi.fn();
-    readonly destroy = vi.fn();
-    readonly scrollTo = vi.fn();
-    readonly options: Record<string, unknown>;
-
-    constructor(options: Record<string, unknown> = {}) {
-      this.options = options;
-      lenisMock.instances.push(this);
-    }
-  },
-}));
-
 interface MockConnector {
   readonly id: string;
   readonly uid?: string;
@@ -123,7 +100,6 @@ const originalIntersectionObserver = globalThis.IntersectionObserver;
 beforeEach(() => {
   navMock.pathname = '/';
   navMock.push.mockReset();
-  lenisMock.instances = [];
   wagmiMock.address = undefined;
   wagmiMock.isConnected = false;
   wagmiMock.chainId = 99901;
@@ -221,44 +197,59 @@ describe('WordReveal', () => {
 });
 
 describe('PageTransitionProvider', () => {
-  it('calls router.push immediately on click and finishes the gold wipe in under 400ms', () => {
+  it('never hijacks link clicks, shows the non-blocking top progress bar only after 80ms, and clears on pathname change', () => {
     vi.useFakeTimers();
 
-    const { container } = render(
+    let preventedBeforeLinkHandler = true;
+    const { container, rerender } = render(
+      <PageTransitionProvider>
+        <a
+          href="/arena"
+          onClick={(event) => {
+            preventedBeforeLinkHandler = event.defaultPrevented;
+            event.preventDefault();
+          }}
+        >
+          Arena
+        </a>
+      </PageTransitionProvider>,
+    );
+
+    const bar = container.querySelector('.pour-nav-progress');
+    expect(bar).toHaveAttribute('data-nav-progress', 'idle');
+
+    // Click should NOT be prevented by PageTransitionProvider (Next.js Link handles navigation natively)
+    fireEvent.click(screen.getByRole('link', { name: 'Arena' }));
+    expect(preventedBeforeLinkHandler).toBe(false);
+    expect(navMock.push).not.toHaveBeenCalled();
+
+    // Still idle under 80ms (cached/prefetched route switches with zero flash)
+    act(() => {
+      vi.advanceTimersByTime(60);
+    });
+    expect(bar).toHaveAttribute('data-nav-progress', 'idle');
+
+    // Shows sleek top progress bar when an uncached route takes longer than 80ms
+    act(() => {
+      vi.advanceTimersByTime(30);
+    });
+    expect(bar).toHaveAttribute('data-nav-progress', 'active');
+    expect(bar).toHaveClass('active');
+
+    // Clears immediately once pathname updates
+    navMock.pathname = '/arena';
+    rerender(
       <PageTransitionProvider>
         <a href="/arena">Arena</a>
       </PageTransitionProvider>,
     );
-
-    const wipe = container.querySelector('.pour-wipe');
-    expect(wipe).toHaveAttribute('data-wipe-phase', 'idle');
-
-    fireEvent.click(screen.getByRole('link', { name: 'Arena' }));
-    expect(navMock.push).toHaveBeenCalledTimes(1);
-    expect(navMock.push).toHaveBeenCalledWith('/arena');
-    expect(wipe).toHaveAttribute('data-wipe-phase', 'cover');
-    expect(wipe).toHaveClass('cover');
-
-    act(() => {
-      vi.advanceTimersByTime(160);
-    });
-    expect(wipe).toHaveAttribute('data-wipe-phase', 'leave');
-    expect(wipe).toHaveClass('leave');
-
-    act(() => {
-      vi.advanceTimersByTime(220);
-    });
-    expect(wipe).toHaveAttribute('data-wipe-phase', 'idle');
+    expect(bar).toHaveAttribute('data-nav-progress', 'idle');
   });
 
-  it('keeps CSS wipe duration under 400ms and hero headline reveal within 800ms', () => {
+  it('uses a non-blocking progress bar (no full-screen wipe) and keeps hero headline reveal within 800ms', () => {
     const css = fs.readFileSync(path.resolve(__dirname, '../app/globals.css'), 'utf8');
-    const coverMatch = css.match(/\.pour-wipe\.cover\s*\{[^}]*transition:\s*transform\s+([0-9.]+)s/);
-    const leaveMatch = css.match(/\.pour-wipe\.leave\s*\{[^}]*transition:\s*transform\s+([0-9.]+)s/);
-    expect(coverMatch).not.toBeNull();
-    expect(leaveMatch).not.toBeNull();
-    const totalWipeMs = (Number(coverMatch![1]) + Number(leaveMatch![1])) * 1000;
-    expect(totalWipeMs).toBeLessThan(400);
+    expect(css).toContain('.pour-nav-progress');
+    expect(css).not.toContain('.pour-wipe-body');
 
     const heroRule = css.match(/\.pour-hero-l\s*\{[^}]*\}/);
     expect(heroRule).not.toBeNull();
@@ -271,7 +262,8 @@ describe('PageTransitionProvider', () => {
     expect(maxEndMs).toBeLessThanOrEqual(800);
   });
 
-  it('skips the wipe transition when prefers-reduced-motion is enabled', () => {
+  it('skips the progress indicator when prefers-reduced-motion is enabled', () => {
+    vi.useFakeTimers();
     mockMatchMedia(true);
 
     const { container } = render(
@@ -288,31 +280,26 @@ describe('PageTransitionProvider', () => {
     );
 
     fireEvent.click(screen.getByRole('link', { name: 'Arena' }));
-    expect(container.querySelector('.pour-wipe')).toHaveAttribute('data-wipe-phase', 'idle');
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(container.querySelector('.pour-nav-progress')).toHaveAttribute('data-nav-progress', 'idle');
   });
 });
 
 describe('SmoothScroll', () => {
-  it('boots Lenis with lerp 0.09 and smoothWheel true, and disables it under reduced motion', () => {
-    const { unmount } = render(
-      <SmoothScroll>
-        <div>Body</div>
-      </SmoothScroll>,
-    );
-
-    expect(lenisMock.instances).toHaveLength(1);
-    expect(lenisMock.instances[0]?.options).toEqual({ lerp: 0.09, smoothWheel: true });
-    unmount();
-    expect(lenisMock.instances[0]?.destroy).toHaveBeenCalledTimes(1);
-
-    lenisMock.instances = [];
-    mockMatchMedia(true);
-    render(
-      <SmoothScroll>
-        <div>Reduced</div>
-      </SmoothScroll>,
-    );
-    expect(lenisMock.instances).toHaveLength(0);
+  it('uses native browser scroll without spawning a background rAF loop', () => {
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame');
+    try {
+      render(
+        <SmoothScroll>
+          <div>Body</div>
+        </SmoothScroll>,
+      );
+      expect(rafSpy).not.toHaveBeenCalled();
+    } finally {
+      rafSpy.mockRestore();
+    }
   });
 
   it('resets scroll to top on pathname change without writing URL hashes', () => {
@@ -333,7 +320,6 @@ describe('SmoothScroll', () => {
         </SmoothScroll>,
       );
 
-      expect(lenisMock.instances[0]?.scrollTo).toHaveBeenCalledWith(0, { immediate: true });
       expect(scrollToSpy).toHaveBeenCalledWith(0, 0);
       expect(replaceStateSpy).not.toHaveBeenCalled();
     } finally {

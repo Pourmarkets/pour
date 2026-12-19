@@ -11,8 +11,6 @@ import {
   useState,
 } from 'react';
 
-type WipePhase = 'idle' | 'cover' | 'leave';
-
 interface PageTransitionContextValue {
   readonly navigate: (href: string) => void;
   readonly isTransitioning: boolean;
@@ -23,8 +21,8 @@ const PageTransitionContext = createContext<PageTransitionContextValue>({
   isTransitioning: false,
 });
 
-const COVER_DURATION_MS = 160;
-const LEAVE_DURATION_MS = 190;
+const SHOW_DELAY_MS = 80;
+const FAILSAFE_CLEAR_MS = 4_000;
 
 function isReducedMotionPreferred(): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
@@ -37,47 +35,53 @@ export interface PageTransitionProviderProps {
   readonly children: ReactNode;
 }
 
-/** Runs a fast molten-gold wave wipe over immediate route transitions (skipped under prefers-reduced-motion). */
+/** Passive, non-blocking top progress bar for slow uncached navigations; never delays or hijacks clicks. */
 export function PageTransitionProvider({ children }: PageTransitionProviderProps) {
   const router = useRouter();
   const pathname = usePathname() ?? '/';
-  const [phase, setPhase] = useState<WipePhase>('idle');
-  const timersRef = useRef<number[]>([]);
+  const [active, setActive] = useState(false);
+  const showTimerRef = useRef<number | null>(null);
+  const failsafeTimerRef = useRef<number | null>(null);
 
   const clearTimers = useCallback((): void => {
-    for (const id of timersRef.current) {
-      window.clearTimeout(id);
+    if (showTimerRef.current !== null) {
+      window.clearTimeout(showTimerRef.current);
+      showTimerRef.current = null;
     }
-    timersRef.current = [];
+    if (failsafeTimerRef.current !== null) {
+      window.clearTimeout(failsafeTimerRef.current);
+      failsafeTimerRef.current = null;
+    }
   }, []);
+
+  const stopProgress = useCallback((): void => {
+    clearTimers();
+    setActive(false);
+  }, [clearTimers]);
+
+  const startProgress = useCallback((): void => {
+    if (typeof window === 'undefined' || isReducedMotionPreferred()) return;
+    clearTimers();
+    showTimerRef.current = window.setTimeout(() => {
+      setActive(true);
+    }, SHOW_DELAY_MS);
+    failsafeTimerRef.current = window.setTimeout(() => {
+      setActive(false);
+    }, FAILSAFE_CLEAR_MS);
+  }, [clearTimers]);
+
+  useEffect(() => {
+    stopProgress();
+  }, [pathname, stopProgress]);
 
   useEffect(() => clearTimers, [clearTimers]);
 
   const navigate = useCallback(
     (href: string): void => {
-      if (typeof window === 'undefined') return;
-
-      if (isReducedMotionPreferred()) {
-        router.push(href);
-        return;
-      }
-
-      clearTimers();
+      startProgress();
       router.push(href);
-      setPhase('cover');
-
-      const coverTimer = window.setTimeout(() => {
-        setPhase('leave');
-
-        const leaveTimer = window.setTimeout(() => {
-          setPhase('idle');
-        }, LEAVE_DURATION_MS);
-        timersRef.current.push(leaveTimer);
-      }, COVER_DURATION_MS);
-
-      timersRef.current.push(coverTimer);
     },
-    [clearTimers, router],
+    [router, startProgress],
   );
 
   useEffect(() => {
@@ -116,29 +120,24 @@ export function PageTransitionProvider({ children }: PageTransitionProviderProps
         return;
       }
 
-      event.preventDefault();
-      navigate(`${parsed.pathname}${parsed.search}${parsed.hash}`);
+      // Passive capture listener: never call preventDefault(), so Next.js <Link> handles navigation natively.
+      startProgress();
     };
 
     document.addEventListener('click', handleInternalLinkClick, true);
     return () => {
       document.removeEventListener('click', handleInternalLinkClick, true);
     };
-  }, [navigate, pathname]);
+  }, [pathname, startProgress]);
 
   return (
-    <PageTransitionContext.Provider value={{ navigate, isTransitioning: phase !== 'idle' }}>
+    <PageTransitionContext.Provider value={{ navigate, isTransitioning: active }}>
       {children}
       <div
-        data-wipe-phase={phase}
-        className={`pour-wipe ${phase === 'cover' ? 'cover' : phase === 'leave' ? 'leave' : ''}`.trim()}
+        data-nav-progress={active ? 'active' : 'idle'}
+        className={`pour-nav-progress ${active ? 'active' : ''}`.trim()}
         aria-hidden="true"
-      >
-        <div className="pour-wipe-body" />
-        <svg viewBox="0 0 1440 72" preserveAspectRatio="none">
-          <path d="M0 0 L1440 0 L1440 30 Q1080 72 720 30 T0 30 Z" />
-        </svg>
-      </div>
+      />
     </PageTransitionContext.Provider>
   );
 }

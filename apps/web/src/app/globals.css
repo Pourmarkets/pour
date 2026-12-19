@@ -639,41 +639,27 @@ html.pour-theme-ready body {
   font-variation-settings: 'wdth' 100;
 }
 
-/* Gold wave page transition (.wipe in reference) */
-.pour-wipe {
+/* Non-blocking top navigation progress bar (appears only when an uncached route takes >80ms) */
+.pour-nav-progress {
   position: fixed;
-  inset: 0;
-  z-index: 100;
-  pointer-events: none;
-  transform: translateY(-120%);
-}
-
-.pour-wipe-body {
-  position: absolute;
-  inset: 0 0 70px;
-  background: linear-gradient(180deg, var(--m1), var(--m2) 60%, var(--m3));
-}
-
-.pour-wipe svg {
-  position: absolute;
+  top: 0;
   left: 0;
-  bottom: 0;
-  width: 100%;
-  height: 72px;
+  right: 0;
+  height: 2.5px;
+  z-index: 120;
+  pointer-events: none;
+  background: linear-gradient(90deg, var(--m1), var(--m2), var(--m3));
+  transform-origin: left center;
+  transform: scaleX(0);
+  opacity: 0;
+  transition:
+    opacity 0.14s ease,
+    transform 0.28s var(--pour);
 }
 
-.pour-wipe svg path {
-  fill: var(--m3);
-}
-
-.pour-wipe.cover {
-  transform: translateY(0);
-  transition: transform 0.16s var(--pour);
-}
-
-.pour-wipe.leave {
-  transform: translateY(120%);
-  transition: transform 0.19s var(--pour);
+.pour-nav-progress.active {
+  opacity: 1;
+  transform: scaleX(0.78);
 }
 
 /* Espresso footer */

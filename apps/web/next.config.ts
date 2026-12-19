@@ -18,6 +18,13 @@ const nextConfig: NextConfig = {
   outputFileTracingRoot: workspaceRoot,
   transpilePackages: ['@pour/shared'],
   poweredByHeader: false,
+  experimental: {
+    // Route shells are pure client views (live data comes from TanStack Query, PourLens & WS).
+    staleTimes: {
+      dynamic: 300,
+      static: 600,
+    },
+  },
   images: {
     unoptimized: true,
   },
