@@ -1,6 +1,12 @@
 'use client';
 
-import { ELYSIUM_V3_WHYPE_USDC_500, ERC20_ABI, POUR_LENS_ABI } from '@pour/shared';
+import {
+  ELYSIUM_V3_WHYPE_USDC_500,
+  ERC20_ABI,
+  POUR_LENS_ABI,
+  computePriceChange24hPct,
+  formatPriceChange24h,
+} from '@pour/shared';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { ShieldAlert } from 'lucide-react';
 import Link from 'next/link';
@@ -355,16 +361,13 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
     (c) => c.asset.toLowerCase() === token.quoteAsset.toLowerCase(),
   );
 
-  const firstOpen = candles.length > 0 ? Number.parseFloat(candles[0]!.open) : null;
-  const lastClose =
-    candles.length > 0
-      ? Number.parseFloat(candles[candles.length - 1]!.close)
-      : Number.parseFloat(token.priceUsd);
-  const change24hPct =
-    firstOpen !== null && Number.isFinite(firstOpen) && firstOpen > 0 && Number.isFinite(lastClose)
-      ? ((lastClose - firstOpen) / firstOpen) * 100
-      : 0;
-  const isUp = change24hPct >= 0;
+  const changeSourceToken = indexerDetail?.token ?? token;
+  const referencePriceUsd =
+    changeSourceToken.price24hRefUsd !== undefined
+      ? changeSourceToken.price24hRefUsd
+      : (candles[0]?.open ?? null);
+  const change24hPct = computePriceChange24hPct(changeSourceToken.priceUsd, referencePriceUsd);
+  const isUp = change24hPct !== null && change24hPct >= 0;
 
   return (
     <div className={`min-h-[85vh] min-w-0 pb-16 lg:pb-0 ${className}`.trim()}>
@@ -441,10 +444,18 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
         <div className="pour-box min-w-0">
           <div className="pour-price">
             <b>{formatUsdForAsset(token.priceUsd, token.quoteAsset, livePrice)}</b>
-            <span className={`pour-chg pour-num ${isUp ? 'up' : 'down'}`}>
-              {isUp ? '+' : ''}
-              {change24hPct.toFixed(1)}% today
-            </span>
+            {change24hPct !== null ? (
+              <span
+                data-testid="token-change-24h"
+                className={`pour-chg pour-num ${isUp ? 'up' : 'down'}`}
+              >
+                {formatPriceChange24h(change24hPct)} today
+              </span>
+            ) : (
+              <span data-testid="token-change-24h" className="pour-chg pour-num text-[var(--muted)]">
+                —
+              </span>
+            )}
           </div>
 
           <CandleChart

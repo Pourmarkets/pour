@@ -235,6 +235,12 @@ export function patchTokenTradeInCache(
     return {
       ...item,
       priceUsd: safeNextPrice !== null ? trade.priceUsd : item.priceUsd,
+      price24hRefUsd:
+        item.price24hRefUsd != null
+          ? item.price24hRefUsd
+          : safeNextPrice !== null && safeNextPrice > 0
+            ? trade.priceUsd
+            : null,
       marketCapUsd: nextMc,
       volume24hUsd: nextVol,
     };
@@ -287,10 +293,27 @@ export function patchTokenTradeInCache(
     }
   }
 
+  const detailKey = pourQueryKeys.tokenDetail(trade.token);
+  const existingDetail = queryClient.getQueryData<{
+    readonly data: { readonly token: TokenSummary; readonly [k: string]: unknown };
+    readonly isPreview: boolean;
+  }>(detailKey);
+  if (existingDetail?.data?.token) {
+    const updatedDetailToken = patchItem(existingDetail.data.token);
+    if (updatedDetailToken !== existingDetail.data.token) {
+      queryClient.setQueryData(detailKey, {
+        ...existingDetail,
+        data: {
+          ...existingDetail.data,
+          token: updatedDetailToken,
+        },
+      });
+    }
+  }
+
   recordTokenTradeUpdate({
     tokenAddress: trade.token,
     isBuy: trade.isBuy,
-    changeDeltaPct,
   });
 
   const labelSymbol = matchedSymbol ?? `${trade.token.slice(0, 6)}…${trade.token.slice(-4)}`;

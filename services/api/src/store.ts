@@ -347,7 +347,11 @@ function buildTokenImageUrl(address: Address, hasImage: boolean, imageSha256?: s
   return `/v1/tokens/${address}/image`;
 }
 
-function mapTokenSummary(row: schema.TokenRow, imageSha256?: string | null): TokenSummary {
+function mapTokenSummary(
+  row: schema.TokenRow,
+  imageSha256?: string | null,
+  price24hRefUsd?: string | null,
+): TokenSummary {
   const address = getAddress(row.address);
   return {
     address,
@@ -367,6 +371,7 @@ function mapTokenSummary(row: schema.TokenRow, imageSha256?: string | null): Tok
     antiSniperEnabled: row.antiSniperEnabled,
     launchedAt: row.launchedAt,
     priceUsd: normalizeDecimalString(row.priceUsd),
+    price24hRefUsd: price24hRefUsd ? normalizeDecimalString(price24hRefUsd) : null,
     marketCapUsd: normalizeDecimalString(row.marketCapUsd),
     volume24hUsd: normalizeDecimalString(row.volume24hUsd),
     totalDividendsUsd: normalizeDecimalString(row.totalDividendsUsd),
@@ -754,6 +759,46 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
     return this.ctx.now ? this.ctx.now() : Math.floor(Date.now() / 1000);
   }
 
+  /** Resolves the 24h reference USD price per token (close <= now-24h, else first-trade open, else null). */
+  private async resolvePrice24hRefMap(tokenAddresses: readonly Address[]): Promise<Map<Address, string>> {
+    const refMap = new Map<Address, string>();
+    if (tokenAddresses.length === 0) return refMap;
+
+    const normalized = dedupeAddresses(tokenAddresses);
+    const cutoff24h = this.nowSeconds() - 86_400;
+
+    const priorRows = await this.db
+      .selectDistinctOn([candles1m.tokenAddress], {
+        tokenAddress: candles1m.tokenAddress,
+        priceUsd: candles1m.close,
+      })
+      .from(candles1m)
+      .where(and(inArray(candles1m.tokenAddress, normalized), lte(candles1m.bucket, cutoff24h)))
+      .orderBy(candles1m.tokenAddress, desc(candles1m.bucket));
+
+    for (const row of priorRows) {
+      refMap.set(getAddress(row.tokenAddress), normalizeDecimalString(row.priceUsd));
+    }
+
+    const remaining = normalized.filter((addr) => !refMap.has(addr));
+    if (remaining.length > 0) {
+      const firstRows = await this.db
+        .selectDistinctOn([candles1m.tokenAddress], {
+          tokenAddress: candles1m.tokenAddress,
+          priceUsd: candles1m.open,
+        })
+        .from(candles1m)
+        .where(inArray(candles1m.tokenAddress, remaining))
+        .orderBy(candles1m.tokenAddress, asc(candles1m.bucket));
+
+      for (const row of firstRows) {
+        refMap.set(getAddress(row.tokenAddress), normalizeDecimalString(row.priceUsd));
+      }
+    }
+
+    return refMap;
+  }
+
   private async resolveLivePriceContext(existingStateRow?: schema.IndexerStateRow | null): Promise<{
     readonly ctx: NormalizedRepoContext;
     readonly hypeUsdPrice: string | null;
@@ -987,7 +1032,12 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
     const rows = await filteredQuery.orderBy(...orderCols).limit(query.limit + 1);
 
     const hasMore = rows.length > query.limit;
-    const sliced = rows.slice(0, query.limit).map((row) => mapTokenSummary(row.token, row.imageSha256));
+    const pageRows = rows.slice(0, query.limit);
+    const refMap = await this.resolvePrice24hRefMap(pageRows.map((row) => getAddress(row.token.address)));
+    const sliced = pageRows.map((row) => {
+      const addr = getAddress(row.token.address);
+      return mapTokenSummary(row.token, row.imageSha256, refMap.get(addr) ?? null);
+    });
     const last = sliced[sliced.length - 1];
 
     return {
@@ -1025,8 +1075,10 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
       .orderBy(desc(dividendConversions.blockNumber), desc(dividendConversions.id))
       .limit(50);
 
+    const refMap = await this.resolvePrice24hRefMap([normalized]);
+
     return {
-      token: mapTokenSummary(joined.token, joined.imageSha256),
+      token: mapTokenSummary(joined.token, joined.imageSha256, refMap.get(normalized) ?? null),
       recentSwaps: recentSwapRows.map((row) => ({
         id: row.id,
         blockNumber: Number(row.blockNumber),
@@ -1092,9 +1144,10 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
       .limit(query.limit);
 
     const ordered = ascending ? rows : [...rows].reverse();
+    const refMap = await this.resolvePrice24hRefMap([normalized]);
 
     return {
-      token: mapTokenSummary(joined.token, joined.imageSha256),
+      token: mapTokenSummary(joined.token, joined.imageSha256, refMap.get(normalized) ?? null),
       candles: ordered.map((row) => ({
         bucket: row.bucket,
         open: normalizeDecimalString(row.open),
@@ -1760,6 +1813,38 @@ export class InMemoryApiRepository implements PourApiRepository {
     });
   }
 
+  private resolveInMemoryPrice24hRefUsd(normalized: Address): string | null {
+    const nowSec = this.ctx.now ? this.ctx.now() : Math.floor(Date.now() / 1000);
+    const cutoff24h = nowSec - 86_400;
+    const candles = [...(this.candlesByToken.get(normalized) ?? [])].sort((a, b) => a.bucket - b.bucket);
+    if (candles.length > 0) {
+      let priorClose: string | null = null;
+      for (const c of candles) {
+        if (c.bucket <= cutoff24h) {
+          priorClose = c.close;
+        } else {
+          break;
+        }
+      }
+      return normalizeDecimalString(priorClose ?? candles[0]!.open);
+    }
+    const tokenSwaps = [...(this.swapsByToken.get(normalized) ?? [])].sort((a, b) =>
+      a.blockNumber !== b.blockNumber ? a.blockNumber - b.blockNumber : a.logIndex - b.logIndex,
+    );
+    if (tokenSwaps.length > 0) {
+      let priorPrice: string | null = null;
+      for (const s of tokenSwaps) {
+        if (s.blockTimestamp <= cutoff24h) {
+          priorPrice = s.priceUsd;
+        } else {
+          break;
+        }
+      }
+      return normalizeDecimalString(priorPrice ?? tokenSwaps[0]!.priceUsd);
+    }
+    return null;
+  }
+
   listTokens(query: TokenListQuery): Promise<CursorPageResult<TokenSummary>> {
     return Promise.resolve().then(() => {
     const filterAddresses = resolveFilterAddresses(query.filter, this.ctx);
@@ -1774,9 +1859,14 @@ export class InMemoryApiRepository implements PourApiRepository {
     const qLower = query.q?.trim().toLowerCase() ?? '';
     const decodedCursor = query.cursor !== undefined ? decodeTokenCursor(query.cursor, query.sort) : null;
 
-    let summaries = [...this.tokensMap.values()].map((row) =>
-      mapTokenSummary(row, this.imagesByToken.get(getAddress(row.address))?.sha256),
-    );
+    let summaries = [...this.tokensMap.values()].map((row) => {
+      const normalized = getAddress(row.address);
+      return mapTokenSummary(
+        row,
+        this.imagesByToken.get(normalized)?.sha256,
+        this.resolveInMemoryPrice24hRefUsd(normalized),
+      );
+    });
 
     summaries = summaries.filter((token) => {
       if (filterSet) {
@@ -1838,7 +1928,11 @@ export class InMemoryApiRepository implements PourApiRepository {
       .slice(0, 50);
 
     return {
-      token: mapTokenSummary(row, this.imagesByToken.get(normalized)?.sha256),
+      token: mapTokenSummary(
+        row,
+        this.imagesByToken.get(normalized)?.sha256,
+        this.resolveInMemoryPrice24hRefUsd(normalized),
+      ),
       recentSwaps,
       recentConversions,
     };
@@ -1859,7 +1953,11 @@ export class InMemoryApiRepository implements PourApiRepository {
       query.from !== undefined ? all.slice(0, query.limit) : all.slice(Math.max(0, all.length - query.limit));
 
     return {
-      token: mapTokenSummary(row, this.imagesByToken.get(normalized)?.sha256),
+      token: mapTokenSummary(
+        row,
+        this.imagesByToken.get(normalized)?.sha256,
+        this.resolveInMemoryPrice24hRefUsd(normalized),
+      ),
       candles,
     };
     });

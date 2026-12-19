@@ -1,5 +1,6 @@
 'use client';
 
+import { computePriceChange24hPct, formatPriceChange24h } from '@pour/shared';
 import Link from 'next/link';
 import { memo, useMemo, useState } from 'react';
 import { resolveAssetMeta } from '@/components/ui/AssetBadge';
@@ -146,7 +147,8 @@ export const MarketTokenRow = memo(function MarketTokenRow({
   const rewardBadge = resolveInsideBadge(token);
   const age = formatAge(token.launchedAt, nowSeconds);
 
-  const change = change24hPct ?? livePatch.change24hPct ?? null;
+  const change =
+    change24hPct ?? computePriceChange24hPct(token.priceUsd, token.price24hRefUsd);
   const points =
     sparkline && sparkline.length >= 2
       ? sparkline
@@ -216,8 +218,7 @@ export const MarketTokenRow = memo(function MarketTokenRow({
       <span>
         {change !== null ? (
           <span className={`pour-chg pour-num ${isUp ? 'up' : 'down'}`}>
-            {isUp ? '+' : ''}
-            {change.toFixed(1)}%
+            {formatPriceChange24h(change)}
           </span>
         ) : (
           <span className="pour-chg pour-num text-[var(--muted)]">—</span>

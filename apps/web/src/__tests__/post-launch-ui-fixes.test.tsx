@@ -9,8 +9,12 @@ import {
   zeroAddress,
 } from 'viem';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MarketTokenRow } from '@/components/markets/MarketTokenRow';
 import { Providers } from '@/components/Providers';
+import { TokenDetailView } from '@/components/token/TokenDetailView';
 import { ZapTradePanel } from '@/components/token/ZapTradePanel';
+import { patchTokenTradeInCache, pourQueryKeys } from '@/hooks/useLiveStream';
+import { resetLiveFeedForTests } from '@/lib/liveFeed';
 import type { TokenSummary } from '@/lib/schemas';
 
 const wagmiMock = vi.hoisted(() => ({
@@ -416,5 +420,185 @@ describe('Part 2 — Approve button visibility and allowance refetch', () => {
     });
     expect(screen.queryByRole('button', { name: /Approve \$WINK/i })).not.toBeInTheDocument();
     expect(screen.queryByText('Approval confirmed!')).not.toBeInTheDocument();
+  });
+});
+
+describe('Part 3 — Unified 24h change across /markets row and token page', () => {
+  it('renders identical -0.5% on MarketTokenRow and TokenDetailView on first load, after reload, after a live trade, and — when untraded', async () => {
+    resetLiveFeedForTests();
+    const tokenWithRef: TokenSummary = {
+      ...TEST_TOKEN,
+      priceUsd: '0.000002802568298238',
+      price24hRefUsd: '0.000002816045041602',
+    };
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/candles')) {
+        return new Response(
+          JSON.stringify({
+            token: tokenWithRef,
+            candles: [
+              {
+                bucket: 1_790_000_060,
+                open: '0.000002816045041602',
+                high: '0.000002816045041602',
+                low: '0.000002816045041602',
+                close: '0.000002816045041602',
+                volumeQuote: '0.1',
+                volumeUsd: '6.63',
+                trades: 1,
+              },
+              {
+                bucket: 1_790_000_120,
+                open: '0.000002802568298238',
+                high: '0.000002802568298238',
+                low: '0.000002802568298238',
+                close: '0.000002802568298238',
+                volumeQuote: '0.099',
+                volumeUsd: '6.56',
+                trades: 1,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.includes('/v1/stats')) {
+        return new Response(
+          JSON.stringify({
+            dailyPotUsd: '0.01',
+            dailyPotHype: '218900000000000',
+            totalUnclaimedXUsd: '0',
+            totalDividendsPaidUsd: '0',
+            totalPourBurned: '0',
+            totalLaunches: 1,
+            totalVolume24hUsd: '13.20',
+            hypeUsdPrice: '66.28',
+            hypeUsdAsOf: Math.floor(Date.now() / 1000),
+            freshnessState: 'live',
+            indexedBlock: 27_460_000,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          token: tokenWithRef,
+          recentSwaps: [],
+          recentConversions: [],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const prevApiUrl = process.env.NEXT_PUBLIC_API_URL;
+    process.env.NEXT_PUBLIC_API_URL = 'https://api.example.test';
+    try {
+      // 1. MarketTokenRow (first load, no livePatch) -> -0.5%
+      const { unmount: unmountRow } = renderWithQueryClient(
+        <MarketTokenRow token={tokenWithRef} nowSeconds={1_790_000_200} />,
+      );
+      expect(screen.getByText('-0.5%')).toBeInTheDocument();
+      unmountRow();
+
+      // 2. TokenDetailView -> -0.5% today (exact same number)
+      const { unmount: unmountDetail } = renderWithQueryClient(
+        <TokenDetailView address={tokenWithRef.address} />,
+      );
+      await waitFor(() => {
+        expect(screen.getByText('-0.5% today')).toBeInTheDocument();
+      });
+      unmountDetail();
+
+      // 3. After a live WebSocket trade patches cache -> still computed from the same reference price (not +0.0% or drifting delta)
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const listKey = pourQueryKeys.tokens({ filter: 'all', sort: 'trending', limit: 24 });
+      qc.setQueryData(listKey, {
+        data: { items: [tokenWithRef], nextCursor: null, hasMore: false, limit: 24 },
+        isPreview: false,
+      });
+      patchTokenTradeInCache(qc, {
+        token: getAddress(tokenWithRef.address),
+        isBuy: true,
+        amountQuote: '100000000000000000',
+        priceQuote: '0.0000000467',
+        priceUsd: '0.000003097649545762', // +10.0% vs 0.000002816045041602
+        volumeUsd: '6.63',
+        blockTimestamp: 1_790_000_220,
+        txHash: `0x${'ef'.repeat(32)}`,
+      });
+      const updatedToken = (
+        qc.getQueryData<{ data: { items: TokenSummary[] } }>(listKey)
+      )?.data.items[0]!;
+      const { unmount: unmountLiveRow } = renderWithQueryClient(
+        <MarketTokenRow token={updatedToken} nowSeconds={1_790_000_220} />,
+        qc,
+      );
+      expect(screen.getByText('+10.0%')).toBeInTheDocument();
+      unmountLiveRow();
+
+      // 4. Reload (fresh liveFeed state) with same updatedToken -> still +10.0%
+      resetLiveFeedForTests();
+      const { unmount: unmountReloadRow } = renderWithQueryClient(
+        <MarketTokenRow token={updatedToken} nowSeconds={1_790_000_240} />,
+      );
+      expect(screen.getByText('+10.0%')).toBeInTheDocument();
+      unmountReloadRow();
+
+      // 5. Untraded token (price24hRefUsd = null) -> both MarketTokenRow and TokenDetailView show —
+      const untraded: TokenSummary = {
+        ...TEST_TOKEN,
+        priceUsd: '0',
+        price24hRefUsd: null,
+      };
+      const { unmount: unmountUntradedRow } = renderWithQueryClient(
+        <MarketTokenRow token={untraded} nowSeconds={1_790_000_240} />,
+      );
+      expect(screen.getByText('—')).toBeInTheDocument();
+      unmountUntradedRow();
+
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/candles')) {
+          return new Response(JSON.stringify({ token: untraded, candles: [] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (url.includes('/v1/stats')) {
+          return new Response(
+            JSON.stringify({
+              dailyPotUsd: '0',
+              dailyPotHype: '0',
+              totalUnclaimedXUsd: '0',
+              totalDividendsPaidUsd: '0',
+              totalPourBurned: '0',
+              totalLaunches: 1,
+              totalVolume24hUsd: '0',
+              hypeUsdPrice: '66.28',
+              hypeUsdAsOf: Math.floor(Date.now() / 1000),
+              freshnessState: 'live',
+              indexedBlock: 27_460_000,
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({ token: untraded, recentSwaps: [], recentConversions: [] }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }) as typeof fetch;
+
+      renderWithQueryClient(<TokenDetailView address={untraded.address} />);
+      await waitFor(() => {
+        expect(screen.getByTestId('token-change-24h')).toHaveTextContent(/^—$/);
+      });
+    } finally {
+      globalThis.fetch = origFetch;
+      if (prevApiUrl === undefined) delete process.env.NEXT_PUBLIC_API_URL;
+      else process.env.NEXT_PUBLIC_API_URL = prevApiUrl;
+    }
   });
 });

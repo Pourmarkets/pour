@@ -77,6 +77,7 @@ export const TokenSummarySchema = z.object({
   antiSniperEnabled: z.boolean(),
   launchedAt: z.number().int().nonnegative(),
   priceUsd: DecimalStringSchema,
+  price24hRefUsd: DecimalStringSchema.nullable().optional(),
   marketCapUsd: DecimalStringSchema,
   volume24hUsd: DecimalStringSchema,
   totalDividendsUsd: DecimalStringSchema,

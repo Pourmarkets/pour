@@ -353,6 +353,7 @@ export function buildTokenSummaryFromLens(params: {
       livePriceUsd !== null
         ? livePriceUsd.toFixed(18).replace(/\.?0+$/, '') || '0'
         : (indexerToken?.priceUsd ?? '0'),
+    price24hRefUsd: indexerToken?.price24hRefUsd ?? null,
     marketCapUsd:
       liveMarketCapUsd !== null
         ? liveMarketCapUsd.toFixed(2)
