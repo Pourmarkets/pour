@@ -598,7 +598,7 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
               fresh published rate inside governance bounds, with a spread capped at 3% in code.
               Additional assets registered in the contracts (such as Ether, Gold, and more tokenized
               stocks) stay hidden on the launch form until they have live supply, filler stock, and a
-              fresh rate — or a live swap route.
+              fresh rate, or a live swap route.
             </p>
           </section>
         );

@@ -330,8 +330,8 @@ export interface FillerConversionSummary {
   readonly isStale: boolean;
 }
 
-function formatExchangeRateValue(value: number): string {
-  if (!Number.isFinite(value) || value <= 0) return '—';
+function formatExchangeRateValue(value: number): string | null {
+  if (!Number.isFinite(value) || value <= 0) return null;
   if (value >= 100) {
     return Math.round(value).toLocaleString('en-US');
   }
@@ -436,38 +436,44 @@ export function formatFillerConversionSummary(params: {
   }
 
   if (latestRate !== null) {
-    let lead = `Converted at 1 ${rewardSymbol} = ${formatExchangeRateValue(latestRate)} ${quoteSymbol}`;
-    if (rateAgeSec !== null) {
-      lead += `, rate updated ${formatAgePlain(rateAgeSec)}${isStale ? ' (stale)' : ''}`;
-    } else if (latestConv && latestConv.blockTimestamp > 0 && nowSeconds > 0) {
-      lead += `, filled ${formatAgePlain(nowSeconds - latestConv.blockTimestamp)}`;
-    }
+    const formattedLatest = formatExchangeRateValue(latestRate);
+    if (formattedLatest !== null) {
+      let lead = `Converted at 1 ${rewardSymbol} = ${formattedLatest} ${quoteSymbol}`;
+      if (rateAgeSec !== null) {
+        lead += `, rate updated ${formatAgePlain(rateAgeSec)}${isStale ? ' (stale)' : ''}`;
+      } else if (latestConv && latestConv.blockTimestamp > 0 && nowSeconds > 0) {
+        lead += `, filled ${formatAgePlain(nowSeconds - latestConv.blockTimestamp)}`;
+      }
 
-    if (prevRate !== null && prevRate > 0) {
-      const deltaPct = ((latestRate - prevRate) / prevRate) * 100;
-      const sign = deltaPct >= 0 ? '+' : '';
-      spreadParts.push(`${sign}${deltaPct.toFixed(2)}% vs last rate`);
-    } else if (publishedNetRate !== null && publishedNetRate > 0) {
-      const deltaPct = ((latestRate - publishedNetRate) / publishedNetRate) * 100;
-      const sign = deltaPct >= 0 ? '+' : '';
-      spreadParts.push(`${sign}${deltaPct.toFixed(2)}% vs current rate`);
-    }
+      if (prevRate !== null && prevRate > 0) {
+        const deltaPct = ((latestRate - prevRate) / prevRate) * 100;
+        const sign = deltaPct >= 0 ? '+' : '';
+        spreadParts.push(`${sign}${deltaPct.toFixed(2)}% vs last rate`);
+      } else if (publishedNetRate !== null && publishedNetRate > 0) {
+        const deltaPct = ((latestRate - publishedNetRate) / publishedNetRate) * 100;
+        const sign = deltaPct >= 0 ? '+' : '';
+        spreadParts.push(`${sign}${deltaPct.toFixed(2)}% vs current rate`);
+      }
 
-    return {
-      text: spreadParts.length > 0 ? `${lead} · ${spreadParts.join(' · ')}` : lead,
-      isStale,
-    };
+      return {
+        text: spreadParts.length > 0 ? `${lead} · ${spreadParts.join(' · ')}` : lead,
+        isStale,
+      };
+    }
   }
 
   if (publishedNetRate !== null) {
-    let lead = `Filler rate 1 ${rewardSymbol} = ${formatExchangeRateValue(publishedNetRate)} ${quoteSymbol}`;
-    if (rateAgeSec !== null) {
-      lead += `, rate updated ${formatAgePlain(rateAgeSec)}${isStale ? ' (stale)' : ''}`;
+    const formattedPublished = formatExchangeRateValue(publishedNetRate);
+    if (formattedPublished !== null) {
+      let lead = `Filler rate 1 ${rewardSymbol} = ${formattedPublished} ${quoteSymbol}`;
+      if (rateAgeSec !== null) {
+        lead += `, rate updated ${formatAgePlain(rateAgeSec)}${isStale ? ' (stale)' : ''}`;
+      }
+      return {
+        text: spreadParts.length > 0 ? `${lead} · ${spreadParts.join(' · ')}` : lead,
+        isStale,
+      };
     }
-    return {
-      text: spreadParts.length > 0 ? `${lead} · ${spreadParts.join(' · ')}` : lead,
-      isStale,
-    };
   }
 
   return {

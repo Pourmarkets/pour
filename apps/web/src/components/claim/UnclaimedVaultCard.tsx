@@ -174,7 +174,7 @@ export function UnclaimedVaultCard({
   async function handleClaimBound(): Promise<void> {
     setBoundError(null);
     if (!contractsReady) {
-      setBoundError('Preview mode — live claims open once POUR contracts deploy on Elysium.');
+      setBoundError('Preview mode: live claims open once POUR contracts deploy on Elysium.');
       return;
     }
     if (!onConfiguredChain) {

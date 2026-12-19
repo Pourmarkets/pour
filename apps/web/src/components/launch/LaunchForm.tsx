@@ -936,7 +936,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
           setUploadStatus('Artwork uploads require a live POUR API connection.');
         } else {
           setUploadStatus(
-            formatWalletError(error, 'Artwork upload failed — click retry below.'),
+            formatWalletError(error, 'Artwork upload failed. Click retry below.'),
           );
         }
       }
@@ -1238,7 +1238,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     }
 
     if (!contractsReady) {
-      setFormError('Preview mode — live launches open once POUR contracts deploy on Elysium.');
+      setFormError('Preview mode: live launches open once POUR contracts deploy on Elysium.');
       return;
     }
 

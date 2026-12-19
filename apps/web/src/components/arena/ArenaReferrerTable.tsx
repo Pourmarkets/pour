@@ -105,7 +105,7 @@ export function ArenaReferrerTable({
   async function handleProposeTopReferrer(referrer: Address): Promise<void> {
     setClaimError(null);
     if (!contractsReady) {
-      setClaimError('Preview mode — proposals open once POUR contracts deploy on Elysium.');
+      setClaimError('Preview mode: proposals open once POUR contracts deploy on Elysium.');
       return;
     }
     if (!showWalletReady) {
@@ -133,7 +133,7 @@ export function ArenaReferrerTable({
   async function handleClaimPrize(): Promise<void> {
     setClaimError(null);
     if (!contractsReady) {
-      setClaimError('Preview mode — prize claims open once POUR contracts deploy on Elysium.');
+      setClaimError('Preview mode: prize claims open once POUR contracts deploy on Elysium.');
       return;
     }
     if (!showWalletReady) {
@@ -302,13 +302,13 @@ export function ArenaReferrerTable({
               Claimable Arena Balance
             </p>
             <p className="mt-1 font-display text-2xl font-extrabold tabular-nums text-[var(--ink)]">
-              {showWalletReady ? `${formatHypeFromWei(claimableWei, 4)} HYPE` : '— HYPE'}
+              {showWalletReady ? `${formatHypeFromWei(claimableWei, 4)} HYPE` : '—'}
             </p>
             <p className="mt-1 text-xs text-[var(--ink2)]">
               {!showWalletReady
                 ? 'Connect your wallet in the top bar to check claimable prizes.'
                 : !contractsReady
-                  ? 'Preview mode — live prizes appear once contracts deploy on Elysium.'
+                  ? 'Preview mode: live prizes appear once contracts deploy on Elysium.'
                   : !onConfiguredChain
                     ? `Switch wallet to ${webConfig.chain.name} (${webConfig.chainId}).`
                     : claimableWei > 0n

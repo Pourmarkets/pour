@@ -18,7 +18,6 @@ export interface LiveEventItem {
 
 export interface TokenLivePatch {
   readonly flash: 'up' | 'down' | 'enter' | null;
-  readonly change24hPct?: number;
   readonly sparkline?: readonly number[];
 }
 
@@ -74,19 +73,14 @@ export function pushLiveEvent(input: Omit<LiveEventItem, 'id' | 'timestampMs'>):
   emitEvents();
 }
 
-/** Records a live trade patch for a single token so only that row re-renders and flashes up/down for 1s. */
+/** Records a live trade flash for a single token so only that row re-renders and flashes up/down for 1s. */
 export function recordTokenTradeUpdate(params: {
   readonly tokenAddress: string;
   readonly isBuy: boolean;
-  readonly changeDeltaPct: number;
-  readonly baseChangePct?: number;
   readonly normalizedPoint?: number;
 }): void {
   const key = params.tokenAddress.toLowerCase();
   const prev = tokenPatches.get(key);
-  const nextChange =
-    (prev?.change24hPct ?? params.baseChangePct ?? 0) + params.changeDeltaPct;
-  const clampedChange = Math.max(-99, Math.min(999, nextChange));
 
   const prevSpark = prev?.sparkline;
   const point = params.normalizedPoint ?? (params.isBuy ? 0.72 : 0.34);
@@ -96,7 +90,6 @@ export function recordTokenTradeUpdate(params: {
 
   tokenPatches.set(key, {
     flash: params.isBuy ? 'up' : 'down',
-    change24hPct: clampedChange,
     sparkline: nextSpark,
   });
   emitToken(key);

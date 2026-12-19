@@ -61,7 +61,7 @@ export function ArenaTokenTable({ arena, status, className = '' }: ArenaTokenTab
   async function handleProposeWinner(token: Address, symbol: string): Promise<void> {
     setActionFeedback(null);
     if (!contractsReady) {
-      setActionFeedback('Preview mode — proposals open once POUR contracts deploy on Elysium.');
+      setActionFeedback('Preview mode: proposals open once POUR contracts deploy on Elysium.');
       return;
     }
     if (!mounted || !isConnected) {
@@ -89,7 +89,7 @@ export function ArenaTokenTable({ arena, status, className = '' }: ArenaTokenTab
   async function handleFinalizeEpoch(): Promise<void> {
     setActionFeedback(null);
     if (!contractsReady) {
-      setActionFeedback('Preview mode — epoch settlement opens once POUR contracts deploy on Elysium.');
+      setActionFeedback('Preview mode: epoch settlement opens once POUR contracts deploy on Elysium.');
       return;
     }
     if (!mounted || !isConnected) {

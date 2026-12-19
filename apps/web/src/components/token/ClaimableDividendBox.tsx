@@ -59,22 +59,49 @@ const REWARD_FILL_COLORS: Record<string, string> = {
   USDC: '#2775CA',
 };
 
-function computeStreamRemaining(
+interface DividendStreamState {
+  readonly isStreaming: boolean;
+  readonly hasConverted: boolean;
+  readonly label: string | null;
+  readonly fillPercent: number;
+}
+
+function computeDividendStreamState(
   latestConversionTs: number | undefined,
   nowSeconds: number | null,
-): { readonly label: string; readonly fillPercent: number } {
-  if (nowSeconds === null || latestConversionTs === undefined) {
+): DividendStreamState {
+  if (latestConversionTs === undefined || latestConversionTs <= 0) {
     return {
-      label: '—',
+      isStreaming: false,
+      hasConverted: false,
+      label: null,
+      fillPercent: 12,
+    };
+  }
+  if (nowSeconds === null) {
+    return {
+      isStreaming: false,
+      hasConverted: true,
+      label: null,
       fillPercent: 25,
     };
   }
-  const elapsed = Math.max(0, (nowSeconds - latestConversionTs) % STREAM_DURATION_SECONDS);
+  const elapsed = Math.max(0, nowSeconds - latestConversionTs);
+  if (elapsed >= STREAM_DURATION_SECONDS) {
+    return {
+      isStreaming: false,
+      hasConverted: true,
+      label: null,
+      fillPercent: 25,
+    };
+  }
   const remaining = Math.max(60, STREAM_DURATION_SECONDS - elapsed);
   const hours = Math.floor(remaining / 3600);
   const minutes = Math.floor((remaining % 3600) / 60);
   const progress = elapsed / STREAM_DURATION_SECONDS;
   return {
+    isStreaming: true,
+    hasConverted: true,
     label: `${hours}h ${minutes}m`,
     fillPercent: Math.max(25, Math.min(82, Math.round(25 + progress * 55))),
   };
@@ -329,7 +356,7 @@ export function ClaimableDividendBox({
     recentConversions[0]?.blockTimestamp ??
     (lensDividend && lensDividend.lastConvertAt > 0 ? lensDividend.lastConvertAt : undefined);
   const streamInfo = useMemo(
-    () => computeStreamRemaining(latestConvertTs, nowSeconds),
+    () => computeDividendStreamState(latestConvertTs, nowSeconds),
     [latestConvertTs, nowSeconds],
   );
   const v4RouteSummary = useMemo(() => {
@@ -381,7 +408,7 @@ export function ClaimableDividendBox({
       return;
     }
     if (!contractsReady) {
-      setClaimError('Preview mode — dividend claims open once POUR contracts deploy on Elysium.');
+      setClaimError('Preview mode: dividend claims open once POUR contracts deploy on Elysium.');
       return;
     }
     if (!walletReady) {
@@ -417,10 +444,10 @@ export function ClaimableDividendBox({
       {!supportsDividends ? (
         <p className="text-sm text-[var(--ink2)]">
           {token.vaultMode === 1
-            ? 'X Creator Vault — 100% of creator fees are held for the tagged X account.'
+            ? 'X Creator Vault: 100% of creator fees are held for the tagged X account.'
             : token.vaultMode === 3
-              ? 'Buy back and burn — 100% of creator fees buy back and burn supply.'
-              : 'Team split — 100% of creator fees split across team wallets.'}
+              ? 'Buy back and burn: 100% of creator fees buy back and burn supply.'
+              : 'Team split: 100% of creator fees split across team wallets.'}
         </p>
       ) : (
         <>
@@ -456,9 +483,15 @@ export function ClaimableDividendBox({
                   ? formatUsdForAsset(token.totalDividendsUsd, token.quoteAsset, livePrice)
                   : formatUsd(token.totalDividendsUsd)}
               </p>
-              <p className="mt-1.5 text-[14px] leading-snug text-[var(--ink2)]">
-                Paid to holders so far in {rewardMeta.label}. Next drip is streaming,{' '}
-                {streamInfo.label} left.
+              <p
+                data-testid="dividend-stream-copy"
+                className="mt-1.5 text-[14px] leading-snug text-[var(--ink2)]"
+              >
+                {streamInfo.isStreaming && streamInfo.label
+                  ? `Paid to holders so far in ${rewardMeta.label}. Next drip is streaming, ${streamInfo.label} left.`
+                  : streamInfo.hasConverted
+                    ? `Paid to holders so far in ${rewardMeta.label}. Next drip starts once trading fees reach the conversion amount.`
+                    : 'No drip yet. The first one starts once trading fees reach the conversion amount.'}
               </p>
               {lensDividend && (lensDividend.totalConverted > 0n || lensDividend.pendingQuote > 0n) && (
                 <p
@@ -516,7 +549,7 @@ export function ClaimableDividendBox({
               <span className="font-mono font-bold tabular-nums text-[var(--ink)]">
                 {walletReady
                   ? `${formatTokenAmount(pendingWei, rewardDecimals, 6)} ${rewardMeta.symbol}`
-                  : `— ${rewardMeta.symbol}`}
+                  : '—'}
               </span>
             </div>
             {!walletReady && (

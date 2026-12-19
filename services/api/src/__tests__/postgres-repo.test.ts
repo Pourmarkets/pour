@@ -632,4 +632,168 @@ describe('PostgresApiRepository against real PostgreSQL (PGlite)', () => {
     const arena = await liveRepo.getArenaLeaderboard();
     expect(arena.potUsd).toBe('616.51504');
   });
+
+  it('populates identical price24hRefUsd in listTokens and getTokenDetail (prior-24h close, first-trade open, or null when no trades)', async () => {
+    const youngAddr = tokAddr(201);
+    const matureAddr = tokAddr(202);
+    const untradedAddr = tokAddr(203);
+
+    await db.insert(schema.tokens).values([
+      {
+        address: youngAddr,
+        poolId: b32(201),
+        name: 'Young Token',
+        symbol: 'YNG',
+        creator: CREATOR,
+        quoteAsset: zeroAddress,
+        vaultMode: 0,
+        dividendRewardAsset: GOLD_ADDR,
+        xHandleHash: b32(0),
+        xHandle: null,
+        isCto: false,
+        ctoOriginAddress: null,
+        totalFeeBps: 100,
+        feeLocked: false,
+        antiSniperEnabled: false,
+        launchedAt: now - 300,
+        launchBlock: 100n,
+        launchTxHash: b32(201),
+        priceUsd: '0.000002802568298238',
+        marketCapUsd: '2802.57',
+        volume24hUsd: '13.20',
+        totalDividendsUsd: '0',
+        hasImage: false,
+      },
+      {
+        address: matureAddr,
+        poolId: b32(202),
+        name: 'Mature Token',
+        symbol: 'MTR',
+        creator: CREATOR,
+        quoteAsset: zeroAddress,
+        vaultMode: 0,
+        dividendRewardAsset: GOLD_ADDR,
+        xHandleHash: b32(0),
+        xHandle: null,
+        isCto: false,
+        ctoOriginAddress: null,
+        totalFeeBps: 100,
+        feeLocked: false,
+        antiSniperEnabled: false,
+        launchedAt: now - 200_000,
+        launchBlock: 90n,
+        launchTxHash: b32(202),
+        priceUsd: '0.015',
+        marketCapUsd: '15000000',
+        volume24hUsd: '1000',
+        totalDividendsUsd: '0',
+        hasImage: false,
+      },
+      {
+        address: untradedAddr,
+        poolId: b32(203),
+        name: 'Untraded Token',
+        symbol: 'ZERO',
+        creator: CREATOR,
+        quoteAsset: zeroAddress,
+        vaultMode: 0,
+        dividendRewardAsset: GOLD_ADDR,
+        xHandleHash: b32(0),
+        xHandle: null,
+        isCto: false,
+        ctoOriginAddress: null,
+        totalFeeBps: 100,
+        feeLocked: false,
+        antiSniperEnabled: false,
+        launchedAt: now - 60,
+        launchBlock: 110n,
+        launchTxHash: b32(203),
+        priceUsd: '0',
+        marketCapUsd: '0',
+        volume24hUsd: '0',
+        totalDividendsUsd: '0',
+        hasImage: false,
+      },
+    ]);
+
+    await db.insert(schema.candles1m).values([
+      // Young token (<24h): first trade open is 0.000002816045041602, second trade close is 0.000002802568298238
+      {
+        tokenAddress: youngAddr,
+        bucket: now - 240,
+        open: '0.000002816045041602',
+        high: '0.000002816045041602',
+        low: '0.000002816045041602',
+        close: '0.000002816045041602',
+        volumeQuote: '0.1',
+        volumeUsd: '6.63',
+        trades: 1,
+        lastBlockNumber: 101n,
+      },
+      {
+        tokenAddress: youngAddr,
+        bucket: now - 180,
+        open: '0.000002802568298238',
+        high: '0.000002802568298238',
+        low: '0.000002802568298238',
+        close: '0.000002802568298238',
+        volumeQuote: '0.099',
+        volumeUsd: '6.56',
+        trades: 1,
+        lastBlockNumber: 102n,
+      },
+      // Mature token (>24h): candle before 24h cutoff closes at 0.012; earlier candle was 0.005; recent candle is 0.015
+      {
+        tokenAddress: matureAddr,
+        bucket: now - 150_000,
+        open: '0.005',
+        high: '0.005',
+        low: '0.005',
+        close: '0.005',
+        volumeQuote: '1',
+        volumeUsd: '25',
+        trades: 1,
+        lastBlockNumber: 91n,
+      },
+      {
+        tokenAddress: matureAddr,
+        bucket: now - 90_000,
+        open: '0.010',
+        high: '0.012',
+        low: '0.010',
+        close: '0.012',
+        volumeQuote: '2',
+        volumeUsd: '50',
+        trades: 1,
+        lastBlockNumber: 92n,
+      },
+      {
+        tokenAddress: matureAddr,
+        bucket: now - 600,
+        open: '0.014',
+        high: '0.015',
+        low: '0.014',
+        close: '0.015',
+        volumeQuote: '3',
+        volumeUsd: '75',
+        trades: 1,
+        lastBlockNumber: 93n,
+      },
+    ]);
+
+    const listed = await repo.listTokens({ filter: 'all', sort: 'newest', limit: 10 });
+    const byAddr = new Map(listed.items.map((item) => [item.address, item]));
+
+    expect(byAddr.get(youngAddr)?.price24hRefUsd).toBe('0.000002816045041602');
+    expect(byAddr.get(matureAddr)?.price24hRefUsd).toBe('0.012');
+    expect(byAddr.get(untradedAddr)?.price24hRefUsd).toBeNull();
+
+    const youngDetail = await repo.getTokenDetail(youngAddr);
+    const matureDetail = await repo.getTokenDetail(matureAddr);
+    const untradedDetail = await repo.getTokenDetail(untradedAddr);
+
+    expect(youngDetail?.token.price24hRefUsd).toBe('0.000002816045041602');
+    expect(matureDetail?.token.price24hRefUsd).toBe('0.012');
+    expect(untradedDetail?.token.price24hRefUsd).toBeNull();
+  });
 });

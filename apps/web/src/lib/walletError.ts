@@ -32,7 +32,7 @@ export function formatWalletError(error: unknown, fallback: string): string {
     return 'Request was cancelled in your wallet.';
   }
   if (getWalletErrorCode(error) === -32002) {
-    return 'A request is already open in your wallet extension — click its icon in your browser toolbar to approve it.';
+    return 'A request is already open in your wallet extension. Click its icon in your browser toolbar to approve it.';
   }
   if (typeof error === 'object' && error !== null && 'shortMessage' in error) {
     const shortMessage = (error as { shortMessage?: unknown }).shortMessage;
