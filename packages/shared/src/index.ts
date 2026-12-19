@@ -8,3 +8,4 @@ export * from './schemas.js';
 export * from './retry.js';
 export * from './v4.js';
 export * from './priceChange.js';
+export * from './metadata.js';

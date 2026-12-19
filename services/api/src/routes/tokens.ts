@@ -5,9 +5,12 @@ import {
   ClaimsResponseSchema,
   CursorPageQuerySchema,
   TokenFilterSchema,
+  TokenMetadataSchema,
   TokenSortSchema,
   TokenSummarySchema,
+  computeTokenMetadataHash,
   createCursorPageSchema,
+  normalizeTokenMetadataInput,
 } from '@pour/shared';
 import type { FastifyInstance } from 'fastify';
 import { type Address, getAddress } from 'viem';
@@ -19,6 +22,7 @@ import {
   MAX_TOKEN_IMAGE_BYTES,
   validateImageBuffer,
   verifyImageUploadSignature,
+  verifyMetadataUpdateSignature,
 } from '../images.js';
 import type { PourApiRepository } from '../store.js';
 
@@ -118,6 +122,7 @@ export function registerTokenRoutes(app: FastifyInstance, deps: TokenRouteDeps):
     }
     return reply.code(200).send({
       token: TokenSummarySchema.parse(detail.token),
+      metadata: detail.metadata ? TokenMetadataSchema.parse(detail.metadata) : null,
       recentSwaps: detail.recentSwaps,
       recentConversions: detail.recentConversions,
     });
@@ -261,6 +266,97 @@ export function registerTokenRoutes(app: FastifyInstance, deps: TokenRouteDeps):
         mimeType: validated.mimeType,
         sha256: validated.sha256,
         byteSize: validated.byteSize,
+      });
+    },
+  );
+
+  const MetadataBodySchema = z.object({
+    description: z.string().max(400).nullable().optional(),
+    xUrl: z.string().max(320).nullable().optional(),
+    websiteUrl: z.string().max(320).nullable().optional(),
+    telegramUrl: z.string().max(320).nullable().optional(),
+  });
+
+  app.put<{ Params: { addr: string } }>(
+    '/v1/tokens/:addr/metadata',
+    {
+      bodyLimit: 4096,
+      config: {
+        rateLimit: {
+          max: 15,
+          timeWindow: 60_000,
+        },
+      },
+    },
+    async (request, reply) => {
+      const addr = parseTokenAddressParam(request.params.addr);
+
+      const rawSignature = request.headers['x-pour-signature'];
+      const rawTimestamp = request.headers['x-pour-timestamp'];
+      if (typeof rawSignature !== 'string' || rawSignature.trim().length === 0) {
+        throw new ApiError(401, 'MISSING_UPLOAD_SIGNATURE', 'Missing x-pour-signature header');
+      }
+      if (typeof rawTimestamp !== 'string' || !UINT_HEADER_PATTERN.test(rawTimestamp.trim())) {
+        throw new ApiError(401, 'MISSING_UPLOAD_TIMESTAMP', 'Missing or invalid x-pour-timestamp header');
+      }
+      const updateTimestamp = Number(rawTimestamp.trim());
+      if (!Number.isSafeInteger(updateTimestamp) || updateTimestamp < 0) {
+        throw new ApiError(401, 'INVALID_SIGNATURE_TIMESTAMP', 'Metadata timestamp must be a safe non-negative integer');
+      }
+      const nowSeconds = deps.now();
+      if (Math.abs(nowSeconds - updateTimestamp) > IMAGE_UPLOAD_SIGNATURE_TTL_SECONDS) {
+        throw new ApiError(401, 'STALE_UPLOAD_SIGNATURE', 'Metadata signature timestamp is expired');
+      }
+
+      const parsedBody = MetadataBodySchema.parse(request.body ?? {});
+      let normalized;
+      try {
+        normalized = normalizeTokenMetadataInput(parsedBody);
+      } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : 'Invalid token metadata';
+        throw new ApiError(400, 'INVALID_METADATA', message);
+      }
+
+      const authMeta = await deps.repo.getTokenMetadataAuthMeta(addr);
+      if (!authMeta) {
+        throw new ApiError(404, 'TOKEN_NOT_FOUND', `Token ${addr} was not found`);
+      }
+
+      const payloadHash = computeTokenMetadataHash(normalized);
+      await verifyMetadataUpdateSignature({
+        chainId: deps.config.chainId,
+        tokenAddress: addr,
+        expectedCreator: authMeta.creator,
+        payloadHash,
+        signature: rawSignature.trim(),
+        timestamp: updateTimestamp,
+        nowSeconds,
+      });
+
+      if (authMeta.lastMetadataUpdatedAt !== null && updateTimestamp <= authMeta.lastMetadataUpdatedAt) {
+        throw new ApiError(
+          409,
+          'STALE_UPLOAD_TIMESTAMP',
+          'Metadata update timestamp must be strictly newer than the existing metadata',
+        );
+      }
+
+      const stored = TokenMetadataSchema.parse({
+        ...normalized,
+        updatedAt: updateTimestamp,
+      });
+      const saved = await deps.repo.putTokenMetadata(addr, stored);
+      if (!saved) {
+        throw new ApiError(
+          409,
+          'STALE_UPLOAD_TIMESTAMP',
+          'Metadata update timestamp must be strictly newer than the existing metadata',
+        );
+      }
+
+      return reply.code(200).send({
+        token: addr,
+        metadata: stored,
       });
     },
   );

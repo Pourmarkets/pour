@@ -18,6 +18,7 @@ import {
   preminedSalts,
   swaps,
   tokenImages,
+  tokenMetadata,
   tokens,
   xVaultBalances,
 } from '@pour/indexer/schema';
@@ -37,6 +38,7 @@ import {
   type FreshnessState,
   HARD_ASSET_CATALOG,
   type TokenFilter,
+  type TokenMetadata,
   type TokenSort,
   type TokenSummary,
   type UnclaimedXVault,
@@ -153,6 +155,7 @@ export interface ClaimsQuery {
 
 export interface TokenDetailResult {
   readonly token: TokenSummary;
+  readonly metadata?: TokenMetadata | null;
   readonly recentSwaps: readonly TokenSwapItem[];
   readonly recentConversions: readonly TokenDividendItem[];
 }
@@ -171,6 +174,11 @@ export interface TokenCandlesResult {
 export interface TokenImageAuthMeta {
   readonly creator: Address;
   readonly lastImageUpdatedAt: number | null;
+}
+
+export interface TokenMetadataAuthMeta {
+  readonly creator: Address;
+  readonly lastMetadataUpdatedAt: number | null;
 }
 
 export interface StoredTokenImage {
@@ -239,6 +247,8 @@ export interface PourApiRepository {
   getTokenImageAuthMeta(address: Address): Promise<TokenImageAuthMeta | null>;
   getTokenImage(address: Address): Promise<StoredTokenImage | null>;
   putTokenImage(address: Address, image: StoredTokenImage): Promise<boolean>;
+  getTokenMetadataAuthMeta(address: Address): Promise<TokenMetadataAuthMeta | null>;
+  putTokenMetadata(address: Address, metadata: TokenMetadata): Promise<boolean>;
   getArenaLeaderboard(epoch?: number): Promise<ArenaLeaderboard>;
   listUnclaimedXVaults(query: UnclaimedXVaultsQuery): Promise<CursorPageResult<UnclaimedXVault>>;
   getReservedSaltForCreator(creator: Address, nowSeconds: number): Promise<ReservedSaltRecord | null>;
@@ -1079,9 +1089,11 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
       .select({
         token: tokens,
         imageSha256: tokenImages.sha256,
+        metadata: tokenMetadata,
       })
       .from(tokens)
       .leftJoin(tokenImages, eq(tokens.address, tokenImages.tokenAddress))
+      .leftJoin(tokenMetadata, eq(tokens.address, tokenMetadata.tokenAddress))
       .where(eq(tokens.address, normalized))
       .limit(1);
     if (!joined) return null;
@@ -1104,6 +1116,15 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
 
     return {
       token: mapTokenSummary(joined.token, joined.imageSha256, refMap.get(normalized) ?? null),
+      metadata: joined.metadata
+        ? {
+            description: joined.metadata.description ?? null,
+            xUrl: joined.metadata.xUrl ?? null,
+            websiteUrl: joined.metadata.websiteUrl ?? null,
+            telegramUrl: joined.metadata.telegramUrl ?? null,
+            updatedAt: joined.metadata.updatedAt,
+          }
+        : null,
       recentSwaps: recentSwapRows.map((row) => ({
         id: row.id,
         blockNumber: Number(row.blockNumber),
@@ -1145,9 +1166,11 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
       .select({
         token: tokens,
         imageSha256: tokenImages.sha256,
+        metadata: tokenMetadata,
       })
       .from(tokens)
       .leftJoin(tokenImages, eq(tokens.address, tokenImages.tokenAddress))
+      .leftJoin(tokenMetadata, eq(tokens.address, tokenMetadata.tokenAddress))
       .where(eq(tokens.address, normalized))
       .limit(1);
     if (!joined) return null;
@@ -1252,6 +1275,51 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
       await tx.update(tokens).set({ hasImage: true }).where(eq(tokens.address, normalized));
       return true;
     });
+  }
+
+  async getTokenMetadataAuthMeta(address: Address): Promise<TokenMetadataAuthMeta | null> {
+    const normalized = getAddress(address);
+    const [row] = await this.db
+      .select({
+        creator: tokens.creator,
+        lastMetadataUpdatedAt: tokenMetadata.updatedAt,
+      })
+      .from(tokens)
+      .leftJoin(tokenMetadata, eq(tokens.address, tokenMetadata.tokenAddress))
+      .where(eq(tokens.address, normalized))
+      .limit(1);
+    if (!row) return null;
+    return {
+      creator: getAddress(row.creator),
+      lastMetadataUpdatedAt: row.lastMetadataUpdatedAt ?? null,
+    };
+  }
+
+  async putTokenMetadata(address: Address, metadata: TokenMetadata): Promise<boolean> {
+    const normalized = getAddress(address);
+    const upserted = await this.db
+      .insert(tokenMetadata)
+      .values({
+        tokenAddress: normalized,
+        description: metadata.description,
+        xUrl: metadata.xUrl,
+        websiteUrl: metadata.websiteUrl,
+        telegramUrl: metadata.telegramUrl,
+        updatedAt: metadata.updatedAt,
+      })
+      .onConflictDoUpdate({
+        target: tokenMetadata.tokenAddress,
+        set: {
+          description: metadata.description,
+          xUrl: metadata.xUrl,
+          websiteUrl: metadata.websiteUrl,
+          telegramUrl: metadata.telegramUrl,
+          updatedAt: metadata.updatedAt,
+        },
+        where: lt(tokenMetadata.updatedAt, metadata.updatedAt),
+      })
+      .returning({ tokenAddress: tokenMetadata.tokenAddress });
+    return upserted.length > 0;
   }
 
   async getArenaLeaderboard(epoch?: number): Promise<ArenaLeaderboard> {
@@ -1721,6 +1789,7 @@ export class InMemoryApiRepository implements PourApiRepository {
   readonly conversionsByToken = new Map<Address, TokenDividendItem[]>();
   readonly candlesByToken = new Map<Address, Candle1m[]>();
   readonly imagesByToken = new Map<Address, StoredTokenImage>();
+  readonly metadataByToken = new Map<Address, TokenMetadata>();
   readonly arenaEpochs = new Map<number, InMemoryArenaSeed>();
   readonly xVaults: InMemoryXVaultSeed[] = [];
   readonly salts = new Map<string, ReservedSaltRecord>();
@@ -1963,6 +2032,7 @@ export class InMemoryApiRepository implements PourApiRepository {
         this.imagesByToken.get(normalized)?.sha256,
         this.resolveInMemoryPrice24hRefUsd(normalized),
       ),
+      metadata: this.metadataByToken.get(normalized) ?? null,
       recentSwaps,
       recentConversions,
     };
@@ -2019,6 +2089,27 @@ export class InMemoryApiRepository implements PourApiRepository {
     if (row) {
       row.hasImage = true;
     }
+    return Promise.resolve(true);
+  }
+
+  getTokenMetadataAuthMeta(address: Address): Promise<TokenMetadataAuthMeta | null> {
+    const normalized = getAddress(address);
+    const row = this.tokensMap.get(normalized);
+    if (!row) return Promise.resolve(null);
+    const existing = this.metadataByToken.get(normalized);
+    return Promise.resolve({
+      creator: getAddress(row.creator),
+      lastMetadataUpdatedAt: existing ? existing.updatedAt : null,
+    });
+  }
+
+  putTokenMetadata(address: Address, metadata: TokenMetadata): Promise<boolean> {
+    const normalized = getAddress(address);
+    const existing = this.metadataByToken.get(normalized);
+    if (existing && existing.updatedAt >= metadata.updatedAt) {
+      return Promise.resolve(false);
+    }
+    this.metadataByToken.set(normalized, metadata);
     return Promise.resolve(true);
   }
 

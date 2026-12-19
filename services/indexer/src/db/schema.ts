@@ -242,6 +242,16 @@ export const tokenImages = pgTable('token_images', {
   updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
 });
 
+/** 10b. Creator-signed off-chain token description and verified social links. */
+export const tokenMetadata = pgTable('token_metadata', {
+  tokenAddress: text('token_address').primaryKey(),
+  description: text('description'),
+  xUrl: text('x_url'),
+  websiteUrl: text('website_url'),
+  telegramUrl: text('telegram_url'),
+  updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
+});
+
 /** 11. Pre-mined `0x...901d` EIP-1167 CREATE2 vanity salt pool. */
 export const preminedSalts = pgTable(
   'premined_salts',
@@ -323,6 +333,8 @@ export type DailyArenaEntryRow = typeof dailyArenaEntries.$inferSelect;
 export type NewDailyArenaEntryRow = typeof dailyArenaEntries.$inferInsert;
 export type TokenImageRow = typeof tokenImages.$inferSelect;
 export type NewTokenImageRow = typeof tokenImages.$inferInsert;
+export type TokenMetadataRow = typeof tokenMetadata.$inferSelect;
+export type NewTokenMetadataRow = typeof tokenMetadata.$inferInsert;
 export type PreminedSaltRow = typeof preminedSalts.$inferSelect;
 export type NewPreminedSaltRow = typeof preminedSalts.$inferInsert;
 export type IndexedEventRow = typeof indexedEvents.$inferSelect;
