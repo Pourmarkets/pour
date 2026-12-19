@@ -776,36 +776,70 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     if (formError) setFormError(null);
   }
 
-  // Initialize local 0x...901d vanity salt once per scope without mounting a duplicate VanitySaltCard.
+  // Initialize 0x...901d vanity salt without blocking initial paint: instant default preview before
+  // wallet+factory resolve, and deferred mining once connected so route transitions stay 60fps.
   useEffect(() => {
     if (!mounted) return;
-    const scopeKey = `${address ?? 'none'}:${launchFactoryAddress}:${memeTokenImpl ?? 'none'}`;
+    const isLiveReady =
+      Boolean(address) &&
+      launchFactoryAddress !== zeroAddress &&
+      Boolean(memeTokenImpl);
+    const scopeKey = isLiveReady
+      ? `${address}:${launchFactoryAddress}:${memeTokenImpl}`
+      : 'preview';
     if (lastSaltScopeRef.current === scopeKey) return;
     lastSaltScopeRef.current = scopeKey;
-    let startNonce = 0n;
-    if (typeof process === 'undefined' || process.env?.NODE_ENV !== 'test') {
-      if (typeof globalThis !== 'undefined' && globalThis.crypto?.getRandomValues) {
-        const buf = new Uint32Array(2);
-        globalThis.crypto.getRandomValues(buf);
-        startNonce = (BigInt(buf[0] ?? 0) << 32n) | BigInt(buf[1] ?? 0);
-      } else {
-        startNonce = BigInt(Date.now());
-      }
+
+    if (!isLiveReady) {
+      const preview = createSaltPreview();
+      setVanitySalt({
+        userSalt: preview.userSalt,
+        predictedAddress: preview.predictedAddress,
+        saltSig: '0x',
+        saltDeadline: 0n,
+        source: 'local',
+        isPreview: true,
+      });
+      return;
     }
-    const preview = createSaltPreview({
-      creator: address,
-      launchFactory: launchFactoryAddress,
-      memeTokenImpl,
-      startNonce,
-    });
-    setVanitySalt({
-      userSalt: preview.userSalt,
-      predictedAddress: preview.predictedAddress,
-      saltSig: '0x',
-      saltDeadline: 0n,
-      source: 'local',
-      isPreview: preview.isPreview,
-    });
+
+    const computeSalt = (): void => {
+      let startNonce = 0n;
+      if (typeof process === 'undefined' || process.env?.NODE_ENV !== 'test') {
+        if (typeof globalThis !== 'undefined' && globalThis.crypto?.getRandomValues) {
+          const buf = new Uint32Array(2);
+          globalThis.crypto.getRandomValues(buf);
+          startNonce = (BigInt(buf[0] ?? 0) << 32n) | BigInt(buf[1] ?? 0);
+        } else {
+          startNonce = BigInt(Date.now());
+        }
+      }
+      const preview = createSaltPreview({
+        creator: address,
+        launchFactory: launchFactoryAddress,
+        memeTokenImpl,
+        startNonce,
+      });
+      setVanitySalt((prev) => {
+        // Never clobber an API-reserved salt if the user reserved one before deferred local mining ran.
+        if (prev && prev.source === 'api' && !prev.isPreview) {
+          return prev;
+        }
+        return {
+          userSalt: preview.userSalt,
+          predictedAddress: preview.predictedAddress,
+          saltSig: '0x',
+          saltDeadline: 0n,
+          source: 'local',
+          isPreview: preview.isPreview,
+        };
+      });
+    };
+
+    const timer = window.setTimeout(computeSalt, 0);
+    return () => {
+      window.clearTimeout(timer);
+    };
   }, [address, launchFactoryAddress, memeTokenImpl, mounted]);
 
   const selectedQuoteMeta = useMemo(

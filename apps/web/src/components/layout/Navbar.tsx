@@ -117,7 +117,7 @@ export function Navbar({ className = '' }: NavbarProps) {
   useEffect(() => {
     updateTone();
     window.addEventListener('scroll', updateTone, { passive: true });
-    window.addEventListener('resize', updateTone);
+    window.addEventListener('resize', updateTone, { passive: true });
     return () => {
       window.removeEventListener('scroll', updateTone);
       window.removeEventListener('resize', updateTone);
@@ -203,7 +203,7 @@ export function Navbar({ className = '' }: NavbarProps) {
         className={`pour-nav ${className}`.trim()}
       >
         <div className="pour-nav-inner">
-          <Link href="/" aria-label="Pour home" className="pour-brand">
+          <Link href="/" prefetch={true} aria-label="Pour home" className="pour-brand">
             <PourMark size={32} variant="monochrome" decorative />
             <span>pour</span>
           </Link>
@@ -215,6 +215,7 @@ export function Navbar({ className = '' }: NavbarProps) {
                 <Link
                   key={item.href}
                   href={item.href}
+                  prefetch={true}
                   aria-current={active ? 'page' : undefined}
                 >
                   {item.label}
@@ -238,7 +239,7 @@ export function Navbar({ className = '' }: NavbarProps) {
               )}
             </button>
 
-            <Link href="/launch" className="pour-btn pour-btn-sm pour-nav-launch">
+            <Link href="/launch" prefetch={true} className="pour-btn pour-btn-sm pour-nav-launch">
               Launch a token
             </Link>
 
@@ -324,6 +325,7 @@ export function Navbar({ className = '' }: NavbarProps) {
 
                     <Link
                       href="/portfolio"
+                      prefetch={true}
                       role="menuitem"
                       onClick={() => setMenuOpen(false)}
                       className="pour-amenu-action"
