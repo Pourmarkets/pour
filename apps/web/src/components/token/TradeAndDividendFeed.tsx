@@ -95,14 +95,18 @@ export function TradeAndDividendFeed({
           ariaLabel="Feed tabs"
           value={tab}
           onChange={setTab}
-          className="bg-[var(--paper)]"
+          className="max-w-full bg-[var(--paper)]"
+          buttonClassName="rounded-lg px-2.5 py-1.5 text-xs font-bold sm:px-3"
           options={[
             {
               value: 'swaps',
               label: (
                 <>
                   <Activity className="h-3.5 w-3.5 text-[var(--m2)]" aria-hidden="true" />
-                  <span>Recent Swaps ({recentSwaps.length})</span>
+                  <span>
+                    <span className="sr-only sm:not-sr-only">Recent </span>Swaps (
+                    {recentSwaps.length})
+                  </span>
                 </>
               ),
             },
@@ -111,7 +115,10 @@ export function TradeAndDividendFeed({
               label: (
                 <>
                   <Coins className="h-3.5 w-3.5 text-[var(--up)]" aria-hidden="true" />
-                  <span>Hard-Asset Distributions ({recentConversions.length})</span>
+                  <span>
+                    <span className="sr-only sm:not-sr-only">Hard-Asset </span>Distributions (
+                    {recentConversions.length})
+                  </span>
                 </>
               ),
             },

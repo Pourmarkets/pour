@@ -144,12 +144,12 @@ html.pour-theme-ready body {
   h3 {
     font-family: var(--font-display), system-ui, sans-serif;
     font-weight: 850;
-    line-height: 1;
+    line-height: 1.04;
     letter-spacing: -0.01em;
   }
 
   h2 {
-    font-size: clamp(40px, 6.4vw, 92px);
+    font-size: clamp(34px, 6.4vw, 92px);
     font-variation-settings: 'wdth' 100;
   }
 
@@ -678,8 +678,8 @@ html.pour-theme-ready body {
 .pour-footer-big {
   font-family: var(--font-display), system-ui, sans-serif;
   font-weight: 900;
-  font-size: clamp(56px, 11vw, 170px);
-  line-height: 0.88;
+  font-size: clamp(44px, 11vw, 170px);
+  line-height: 0.96;
   letter-spacing: -0.01em;
   font-variation-settings: 'wdth' 60;
   transition: font-variation-settings 1.2s var(--out);
@@ -756,7 +756,7 @@ html.pour-theme-ready body {
 .pour-hero-h1 {
   font-family: var(--font-display), system-ui, sans-serif;
   font-size: clamp(46px, min(7.2vw, 10.2vh), 120px);
-  line-height: 0.92;
+  line-height: 0.98;
   letter-spacing: -0.01em;
   font-variation-settings: 'wdth' var(--hw, 100);
   font-weight: 900;
@@ -987,22 +987,30 @@ html.pour-theme-ready body {
 }
 
 @media (max-width: 860px) {
+  .pour-hero {
+    height: auto;
+  }
+
   .pour-hero-stick {
+    position: relative;
+    height: auto;
+    min-height: 0;
     grid-template-columns: 1fr;
     align-content: start;
     gap: 16px;
-    padding-top: 76px;
+    padding: 88px 20px 76px;
   }
 
   .pour-vessel {
-    width: min(38vw, 152px);
+    width: min(34vw, 136px);
     order: -1;
     margin-top: 0;
-    margin-bottom: 36px;
+    margin-bottom: 34px;
   }
 
   .pour-hero-h1 {
-    font-size: clamp(42px, 11.5vw, 72px);
+    font-size: clamp(36px, 10.2vw, 60px);
+    line-height: 1.02;
     min-height: 2.8em;
   }
 
@@ -1025,7 +1033,7 @@ html.pour-theme-ready body {
   }
 
   .pour-vessel-cap {
-    bottom: -32px;
+    bottom: -30px;
     font-size: 13px;
   }
 
@@ -1196,6 +1204,19 @@ html.pour-theme-ready body {
 
   .pour-inside-big {
     font-size: 30px;
+  }
+}
+
+@media (max-width: 600px) {
+  .pour-inside-panel {
+    grid-template-columns: 1fr;
+    padding: 22px;
+    gap: 16px;
+  }
+
+  .pour-inside-panel svg {
+    width: 112px;
+    margin: 0 auto;
   }
 }
 
@@ -1479,12 +1500,25 @@ html.pour-theme-ready body {
 }
 
 @media (max-width: 760px) {
+  .pour-fees {
+    padding: 88px 0;
+  }
+
   .pour-fees-top {
     grid-template-columns: 1fr;
+    gap: 16px;
   }
 
   .pour-fee-row {
-    grid-template-columns: 1fr 64px;
+    grid-template-columns: minmax(0, 1fr) 64px;
+    gap: 14px;
+  }
+
+  .pour-fee-lab {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    font-size: 14px;
   }
 
   .pour-fee-num {
@@ -1558,7 +1592,8 @@ html.pour-theme-ready body {
 }
 
 .pour-ph h1 {
-  font-size: clamp(46px, 6.4vw, 96px);
+  font-size: clamp(34px, 6.4vw, 96px);
+  line-height: 1.04;
   font-variation-settings: 'wdth' 80;
 }
 
@@ -1682,6 +1717,25 @@ html.pour-theme-ready body {
 @media (max-width: 860px) {
   .pour-stats {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .pour-stat {
+    padding: 14px;
+  }
+
+  .pour-stat b {
+    font-size: clamp(22px, 6vw, 28px);
+  }
+
+  .pour-box {
+    padding: 18px;
+  }
+
+  .pour-badge {
+    white-space: normal;
+    max-width: 100%;
   }
 }
 
@@ -2573,9 +2627,9 @@ a.pour-mrow:hover {
 }
 
 .pour-dhead h1 {
-  font-size: clamp(44px, 5.6vw, 80px);
+  font-size: clamp(34px, 5.6vw, 80px);
   font-variation-settings: 'wdth' 78;
-  line-height: 0.95;
+  line-height: 1.02;
 }
 
 .pour-dhead p {
@@ -3046,8 +3100,8 @@ a.pour-mrow:hover {
 .pour-pot {
   font-family: var(--font-display), system-ui, sans-serif;
   font-weight: 900;
-  font-size: clamp(64px, 10vw, 150px);
-  line-height: 0.9;
+  font-size: clamp(42px, 10vw, 150px);
+  line-height: 0.98;
   font-variation-settings: 'wdth' 70;
   font-variant-numeric: tabular-nums;
   margin: 28px 0 0;
@@ -3108,6 +3162,21 @@ a.pour-mrow:hover {
   .pour-wincat {
     width: 160px;
     order: -1;
+  }
+}
+
+@media (max-width: 480px) {
+  .pour-clock {
+    gap: 8px;
+  }
+
+  .pour-clock div {
+    min-width: 72px;
+    padding: 10px 12px;
+  }
+
+  .pour-clock b {
+    font-size: 30px;
   }
 }
 
