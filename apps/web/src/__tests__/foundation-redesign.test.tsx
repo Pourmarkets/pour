@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FeesSection } from '@/components/home/FeesSection';
 import { Providers } from '@/components/Providers';
 import { Navbar } from '@/components/layout/Navbar';
 import { WalletModal } from '@/components/layout/WalletModal';
@@ -194,6 +195,28 @@ describe('WordReveal', () => {
     mockMatchMedia(true);
     const { container } = render(<WordReveal text="Instant visible words" />);
     expect(container.querySelector('h2')).toHaveClass('pour-rv-in');
+  });
+
+  it('reveals standalone /fees h1 immediately and keeps /docs/fees split bar shrinkable within container width', () => {
+    class NeverIntersectingObserver implements IntersectionObserver {
+      readonly root = null;
+      readonly rootMargin = '';
+      readonly thresholds: readonly number[] = [];
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+      takeRecords(): IntersectionObserverEntry[] {
+        return [];
+      }
+    }
+    globalThis.IntersectionObserver = NeverIntersectingObserver;
+
+    const { container } = render(<FeesSection headingAs="h1" />);
+    expect(container.querySelector('h1')).toHaveClass('pour-rv-in');
+
+    const css = fs.readFileSync(path.resolve(__dirname, '../app/globals.css'), 'utf8');
+    expect(css).toMatch(/\.pour-fees-top\s+h1\b/);
+    expect(css).toMatch(/\.pour-dsplit\s+div\s*\{[^}]*flex:\s*0\s+1\s+var\(--w\)/);
   });
 });
 

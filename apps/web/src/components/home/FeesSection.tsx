@@ -50,11 +50,12 @@ export interface FeesSectionProps {
 
 /** Espresso section visualizing the immutable 1% fee split with flowing molten-gold pipes. */
 export function FeesSection({ headingAs = 'h2' }: FeesSectionProps = {}) {
+  const isStandalonePage = headingAs === 'h1';
   const flowRef = useRef<HTMLDivElement | null>(null);
-  const [visible, setVisible] = useState(false);
+  const [visible, setVisible] = useState(isStandalonePage);
 
   useEffect(() => {
-    if (prefersReducedMotion() || typeof IntersectionObserver === 'undefined') {
+    if (isStandalonePage || prefersReducedMotion() || typeof IntersectionObserver === 'undefined') {
       setVisible(true);
       return;
     }
@@ -75,13 +76,13 @@ export function FeesSection({ headingAs = 'h2' }: FeesSectionProps = {}) {
     return () => {
       observer.disconnect();
     };
-  }, []);
+  }, [isStandalonePage]);
 
   return (
     <section id="fees" data-tone="esp" className="pour-esp pour-fees">
       <div className="pour-wrap">
         <div className="pour-fees-top">
-          <WordReveal text="Where a 1% fee goes." as={headingAs} />
+          <WordReveal text="Where a 1% fee goes." as={headingAs} immediate={isStandalonePage} />
           <p>A 100 HYPE buy on a 1% token pays 1 HYPE. Here is every drop of it.</p>
         </div>
 
