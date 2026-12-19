@@ -1,6 +1,7 @@
 import {
   ArenaLeaderboardSchema,
   CanonicalStatsSchema,
+  ELYSIUM_ADDRESSES,
   EPOCH_DURATION,
   computeArenaPayouts,
 } from '@pour/shared';
@@ -116,6 +117,11 @@ describe('Stats, Daily Arena, Health, Version, and CORS routes', () => {
       totalVolume24hUsd: '12000',
       hypeUsdPrice: '25',
       hypeUsdAsOf: now,
+      quoteUsdPrices: {
+        [zeroAddress]: '25',
+        [ELYSIUM_ADDRESSES.WHYPE]: '25',
+        [ELYSIUM_ADDRESSES.USDC]: '1',
+      },
       freshnessState: 'live',
       indexedBlock: 42_000,
     });

@@ -30,6 +30,7 @@ export const indexerState = pgTable('indexer_state', {
   totalLaunches: integer('total_launches').notNull().default(0),
   hypeUsdPrice: numeric('hype_usd_price', { precision: 36, scale: 12 }),
   hypeUsdAsOf: bigint('hype_usd_as_of', { mode: 'number' }),
+  quoteUsdPricesJson: text('quote_usd_prices_json'),
   updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
 });
 

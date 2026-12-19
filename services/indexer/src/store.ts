@@ -102,6 +102,7 @@ export interface IndexerBatchInput {
   readonly defaultQuoteUsdPrice?: string;
   readonly hypeUsdPrice?: string | null;
   readonly hypeUsdAsOf?: number | null;
+  readonly quoteUsdPricesJson?: string | null;
 }
 
 export interface IndexerStateSnapshot {
@@ -115,6 +116,7 @@ export interface IndexerStateSnapshot {
   readonly totalLaunches: number;
   readonly hypeUsdPrice?: string | null;
   readonly hypeUsdAsOf?: number | null;
+  readonly quoteUsdPricesJson?: string | null;
   readonly updatedAt: number;
 }
 
@@ -125,6 +127,7 @@ export interface SyncStatusUpdate {
   readonly freshnessState: FreshnessState;
   readonly hypeUsdPrice?: string | null;
   readonly hypeUsdAsOf?: number | null;
+  readonly quoteUsdPricesJson?: string | null;
   readonly updatedAt: number;
 }
 
@@ -1686,6 +1689,8 @@ export class InMemoryIndexerStore implements IndexerStore {
       totalLaunches: this.tokens.size,
       hypeUsdPrice: batch.hypeUsdPrice !== undefined ? batch.hypeUsdPrice : (prevState?.hypeUsdPrice ?? null),
       hypeUsdAsOf: batch.hypeUsdAsOf !== undefined ? batch.hypeUsdAsOf : (prevState?.hypeUsdAsOf ?? null),
+      quoteUsdPricesJson:
+        batch.quoteUsdPricesJson !== undefined ? batch.quoteUsdPricesJson : (prevState?.quoteUsdPricesJson ?? null),
       updatedAt: headTimestamp,
     };
     });
@@ -1935,6 +1940,10 @@ export class InMemoryIndexerStore implements IndexerStore {
       freshnessState: status.freshnessState,
       hypeUsdPrice: status.hypeUsdPrice !== undefined ? status.hypeUsdPrice : (this.state.hypeUsdPrice ?? null),
       hypeUsdAsOf: status.hypeUsdAsOf !== undefined ? status.hypeUsdAsOf : (this.state.hypeUsdAsOf ?? null),
+      quoteUsdPricesJson:
+        status.quoteUsdPricesJson !== undefined
+          ? status.quoteUsdPricesJson
+          : (this.state.quoteUsdPricesJson ?? null),
       updatedAt: status.updatedAt,
     };
     return Promise.resolve();
@@ -2009,6 +2018,7 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
       totalLaunches: row.totalLaunches,
       hypeUsdPrice: row.hypeUsdPrice ? normalizeDecimalString(row.hypeUsdPrice) : null,
       hypeUsdAsOf: row.hypeUsdAsOf ?? null,
+      quoteUsdPricesJson: row.quoteUsdPricesJson ?? null,
       updatedAt: row.updatedAt,
     };
   }
@@ -2338,6 +2348,10 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
         batch.hypeUsdPrice !== undefined ? batch.hypeUsdPrice : (prevStateRow?.hypeUsdPrice ?? null);
       const nextHypeUsdAsOf =
         batch.hypeUsdAsOf !== undefined ? batch.hypeUsdAsOf : (prevStateRow?.hypeUsdAsOf ?? null);
+      const nextQuoteUsdPricesJson =
+        batch.quoteUsdPricesJson !== undefined
+          ? batch.quoteUsdPricesJson
+          : (prevStateRow?.quoteUsdPricesJson ?? null);
 
       await tx
         .insert(indexerState)
@@ -2353,6 +2367,7 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
           totalLaunches,
           hypeUsdPrice: nextHypeUsdPrice,
           hypeUsdAsOf: nextHypeUsdAsOf,
+          quoteUsdPricesJson: nextQuoteUsdPricesJson,
           updatedAt: headTimestamp,
         })
         .onConflictDoUpdate({
@@ -2368,6 +2383,7 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
             totalLaunches,
             hypeUsdPrice: nextHypeUsdPrice,
             hypeUsdAsOf: nextHypeUsdAsOf,
+            quoteUsdPricesJson: nextQuoteUsdPricesJson,
             updatedAt: headTimestamp,
           },
         });
@@ -2631,12 +2647,19 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
           .where(and(eq(indexedBlocks.finalized, false), lte(indexedBlocks.blockNumber, status.finalizedBlock)));
       }
       await this.decayQuietVolumesIfDue(tx, status.updatedAt);
-      const pricePatch: { hypeUsdPrice?: string | null; hypeUsdAsOf?: number | null } = {};
+      const pricePatch: {
+        hypeUsdPrice?: string | null;
+        hypeUsdAsOf?: number | null;
+        quoteUsdPricesJson?: string | null;
+      } = {};
       if (status.hypeUsdPrice !== undefined) {
         pricePatch.hypeUsdPrice = status.hypeUsdPrice;
       }
       if (status.hypeUsdAsOf !== undefined) {
         pricePatch.hypeUsdAsOf = status.hypeUsdAsOf;
+      }
+      if (status.quoteUsdPricesJson !== undefined) {
+        pricePatch.quoteUsdPricesJson = status.quoteUsdPricesJson;
       }
       await tx
         .update(indexerState)
