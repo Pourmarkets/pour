@@ -10,6 +10,7 @@ function createValidEnv(overrides: Record<string, string | undefined> = {}): Nod
     RPC_URL: 'https://rpc.keyed.provider.invalid/v1/abc123',
     CORS_ORIGINS: 'http://localhost:3000',
     LAUNCH_FACTORY_ADDRESS: '0x1111111111111111111111111111111111111111',
+    LAUNCH_HOOK_ADDRESS: '0x5555555555555555555555555555555555555555',
     SOCIAL_FEE_VAULT_ADDRESS: '0x2222222222222222222222222222222222222222',
     MEME_TOKEN_IMPLEMENTATION_ADDRESS: '0x3333333333333333333333333333333333333333',
     ...overrides,
@@ -117,6 +118,19 @@ describe('loadApiConfig', () => {
         }),
       ),
     ).toThrow(/zero address/i);
+
+    for (const hookValue of [undefined, zeroAddress]) {
+      expect(() =>
+        loadApiConfig(
+          createValidEnv({
+            NODE_ENV: 'production',
+            CORS_ORIGINS: 'https://pourmarkets.xyz',
+            ALLOW_UNCONFIGURED_CONTRACTS: 'false',
+            LAUNCH_HOOK_ADDRESS: hookValue,
+          }),
+        ),
+      ).toThrow(/LAUNCH_HOOK_ADDRESS.*zero address/i);
+    }
   });
 
   it('rejects malformed private keys, invalid DATABASE_URL, and invalid CHAIN_ID', () => {

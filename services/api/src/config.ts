@@ -310,6 +310,7 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
   if (parsed.NODE_ENV === 'production' && parsed.ALLOW_UNCONFIGURED_CONTRACTS !== 'true') {
     const requiredContracts: Array<[string, Address]> = [
       ['LAUNCH_FACTORY_ADDRESS', launchFactory],
+      ['LAUNCH_HOOK_ADDRESS', launchHook],
       ['SOCIAL_FEE_VAULT_ADDRESS', socialFeeVault],
       ['MEME_TOKEN_IMPLEMENTATION_ADDRESS', memeTokenImplementation],
     ];

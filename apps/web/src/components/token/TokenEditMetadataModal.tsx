@@ -105,8 +105,15 @@ export function TokenEditMetadataModal({
   } = useWriteContract();
   const resetFeeWriteRef = useRef(resetFeeWrite);
   resetFeeWriteRef.current = resetFeeWrite;
-  const feeReceipt = useWaitForTransactionReceipt({ hash: feeTxHash });
   const webConfig = getWebConfig();
+  const feeReceipt = useWaitForTransactionReceipt({
+    hash: feeTxHash,
+    chainId: webConfig.chainId,
+    query: { enabled: Boolean(feeTxHash) },
+  });
+  const feeReverted = feeReceipt.data?.status === 'reverted';
+  const feeConfirmed = feeReceipt.isSuccess && !feeReverted;
+  const feeFailed = feeReceipt.isError || feeReverted;
   const launchHookAddress = webConfig.contracts.launchHook;
   const hookConfigured = launchHookAddress !== zeroAddress;
   const onConfiguredChain = chainId === webConfig.chainId;
@@ -179,7 +186,7 @@ export function TokenEditMetadataModal({
   useEffect(() => {
     if (
       !feeTxHash ||
-      !feeReceipt.isSuccess ||
+      !feeConfirmed ||
       handledFeeHashRef.current === feeTxHash
     ) {
       return;
@@ -188,7 +195,7 @@ export function TokenEditMetadataModal({
     onOnChainUpdated?.();
     void queryClient.invalidateQueries({ queryKey: pourQueryKeys.tokenDetail(tokenAddress) });
     void queryClient.invalidateQueries({ queryKey: pourQueryKeys.tokensAll() });
-  }, [feeReceipt.isSuccess, feeTxHash, onOnChainUpdated, queryClient, tokenAddress]);
+  }, [feeConfirmed, feeTxHash, onOnChainUpdated, queryClient, tokenAddress]);
 
   const feeBusy = isFeeWriting || feeReceipt.isLoading;
   const anyBusy = isSaving || isUploadingLogo || feeBusy;
@@ -664,12 +671,16 @@ export function TokenEditMetadataModal({
               </p>
             )}
 
-            {(feeError || feeReceipt.isError) && (
+            {(feeError || feeFailed) && (
               <div
                 role="alert"
                 className="rounded-xl border border-[var(--down)]/30 bg-[var(--down)]/10 px-3 py-2 text-xs font-medium text-[var(--down)]"
               >
-                {feeError ?? formatWalletError(feeReceipt.error, 'Swap fee transaction reverted.')}
+                {feeError ??
+                  formatWalletError(
+                    feeReceipt.error,
+                    feeReverted ? 'Swap fee transaction reverted on-chain.' : 'Swap fee transaction failed.',
+                  )}
               </div>
             )}
 
@@ -678,7 +689,7 @@ export function TokenEditMetadataModal({
                 role="status"
                 className="flex flex-wrap items-center gap-2 text-xs font-semibold text-[var(--ink)]"
               >
-                {feeReceipt.isSuccess ? (
+                {feeConfirmed ? (
                   <span className="inline-flex items-center gap-1.5 text-[var(--up)]">
                     <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>
@@ -687,8 +698,10 @@ export function TokenEditMetadataModal({
                         : 'Swap fee lowered.'}
                     </span>
                   </span>
-                ) : feeReceipt.isError ? (
-                  <span className="text-[var(--down)]">Transaction failed.</span>
+                ) : feeFailed ? (
+                  <span className="text-[var(--down)]">
+                    {feeReverted ? 'Transaction reverted on-chain.' : 'Transaction failed.'}
+                  </span>
                 ) : (
                   <span>Transaction pending...</span>
                 )}

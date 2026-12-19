@@ -190,7 +190,14 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
   } = useWriteContract();
   const resetVetoWriteRef = useRef(resetVetoWrite);
   resetVetoWriteRef.current = resetVetoWrite;
-  const vetoReceipt = useWaitForTransactionReceipt({ hash: vetoTxHash });
+  const vetoReceipt = useWaitForTransactionReceipt({
+    hash: vetoTxHash,
+    chainId: webConfig.chainId,
+    query: { enabled: Boolean(vetoTxHash) },
+  });
+  const vetoReverted = vetoReceipt.data?.status === 'reverted';
+  const vetoConfirmed = vetoReceipt.isSuccess && !vetoReverted;
+  const vetoFailed = vetoReceipt.isError || vetoReverted;
 
   useEffect(() => {
     setEditDetailsOpen(false);
@@ -348,7 +355,7 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
     if (
       !normalizedAddress ||
       !vetoTxHash ||
-      !vetoReceipt.isSuccess ||
+      !vetoConfirmed ||
       handledVetoHashRef.current === vetoTxHash
     ) {
       return;
@@ -357,7 +364,7 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
     void lensBatchQuery.refetch();
     void queryClient.invalidateQueries({ queryKey: pourQueryKeys.tokenDetail(normalizedAddress) });
     void queryClient.invalidateQueries({ queryKey: pourQueryKeys.tokensAll() });
-  }, [lensBatchQuery, normalizedAddress, queryClient, vetoReceipt.isSuccess, vetoTxHash]);
+  }, [lensBatchQuery, normalizedAddress, queryClient, vetoConfirmed, vetoTxHash]);
 
   if (normalizedAddress === null) {
     return (
@@ -558,8 +565,11 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
   const vetoBusy = isVetoWriting || vetoReceipt.isLoading;
   const vetoDisplayError =
     vetoError ??
-    (vetoReceipt.isError
-      ? formatWalletError(vetoReceipt.error, 'CTO veto transaction reverted.')
+    (vetoFailed
+      ? formatWalletError(
+          vetoReceipt.error,
+          vetoReverted ? 'CTO veto transaction reverted on-chain.' : 'CTO veto transaction failed.',
+        )
       : null);
 
   async function handleVetoCto(): Promise<void> {
@@ -799,13 +809,15 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
                   role="status"
                   className="flex flex-wrap items-center gap-3 text-xs font-semibold text-[var(--ink)]"
                 >
-                  {vetoReceipt.isSuccess ? (
+                  {vetoConfirmed ? (
                     <span className="inline-flex items-center gap-1.5 text-[var(--up)]">
                       <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>CTO vetoed. Refreshing on-chain status.</span>
                     </span>
-                  ) : vetoReceipt.isError ? (
-                    <span className="text-[var(--down)]">Veto transaction failed.</span>
+                  ) : vetoFailed ? (
+                    <span className="text-[var(--down)]">
+                      {vetoReverted ? 'Veto transaction reverted on-chain.' : 'Veto transaction failed.'}
+                    </span>
                   ) : (
                     <span>Veto transaction pending...</span>
                   )}
@@ -826,7 +838,7 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
               <div className="shrink-0">
                 <button
                   type="button"
-                  disabled={vetoBusy || vetoReceipt.isSuccess}
+                  disabled={vetoBusy || vetoConfirmed}
                   onClick={() => {
                     void handleVetoCto();
                   }}

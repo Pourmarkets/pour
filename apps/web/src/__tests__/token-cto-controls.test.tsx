@@ -50,6 +50,7 @@ const CONTRACT_ENV_KEYS = [
 ] as const;
 
 type MockReceipt = {
+  data?: { status: 'success' | 'reverted' };
   isLoading: boolean;
   isSuccess: boolean;
   isError?: boolean;
@@ -162,7 +163,7 @@ vi.mock('wagmi', async (importOriginal) => {
       }
       const entry = wagmiMock.receiptByHash.get(hash);
       return {
-        data: undefined,
+        data: entry?.data,
         isLoading: entry?.isLoading ?? false,
         isSuccess: entry?.isSuccess ?? false,
         isError: entry?.isError ?? false,
@@ -590,6 +591,63 @@ describe('TokenDetailView 48h CTO challenge banner, single multicall, and creato
     });
   });
 
+  it('shows an error alert (not green success) when a mined veto receipt has status reverted', async () => {
+    const token = makeToken({ vaultMode: 0 });
+    const executableAt = Math.floor(Date.now() / 1000) + 3600;
+    const revertedHash = `0x${'d1'.repeat(32)}` as Hex;
+    installTokenApiMock({ token, metadata: null, recentSwaps: [], recentConversions: [] });
+
+    wagmiMock.isConnected = true;
+    wagmiMock.address = SAMPLE_CREATOR;
+    wagmiMock.writeContractAsync.mockResolvedValueOnce(revertedHash);
+    wagmiMock.receiptByHash.set(revertedHash, {
+      data: { status: 'reverted' },
+      isLoading: false,
+      isSuccess: true,
+      isError: false,
+      error: null,
+    });
+    wagmiMock.readContractsHandler = (contracts) =>
+      contracts.map((call) => {
+        if (call.functionName === 'getPendingCtoTakeover') {
+          return {
+            status: 'success',
+            result: [
+              {
+                proposedLead: SAMPLE_LEAD,
+                proposedAt: BigInt(executableAt - 48 * 3600),
+                executableAt: BigInt(executableAt),
+                active: true,
+              },
+              [],
+              0n,
+            ],
+          };
+        }
+        if (call.functionName === 'getTokenOverview') {
+          return { status: 'success', result: makeLensOverview(token) };
+        }
+        if (call.functionName === 'name') return { status: 'success', result: token.name };
+        if (call.functionName === 'symbol') return { status: 'success', result: token.symbol };
+        return { status: 'failure' };
+      });
+
+    await withConfiguredEnv(async () => {
+      renderWithProviders(<TokenDetailView address={SAMPLE_TOKEN_ADDR} />);
+      const vetoButton = await screen.findByRole('button', { name: "I'm still active: Veto CTO" });
+      fireEvent.click(vetoButton);
+
+      const banner = screen.getByTestId('cto-challenge-banner');
+      await waitFor(() => {
+        expect(within(banner).getByRole('alert')).toHaveTextContent(/reverted/i);
+      });
+      expect(within(banner).queryByText(/CTO vetoed/i)).not.toBeInTheDocument();
+      expect(within(banner).getByRole('status')).toHaveTextContent(/reverted/i);
+      expect(vetoButton).toBeEnabled();
+      expect(wagmiMock.refetchReadContracts).not.toHaveBeenCalled();
+    });
+  });
+
   it('does not crash when connecting a wallet shifts lensContracts while keepPreviousData still returns the 5-item disconnected batch', async () => {
     const token = makeToken({ vaultMode: 4 });
     const executableAt = Math.floor(Date.now() / 1000) + 3600;
@@ -939,6 +997,61 @@ describe('Expanded Edit details modal (logo upload + collapsible swap fee lower/
       });
       expect(screen.queryByText('Swap fee permanently locked.')).not.toBeInTheDocument();
       expect(screen.getByText('Swap fee lowered.')).toBeInTheDocument();
+    });
+  });
+
+  it('shows an error alert (not green success) when mined lowerTotalFee or lockFeePermanently receipts have status reverted', async () => {
+    const token = makeToken({ vaultMode: 0, totalFeeBps: 100, feeLocked: false });
+    const revertedLowerHash = `0x${'55'.repeat(32)}` as Hex;
+    const revertedLockHash = `0x${'66'.repeat(32)}` as Hex;
+    installTokenApiMock({ token, metadata: null, recentSwaps: [], recentConversions: [] });
+
+    wagmiMock.isConnected = true;
+    wagmiMock.address = SAMPLE_CREATOR;
+    wagmiMock.writeContractAsync
+      .mockResolvedValueOnce(revertedLowerHash)
+      .mockResolvedValueOnce(revertedLockHash);
+    wagmiMock.receiptByHash.set(revertedLowerHash, {
+      data: { status: 'reverted' },
+      isLoading: false,
+      isSuccess: true,
+      isError: false,
+      error: null,
+    });
+    wagmiMock.receiptByHash.set(revertedLockHash, {
+      data: { status: 'reverted' },
+      isLoading: false,
+      isSuccess: true,
+      isError: false,
+      error: null,
+    });
+
+    await withConfiguredEnv(async () => {
+      renderWithProviders(<TokenDetailView address={SAMPLE_TOKEN_ADDR} />);
+      fireEvent.click(await screen.findByRole('button', { name: /Edit details/i }));
+      const dialog = await screen.findByRole('dialog');
+      const detailsEl = dialog.querySelector('details') as HTMLDetailsElement;
+      detailsEl.open = true;
+
+      fireEvent.change(screen.getByLabelText(/New swap fee \(bps\)/i), { target: { value: '50' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Lower swap fee' }));
+      await waitFor(() => {
+        expect(within(dialog).getByRole('alert')).toHaveTextContent(/reverted/i);
+      });
+      expect(within(dialog).queryByText('Swap fee lowered.')).not.toBeInTheDocument();
+      expect(within(dialog).getByRole('status')).toHaveTextContent(/reverted/i);
+      expect(wagmiMock.refetchReadContracts).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByLabelText(/cannot be undone/i));
+      fireEvent.click(screen.getByRole('button', { name: 'Lock fee permanently' }));
+      await waitFor(() => {
+        expect(wagmiMock.writeContractAsync).toHaveBeenCalledTimes(2);
+        expect(within(dialog).getByRole('alert')).toHaveTextContent(/reverted/i);
+      });
+      expect(within(dialog).queryByText('Swap fee permanently locked.')).not.toBeInTheDocument();
+      expect(within(dialog).queryByText('Swap fee lowered.')).not.toBeInTheDocument();
+      expect(within(dialog).getByRole('status')).toHaveTextContent(/reverted/i);
+      expect(wagmiMock.refetchReadContracts).not.toHaveBeenCalled();
     });
   });
 });
