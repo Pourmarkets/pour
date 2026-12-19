@@ -686,7 +686,7 @@ contract DeployPour is Script {
             console2.log("Seeded AssetRegistry entries directly:", assets.length);
             console2.log("=== Post-Deploy Checklist (Direct Governance Setup Complete) ===");
             console2.log(
-                "  1. AssetRegistry configs, 18 Uniswap V4 routes, and HardAssetFiller bounds were executed during deploy on",
+                "  1. AssetRegistry configs, 90 Uniswap V4 routes, and HardAssetFiller bounds were executed during deploy on",
                 address(registry)
             );
             console2.log(
@@ -803,7 +803,7 @@ contract DeployPour is Script {
             }
             console2.log("=== Post-Deploy Governance Queue Checklist ===");
             console2.log(
-                "  1. Execute Tx 1 through Tx 60 above from POUR_GOVERNANCE to seed AssetRegistry configs, 18 Uniswap V4 dividend routes, and HardAssetFiller bounds on",
+                "  1. Execute the queued AssetRegistry, 90 V4 route batch, and HardAssetFiller bound transactions from POUR_GOVERNANCE on",
                 address(registry)
             );
             console2.log(
@@ -1051,143 +1051,161 @@ contract DeployPour is Script {
         r.maxClipQuote = maxClipQuote;
     }
 
-    function _v4TwoHopFromUsdcRoute(address token, uint24 fee, int24 tickSpacing, uint128 maxClipQuote)
-        internal
-        pure
-        returns (PairRoute memory r)
-    {
+    struct V4AssetSpec {
+        address token;
+        uint24 fee;
+        int24 tickSpacing;
+        uint128 maxClipFromHype;
+        uint128 maxClipFromUsdc;
+        uint128 maxClipSelf;
+    }
+
+    function _v4LiveAssets() internal pure returns (V4AssetSpec[9] memory specs) {
+        specs[0] = V4AssetSpec(
+            ELYSIUM_USDC, ELYSIUM_V4_STD_FEE, ELYSIUM_V4_STD_TICK_SPACING, MAX_CLIP_HYPE_USDC, 0, MAX_CLIP_USDC_HYPE
+        );
+        specs[1] = V4AssetSpec(
+            ELYSIUM_KHYPE,
+            ELYSIUM_V4_KHYPE_FEE,
+            ELYSIUM_V4_KHYPE_TICK_SPACING,
+            MAX_CLIP_HYPE_KHYPE,
+            MAX_CLIP_USDC_KHYPE,
+            50 ether
+        );
+        specs[2] = V4AssetSpec(
+            ELYSIUM_KNTQ,
+            ELYSIUM_V4_STD_FEE,
+            ELYSIUM_V4_STD_TICK_SPACING,
+            MAX_CLIP_HYPE_KNTQ,
+            MAX_CLIP_USDC_KNTQ,
+            10_000 ether
+        );
+        specs[3] = V4AssetSpec(
+            ELYSIUM_WSPYX,
+            ELYSIUM_V4_STD_FEE,
+            ELYSIUM_V4_STD_TICK_SPACING,
+            MAX_CLIP_HYPE_WSPYX,
+            MAX_CLIP_USDC_WSPYX,
+            4 ether
+        );
+        specs[4] = V4AssetSpec(
+            ELYSIUM_WNVDAX,
+            ELYSIUM_V4_STD_FEE,
+            ELYSIUM_V4_STD_TICK_SPACING,
+            MAX_CLIP_HYPE_WNVDAX,
+            MAX_CLIP_USDC_WNVDAX,
+            20 ether
+        );
+        specs[5] = V4AssetSpec(
+            ELYSIUM_WQQQX,
+            ELYSIUM_V4_STD_FEE,
+            ELYSIUM_V4_STD_TICK_SPACING,
+            MAX_CLIP_HYPE_WQQQX,
+            MAX_CLIP_USDC_WQQQX,
+            4 ether
+        );
+        specs[6] = V4AssetSpec(
+            ELYSIUM_EQSPCX,
+            ELYSIUM_V4_STD_FEE,
+            ELYSIUM_V4_STD_TICK_SPACING,
+            MAX_CLIP_HYPE_EQSPCX,
+            MAX_CLIP_USDC_EQSPCX,
+            18e8
+        );
+        specs[7] = V4AssetSpec(
+            ELYSIUM_EQTSLA,
+            ELYSIUM_V4_STD_FEE,
+            ELYSIUM_V4_STD_TICK_SPACING,
+            MAX_CLIP_HYPE_EQTSLA,
+            MAX_CLIP_USDC_EQTSLA,
+            4e8
+        );
+        specs[8] = V4AssetSpec(
+            ELYSIUM_UBTC,
+            ELYSIUM_V4_STD_FEE,
+            ELYSIUM_V4_STD_TICK_SPACING,
+            MAX_CLIP_HYPE_UBTC,
+            MAX_CLIP_USDC_UBTC,
+            0.015e8
+        );
+    }
+
+    function _v4TwoHopRoute(
+        address quoteToken,
+        uint24 quoteFee,
+        int24 quoteTs,
+        address rewardToken,
+        uint24 rewardFee,
+        int24 rewardTs,
+        uint128 maxClipQuote
+    ) internal pure returns (PairRoute memory r) {
         r.venue = RouteVenue.V4;
-        r.hop1 = _v4HypePoolKey(ELYSIUM_USDC, ELYSIUM_V4_STD_FEE, ELYSIUM_V4_STD_TICK_SPACING);
+        r.hop1 = _v4HypePoolKey(quoteToken, quoteFee, quoteTs);
         r.hasHop2 = true;
-        r.hop2 = _v4HypePoolKey(token, fee, tickSpacing);
+        r.hop2 = _v4HypePoolKey(rewardToken, rewardFee, rewardTs);
         r.maxClipQuote = maxClipQuote;
     }
 
-    function _extendedMainnetV4Routes() internal pure returns (MainnetV4RouteEntry[18] memory routes) {
-        // 1-hop HYPE -> asset V4 routes (9 live pools verified on Elysium 99901 PoolManager).
-        // V4 HYPE/USDC (fee 3000, ts 60) beats V3 WHYPE/USDC (fee 500) at clip sizes >= 5 HYPE and >= 100 USDC.
-        routes[0] = MainnetV4RouteEntry(
-            address(0),
-            ELYSIUM_USDC,
-            _v4OneHopRoute(ELYSIUM_USDC, ELYSIUM_V4_STD_FEE, ELYSIUM_V4_STD_TICK_SPACING, MAX_CLIP_HYPE_USDC),
-            "  Tx 15 target (AssetRegistry HYPE->USDC V4 route):"
-        );
-        routes[1] = MainnetV4RouteEntry(
-            ELYSIUM_USDC,
-            address(0),
-            _v4OneHopRoute(ELYSIUM_USDC, ELYSIUM_V4_STD_FEE, ELYSIUM_V4_STD_TICK_SPACING, MAX_CLIP_USDC_HYPE),
-            "  Tx 16 target (AssetRegistry USDC->HYPE V4 route):"
-        );
-        routes[2] = MainnetV4RouteEntry(
-            address(0),
-            ELYSIUM_KHYPE,
-            _v4OneHopRoute(ELYSIUM_KHYPE, ELYSIUM_V4_KHYPE_FEE, ELYSIUM_V4_KHYPE_TICK_SPACING, MAX_CLIP_HYPE_KHYPE),
-            "  Tx 17 target (AssetRegistry HYPE->kHYPE V4 route):"
-        );
-        routes[3] = MainnetV4RouteEntry(
-            address(0),
-            ELYSIUM_KNTQ,
-            _v4OneHopRoute(ELYSIUM_KNTQ, ELYSIUM_V4_STD_FEE, ELYSIUM_V4_STD_TICK_SPACING, MAX_CLIP_HYPE_KNTQ),
-            "  Tx 18 target (AssetRegistry HYPE->KNTQ V4 route):"
-        );
-        routes[4] = MainnetV4RouteEntry(
-            address(0),
-            ELYSIUM_WSPYX,
-            _v4OneHopRoute(ELYSIUM_WSPYX, ELYSIUM_V4_STD_FEE, ELYSIUM_V4_STD_TICK_SPACING, MAX_CLIP_HYPE_WSPYX),
-            "  Tx 19 target (AssetRegistry HYPE->wSPYx V4 route):"
-        );
-        routes[5] = MainnetV4RouteEntry(
-            address(0),
-            ELYSIUM_WNVDAX,
-            _v4OneHopRoute(ELYSIUM_WNVDAX, ELYSIUM_V4_STD_FEE, ELYSIUM_V4_STD_TICK_SPACING, MAX_CLIP_HYPE_WNVDAX),
-            "  Tx 20 target (AssetRegistry HYPE->wNVDAx V4 route):"
-        );
-        routes[6] = MainnetV4RouteEntry(
-            address(0),
-            ELYSIUM_WQQQX,
-            _v4OneHopRoute(ELYSIUM_WQQQX, ELYSIUM_V4_STD_FEE, ELYSIUM_V4_STD_TICK_SPACING, MAX_CLIP_HYPE_WQQQX),
-            "  Tx 21 target (AssetRegistry HYPE->wQQQx V4 route):"
-        );
-        routes[7] = MainnetV4RouteEntry(
-            address(0),
-            ELYSIUM_EQSPCX,
-            _v4OneHopRoute(ELYSIUM_EQSPCX, ELYSIUM_V4_STD_FEE, ELYSIUM_V4_STD_TICK_SPACING, MAX_CLIP_HYPE_EQSPCX),
-            "  Tx 22 target (AssetRegistry HYPE->EQSPCX V4 route):"
-        );
-        routes[8] = MainnetV4RouteEntry(
-            address(0),
-            ELYSIUM_EQTSLA,
-            _v4OneHopRoute(ELYSIUM_EQTSLA, ELYSIUM_V4_STD_FEE, ELYSIUM_V4_STD_TICK_SPACING, MAX_CLIP_HYPE_EQTSLA),
-            "  Tx 23 target (AssetRegistry HYPE->EQTSLA V4 route):"
-        );
-        routes[9] = MainnetV4RouteEntry(
-            address(0),
-            ELYSIUM_UBTC,
-            _v4OneHopRoute(ELYSIUM_UBTC, ELYSIUM_V4_STD_FEE, ELYSIUM_V4_STD_TICK_SPACING, MAX_CLIP_HYPE_UBTC),
-            "  Tx 24 target (AssetRegistry HYPE->UBTC V4 route):"
-        );
+    function _extendedMainnetV4Routes() internal pure returns (MainnetV4RouteEntry[] memory routes) {
+        V4AssetSpec[9] memory specs = _v4LiveAssets();
+        // 9 (HYPE -> asset) + 9 (asset -> HYPE) + 72 (asset_i -> HYPE -> asset_j, i != j) = 90 routes.
+        routes = new MainnetV4RouteEntry[](90);
+        uint256 idx;
 
-        // 2-hop USDC -> HYPE -> asset V4 routes (8 routes via V4 HYPE/USDC + V4 HYPE/asset).
-        routes[10] = MainnetV4RouteEntry(
-            ELYSIUM_USDC,
-            ELYSIUM_KHYPE,
-            _v4TwoHopFromUsdcRoute(
-                ELYSIUM_KHYPE, ELYSIUM_V4_KHYPE_FEE, ELYSIUM_V4_KHYPE_TICK_SPACING, MAX_CLIP_USDC_KHYPE
-            ),
-            "  Tx 25 target (AssetRegistry USDC->HYPE->kHYPE V4 route):"
-        );
-        routes[11] = MainnetV4RouteEntry(
-            ELYSIUM_USDC,
-            ELYSIUM_KNTQ,
-            _v4TwoHopFromUsdcRoute(ELYSIUM_KNTQ, ELYSIUM_V4_STD_FEE, ELYSIUM_V4_STD_TICK_SPACING, MAX_CLIP_USDC_KNTQ),
-            "  Tx 26 target (AssetRegistry USDC->HYPE->KNTQ V4 route):"
-        );
-        routes[12] = MainnetV4RouteEntry(
-            ELYSIUM_USDC,
-            ELYSIUM_WSPYX,
-            _v4TwoHopFromUsdcRoute(ELYSIUM_WSPYX, ELYSIUM_V4_STD_FEE, ELYSIUM_V4_STD_TICK_SPACING, MAX_CLIP_USDC_WSPYX),
-            "  Tx 27 target (AssetRegistry USDC->HYPE->wSPYx V4 route):"
-        );
-        routes[13] = MainnetV4RouteEntry(
-            ELYSIUM_USDC,
-            ELYSIUM_WNVDAX,
-            _v4TwoHopFromUsdcRoute(
-                ELYSIUM_WNVDAX, ELYSIUM_V4_STD_FEE, ELYSIUM_V4_STD_TICK_SPACING, MAX_CLIP_USDC_WNVDAX
-            ),
-            "  Tx 28 target (AssetRegistry USDC->HYPE->wNVDAx V4 route):"
-        );
-        routes[14] = MainnetV4RouteEntry(
-            ELYSIUM_USDC,
-            ELYSIUM_WQQQX,
-            _v4TwoHopFromUsdcRoute(ELYSIUM_WQQQX, ELYSIUM_V4_STD_FEE, ELYSIUM_V4_STD_TICK_SPACING, MAX_CLIP_USDC_WQQQX),
-            "  Tx 29 target (AssetRegistry USDC->HYPE->wQQQx V4 route):"
-        );
-        routes[15] = MainnetV4RouteEntry(
-            ELYSIUM_USDC,
-            ELYSIUM_EQSPCX,
-            _v4TwoHopFromUsdcRoute(
-                ELYSIUM_EQSPCX, ELYSIUM_V4_STD_FEE, ELYSIUM_V4_STD_TICK_SPACING, MAX_CLIP_USDC_EQSPCX
-            ),
-            "  Tx 30 target (AssetRegistry USDC->HYPE->EQSPCX V4 route):"
-        );
-        routes[16] = MainnetV4RouteEntry(
-            ELYSIUM_USDC,
-            ELYSIUM_EQTSLA,
-            _v4TwoHopFromUsdcRoute(
-                ELYSIUM_EQTSLA, ELYSIUM_V4_STD_FEE, ELYSIUM_V4_STD_TICK_SPACING, MAX_CLIP_USDC_EQTSLA
-            ),
-            "  Tx 31 target (AssetRegistry USDC->HYPE->EQTSLA V4 route):"
-        );
-        routes[17] = MainnetV4RouteEntry(
-            ELYSIUM_USDC,
-            ELYSIUM_UBTC,
-            _v4TwoHopFromUsdcRoute(ELYSIUM_UBTC, ELYSIUM_V4_STD_FEE, ELYSIUM_V4_STD_TICK_SPACING, MAX_CLIP_USDC_UBTC),
-            "  Tx 32 target (AssetRegistry USDC->HYPE->UBTC V4 route):"
-        );
+        // 1. 1-hop HYPE -> asset V4 routes (9 live hookless pools on Elysium 99901 PoolManager).
+        for (uint256 i; i < specs.length; ++i) {
+            routes[idx++] = MainnetV4RouteEntry(
+                address(0),
+                specs[i].token,
+                _v4OneHopRoute(specs[i].token, specs[i].fee, specs[i].tickSpacing, specs[i].maxClipFromHype),
+                "HYPE->V4"
+            );
+        }
+
+        // 2. 1-hop asset -> HYPE V4 routes (9 reverse routes for PourBuybackVault and HYPE dividends).
+        for (uint256 i; i < specs.length; ++i) {
+            routes[idx++] = MainnetV4RouteEntry(
+                specs[i].token,
+                address(0),
+                _v4OneHopRoute(specs[i].token, specs[i].fee, specs[i].tickSpacing, specs[i].maxClipSelf),
+                "V4->HYPE"
+            );
+        }
+
+        // 3. 2-hop asset_i -> HYPE -> asset_j V4 routes (72 cross-asset dividend routes).
+        for (uint256 i; i < specs.length; ++i) {
+            for (uint256 j; j < specs.length; ++j) {
+                if (i == j) continue;
+                uint128 clip;
+                if (specs[i].token == ELYSIUM_USDC && specs[j].maxClipFromUsdc != 0) {
+                    clip = specs[j].maxClipFromUsdc;
+                } else {
+                    // Scale down quote clip proportionally when targeting thinner pools (EQTSLA, UBTC).
+                    // `specs[i].maxClipSelf * specs[j].maxClipFromHype / 50 ether` fits well within uint128.
+                    // forge-lint: disable-next-line(unsafe-typecast)
+                    clip = uint128((uint256(specs[i].maxClipSelf) * uint256(specs[j].maxClipFromHype)) / 50 ether);
+                    if (clip == 0) clip = 1;
+                }
+                routes[idx++] = MainnetV4RouteEntry(
+                    specs[i].token,
+                    specs[j].token,
+                    _v4TwoHopRoute(
+                        specs[i].token,
+                        specs[i].fee,
+                        specs[i].tickSpacing,
+                        specs[j].token,
+                        specs[j].fee,
+                        specs[j].tickSpacing,
+                        clip
+                    ),
+                    "V4->HYPE->V4"
+                );
+            }
+        }
     }
 
-    /// @notice Returns all 18 canonical Elysium Mainnet (99901) Uniswap V4 dividend pair routes.
-    function canonicalMainnetV4Routes() public pure returns (MainnetV4RouteEntry[18] memory) {
+    /// @notice Returns all 90 canonical Elysium Mainnet (99901) Uniswap V4 pair routes across the 10 live quote assets.
+    function canonicalMainnetV4Routes() public pure returns (MainnetV4RouteEntry[] memory) {
         return _extendedMainnetV4Routes();
     }
 
@@ -1236,9 +1254,22 @@ contract DeployPour is Script {
 
     function _applyExtendedMainnetRoutes(AssetRegistry registry, HardAssetFiller filler) internal {
         {
-            MainnetV4RouteEntry[18] memory routes = _extendedMainnetV4Routes();
-            for (uint256 i; i < routes.length; ++i) {
-                registry.setPairRoute(routes[i].quote, routes[i].reward, routes[i].route);
+            MainnetV4RouteEntry[] memory routes = _extendedMainnetV4Routes();
+            uint256 batchSize = 18;
+            for (uint256 offset; offset < routes.length; offset += batchSize) {
+                uint256 end = offset + batchSize;
+                if (end > routes.length) end = routes.length;
+                uint256 count = end - offset;
+
+                address[] memory quotes = new address[](count);
+                address[] memory rewards = new address[](count);
+                PairRoute[] memory batch = new PairRoute[](count);
+                for (uint256 k; k < count; ++k) {
+                    quotes[k] = routes[offset + k].quote;
+                    rewards[k] = routes[offset + k].reward;
+                    batch[k] = routes[offset + k].route;
+                }
+                registry.setPairRoutesBatch(quotes, rewards, batch);
             }
         }
         {
@@ -1251,9 +1282,26 @@ contract DeployPour is Script {
 
     function _logExtendedMainnetRouteTxs(address registryAddr, address fillerAddr) internal pure {
         {
-            MainnetV4RouteEntry[18] memory routes = _extendedMainnetV4Routes();
-            for (uint256 i; i < routes.length; ++i) {
-                _logPairRouteTx(registryAddr, routes[i].label, routes[i].quote, routes[i].reward, routes[i].route);
+            MainnetV4RouteEntry[] memory routes = _extendedMainnetV4Routes();
+            uint256 batchSize = 18;
+            uint256 batchIndex;
+            for (uint256 offset; offset < routes.length; offset += batchSize) {
+                uint256 end = offset + batchSize;
+                if (end > routes.length) end = routes.length;
+                uint256 count = end - offset;
+
+                address[] memory quotes = new address[](count);
+                address[] memory rewards = new address[](count);
+                PairRoute[] memory batch = new PairRoute[](count);
+                for (uint256 k; k < count; ++k) {
+                    quotes[k] = routes[offset + k].quote;
+                    rewards[k] = routes[offset + k].reward;
+                    batch[k] = routes[offset + k].route;
+                }
+                bytes memory data = abi.encodeCall(AssetRegistry.setPairRoutesBatch, (quotes, rewards, batch));
+                console2.log("  V4 route batch index:", batchIndex, "target (AssetRegistry):", registryAddr);
+                console2.logBytes(data);
+                ++batchIndex;
             }
         }
         {
@@ -1269,18 +1317,6 @@ contract DeployPour is Script {
                 );
             }
         }
-    }
-
-    function _logPairRouteTx(
-        address registryAddr,
-        string memory label,
-        address quoteAsset,
-        address rewardAsset,
-        PairRoute memory route
-    ) internal pure {
-        bytes memory data = abi.encodeCall(AssetRegistry.setPairRoute, (quoteAsset, rewardAsset, route));
-        console2.log(label, registryAddr);
-        console2.logBytes(data);
     }
 
     function _logRateBoundsTx(
@@ -1324,38 +1360,39 @@ contract DeployPour is Script {
         assets = new address[](22);
         configs = new AssetConfig[](22);
 
-        // Live direct-quote pair assets: only native HYPE and USDC have executable Elysium liquidity routes.
+        // Live direct-quote pair assets: all 10 assets with live hookless Uniswap V4 HYPE pools on Elysium 99901.
         // Opening FDV formula for 1e27 (1B 18-dec) supply: FDV_quote = 10^(27 - decimals) * 1.0001^(-startTick).
-        assets[0] = address(0); // Native HYPE (18 dec): startTick 169_800 ~= 42.3 HYPE (~$2.6K FDV); thin routes cap via route.maxClipQuote
+        // Start ticks calibrated from live Elysium Mainnet block 27,733,528 (HYPE/USD = $66.32) targeting ~$2.8K FDV.
+        assets[0] = address(0); // Native HYPE (18 dec): startTick 169_800 ~= 42.27 HYPE (~$2,803 FDV)
         configs[0] = _quoteAndRewardCfg(169_800, 49_600, 0.1 ether, 50 ether, 0);
 
-        assets[1] = ELYSIUM_KNTQ; // KNTQ (18 dec): V4-routed dividend reward (fee 3000, ts 60)
-        configs[1] = _rewardOnlyCfg(30 ether, 3500 ether, 0);
+        assets[1] = ELYSIUM_KNTQ; // KNTQ (18 dec): startTick 112_200 ~= 13,410 KNTQ (~$2,801 FDV); V4 fee 3000, ts 60
+        configs[1] = _quoteAndRewardCfg(112_200, 49_600, 30 ether, 10_000 ether, 3000);
 
-        assets[2] = ELYSIUM_USDC; // USDC (6 dec): startTick 403_400 ~= $3,030 FDV; V4 dividend route + V3 fee=500 fallback for buyback/zap
+        assets[2] = ELYSIUM_USDC; // USDC (6 dec): startTick 403_400 ~= $3,030 FDV; V4 fee 3000 + V3 fee 500 fallback
         configs[2] = _quoteAndRewardCfg(403_400, 49_600, 5e6, 2500e6, 500);
 
-        assets[3] = ELYSIUM_KHYPE; // kHYPE (18 dec): V4-routed dividend reward (fee 100, ts 1)
-        configs[3] = _rewardOnlyCfg(0.1 ether, 10 ether, 0);
+        assets[3] = ELYSIUM_KHYPE; // kHYPE (18 dec): startTick 170_000 ~= 41.43 kHYPE (~$2,826 FDV); V4 fee 100, ts 1
+        configs[3] = _quoteAndRewardCfg(170_000, 49_600, 0.1 ether, 50 ether, 100);
 
-        assets[4] = ELYSIUM_UBTC; // UBTC (8 dec): V4-routed dividend reward (fee 3000, ts 60)
-        configs[4] = _rewardOnlyCfg(1e4, 0.05e8, 0);
+        assets[4] = ELYSIUM_UBTC; // UBTC (8 dec): startTick 465_800 ~= 0.0591 UBTC (~$2,783 FDV); V4 fee 3000, ts 60
+        configs[4] = _quoteAndRewardCfg(465_800, 49_600, 1e4, 0.015e8, 3000);
 
-        // Tokenized equities & pre-IPO assets with live hookless V4 HYPE pools: dividend-reward enabled; direct quote disabled.
-        assets[5] = ELYSIUM_WNVDAX; // wNVDAx (18 dec): V4-routed
-        configs[5] = _rewardOnlyCfg(0.05 ether, 25 ether, 0);
+        // Tokenized equities & pre-IPO assets with live hookless V4 HYPE pools: both direct quote & V4 dividend enabled.
+        assets[5] = ELYSIUM_WNVDAX; // wNVDAx (18 dec): startTick 177_400 ~= 19.77 wNVDAx (~$2,790 FDV); V4 fee 3000
+        configs[5] = _quoteAndRewardCfg(177_400, 49_600, 0.05 ether, 20 ether, 3000);
 
-        assets[6] = ELYSIUM_EQSPCX; // EQSPCX (8 dec): V4-routed
-        configs[6] = _rewardOnlyCfg(1e6, 100e8, 0);
+        assets[6] = ELYSIUM_EQSPCX; // EQSPCX (8 dec): startTick 408_600 ~= 18.01 EQSPCX (~$2,795 FDV); V4 fee 3000
+        configs[6] = _quoteAndRewardCfg(408_600, 49_600, 5e6, 18e8, 3000);
 
-        assets[7] = ELYSIUM_WSPYX; // wSPYx (18 dec): V4-routed
-        configs[7] = _rewardOnlyCfg(0.05 ether, 10 ether, 0);
+        assets[7] = ELYSIUM_WSPYX; // wSPYx (18 dec): startTick 193_800 ~= 3.835 wSPYx (~$2,819 FDV); V4 fee 3000
+        configs[7] = _quoteAndRewardCfg(193_800, 49_600, 0.01 ether, 4 ether, 3000);
 
-        assets[8] = ELYSIUM_EQTSLA; // EQTSLA (8 dec): V4-routed
-        configs[8] = _rewardOnlyCfg(1e6, 100e8, 0);
+        assets[8] = ELYSIUM_EQTSLA; // EQTSLA (8 dec): startTick 417_800 ~= 7.179 EQTSLA (~$2,820 FDV); V4 fee 3000
+        configs[8] = _quoteAndRewardCfg(417_800, 49_600, 2e6, 4e8, 3000);
 
-        assets[9] = ELYSIUM_WQQQX; // wQQQx (18 dec): V4-routed
-        configs[9] = _rewardOnlyCfg(0.05 ether, 10 ether, 0);
+        assets[9] = ELYSIUM_WQQQX; // wQQQx (18 dec): startTick 193_000 ~= 4.155 wQQQx (~$2,822 FDV); V4 fee 3000
+        configs[9] = _quoteAndRewardCfg(193_000, 49_600, 0.01 ether, 4 ether, 3000);
 
         // Tier 3: Extended tokenized equities (filler-only until hookless V4 HYPE pools exist; `v3FeeTier = 0`).
         assets[10] = ELYSIUM_EQAAPL;

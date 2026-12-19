@@ -287,7 +287,8 @@ contract VerifyDeployment is Script {
     }
 
     function _verifyCanonicalV4Routes(AssetRegistry registry, IPoolManager pm) internal view {
-        DeployPour.MainnetV4RouteEntry[18] memory routes = _canonical.canonicalMainnetV4Routes();
+        DeployPour.MainnetV4RouteEntry[] memory routes = _canonical.canonicalMainnetV4Routes();
+        require(routes.length == 90, "ROUTE_COUNT_MISMATCH");
         for (uint256 i; i < routes.length; ++i) {
             PairRoute memory actual = registry.getPairRoute(routes[i].quote, routes[i].reward);
             PairRoute memory exp = routes[i].route;

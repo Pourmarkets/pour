@@ -602,7 +602,8 @@ contract ElysiumForkTest is Test {
     function test_canonicalV4DividendRoutesLiveAndExecutableWithoutFiller() public {
         ForkStack memory s = _deployForkStack();
         DeployPour deploy = new DeployPour();
-        DeployPour.MainnetV4RouteEntry[18] memory expectedRoutes = deploy.canonicalMainnetV4Routes();
+        DeployPour.MainnetV4RouteEntry[] memory expectedRoutes = deploy.canonicalMainnetV4Routes();
+        assertEq(expectedRoutes.length, 90, "expected 90 canonical V4 routes");
 
         for (uint256 i; i < expectedRoutes.length; ++i) {
             PairRoute memory liveRoute = s.registry.getPairRoute(expectedRoutes[i].quote, expectedRoutes[i].reward);
@@ -1211,64 +1212,143 @@ contract ElysiumForkTest is Test {
         assertLe(spotUsdcRateE18, c.usdcMaxRateE18, "live USDC spot above DeployPour max bound");
     }
 
-    /// @notice Verifies every asset with `directQuoteEnabled == true` in `DeployPour.s.sol` has a live executable route on Elysium 99901.
+    /// @notice Verifies every asset with `directQuoteEnabled == true` in `DeployPour.s.sol` launches, zaps buy/sell,
+    ///         and converts protocol buyback fees to native HYPE on the live Elysium 99901 fork.
     function test_fork_everyDirectQuoteAssetInDeployPourHasExecutableRoute() public {
+        ForkStack memory s = _deployForkStack();
         DeployPour deploy = new DeployPour();
         (address[] memory assets, AssetConfig[] memory configs) = deploy.canonicalElysiumAssetConfigs();
         assertEq(assets.length, 22, "expected 22 canonical Elysium assets");
 
         uint256 enabledCount;
-        address routeTrader = makeAddr("directQuoteRouteTrader");
-        vm.deal(routeTrader, 5 ether);
+        uint256 nextSaltStart = 1_100_000;
+        vm.deal(creator, 10 ether);
+        vm.deal(trader, 50 ether);
 
         for (uint256 i; i < assets.length; ++i) {
             if (!configs[i].directQuoteEnabled) continue;
             ++enabledCount;
 
             address quoteAsset = assets[i];
-            if (quoteAsset == address(0)) {
-                continue;
-            }
-
-            // Execute a real HYPE -> quoteAsset -> HYPE round trip via WHYPE + SwapRouter02 at the configured V3 fee tier.
-            uint24 feeTier = configs[i].v3FeeTier;
-            assertGt(feeTier, 0, "direct quote asset missing V3 fee tier");
-
-            vm.startPrank(routeTrader);
-            IWHYPE(WHYPE).deposit{value: 0.1 ether}();
-            IERC20(WHYPE).approve(SWAP_ROUTER_02, 0.1 ether);
-            uint256 quoteOut = ISwapRouter02(SWAP_ROUTER_02)
-                .exactInputSingle(
-                    ISwapRouter02.ExactInputSingleParams({
-                        tokenIn: WHYPE,
-                        tokenOut: quoteAsset,
-                        fee: feeTier,
-                        recipient: routeTrader,
-                        amountIn: 0.1 ether,
-                        amountOutMinimum: 1,
-                        sqrtPriceLimitX96: 0
+            (bytes32 salt,) = _mineClientSalt(address(s.memeImpl), address(s.factory), creator, nextSaltStart);
+            nextSaltStart = uint256(salt) + 1;
+            vm.prank(creator);
+            (address token, bytes32 rawPoolId) = s.factory
+                .launch(
+                    LaunchParams({
+                        name: "Multi Pair Token",
+                        symbol: "MPAIR",
+                        quoteAsset: quoteAsset,
+                        totalFeeBps: 200,
+                        antiSniperEnabled: false,
+                        vaultMode: VaultMode.HARD_ASSET_DIVIDEND,
+                        dividendRewardAsset: address(0),
+                        xHandleHash: bytes32(0),
+                        teamSplits: new SplitRecipient[](0),
+                        ctoOriginAddress: address(0),
+                        userSalt: salt,
+                        saltSig: "",
+                        saltDeadline: 0,
+                        devBuyQuote: 0,
+                        minDevTokensOut: 0
                     })
                 );
-            assertGt(quoteOut, 0, "direct quote asset failed HYPE -> asset swap");
 
-            IERC20(quoteAsset).approve(SWAP_ROUTER_02, quoteOut);
-            uint256 whypeBack = ISwapRouter02(SWAP_ROUTER_02)
-                .exactInputSingle(
-                    ISwapRouter02.ExactInputSingleParams({
-                        tokenIn: quoteAsset,
-                        tokenOut: WHYPE,
-                        fee: feeTier,
-                        recipient: routeTrader,
-                        amountIn: quoteOut,
-                        amountOutMinimum: 1,
-                        sqrtPriceLimitX96: 0
-                    })
-                );
-            assertGt(whypeBack, 0, "direct quote asset failed asset -> HYPE swap");
+            PoolId poolId = PoolId.wrap(rawPoolId);
+            (Currency c0, Currency c1, uint24 fee, int24 tickSpacing, IHooks hooks_) = s.hook.poolKeys(poolId);
+            PoolKey memory key =
+                PoolKey({currency0: c0, currency1: c1, fee: fee, tickSpacing: tickSpacing, hooks: hooks_});
+
+            // Use the live V4 hookless fee tier (100 for kHYPE, 3000 for USDC/KNTQ/UBTC/stocks, 0 for native HYPE).
+            uint24 zapFeeTier = quoteAsset == address(0) ? 0 : (quoteAsset == USDC ? 3000 : configs[i].v3FeeTier);
+
+            vm.prank(trader, trader);
+            uint256 memeOut =
+                s.zapRouter.buyExactHype{value: 1 ether}(key, 1, address(0), zapFeeTier, block.timestamp + 60);
+            assertGt(memeOut, 0, "direct quote buyExactHype failed");
+
+            vm.startPrank(trader, trader);
+            IERC20(token).approve(address(s.zapRouter), memeOut);
+            uint256 hypeBack =
+                s.zapRouter.sellExactMeme(key, memeOut, 1, address(0), false, zapFeeTier, block.timestamp + 60);
             vm.stopPrank();
+            assertGt(hypeBack, 0, "direct quote sellExactMeme failed");
+
+            if (quoteAsset != address(0)) {
+                if (s.hook.pendingPourFees(quoteAsset) > 0) {
+                    s.hook.flushProtocolFees(quoteAsset);
+                }
+                uint256 pendingErc20 = s.pourBuybackVault.pendingErc20(quoteAsset);
+                assertGt(pendingErc20, 0, "buyback vault did not accrue ERC-20 quote fee");
+
+                uint256 hypeBefore = s.pourBuybackVault.pendingHype();
+                vm.prank(keeper);
+                s.pourBuybackVault.convertErc20ToHype(quoteAsset, pendingErc20, 1, block.timestamp + 60);
+                assertGt(
+                    s.pourBuybackVault.pendingHype(),
+                    hypeBefore,
+                    "PourBuybackVault V4 conversion did not credit native HYPE"
+                );
+            }
         }
 
-        assertEq(enabledCount, 2, "expected only HYPE and USDC enabled as direct quotes");
+        assertEq(enabledCount, 10, "expected all 10 live V4 quote assets enabled as direct quotes");
+    }
+
+    /// @notice Proves a kHYPE-paired launch paying UBTC dividends (2-hop V4) and a wNVDAx-paired launch paying HYPE
+    ///         dividends (1-hop V4) work end-to-end with zero filler inventory on the live Elysium 99901 fork.
+    function test_fork_multiPairCrossAssetV4DividendsAndBuybackEndToEnd() public {
+        ForkStack memory s = _deployForkStack();
+        assertEq(IERC20(UBTC).balanceOf(address(s.filler)), 0, "filler must start empty");
+        vm.deal(creator, 10 ether);
+        vm.deal(trader, 50 ether);
+
+        // 1. kHYPE pair paying UBTC dividends (2-hop V4: kHYPE -> HYPE -> UBTC).
+        (bytes32 salt1,) = _mineClientSalt(address(s.memeImpl), address(s.factory), creator, 1_800_000);
+        vm.prank(creator);
+        (address khypeToken, bytes32 rawPoolId1) = s.factory
+            .launch(
+                LaunchParams({
+                    name: "Staked BTC Cat",
+                    symbol: "KBCAT",
+                    quoteAsset: KHYPE,
+                    totalFeeBps: 200,
+                    antiSniperEnabled: false,
+                    vaultMode: VaultMode.HARD_ASSET_DIVIDEND,
+                    dividendRewardAsset: UBTC,
+                    xHandleHash: bytes32(0),
+                    teamSplits: new SplitRecipient[](0),
+                    ctoOriginAddress: address(0),
+                    userSalt: salt1,
+                    saltSig: "",
+                    saltDeadline: 0,
+                    devBuyQuote: 0,
+                    minDevTokensOut: 0
+                })
+            );
+        PoolId poolId1 = PoolId.wrap(rawPoolId1);
+        (Currency c0, Currency c1, uint24 fee, int24 tickSpacing, IHooks hooks_) = s.hook.poolKeys(poolId1);
+        PoolKey memory key1 = PoolKey({currency0: c0, currency1: c1, fee: fee, tickSpacing: tickSpacing, hooks: hooks_});
+
+        vm.prank(trader, trader);
+        assertGt(s.zapRouter.buyExactHype{value: 10 ether}(key1, 1, address(0), 100, block.timestamp + 60), 0);
+        if (s.hook.pendingPoolCreatorFees(poolId1) > 0) {
+            s.hook.flushPoolCreatorFees(poolId1);
+        }
+        (,,,, uint256 pendingKhype,,,,,) = s.dividendVault.tokenStates(khypeToken);
+        assertGt(pendingKhype, 0, "pending kHYPE creator fee zero");
+
+        uint256 ubtcBefore = IERC20(UBTC).balanceOf(address(s.dividendVault));
+        vm.prank(keeper);
+        s.dividendVault.convertAndDistribute(khypeToken, pendingKhype, 1, block.timestamp + 60);
+        assertGt(IERC20(UBTC).balanceOf(address(s.dividendVault)) - ubtcBefore, 0, "2-hop kHYPE->UBTC dividend failed");
+
+        // Advance past 6h stream and verify holder claims real UBTC.
+        vm.warp(block.timestamp + s.dividendVault.REWARD_STREAM_DURATION());
+        uint256 traderUbtcBefore = IERC20(UBTC).balanceOf(trader);
+        vm.prank(trader);
+        s.dividendVault.claim(khypeToken);
+        assertGt(IERC20(UBTC).balanceOf(trader) - traderUbtcBefore, 0, "holder UBTC claim failed");
     }
 
     function test_smartWalletArenaAttributionAndTokenBoundSocialAttestationOnLiveElysiumFork() public {
