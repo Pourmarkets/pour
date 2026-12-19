@@ -1,5 +1,8 @@
+import { ELYSIUM_ADDRESSES } from '@pour/shared';
 import { QueryClient } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import fs from 'node:fs';
+import path from 'node:path';
 import { type ReactElement, useCallback, useState } from 'react';
 import {
   type Address,
@@ -11,11 +14,12 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MarketTokenRow } from '@/components/markets/MarketTokenRow';
 import { Providers } from '@/components/Providers';
+import { ClaimableDividendBox } from '@/components/token/ClaimableDividendBox';
 import { TokenDetailView } from '@/components/token/TokenDetailView';
 import { ZapTradePanel } from '@/components/token/ZapTradePanel';
 import { patchTokenTradeInCache, pourQueryKeys } from '@/hooks/useLiveStream';
 import { resetLiveFeedForTests } from '@/lib/liveFeed';
-import type { TokenSummary } from '@/lib/schemas';
+import type { TokenDividendItem, TokenSummary } from '@/lib/schemas';
 
 const wagmiMock = vi.hoisted(() => ({
   address: undefined as `0x${string}` | undefined,
@@ -433,63 +437,69 @@ describe('Part 3 — Unified 24h change across /markets row and token page', () 
     };
 
     const origFetch = globalThis.fetch;
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+    globalThis.fetch = vi.fn((input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes('/candles')) {
-        return new Response(
-          JSON.stringify({
-            token: tokenWithRef,
-            candles: [
-              {
-                bucket: 1_790_000_060,
-                open: '0.000002816045041602',
-                high: '0.000002816045041602',
-                low: '0.000002816045041602',
-                close: '0.000002816045041602',
-                volumeQuote: '0.1',
-                volumeUsd: '6.63',
-                trades: 1,
-              },
-              {
-                bucket: 1_790_000_120,
-                open: '0.000002802568298238',
-                high: '0.000002802568298238',
-                low: '0.000002802568298238',
-                close: '0.000002802568298238',
-                volumeQuote: '0.099',
-                volumeUsd: '6.56',
-                trades: 1,
-              },
-            ],
-          }),
-          { status: 200, headers: { 'content-type': 'application/json' } },
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              token: tokenWithRef,
+              candles: [
+                {
+                  bucket: 1_790_000_060,
+                  open: '0.000002816045041602',
+                  high: '0.000002816045041602',
+                  low: '0.000002816045041602',
+                  close: '0.000002816045041602',
+                  volumeQuote: '0.1',
+                  volumeUsd: '6.63',
+                  trades: 1,
+                },
+                {
+                  bucket: 1_790_000_120,
+                  open: '0.000002802568298238',
+                  high: '0.000002802568298238',
+                  low: '0.000002802568298238',
+                  close: '0.000002802568298238',
+                  volumeQuote: '0.099',
+                  volumeUsd: '6.56',
+                  trades: 1,
+                },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          ),
         );
       }
       if (url.includes('/v1/stats')) {
-        return new Response(
-          JSON.stringify({
-            dailyPotUsd: '0.01',
-            dailyPotHype: '218900000000000',
-            totalUnclaimedXUsd: '0',
-            totalDividendsPaidUsd: '0',
-            totalPourBurned: '0',
-            totalLaunches: 1,
-            totalVolume24hUsd: '13.20',
-            hypeUsdPrice: '66.28',
-            hypeUsdAsOf: Math.floor(Date.now() / 1000),
-            freshnessState: 'live',
-            indexedBlock: 27_460_000,
-          }),
-          { status: 200, headers: { 'content-type': 'application/json' } },
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              dailyPotUsd: '0.01',
+              dailyPotHype: '218900000000000',
+              totalUnclaimedXUsd: '0',
+              totalDividendsPaidUsd: '0',
+              totalPourBurned: '0',
+              totalLaunches: 1,
+              totalVolume24hUsd: '13.20',
+              hypeUsdPrice: '66.28',
+              hypeUsdAsOf: Math.floor(Date.now() / 1000),
+              freshnessState: 'live',
+              indexedBlock: 27_460_000,
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          ),
         );
       }
-      return new Response(
-        JSON.stringify({
-          token: tokenWithRef,
-          recentSwaps: [],
-          recentConversions: [],
-        }),
-        { status: 200, headers: { 'content-type': 'application/json' } },
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            token: tokenWithRef,
+            recentSwaps: [],
+            recentConversions: [],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
       );
     }) as typeof fetch;
 
@@ -529,11 +539,11 @@ describe('Part 3 — Unified 24h change across /markets row and token page', () 
         blockTimestamp: 1_790_000_220,
         txHash: `0x${'ef'.repeat(32)}`,
       });
-      const updatedToken = (
-        qc.getQueryData<{ data: { items: TokenSummary[] } }>(listKey)
-      )?.data.items[0]!;
+      const updatedToken = qc.getQueryData<{ data: { items: TokenSummary[] } }>(listKey)?.data
+        .items[0];
+      expect(updatedToken).toBeDefined();
       const { unmount: unmountLiveRow } = renderWithQueryClient(
-        <MarketTokenRow token={updatedToken} nowSeconds={1_790_000_220} />,
+        <MarketTokenRow token={updatedToken!} nowSeconds={1_790_000_220} />,
         qc,
       );
       expect(screen.getByText('+10.0%')).toBeInTheDocument();
@@ -542,7 +552,7 @@ describe('Part 3 — Unified 24h change across /markets row and token page', () 
       // 4. Reload (fresh liveFeed state) with same updatedToken -> still +10.0%
       resetLiveFeedForTests();
       const { unmount: unmountReloadRow } = renderWithQueryClient(
-        <MarketTokenRow token={updatedToken} nowSeconds={1_790_000_240} />,
+        <MarketTokenRow token={updatedToken!} nowSeconds={1_790_000_240} />,
       );
       expect(screen.getByText('+10.0%')).toBeInTheDocument();
       unmountReloadRow();
@@ -559,35 +569,41 @@ describe('Part 3 — Unified 24h change across /markets row and token page', () 
       expect(screen.getByText('—')).toBeInTheDocument();
       unmountUntradedRow();
 
-      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      globalThis.fetch = vi.fn((input: RequestInfo | URL) => {
         const url = String(input);
         if (url.includes('/candles')) {
-          return new Response(JSON.stringify({ token: untraded, candles: [] }), {
-            status: 200,
-            headers: { 'content-type': 'application/json' },
-          });
-        }
-        if (url.includes('/v1/stats')) {
-          return new Response(
-            JSON.stringify({
-              dailyPotUsd: '0',
-              dailyPotHype: '0',
-              totalUnclaimedXUsd: '0',
-              totalDividendsPaidUsd: '0',
-              totalPourBurned: '0',
-              totalLaunches: 1,
-              totalVolume24hUsd: '0',
-              hypeUsdPrice: '66.28',
-              hypeUsdAsOf: Math.floor(Date.now() / 1000),
-              freshnessState: 'live',
-              indexedBlock: 27_460_000,
+          return Promise.resolve(
+            new Response(JSON.stringify({ token: untraded, candles: [] }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
             }),
-            { status: 200, headers: { 'content-type': 'application/json' } },
           );
         }
-        return new Response(
-          JSON.stringify({ token: untraded, recentSwaps: [], recentConversions: [] }),
-          { status: 200, headers: { 'content-type': 'application/json' } },
+        if (url.includes('/v1/stats')) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                dailyPotUsd: '0',
+                dailyPotHype: '0',
+                totalUnclaimedXUsd: '0',
+                totalDividendsPaidUsd: '0',
+                totalPourBurned: '0',
+                totalLaunches: 1,
+                totalVolume24hUsd: '0',
+                hypeUsdPrice: '66.28',
+                hypeUsdAsOf: Math.floor(Date.now() / 1000),
+                freshnessState: 'live',
+                indexedBlock: 27_460_000,
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            ),
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ token: untraded, recentSwaps: [], recentConversions: [] }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          ),
         );
       }) as typeof fetch;
 
@@ -600,5 +616,102 @@ describe('Part 3 — Unified 24h change across /markets row and token page', () 
       if (prevApiUrl === undefined) delete process.env.NEXT_PUBLIC_API_URL;
       else process.env.NEXT_PUBLIC_API_URL = prevApiUrl;
     }
+  });
+});
+
+describe('Part 4 — Dividend box copy without active stream and no em-dash inside sentences', () => {
+  it('shows plain no-drip copy when no stream is active, real time left during a 6h stream, and finished-stream copy after 6h', () => {
+    const kntqToken: TokenSummary = {
+      ...TEST_TOKEN,
+      dividendRewardAsset: ELYSIUM_ADDRESSES.KNTQ,
+    };
+
+    // 1. No conversions yet -> plain no-drip sentence, zero "— left", zero "— KNTQ"
+    wagmiMock.isConnected = false;
+    wagmiMock.address = undefined;
+    const { rerender, qc } = renderWithQueryClient(
+      <ClaimableDividendBox token={kntqToken} recentConversions={[]} />,
+    );
+    expect(
+      screen.getByText(
+        'No drip yet. The first one starts once trading fees reach the conversion amount.',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/— left/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Next drip is streaming/i)).not.toBeInTheDocument();
+    expect(screen.queryByText('— KNTQ')).not.toBeInTheDocument();
+
+    // 2. Active stream (started 1h ago -> 5h 0m left)
+    const nowSec = Math.floor(Date.now() / 1000);
+    const activeConversion: TokenDividendItem = {
+      id: 'conv-1',
+      blockNumber: 1000,
+      blockTimestamp: nowSec - 3600,
+      quoteAsset: zeroAddress,
+      rewardAsset: ELYSIUM_ADDRESSES.KNTQ,
+      quoteSpent: parseEther('0.1').toString(),
+      rewardReceived: parseEther('5').toString(),
+      amountUsd: '6.60',
+      viaFiller: false,
+      isEmergency: false,
+      txHash: `0x${'12'.repeat(32)}`,
+    };
+    rerender(
+      <Providers queryClient={qc}>
+        <ClaimableDividendBox token={kntqToken} recentConversions={[activeConversion]} />
+      </Providers>,
+    );
+    expect(
+      screen.getByText(/Paid to holders so far in KNTQ\. Next drip is streaming, 5h 0m left\./i),
+    ).toBeInTheDocument();
+
+    // 3. Past conversion finished streaming (>6h ago) -> does not wrap modulo 6h or show "— left"
+    const finishedConversion: TokenDividendItem = {
+      ...activeConversion,
+      id: 'conv-old',
+      blockTimestamp: nowSec - 8 * 3600,
+    };
+    rerender(
+      <Providers queryClient={qc}>
+        <ClaimableDividendBox token={kntqToken} recentConversions={[finishedConversion]} />
+      </Providers>,
+    );
+    expect(
+      screen.getByText(
+        'Paid to holders so far in KNTQ. Next drip starts once trading fees reach the conversion amount.',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/— left/i)).not.toBeInTheDocument();
+  });
+
+  it('never prints an em-dash inside any sentence across production web source files', () => {
+    const srcRoot = path.resolve(process.cwd(), 'src');
+    const offenders: string[] = [];
+    const walk = (dir: string): void => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (entry.name === '__tests__') continue;
+          walk(full);
+        } else if (/\.(ts|tsx)$/.test(entry.name)) {
+          const lines = fs.readFileSync(full, 'utf8').split(/\r?\n/);
+          lines.forEach((line, idx) => {
+            const trimmed = line.trim();
+            if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) {
+              return;
+            }
+            // Catch em-dash used inside prose sentences (space-emdash-space followed by sentence text ending in .) or "— <UNIT>"
+            if (/\s—\s[a-z0-9]/i.test(line) && !trimmed.includes('Expired — Sweepable') && !trimmed.includes('POUR — ')) {
+              offenders.push(`${path.relative(srcRoot, full)}:${idx + 1}: ${trimmed}`);
+            }
+            if (/[`'"]—\s+(HYPE|\$\{)/i.test(line)) {
+              offenders.push(`${path.relative(srcRoot, full)}:${idx + 1}: ${trimmed}`);
+            }
+          });
+        }
+      }
+    };
+    walk(srcRoot);
+    expect(offenders).toEqual([]);
   });
 });

@@ -263,7 +263,7 @@ export function XClaimModal({
       return;
     }
     if (!contractsReady) {
-      setFeedback('Preview mode — on-chain claims open once POUR contracts deploy on Elysium.');
+      setFeedback('Preview mode: on-chain claims open once POUR contracts deploy on Elysium.');
       return;
     }
     if (!onConfiguredChain) {

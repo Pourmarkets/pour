@@ -571,7 +571,7 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
         }
         const minMemeOut = applySlippageMinOut(submitEstimatedOut, slippageBps);
         if (submitEstimatedOut <= 0n || minMemeOut <= 0n) {
-          setFeedback('Live price quote unavailable — wait for the quote to load before swapping.');
+          setFeedback('Live price quote unavailable. Wait for the quote to load before swapping.');
           return;
         }
         lastSubmittedSideRef.current = 'buy';
@@ -607,7 +607,7 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
         }
         const minOut = applySlippageMinOut(submitSellOut, slippageBps);
         if (submitSellOut <= 0n || minOut <= 0n) {
-          setFeedback('Live price quote unavailable — wait for the quote to load before selling.');
+          setFeedback('Live price quote unavailable. Wait for the quote to load before selling.');
           return;
         }
         lastSubmittedSideRef.current = 'sell';
@@ -928,7 +928,7 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
           >
             <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>
-              High price impact ({priceImpactPct.toFixed(2)}%) — this trade moves the pool price
+              High price impact ({priceImpactPct.toFixed(2)}%): this trade moves the pool price
               significantly. Consider a smaller size.
             </span>
           </div>

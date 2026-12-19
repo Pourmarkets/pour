@@ -173,7 +173,7 @@ export function ReferralShareBox({
   async function handleClaimReferral(): Promise<void> {
     setFeedback(null);
     if (!contractsReady) {
-      setFeedback('Preview mode — referral claims open once POUR contracts deploy on Elysium.');
+      setFeedback('Preview mode: referral claims open once POUR contracts deploy on Elysium.');
       return;
     }
     if (!walletReady) {
@@ -265,7 +265,7 @@ export function ReferralShareBox({
               <span>Claimable Referral HYPE</span>
             </span>
             <span className="font-mono text-sm font-extrabold tabular-nums text-ink">
-              {walletReady ? `${formatHypeFromWei(nativeClaimableWei, 4)} HYPE` : '— HYPE'}
+              {walletReady ? `${formatHypeFromWei(nativeClaimableWei, 4)} HYPE` : '—'}
             </span>
           </div>
 
@@ -277,7 +277,7 @@ export function ReferralShareBox({
               <span className="font-mono text-sm font-extrabold tabular-nums text-ink">
                 {walletReady
                   ? `${formatTokenAmount(quoteClaimableWei, quoteDecimals, quoteMaxFractionDigits)} ${quoteMeta.symbol}`
-                  : `— ${quoteMeta.symbol}`}
+                  : '—'}
               </span>
             </div>
           )}
