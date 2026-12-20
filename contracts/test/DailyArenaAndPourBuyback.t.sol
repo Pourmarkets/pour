@@ -253,13 +253,14 @@ contract MockLaunchHook is ILaunchHook {
         zapRouter = router_;
     }
 
-    function executePourBuybackBurn(bytes32 poolId, address pourToken, uint256 minPourOut)
+    function executePourBuybackBurn(bytes32 poolId, address pourToken, uint256 quoteAmount, uint256 minPourOut)
         external
         payable
         override
         returns (uint256)
     {
-        return buybackTarget.burnExactHype{value: msg.value}(poolId, pourToken, minPourOut);
+        require(msg.value == quoteAmount, "VALUE_MISMATCH");
+        return buybackTarget.burnExactHype{value: quoteAmount}(poolId, pourToken, minPourOut);
     }
 
     function accrueTokenBuyback(address token, address quoteAsset, uint256 amount) external payable override {
@@ -325,18 +326,20 @@ contract DailyArenaAndPourBuybackTest is Test {
     function setUp() public {
         vm.warp(START_EPOCH * EPOCH_DURATION + 1 hours);
 
-        // Deploy DailyArena and wire mock LaunchHook.
-        arena = new DailyArena();
-        mockHook = new MockLaunchHook();
-        arena.setHookOnce(address(mockHook));
-
-        // Deploy PourBuybackVault dependencies.
+        // Deploy PourBuybackVault and DailyArena dependencies.
         whype = new MockArenaWHYPE();
-        registry = new AssetRegistry(governance, makeAddr("poolManager"), makeAddr("v3Factory"), address(whype));
+        address mockPoolManager = makeAddr("poolManager");
+        address mockFiller = makeAddr("filler");
+        registry = new AssetRegistry(governance, mockPoolManager, makeAddr("v3Factory"), address(whype));
         swapRouter = new MockArenaSwapRouter02();
         buybackBurner = new MockPourBuybackBurner();
         usdc = new MockArenaERC20("USD Coin", "USDC", 6);
         pourToken = new MockArenaERC20("POUR", "POUR", 18);
+
+        // Deploy DailyArena and wire mock LaunchHook.
+        arena = new DailyArena(governance, keeper, address(registry), mockPoolManager, mockFiller);
+        mockHook = new MockLaunchHook();
+        arena.setHookOnce(address(mockHook));
 
         vm.prank(governance);
         registry.setAssetConfig(

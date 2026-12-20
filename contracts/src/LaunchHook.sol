@@ -205,6 +205,9 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
     /// @notice Timestamp until which new native CTO proposals are blocked after a creator veto.
     mapping(PoolId poolId => uint40) public ctoVetoCooldownUntil;
 
+    /// @notice Deferred ERC-6909 non-HYPE arena pot balance keyed by quote asset awaiting isolated flush.
+    mapping(address asset => uint256) public pendingArenaAssetPot;
+
     /// @dev Transient flag indicating an in-flight zero-fee internal buyback swap.
     bool private transient _internalBuybackActive;
 
@@ -275,6 +278,9 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
 
     /// @notice Emitted when deferred native `HYPE` arena pot funds for `epoch` are redeemed and credited.
     event ArenaPotFlushed(uint256 indexed epoch, uint256 amount);
+
+    /// @notice Emitted when deferred non-HYPE ERC-20 arena pot funds for `asset` are redeemed and credited.
+    event ArenaAssetPotFlushed(address indexed asset, uint256 amount);
 
     /// @notice Emitted when deferred referral fees for `(referrer, quoteAsset)` are redeemed and credited.
     event ReferralFeesFlushed(address indexed referrer, address indexed quoteAsset, uint256 amount);
@@ -651,6 +657,28 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         emit ArenaPotFlushed(epoch, amount);
     }
 
+    /// @notice Permissionlessly redeems and credits deferred non-HYPE ERC-20 arena pot funds for `quoteAsset`.
+    /// @param quoteAsset Non-zero ERC-20 quote currency whose deferred arena pot funds are flushed.
+    function flushArenaAssetPot(address quoteAsset) external nonReentrant {
+        if (quoteAsset == address(0)) revert PourErrors.ZeroAddress();
+        uint256 amount = pendingArenaAssetPot[quoteAsset];
+        if (amount == 0) revert PourErrors.NothingToClaim();
+
+        pendingArenaAssetPot[quoteAsset] = 0;
+
+        _redeemClaim(quoteAsset, amount);
+        LaunchHookFeeRouter.callVault(
+            address(dailyArena),
+            quoteAsset,
+            amount,
+            abi.encodeCall(IDailyArena.creditAssetPot, (quoteAsset, amount))
+        );
+
+        // Emitted under `nonReentrant` after pending balance is zeroed and credited to `dailyArena`.
+        // forge-lint: disable-next-line(reentrancy-events)
+        emit ArenaAssetPotFlushed(quoteAsset, amount);
+    }
+
     /// @notice Permissionlessly redeems and credits deferred ERC-6909 referral fees for `(referrer, quoteAsset)`.
     /// @param referrer Referrer address owed deferred fees.
     /// @param quoteAsset Quote currency (`address(0)` for native `HYPE`).
@@ -762,7 +790,7 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
     }
 
     /// @inheritdoc ILaunchHook
-    function executePourBuybackBurn(bytes32 poolId, address pourToken, uint256 minPourOut)
+    function executePourBuybackBurn(bytes32 poolId, address pourToken, uint256 quoteAmount, uint256 minPourOut)
         external
         payable
         override
@@ -770,18 +798,32 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         returns (uint256 pourOut)
     {
         if (msg.sender != address(pourBuybackVault)) revert PourErrors.Unauthorized();
-        if (msg.value == 0) revert PourErrors.ZeroAmount();
+        if (quoteAmount == 0) revert PourErrors.ZeroAmount();
         if (minPourOut == 0) revert PourErrors.SlippageExceeded();
 
         PoolId id = PoolId.wrap(poolId);
         if (!poolAuthorized[id]) revert PourErrors.PoolNotAuthorized();
 
         PoolConfig storage cfg = poolConfigs[id];
-        if (cfg.token != pourToken || cfg.quoteAsset != address(0)) revert PourErrors.PoolNotAuthorized();
+        if (cfg.token != pourToken) revert PourErrors.PoolNotAuthorized();
+
+        address quoteAsset = cfg.quoteAsset;
+        if (quoteAsset == address(0)) {
+            if (msg.value != quoteAmount) revert PourErrors.ValueMismatch();
+        } else {
+            if (msg.value != 0) revert PourErrors.ValueMismatch();
+            uint256 balBefore = IERC20(quoteAsset).balanceOf(address(this));
+            IERC20(quoteAsset).safeTransferFrom(msg.sender, address(this), quoteAmount);
+            // Exact delta check intentionally rejects fee-on-transfer quote tokens.
+            // forge-lint: disable-next-line(incorrect-strict-equality)
+            if (IERC20(quoteAsset).balanceOf(address(this)) - balBefore != quoteAmount) {
+                revert PourErrors.ZeroAmount();
+            }
+        }
 
         uint256 quoteSpent;
-        (quoteSpent, pourOut) = _runBuybackSwap(id, cfg.tokenIsCurrency0, msg.value, address(0), pourToken);
-        if (quoteSpent != msg.value) revert PourErrors.InsufficientLiquidity();
+        (quoteSpent, pourOut) = _runBuybackSwap(id, cfg.tokenIsCurrency0, quoteAmount, quoteAsset, pourToken);
+        if (quoteSpent != quoteAmount) revert PourErrors.InsufficientLiquidity();
         if (pourOut < minPourOut) revert PourErrors.SlippageExceeded();
     }
 
@@ -1161,7 +1203,8 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
             pendingPourFees,
             pendingTreasuryFees,
             pendingArenaPot,
-            pendingReferralFees
+            pendingReferralFees,
+            pendingArenaAssetPot
         );
     }
 

@@ -249,7 +249,7 @@ contract PourLens {
         dividendVault = HardAssetDividendVault(payable(dividendVault_));
         socialFeeVault = SocialFeeVault(socialFeeVault_);
         referralVault = ReferralVault(referralVault_);
-        dailyArena = DailyArena(dailyArena_);
+        dailyArena = DailyArena(payable(dailyArena_));
         pourBuybackVault = PourBuybackVault(payable(pourBuybackVault_));
     }
 

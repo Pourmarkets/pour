@@ -5,6 +5,7 @@ import {Test} from "forge-std/Test.sol";
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
@@ -133,7 +134,7 @@ contract LaunchHookCtoTest is Test {
             address(whype),
             address(filler)
         );
-        dailyArena = new DailyArena();
+        dailyArena = new DailyArena(governance, keeper, address(registry), address(poolManager), address(filler));
         pourBuybackVault = new PourBuybackVault(
             governance,
             keeper,
@@ -325,12 +326,38 @@ contract LaunchHookCtoTest is Test {
         pourSplits[0] = SplitRecipient({account: marketing, bps: 1500});
         pourSplits[1] = SplitRecipient({account: treasury, bps: 1500});
 
-        PoolFixture memory fx = _launchMode(VaultMode.POUR_SPLIT, pourSplits, address(0), bytes32(0));
+        ReentrantVetoQuoteERC20 kntq = new ReentrantVetoQuoteERC20();
+        address kntqAddr = address(kntq);
+        address token = factory.deployCloneWithOrder(bytes32("cto-pour-split"), kntqAddr, false);
+        PoolKey memory key = PoolKey({
+            currency0: Currency.wrap(kntqAddr),
+            currency1: Currency.wrap(token),
+            fee: 0,
+            tickSpacing: 60,
+            hooks: IHooks(address(hook))
+        });
+        PoolConfig memory cfg = PoolConfig({
+            token: token,
+            quoteAsset: kntqAddr,
+            creator: creator,
+            launchedAt: 0,
+            totalFeeBps: 200,
+            feeLocked: false,
+            antiSniperEnabled: false,
+            isCto: false,
+            tokenIsCurrency0: false,
+            vaultMode: VaultMode.POUR_SPLIT,
+            dividendRewardAsset: kntqAddr,
+            xHandleHash: bytes32(0)
+        });
+        factory.launchPool(
+            token, key, cfg, pourSplits, TickMath.getSqrtPriceAtTick(60_000), 0, 60_000, 10_000_000e18, true
+        );
         vm.warp(block.timestamp + 7 days);
 
         vm.prank(governance);
         vm.expectRevert(PourErrors.InvalidVaultMode.selector);
-        hook.proposeCtoTakeover(fx.token, ctoLead, new SplitRecipient[](0));
+        hook.proposeCtoTakeover(token, ctoLead, new SplitRecipient[](0));
     }
 
     function test_propose_reverts_for_same_creator_or_zero_lead() public {

@@ -347,6 +347,7 @@ contract LaunchPourScriptTest is Test {
                 whype: WHYPE,
                 montraRegistry: address(0),
                 montraDirectory: MONTRA_PROTOCOL_REGISTRY,
+                pourQuoteAsset: deploy.ELYSIUM_KNTQ(),
                 pourBuybackMaxClipHype: 0,
                 pourBuybackCooldownSeconds: 0,
                 requireSafe: false

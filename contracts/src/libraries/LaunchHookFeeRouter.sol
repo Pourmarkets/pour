@@ -200,7 +200,9 @@ library LaunchHookFeeRouter {
         }
 
         if (cfg.vaultMode == VaultMode.POUR_SPLIT) {
-            if (cfg.dividendRewardAsset != address(0)) revert PourErrors.AssetNotRewardEnabled();
+            if (cfg.quoteAsset == address(0) || cfg.dividendRewardAsset != cfg.quoteAsset) {
+                revert PourErrors.AssetNotRewardEnabled();
+            }
             if (splits.length != 2) revert PourErrors.InvalidSplitBps();
             if (splits[0].account == address(0) || splits[1].account == address(0)) {
                 revert PourErrors.ZeroAddress();
@@ -248,7 +250,8 @@ library LaunchHookFeeRouter {
         mapping(address => uint256) storage pendingPourFees,
         mapping(address => uint256) storage pendingTreasuryFees,
         mapping(uint256 => uint256) storage pendingArenaPot,
-        mapping(address => mapping(address => uint256)) storage pendingReferralFees
+        mapping(address => mapping(address => uint256)) storage pendingReferralFees,
+        mapping(address => uint256) storage pendingArenaAssetPot
     ) external {
         address quoteAsset = cfg.quoteAsset;
         bool isNativeHype = (quoteAsset == address(0));
@@ -262,6 +265,10 @@ library LaunchHookFeeRouter {
             if (isNativeHype) {
                 targets.dailyArena.recordHypeSwap{value: 0}(
                     cfg.token, payer, referrer, buyQuoteVolume, 0, 0, isCtoDayOne
+                );
+            } else {
+                targets.dailyArena.recordAssetSwap(
+                    quoteAsset, cfg.token, payer, referrer, buyQuoteVolume, 0, 0, isCtoDayOne
                 );
             }
             return;
@@ -282,6 +289,25 @@ library LaunchHookFeeRouter {
             if (isNativeHype) {
                 targets.dailyArena.recordHypeSwap{value: s.arenaTotal}(
                     cfg.token, payer, referrer, buyQuoteVolume, s.protocolFee, s.arenaTotal, isCtoDayOne
+                );
+            } else {
+                _callVault(
+                    address(targets.dailyArena),
+                    quoteAsset,
+                    s.arenaTotal,
+                    abi.encodeCall(
+                        IDailyArena.recordAssetSwap,
+                        (
+                            quoteAsset,
+                            cfg.token,
+                            payer,
+                            referrer,
+                            buyQuoteVolume,
+                            s.protocolFee,
+                            s.arenaTotal,
+                            isCtoDayOne
+                        )
+                    )
                 );
             }
             if (s.pourCut > 0) {
@@ -317,6 +343,13 @@ library LaunchHookFeeRouter {
             );
             if (s.arenaTotal > 0) {
                 pendingArenaPot[block.timestamp / 1 days] += s.arenaTotal;
+            }
+        } else {
+            targets.dailyArena.recordAssetSwap(
+                quoteAsset, cfg.token, payer, referrer, buyQuoteVolume, s.protocolFee, 0, isCtoDayOne
+            );
+            if (s.arenaTotal > 0) {
+                pendingArenaAssetPot[quoteAsset] += s.arenaTotal;
             }
         }
         if (s.treasuryCut > 0) {
@@ -689,6 +722,8 @@ library LaunchHookFeeRouter {
         bytes memory ret;
         if (quoteAsset == address(0)) {
             (ok, ret) = target.call{value: amount}(callData);
+        } else if (amount == 0) {
+            (ok, ret) = target.call(callData);
         } else {
             IERC20(quoteAsset).forceApprove(target, amount);
             (ok, ret) = target.call(callData);

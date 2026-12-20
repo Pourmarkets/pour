@@ -99,19 +99,13 @@ library LaunchHookMath {
 
         if (referrer != address(0)) {
             s.actualRefCut = refShare;
-        } else if (isNativeHype) {
+        } else {
             uint256 unrefArena = refShare / 2;
             s.arenaTotal += unrefArena;
             s.pourCut += refShare - unrefArena;
-        } else {
-            s.pourCut += refShare;
         }
 
-        if (isNativeHype) {
-            s.arenaTotal += arenaShare;
-        } else {
-            s.pourCut += arenaShare;
-        }
+        s.arenaTotal += arenaShare;
 
         if (s.sniperExcess > 0) {
             if (isNativeHype) {

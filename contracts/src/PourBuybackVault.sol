@@ -76,6 +76,9 @@ contract PourBuybackVault is IPourBuybackVault, IUnlockCallback, ReentrancyGuard
     /// @notice Uniswap V4 pool identifier permanently bound for `$POUR` buybacks.
     bytes32 public pourPoolId;
 
+    /// @notice Quote asset of the permanently locked `$POUR` pool (`address(0)` for HYPE, or e.g. `KNTQ`).
+    address public pourQuoteAsset;
+
     /// @notice Proposed protocol token pending completion of the 48-hour timelock.
     address public pendingPourToken;
 
@@ -99,6 +102,9 @@ contract PourBuybackVault is IPourBuybackVault, IUnlockCallback, ReentrancyGuard
 
     /// @notice Cumulative native `HYPE` spent across all protocol buyback-and-burn clips.
     uint256 public totalHypeSpent;
+
+    /// @notice Cumulative ERC-20 `pourQuoteAsset` spent across all non-HYPE `$POUR` buyback-and-burn clips.
+    uint256 public totalPourQuoteSpent;
 
     /// @notice Cumulative `$POUR` balance delta verified at `DEAD_ADDRESS` across all burns.
     uint256 public totalPourBurned;
@@ -138,6 +144,9 @@ contract PourBuybackVault is IPourBuybackVault, IUnlockCallback, ReentrancyGuard
 
     /// @notice Emitted whenever the keeper converts an ERC-20 fee clip into native `HYPE`.
     event Erc20ConvertedToHype(address indexed asset, uint256 clipAmount, uint256 hypeReceived);
+
+    /// @notice Emitted whenever the keeper converts native `HYPE` into `pourQuoteAsset` for `$POUR` buybacks.
+    event HypeConvertedToPourQuote(address indexed quoteAsset, uint256 hypeClip, uint256 quoteReceived);
 
     /// @notice Emitted whenever a clipped buyback-and-burn delivers verified `$POUR` to `DEAD_ADDRESS`.
     event PourBuybackBurned(address indexed pourToken, bytes32 indexed poolId, uint256 hypeSpent, uint256 pourBurned);
@@ -253,6 +262,8 @@ contract PourBuybackVault is IPourBuybackVault, IUnlockCallback, ReentrancyGuard
     // forge-lint: disable-next-line(missing-zero-check)
     function proposePourPool(address pourToken_, bytes32 poolId_) external override onlyGovernance {
         if (configLocked) revert PourErrors.ConfigLocked();
+        // Quote asset is stored only when `executePourPool` permanently locks the pool.
+        // forge-lint: disable-next-line(unused-return)
         _validatePourPool(pourToken_, poolId_);
 
         uint256 readyAt = block.timestamp + CONFIG_TIMELOCK;
@@ -273,10 +284,11 @@ contract PourBuybackVault is IPourBuybackVault, IUnlockCallback, ReentrancyGuard
         // forge-lint: disable-next-line(block-timestamp)
         if (block.timestamp < pourPoolReadyAt) revert PourErrors.CooldownActive();
 
-        _validatePourPool(token, poolId);
+        address quoteAsset = _validatePourPool(token, poolId);
 
         pourToken = token;
         pourPoolId = poolId;
+        pourQuoteAsset = quoteAsset;
         configLocked = true;
 
         delete pendingPourToken;
@@ -299,8 +311,8 @@ contract PourBuybackVault is IPourBuybackVault, IUnlockCallback, ReentrancyGuard
         emit PourPoolProposalCancelled(token, poolId);
     }
 
-    /// @dev Verifies `pourToken_` was launched through `LaunchFactory` and `poolId_` is its authorized native-HYPE pool on `launchHook`.
-    function _validatePourPool(address pourToken_, bytes32 poolId_) internal view {
+    /// @dev Verifies `pourToken_` was launched through `LaunchFactory` and `poolId_` is an authorized pool on `launchHook`.
+    function _validatePourPool(address pourToken_, bytes32 poolId_) internal view returns (address cfgQuote) {
         address hook = launchHook;
         if (hook == address(0) || pourToken_ == address(0) || pourToken_.code.length == 0 || poolId_ == bytes32(0)) {
             revert PourErrors.ZeroAddress();
@@ -315,8 +327,10 @@ contract PourBuybackVault is IPourBuybackVault, IUnlockCallback, ReentrancyGuard
 
         // Remaining PoolConfig tuple fields are intentionally ignored during token/quote validation.
         // forge-lint: disable-next-line(unused-return)
-        (address cfgToken, address cfgQuote,,,,,,,,,,) = ILaunchHook(hook).poolConfigs(id);
-        if (cfgToken != pourToken_ || cfgQuote != address(0)) revert PourErrors.PoolNotAuthorized();
+        (address cfgToken, address quote,,,,,,,,,,) = ILaunchHook(hook).poolConfigs(id);
+        if (cfgToken != pourToken_) revert PourErrors.PoolNotAuthorized();
+        if (quote != address(0) && !assetRegistry.isDirectQuoteEnabled(quote)) revert PourErrors.PoolNotAuthorized();
+        cfgQuote = quote;
     }
 
     /// @inheritdoc IPourBuybackVault
@@ -396,7 +410,7 @@ contract PourBuybackVault is IPourBuybackVault, IUnlockCallback, ReentrancyGuard
                 // forge-lint: disable-next-line(unsafe-typecast)
                 lastConvertAt[asset] = uint40(block.timestamp);
 
-                uint256 v4Received = _swapViaV4ToHype(asset, route, clipAmount, minHypeOut);
+                uint256 v4Received = _swapViaV4(asset, address(0), route, clipAmount, minHypeOut);
                 pendingHype += v4Received;
                 // Emitted under `nonReentrant` after V4 swap settles exact `v4Received` native HYPE.
                 // forge-lint: disable-next-line(reentrancy-events)
@@ -457,6 +471,57 @@ contract PourBuybackVault is IPourBuybackVault, IUnlockCallback, ReentrancyGuard
         emit Erc20ConvertedToHype(asset, clipAmount, received);
     }
 
+    /// @notice Converts a bounded clip of accrued native `HYPE` into `pourQuoteAsset` via Uniswap V4.
+    /// @param clipAmount Exact native `HYPE` clip amount (`0 < clipAmount <= min(pendingHype, effectiveMaxClip)`).
+    /// @param minQuoteOut Minimum `pourQuoteAsset` received after swap (strictly non-zero).
+    /// @param deadline Unix timestamp after which the conversion reverts.
+    function convertHypeToPourQuote(uint256 clipAmount, uint256 minQuoteOut, uint256 deadline)
+        external
+        nonReentrant
+        onlyKeeper
+    {
+        address quoteAsset = pourQuoteAsset;
+        if (!configLocked || quoteAsset == address(0)) revert PourErrors.PoolNotAuthorized();
+        // Transaction deadline check is bounded by keeper execution window.
+        // forge-lint: disable-next-line(block-timestamp)
+        if (block.timestamp > deadline) revert PourErrors.SignatureExpired();
+        if (clipAmount == 0) revert PourErrors.ZeroAmount();
+        if (clipAmount > pendingHype) revert PourErrors.ExceedsPending();
+        if (minQuoteOut == 0) revert PourErrors.SlippageExceeded();
+
+        PairRoute memory route = assetRegistry.getPairRoute(address(0), quoteAsset);
+        if (route.venue != RouteVenue.V4) revert PourErrors.InvalidRoute();
+
+        uint256 effectiveMaxClip = maxClipHype;
+        if (route.maxClipQuote != 0 && route.maxClipQuote < effectiveMaxClip) {
+            effectiveMaxClip = route.maxClipQuote;
+        }
+        if (effectiveMaxClip == 0) revert PourErrors.InvalidClipConfig();
+        if (clipAmount > effectiveMaxClip) revert PourErrors.ExceedsMaxClip();
+
+        uint40 lastConvert = lastConvertAt[address(0)];
+        if (
+            lastConvert != 0 && cooldownSeconds != 0
+                // Conversion cooldown is measured in minutes and tolerates minor timestamp drift.
+                // forge-lint: disable-next-line(block-timestamp)
+                && block.timestamp < uint256(lastConvert) + uint256(cooldownSeconds)
+        ) {
+            revert PourErrors.CooldownActive();
+        }
+
+        pendingHype -= clipAmount;
+        // uint40 unix timestamp will not overflow for >34,000 years.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        lastConvertAt[address(0)] = uint40(block.timestamp);
+
+        uint256 received = _swapViaV4(address(0), quoteAsset, route, clipAmount, minQuoteOut);
+        pendingErc20[quoteAsset] += received;
+
+        // Emitted under `nonReentrant` after V4 swap settles exact `received` quote tokens.
+        // forge-lint: disable-next-line(reentrancy-events)
+        emit HypeConvertedToPourQuote(quoteAsset, clipAmount, received);
+    }
+
     /// @inheritdoc IUnlockCallback
     function unlockCallback(bytes calldata data) external override returns (bytes memory) {
         if (msg.sender != address(poolManager) || !_unlockInFlight) revert PourErrors.Unauthorized();
@@ -464,44 +529,51 @@ contract PourBuybackVault is IPourBuybackVault, IUnlockCallback, ReentrancyGuard
         // forge-lint: disable-next-line(missing-events-access-control)
         _unlockInFlight = false;
 
-        (address asset, PairRoute memory route, uint256 amountIn) = abi.decode(data, (address, PairRoute, uint256));
+        (address tokenIn, address tokenOut, PairRoute memory route, uint256 amountIn) =
+            abi.decode(data, (address, address, PairRoute, uint256));
 
-        (address outAsset, uint256 amountOut) = _swapSingleV4Hop(route.hop1, asset, amountIn);
+        (address outAsset, uint256 amountOut) = _swapSingleV4Hop(route.hop1, tokenIn, amountIn);
         if (route.hasHop2) {
             (outAsset, amountOut) = _swapSingleV4Hop(route.hop2, outAsset, amountOut);
         }
-        if (outAsset != address(0)) revert PourErrors.InvalidRoute();
+        if (outAsset != tokenOut) revert PourErrors.InvalidRoute();
 
-        Currency inCurrency = Currency.wrap(asset);
-        poolManager.sync(inCurrency);
-        IERC20(asset).safeTransfer(address(poolManager), amountIn);
-        if (poolManager.settle() != amountIn) revert PourErrors.InsufficientLiquidity();
+        if (tokenIn == address(0)) {
+            poolManager.sync(CurrencyLibrary.ADDRESS_ZERO);
+            if (poolManager.settle{value: amountIn}() != amountIn) revert PourErrors.InsufficientLiquidity();
+        } else {
+            Currency inCurrency = Currency.wrap(tokenIn);
+            poolManager.sync(inCurrency);
+            IERC20(tokenIn).safeTransfer(address(poolManager), amountIn);
+            if (poolManager.settle() != amountIn) revert PourErrors.InsufficientLiquidity();
+        }
 
-        poolManager.take(CurrencyLibrary.ADDRESS_ZERO, address(this), amountOut);
+        poolManager.take(Currency.wrap(tokenOut), address(this), amountOut);
         return abi.encode(amountOut);
     }
 
-    /// @dev Converts `clipAmount` of `asset` directly into native `HYPE` through one or two hookless V4 pools.
-    function _swapViaV4ToHype(address asset, PairRoute memory route, uint256 clipAmount, uint256 minHypeOut)
+    /// @dev Converts `clipAmount` of `tokenIn` into `tokenOut` through one or two hookless V4 pools.
+    function _swapViaV4(address tokenIn, address tokenOut, PairRoute memory route, uint256 clipAmount, uint256 minOut)
         internal
         returns (uint256 received)
     {
-        uint256 assetBefore = IERC20(asset).balanceOf(address(this));
-        uint256 nativeBefore = address(this).balance;
+        uint256 inBefore = tokenIn == address(0) ? address(this).balance : IERC20(tokenIn).balanceOf(address(this));
+        uint256 outBefore = tokenOut == address(0) ? address(this).balance : IERC20(tokenOut).balanceOf(address(this));
 
         _unlockInFlight = true;
-        // Protected by `nonReentrant`; post-unlock balance delta verifies exact received native HYPE.
+        // Protected by `nonReentrant`; post-unlock balance delta verifies exact received output.
         // forge-lint: disable-next-line(reentrancy-balance)
-        bytes memory res = poolManager.unlock(abi.encode(asset, route, clipAmount));
+        bytes memory res = poolManager.unlock(abi.encode(tokenIn, tokenOut, route, clipAmount));
         _unlockInFlight = false;
 
         uint256 swapOut = abi.decode(res, (uint256));
-        uint256 assetAfter = IERC20(asset).balanceOf(address(this));
-        if (assetAfter > assetBefore || assetBefore - assetAfter != clipAmount) {
+        uint256 inAfter = tokenIn == address(0) ? address(this).balance : IERC20(tokenIn).balanceOf(address(this));
+        if (inAfter > inBefore || inBefore - inAfter != clipAmount) {
             revert PourErrors.InsufficientLiquidity();
         }
-        received = address(this).balance - nativeBefore;
-        if (received < minHypeOut || swapOut < minHypeOut) revert PourErrors.SlippageExceeded();
+        uint256 outAfter = tokenOut == address(0) ? address(this).balance : IERC20(tokenOut).balanceOf(address(this));
+        received = outAfter - outBefore;
+        if (received < minOut || swapOut < minOut) revert PourErrors.SlippageExceeded();
     }
 
     /// @dev Executes a single exact-input hop inside `unlockCallback` and verifies full input consumption.
@@ -542,8 +614,8 @@ contract PourBuybackVault is IPourBuybackVault, IUnlockCallback, ReentrancyGuard
         amountOut = uint256(int256(outputDelta));
     }
 
-    /// @notice Executes a clipped native `HYPE -> $POUR` buyback-and-burn, verifying exact `DEAD_ADDRESS` delta.
-    /// @param clipAmount Exact native `HYPE` clip amount (`0 < clipAmount <= min(pendingHype, maxClipHype)`).
+    /// @notice Executes a clipped `pourQuoteAsset -> $POUR` buyback-and-burn, verifying exact `DEAD_ADDRESS` delta.
+    /// @param clipAmount Exact `pourQuoteAsset` clip amount (`0 < clipAmount <= min(pending, maxClip)`).
     /// @param minPourOut Minimum `$POUR` balance increase verified at `DEAD_ADDRESS` (strictly non-zero).
     /// @param deadline Unix timestamp after which execution reverts.
     function executeBuybackBurn(uint256 clipAmount, uint256 minPourOut, uint256 deadline)
@@ -556,8 +628,17 @@ contract PourBuybackVault is IPourBuybackVault, IUnlockCallback, ReentrancyGuard
         // forge-lint: disable-next-line(block-timestamp)
         if (block.timestamp > deadline) revert PourErrors.SignatureExpired();
         if (clipAmount == 0) revert PourErrors.ZeroAmount();
-        if (clipAmount > pendingHype) revert PourErrors.ExceedsPending();
-        if (clipAmount > maxClipHype) revert PourErrors.ExceedsMaxClip();
+
+        address quoteAsset = pourQuoteAsset;
+        if (quoteAsset == address(0)) {
+            if (clipAmount > pendingHype) revert PourErrors.ExceedsPending();
+            if (clipAmount > maxClipHype) revert PourErrors.ExceedsMaxClip();
+        } else {
+            if (clipAmount > pendingErc20[quoteAsset]) revert PourErrors.ExceedsPending();
+            AssetConfig memory qCfg = assetRegistry.getAssetConfig(quoteAsset);
+            if (qCfg.maxClipQuote == 0) revert PourErrors.InvalidClipConfig();
+            if (clipAmount > qCfg.maxClipQuote) revert PourErrors.ExceedsMaxClip();
+        }
 
         uint40 lastBurn = lastBurnAt;
         // forge-lint: disable-next-line(block-timestamp)
@@ -566,19 +647,30 @@ contract PourBuybackVault is IPourBuybackVault, IUnlockCallback, ReentrancyGuard
         }
         if (minPourOut == 0) revert PourErrors.SlippageExceeded();
 
-        pendingHype -= clipAmount;
+        address token = pourToken;
+        bytes32 poolId = pourPoolId;
+        address hook = launchHook;
+        if (hook == address(0)) revert PourErrors.ZeroAddress();
+
+        uint256 deadBefore = IERC20(token).balanceOf(DEAD_ADDRESS);
+        uint256 reportedBurned;
+
         // uint40 unix timestamp will not overflow for >34,000 years.
         // forge-lint: disable-next-line(unsafe-typecast)
         lastBurnAt = uint40(block.timestamp);
-        totalHypeSpent += clipAmount;
 
-        address token = pourToken;
-        bytes32 poolId = pourPoolId;
-        uint256 deadBefore = IERC20(token).balanceOf(DEAD_ADDRESS);
-
-        address hook = launchHook;
-        if (hook == address(0)) revert PourErrors.ZeroAddress();
-        uint256 reportedBurned = ILaunchHook(hook).executePourBuybackBurn{value: clipAmount}(poolId, token, minPourOut);
+        if (quoteAsset == address(0)) {
+            pendingHype -= clipAmount;
+            totalHypeSpent += clipAmount;
+            reportedBurned =
+                ILaunchHook(hook).executePourBuybackBurn{value: clipAmount}(poolId, token, clipAmount, minPourOut);
+        } else {
+            pendingErc20[quoteAsset] -= clipAmount;
+            totalPourQuoteSpent += clipAmount;
+            IERC20(quoteAsset).forceApprove(hook, clipAmount);
+            reportedBurned = ILaunchHook(hook).executePourBuybackBurn(poolId, token, clipAmount, minPourOut);
+            IERC20(quoteAsset).forceApprove(hook, 0);
+        }
 
         uint256 burned = IERC20(token).balanceOf(DEAD_ADDRESS) - deadBefore;
         if (burned < minPourOut || reportedBurned < minPourOut) revert PourErrors.SlippageExceeded();

@@ -212,7 +212,7 @@ contract LaunchFactoryTest is Test {
             address(whype),
             address(filler)
         );
-        dailyArena = new DailyArena();
+        dailyArena = new DailyArena(governance, keeper, address(registry), address(poolManager), address(filler));
         pourBuybackVault = new PourBuybackVault(
             governance,
             keeper,
@@ -270,7 +270,8 @@ contract LaunchFactoryTest is Test {
             address(whype),
             address(montraRegistry),
             governance,
-            saltSigner
+            saltSigner,
+            address(midQuote)
         );
         factory.setZapRouterOnce(address(zapRouter));
 
@@ -912,7 +913,8 @@ contract LaunchFactoryTest is Test {
             address(whype),
             address(montraRegistry),
             governance,
-            saltSigner
+            saltSigner,
+            address(midQuote)
         );
 
         vm.expectRevert(PourErrors.ZeroAddress.selector);
@@ -925,7 +927,8 @@ contract LaunchFactoryTest is Test {
             address(whype),
             address(montraRegistry),
             governance,
-            saltSigner
+            saltSigner,
+            address(midQuote)
         );
 
         vm.expectRevert(PourErrors.ZeroAddress.selector);
@@ -938,7 +941,22 @@ contract LaunchFactoryTest is Test {
             address(whype),
             address(montraRegistry),
             address(0),
-            saltSigner
+            saltSigner,
+            address(midQuote)
+        );
+
+        vm.expectRevert(PourErrors.ZeroAddress.selector);
+        new LaunchFactory(
+            address(poolManager),
+            address(registry),
+            address(hook),
+            address(dividendVault),
+            address(memeImpl),
+            address(whype),
+            address(montraRegistry),
+            governance,
+            saltSigner,
+            address(0)
         );
 
         // Fresh factory blocks launches until ZapRouter is wired once by deployer.
@@ -951,7 +969,8 @@ contract LaunchFactoryTest is Test {
             address(whype),
             address(montraRegistry),
             governance,
-            saltSigner
+            saltSigner,
+            address(midQuote)
         );
 
         vm.prank(creator);
@@ -1145,44 +1164,43 @@ contract LaunchFactoryTest is Test {
     function test_pour_split_launch_validation_dividend_registration_and_immutability() public {
         address marketing = makeAddr("factoryPourMkt");
         address pourTreasury = makeAddr("factoryPourTrs");
+        address kntq = factory.pourQuoteAsset();
+        assertEq(kntq, address(midQuote));
         (bytes32 salt,) = _mineClientSalt(creator, 5_000_000);
 
         SplitRecipient[] memory validSplits = new SplitRecipient[](2);
         validSplits[0] = SplitRecipient({account: marketing, bps: factory.POUR_SPLIT_MARKETING_BPS()});
         validSplits[1] = SplitRecipient({account: pourTreasury, bps: factory.POUR_SPLIT_TREASURY_BPS()});
 
-        // 1) Non-HYPE dividendRewardAsset reverts AssetNotRewardEnabled.
+        // 1) Native HYPE quoteAsset with POUR_SPLIT reverts AssetNotRewardEnabled.
         LaunchParams memory p = _baseHypeParams(salt);
         p.vaultMode = VaultMode.POUR_SPLIT;
-        p.dividendRewardAsset = address(rewardAsset);
-        p.teamSplits = validSplits;
-        vm.prank(creator);
-        vm.expectRevert(PourErrors.AssetNotRewardEnabled.selector);
-        factory.launch(p);
-
-        p.dividendRewardAsset = address(whype);
-        vm.prank(creator);
-        vm.expectRevert(PourErrors.AssetNotRewardEnabled.selector);
-        factory.launch(p);
-
-        // 2) Non-native quoteAsset (WHYPE or ERC-20) with POUR_SPLIT reverts AssetNotRewardEnabled.
-        p = _baseHypeParams(salt);
-        p.vaultMode = VaultMode.POUR_SPLIT;
-        p.quoteAsset = address(whype);
         p.dividendRewardAsset = address(0);
         p.teamSplits = validSplits;
         vm.prank(creator);
         vm.expectRevert(PourErrors.AssetNotRewardEnabled.selector);
         factory.launch(p);
 
-        p.quoteAsset = address(midQuote);
+        // 2) Non-pourQuoteAsset (WHYPE) or mismatched dividendRewardAsset reverts AssetNotRewardEnabled.
+        p.quoteAsset = address(whype);
+        p.dividendRewardAsset = address(whype);
+        vm.prank(creator);
+        vm.expectRevert(PourErrors.AssetNotRewardEnabled.selector);
+        factory.launch(p);
+
+        p.quoteAsset = kntq;
+        p.dividendRewardAsset = address(0);
+        vm.prank(creator);
+        vm.expectRevert(PourErrors.AssetNotRewardEnabled.selector);
+        factory.launch(p);
+
+        p.dividendRewardAsset = address(rewardAsset);
         vm.prank(creator);
         vm.expectRevert(PourErrors.AssetNotRewardEnabled.selector);
         factory.launch(p);
 
         // 3) Wrong split counts (0, 1, 3) revert InvalidSplitBps.
-        p = _baseHypeParams(salt);
-        p.vaultMode = VaultMode.POUR_SPLIT;
+        p.dividendRewardAsset = kntq;
         p.teamSplits = new SplitRecipient[](0);
         vm.prank(creator);
         vm.expectRevert(PourErrors.InvalidSplitBps.selector);
@@ -1203,8 +1221,6 @@ contract LaunchFactoryTest is Test {
         factory.launch(p);
 
         // 4) Zero wallet addresses revert ZeroAddress.
-        p = _baseHypeParams(salt);
-        p.vaultMode = VaultMode.POUR_SPLIT;
         p.teamSplits = new SplitRecipient[](2);
         p.teamSplits[0] = SplitRecipient({account: address(0), bps: 1500});
         p.teamSplits[1] = SplitRecipient({account: pourTreasury, bps: 1500});
@@ -1226,8 +1242,6 @@ contract LaunchFactoryTest is Test {
         factory.launch(p);
 
         // 5) Wrong bps revert InvalidSplitBps.
-        p = _baseHypeParams(salt);
-        p.vaultMode = VaultMode.POUR_SPLIT;
         p.teamSplits = new SplitRecipient[](2);
         p.teamSplits[0] = SplitRecipient({account: marketing, bps: 2000});
         p.teamSplits[1] = SplitRecipient({account: pourTreasury, bps: 1000});
@@ -1241,10 +1255,10 @@ contract LaunchFactoryTest is Test {
         vm.expectRevert(PourErrors.InvalidSplitBps.selector);
         factory.launch(p);
 
-        // 6) Disabled native HYPE dividend reward reverts AssetNotRewardEnabled.
+        // 6) Disabled pourQuoteAsset dividend reward reverts AssetNotRewardEnabled.
         vm.prank(governance);
         registry.setAssetConfig(
-            address(0),
+            kntq,
             AssetConfig({
                 directQuoteEnabled: true,
                 dividendRewardEnabled: false,
@@ -1258,17 +1272,15 @@ contract LaunchFactoryTest is Test {
                 v3FeeTier: 3000
             })
         );
-        p = _baseHypeParams(salt);
-        p.vaultMode = VaultMode.POUR_SPLIT;
         p.teamSplits = validSplits;
         vm.prank(creator);
         vm.expectRevert(PourErrors.AssetNotRewardEnabled.selector);
         factory.launch(p);
 
-        // Re-enable native HYPE dividend reward and execute valid POUR_SPLIT launch.
+        // Re-enable pourQuoteAsset dividend reward and execute valid POUR_SPLIT launch.
         vm.prank(governance);
         registry.setAssetConfig(
-            address(0),
+            kntq,
             AssetConfig({
                 directQuoteEnabled: true,
                 dividendRewardEnabled: true,
@@ -1286,20 +1298,22 @@ contract LaunchFactoryTest is Test {
         vm.prank(creator);
         (address token, bytes32 poolId) = factory.launch(p);
 
-        // Verify HardAssetDividendVault registration with rewardAsset == address(0) and all 4 mandatory exclusions.
+        // Verify HardAssetDividendVault registration with quote == reward == pourQuoteAsset and all 4 exclusions.
         (address regQuote, address regReward,,,,,,,, bool reg) = dividendVault.tokenStates(token);
         assertTrue(reg);
-        assertEq(regQuote, address(0));
-        assertEq(regReward, address(0));
+        assertEq(regQuote, kntq);
+        assertEq(regReward, kntq);
         assertTrue(dividendVault.isExcluded(token, address(poolManager)));
         assertTrue(dividendVault.isExcluded(token, address(hook)));
         assertTrue(dividendVault.isExcluded(token, address(factory)));
         assertTrue(dividendVault.isExcluded(token, address(zapRouter)));
 
         // Verify stored PoolConfig and immutable split wallets on LaunchHook.
-        (,,,,,,,,, VaultMode storedMode, address storedReward,) = hook.poolConfigs(PoolId.wrap(poolId));
+        (, address storedQuote,,,,,,,, VaultMode storedMode, address storedReward,) =
+            hook.poolConfigs(PoolId.wrap(poolId));
+        assertEq(storedQuote, kntq);
         assertEq(uint8(storedMode), uint8(VaultMode.POUR_SPLIT));
-        assertEq(storedReward, address(0));
+        assertEq(storedReward, kntq);
 
         SplitRecipient[] memory storedSplits = hook.getTeamSplits(PoolId.wrap(poolId));
         assertEq(storedSplits.length, 2);
@@ -1308,28 +1322,40 @@ contract LaunchFactoryTest is Test {
         assertEq(storedSplits[1].account, pourTreasury);
         assertEq(storedSplits[1].bps, 1500);
 
-        // Execute a real 10 HYPE swap and verify exact 50/20/15/15 creator fee routing.
-        PoolKey memory key = _buildPoolKey(token, address(0));
-        vm.prank(trader, trader);
-        swapRouter.swap{value: 10 ether}(
+        // Execute a real 10 KNTQ swap and verify exact 50/20/15/15 creator fee routing + multi-pair Arena accrual.
+        bool tokenIsC0 = token < kntq;
+        PoolKey memory key = _buildPoolKey(token, kntq);
+        midQuote.mint(trader, 10 ether);
+        vm.startPrank(trader, trader);
+        midQuote.approve(address(swapRouter), 10 ether);
+        swapRouter.swap(
             key,
             IPoolManager.SwapParams({
-                zeroForOne: true, amountSpecified: -10 ether, sqrtPriceLimitX96: TickMath.MIN_SQRT_PRICE + 1
+                zeroForOne: !tokenIsC0,
+                amountSpecified: -10 ether,
+                sqrtPriceLimitX96: !tokenIsC0 ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
             }),
             ""
         );
+        vm.stopPrank();
         if (hook.pendingPoolCreatorFees(PoolId.wrap(poolId)) > 0) {
             hook.flushPoolCreatorFees(PoolId.wrap(poolId));
         }
-        if (hook.pendingPourFees(address(0)) > 0 || hook.pendingTreasuryFees(address(0)) > 0) {
-            hook.flushProtocolFees(address(0));
+        if (hook.pendingPourFees(kntq) > 0 || hook.pendingTreasuryFees(kntq) > 0) {
+            hook.flushProtocolFees(kntq);
+        }
+        if (hook.pendingArenaAssetPot(kntq) > 0) {
+            hook.flushArenaAssetPot(kntq);
         }
 
-        // Unreferred 10 HYPE swap at 200 bps: protocol pour = 0.019 HYPE, creator burn = 0.08 HYPE.
-        assertEq(pourBuybackVault.pendingHype(), 0.019 ether + 0.08 ether);
+        // Unreferred 10 KNTQ swap at 200 bps (0.20 KNTQ):
+        // protocol (0.04): 0.01 treasury, 0.011 arena (0.006 base + 0.005 unref), 0.019 pour buyback.
+        // creator  (0.16): 0.08 burn, 0.032 KNTQ dividend, 0.024 marketing, 0.024 treasury.
+        assertEq(pourBuybackVault.pendingErc20(kntq), 0.019 ether + 0.08 ether);
+        assertEq(dailyArena.pendingAssetPot(kntq), 0.011 ether);
         (,,,, uint256 divPending,,,,,) = dividendVault.tokenStates(token);
         assertEq(divPending, 0.032 ether);
-        assertEq(hook.teamClaimable(marketing, address(0)), 0.024 ether);
-        assertEq(hook.teamClaimable(pourTreasury, address(0)), 0.024 ether);
+        assertEq(hook.teamClaimable(marketing, kntq), 0.024 ether);
+        assertEq(hook.teamClaimable(pourTreasury, kntq), 0.024 ether);
     }
 }

@@ -50,6 +50,7 @@ contract VerifyDeployment is Script {
         address swapRouter02;
         address v3Factory;
         address whype;
+        address pourQuoteAsset;
         bool checkCanonicalMainnetConfig;
     }
 
@@ -119,6 +120,7 @@ contract VerifyDeployment is Script {
             ? configuredV3Factory
             : (input.swapRouter02.code.length > 0 ? ISwapRouter02(input.swapRouter02).factory() : address(0));
         input.whype = isMainnet ? vm.envOr("POUR_WHYPE", _canonical.ELYSIUM_WHYPE()) : vm.envAddress("POUR_WHYPE");
+        input.pourQuoteAsset = vm.envOr("POUR_KNTQ_ADDRESS", _canonical.ELYSIUM_KNTQ());
         input.checkCanonicalMainnetConfig = vm.envOr("POUR_VERIFY_CANONICAL_MAINNET", isMainnet);
     }
 
@@ -175,6 +177,7 @@ contract VerifyDeployment is Script {
             input.governance,
             "HardAssetDividendVault.governance"
         );
+        _requireAddr(DailyArena(payable(d.dailyArena)).governance(), input.governance, "DailyArena.governance");
         _requireAddr(
             PourBuybackVault(payable(d.pourBuybackVault)).governance(), input.governance, "PourBuybackVault.governance"
         );
@@ -187,6 +190,7 @@ contract VerifyDeployment is Script {
             input.keeper,
             "HardAssetDividendVault.keeper"
         );
+        _requireAddr(DailyArena(payable(d.dailyArena)).keeper(), input.keeper, "DailyArena.keeper");
         _requireAddr(PourBuybackVault(payable(d.pourBuybackVault)).keeper(), input.keeper, "PourBuybackVault.keeper");
         _requireAddr(LaunchHook(payable(d.launchHook)).keeper(), input.keeper, "LaunchHook.keeper");
 
@@ -215,6 +219,7 @@ contract VerifyDeployment is Script {
         _requireAddr(factory.memeTokenImpl(), d.memeTokenImpl, "LaunchFactory.memeTokenImpl");
         _requireAddr(factory.whype(), input.whype, "LaunchFactory.whype");
         _requireAddr(address(factory.montraRegistry()), d.montraRegistryAdapter, "LaunchFactory.montraRegistry");
+        _requireAddr(factory.pourQuoteAsset(), input.pourQuoteAsset, "LaunchFactory.pourQuoteAsset");
         _requireAddr(factory.zapRouter(), d.zapRouter, "LaunchFactory.zapRouter");
 
         LaunchHook hook = LaunchHook(payable(d.launchHook));
@@ -236,7 +241,11 @@ contract VerifyDeployment is Script {
 
         _requireAddr(ReferralVault(d.referralVault).launchHook(), d.launchHook, "ReferralVault.launchHook");
         _requireAddr(SocialFeeVault(d.socialFeeVault).launchHook(), d.launchHook, "SocialFeeVault.launchHook");
-        _requireAddr(DailyArena(d.dailyArena).launchHook(), d.launchHook, "DailyArena.launchHook");
+        DailyArena arena = DailyArena(payable(d.dailyArena));
+        _requireAddr(arena.launchHook(), d.launchHook, "DailyArena.launchHook");
+        _requireAddr(address(arena.assetRegistry()), d.assetRegistry, "DailyArena.assetRegistry");
+        _requireAddr(address(arena.poolManager()), input.poolManager, "DailyArena.poolManager");
+        _requireAddr(address(arena.filler()), d.hardAssetFiller, "DailyArena.filler");
 
         PourBuybackVault buyback = PourBuybackVault(payable(d.pourBuybackVault));
         _requireAddr(buyback.launchHook(), d.launchHook, "PourBuybackVault.launchHook");

@@ -115,6 +115,7 @@ contract DeployPourTest is Test {
             whype: script.ELYSIUM_WHYPE(),
             montraRegistry: address(0),
             montraDirectory: address(mockDir),
+            pourQuoteAsset: script.ELYSIUM_KNTQ(),
             pourBuybackMaxClipHype: 0,
             pourBuybackCooldownSeconds: 0,
             requireSafe: false

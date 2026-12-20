@@ -1479,6 +1479,7 @@ contract ElysiumForkTest is Test {
                 whype: WHYPE,
                 montraRegistry: address(0),
                 montraDirectory: MONTRA_PROTOCOL_REGISTRY,
+                pourQuoteAsset: deploy.ELYSIUM_KNTQ(),
                 pourBuybackMaxClipHype: 0,
                 pourBuybackCooldownSeconds: 0,
                 requireSafe: false
@@ -1497,6 +1498,7 @@ contract ElysiumForkTest is Test {
             swapRouter02: SWAP_ROUTER_02,
             v3Factory: UNISWAP_V3_FACTORY,
             whype: WHYPE,
+            pourQuoteAsset: deploy.ELYSIUM_KNTQ(),
             checkCanonicalMainnetConfig: true
         });
 
@@ -1761,6 +1763,7 @@ contract ElysiumForkTest is Test {
                 whype: WHYPE,
                 montraRegistry: address(0),
                 montraDirectory: MONTRA_PROTOCOL_REGISTRY,
+                pourQuoteAsset: deploy.ELYSIUM_KNTQ(),
                 pourBuybackMaxClipHype: 0,
                 pourBuybackCooldownSeconds: 0,
                 requireSafe: false
@@ -1772,7 +1775,7 @@ contract ElysiumForkTest is Test {
         s.socialFeeVault = SocialFeeVault(d.socialFeeVault);
         s.filler = HardAssetFiller(d.hardAssetFiller);
         s.dividendVault = HardAssetDividendVault(payable(d.hardAssetDividendVault));
-        s.dailyArena = DailyArena(d.dailyArena);
+        s.dailyArena = DailyArena(payable(d.dailyArena));
         s.pourBuybackVault = PourBuybackVault(payable(d.pourBuybackVault));
         s.memeImpl = MemeToken(d.memeTokenImpl);
         s.hook = LaunchHook(payable(d.launchHook));
