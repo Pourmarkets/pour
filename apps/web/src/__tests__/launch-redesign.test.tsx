@@ -940,7 +940,7 @@ describe('LaunchForm redesign — registry filtering, preview card, validation, 
     });
   });
 
-  it('switches to USDC pair, updates helper copy, and uses non-HYPE computeLaunchFeeBreakdown (no Arena row)', async () => {
+  it('switches to USDC pair, updates helper copy, and includes the Arena row on non-HYPE pairs too', async () => {
     await withConfiguredContracts(async () => {
       const registryAddr = getAddress('0x2222000000000000000000000000000000000001');
       const implAddr = getAddress('0x3333000000000000000000000000000000000001');
@@ -967,7 +967,7 @@ describe('LaunchForm redesign — registry filtering, preview card, validation, 
       expect(splitBox).toHaveTextContent('0.14');
       expect(splitBox).toHaveTextContent('0.06');
 
-      // Select USDC pair
+      // Select USDC pair: all pairs feed the Daily Arena (0.06) and $POUR burn (0.14)
       const usdcRadio = document.querySelector<HTMLInputElement>('input[name="pair"][value="USDC"]')!;
       await waitFor(() => {
         expect(usdcRadio.disabled).toBe(false);
@@ -976,8 +976,9 @@ describe('LaunchForm redesign — registry filtering, preview card, validation, 
 
       expect(screen.getByLabelText('Buy at launch (USDC)')).toBeInTheDocument();
       expect(splitBox).toHaveTextContent('Every 100 USDC traded pays 1 USDC');
-      expect(splitBox).toHaveTextContent('0.20');
-      expect(splitBox).not.toHaveTextContent('Arena');
+      expect(splitBox).toHaveTextContent('0.14');
+      expect(splitBox).toHaveTextContent('0.06');
+      expect(splitBox).toHaveTextContent('Arena');
 
       // Switch reward to HYPE -> helper text switches to swap wording
       const hypeRewardRadio = await waitFor(() => {

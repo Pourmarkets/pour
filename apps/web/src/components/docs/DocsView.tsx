@@ -685,10 +685,10 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
             </div>
             <p className="pour-dsmall">
               Example with a 1% fee. On a trade without a referrer, the referral share goes half to
-              the Arena and half to the $POUR burn in HYPE pools, and all to the burn in other pools.
-              The Arena only runs on HYPE pools, so other pools send its share to the burn too.
-              Trade volume across markets, token pages and the Arena is measured in gross quote
-              volume before fees.
+              the Arena and half to the $POUR burn across all pairs. All pairs feed the Daily Arena:
+              HYPE pools credit the pot directly, while non-HYPE pools accrue per quote asset and
+              convert to HYPE in safe batches before epoch settlement. Trade volume across markets,
+              token pages and the Arena is measured in gross quote volume before fees.
             </p>
             <div className="pour-dnote">
               <b>Fixed forever</b>
@@ -730,7 +730,8 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
               <div>
                 <b>POUR split</b>
                 <span>
-                  Only for $POUR: 50% burn, 20% HYPE dividends, 15% marketing, 15% treasury.
+                  Only for $POUR (paired with KNTQ): 50% burn, 20% KNTQ dividends, 15% marketing,
+                  15% treasury.
                 </span>
               </div>
             </div>
@@ -856,7 +857,10 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
             <h2>Daily Arena</h2>
             <p>
               Every day, a pot of HYPE goes to the best token and the best referrers. It&apos;s funded
-              by trades in HYPE pools.
+              by trades across all pairs. HYPE pools add directly to the pot; non-HYPE pairs
+              (KNTQ, USDC, kHYPE, stocks, etc.) accrue per quote asset and convert to HYPE in safe
+              batches (at least 0.05 HYPE, gas under 5%, collar/TWAP-guarded, with a 24-hour
+              permissionless trigger) before each daily epoch settles.
             </p>
             <ul className="pour-dlist">
               <li>
@@ -892,12 +896,12 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
           <section data-doc-section="burn">
             <h2>$POUR buyback and burn</h2>
             <p>
-              0.14% of every trade, plus the shares redirected above, buys $POUR and sends it to the
-              burn address. The vault that holds this money has no withdraw function, so it can only
-              ever become burned $POUR. Locking the $POUR pool takes a public 48-hour waiting
-              period, and only a token launched through Pour&apos;s factory with an authorized HYPE
-              pool can be locked. Running totals of HYPE spent and $POUR burned are public
-              on-chain.
+              0.14% of every trade, plus the shares redirected above, buys $POUR on its KNTQ pool
+              and sends it to the burn address. The vault that holds this money has no withdraw
+              function, so it can only ever become burned $POUR. Locking the $POUR pool takes a
+              public 48-hour waiting period, and only a token launched through Pour&apos;s factory
+              with an authorized direct-quote pool (KNTQ for $POUR) can be locked. Running totals
+              spent and $POUR burned are public on-chain.
             </p>
           </section>
         );
