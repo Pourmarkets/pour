@@ -99,7 +99,8 @@ contract PourBuybackTimelockTest is Test {
 
     function setUp() public {
         vm.warp(START_TS);
-        AssetRegistry registry = new AssetRegistry(governance, makeAddr("poolManager"));
+        AssetRegistry registry =
+            new AssetRegistry(governance, makeAddr("poolManager"), makeAddr("v3Factory"), makeAddr("whype"));
         DummyContract swapRouter = new DummyContract();
         DummyContract whype = new DummyContract();
         router = new DummyContract();

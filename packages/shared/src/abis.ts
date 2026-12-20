@@ -166,6 +166,7 @@ export const ZAP_ROUTER_ABI = [
 
 export const ASSET_REGISTRY_ABI = [
   {"type":"function","name":"MAX_IMPACT_BPS","inputs":[],"outputs":[{"name":"","type":"uint16"}],"stateMutability":"view"},
+  {"type":"function","name":"MIN_TWAP_OBSERVATION_CARDINALITY","inputs":[],"outputs":[{"name":"","type":"uint16"}],"stateMutability":"view"},
   {"type":"function","name":"acceptGovernance","inputs":[],"outputs":[],"stateMutability":"nonpayable"},
   {"type":"function","name":"configuredAssets","inputs":[],"outputs":[{"name":"","type":"address[]"}],"stateMutability":"view"},
   {"type":"function","name":"getAssetConfig","inputs":[{"name":"asset","type":"address"}],"outputs":[{"name":"","type":"tuple","components":[{"name":"directQuoteEnabled","type":"bool"},{"name":"dividendRewardEnabled","type":"bool"},{"name":"startTick","type":"int24"},{"name":"lpRangeTicks","type":"int24"},{"name":"maxImpactBps","type":"uint16"},{"name":"cooldownSeconds","type":"uint32"},{"name":"minConvertAmount","type":"uint128"},{"name":"maxClipQuote","type":"uint128"},{"name":"twapPool","type":"address"},{"name":"v3FeeTier","type":"uint24"}]}],"stateMutability":"view"},
@@ -180,6 +181,8 @@ export const ASSET_REGISTRY_ABI = [
   {"type":"function","name":"setPairRoute","inputs":[{"name":"quoteAsset","type":"address"},{"name":"rewardAsset","type":"address"},{"name":"route","type":"tuple","components":[{"name":"venue","type":"uint8"},{"name":"hop1","type":"tuple","components":[{"name":"currency0","type":"address"},{"name":"currency1","type":"address"},{"name":"fee","type":"uint24"},{"name":"tickSpacing","type":"int24"},{"name":"hooks","type":"address"}]},{"name":"hasHop2","type":"bool"},{"name":"hop2","type":"tuple","components":[{"name":"currency0","type":"address"},{"name":"currency1","type":"address"},{"name":"fee","type":"uint24"},{"name":"tickSpacing","type":"int24"},{"name":"hooks","type":"address"}]},{"name":"twapPool","type":"address"},{"name":"v3FeeTier","type":"uint24"},{"name":"maxClipQuote","type":"uint128"}]}],"outputs":[],"stateMutability":"nonpayable"},
   {"type":"function","name":"setPairRoutesBatch","inputs":[{"name":"quoteAssets","type":"address[]"},{"name":"rewardAssets","type":"address[]"},{"name":"routes","type":"tuple[]","components":[{"name":"venue","type":"uint8"},{"name":"hop1","type":"tuple","components":[{"name":"currency0","type":"address"},{"name":"currency1","type":"address"},{"name":"fee","type":"uint24"},{"name":"tickSpacing","type":"int24"},{"name":"hooks","type":"address"}]},{"name":"hasHop2","type":"bool"},{"name":"hop2","type":"tuple","components":[{"name":"currency0","type":"address"},{"name":"currency1","type":"address"},{"name":"fee","type":"uint24"},{"name":"tickSpacing","type":"int24"},{"name":"hooks","type":"address"}]},{"name":"twapPool","type":"address"},{"name":"v3FeeTier","type":"uint24"},{"name":"maxClipQuote","type":"uint128"}]}],"outputs":[],"stateMutability":"nonpayable"},
   {"type":"function","name":"transferGovernance","inputs":[{"name":"newGovernance","type":"address"}],"outputs":[],"stateMutability":"nonpayable"},
+  {"type":"function","name":"v3Factory","inputs":[],"outputs":[{"name":"","type":"address"}],"stateMutability":"view"},
+  {"type":"function","name":"whype","inputs":[],"outputs":[{"name":"","type":"address"}],"stateMutability":"view"},
   {"type":"event","name":"AssetConfigured","inputs":[{"name":"asset","type":"address","indexed":true},{"name":"directQuoteEnabled","type":"bool","indexed":false},{"name":"dividendRewardEnabled","type":"bool","indexed":false},{"name":"maxImpactBps","type":"uint16","indexed":false}],"anonymous":false},
   {"type":"event","name":"GovernanceTransferStarted","inputs":[{"name":"currentGovernance","type":"address","indexed":true},{"name":"pendingGovernance","type":"address","indexed":true}],"anonymous":false},
   {"type":"event","name":"GovernanceTransferred","inputs":[{"name":"previousGovernance","type":"address","indexed":true},{"name":"newGovernance","type":"address","indexed":true}],"anonymous":false},
@@ -515,6 +518,7 @@ export const POUR_ERRORS_ABI = [
   {"type":"error","name":"HandleNotBound","inputs":[]},
   {"type":"error","name":"IneligibleCandidate","inputs":[]},
   {"type":"error","name":"InsufficientLiquidity","inputs":[]},
+  {"type":"error","name":"InsufficientTwapCardinality","inputs":[]},
   {"type":"error","name":"InvalidClipConfig","inputs":[]},
   {"type":"error","name":"InvalidFeeTier","inputs":[]},
   {"type":"error","name":"InvalidImpactCap","inputs":[]},

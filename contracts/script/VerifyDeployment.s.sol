@@ -19,7 +19,13 @@ import {PourBuybackVault} from "../src/PourBuybackVault.sol";
 import {ReferralVault} from "../src/ReferralVault.sol";
 import {SocialFeeVault} from "../src/SocialFeeVault.sol";
 import {ZapRouter} from "../src/ZapRouter.sol";
-import {AssetConfig, IMontraRegistry, PairRoute, RouteVenue} from "../src/interfaces/IPourInterfaces.sol";
+import {
+    AssetConfig,
+    IMontraRegistry,
+    ISwapRouter02,
+    PairRoute,
+    RouteVenue
+} from "../src/interfaces/IPourInterfaces.sol";
 import {PourLens} from "../src/periphery/PourLens.sol";
 import {DeployPour} from "./DeployPour.s.sol";
 
@@ -42,6 +48,7 @@ contract VerifyDeployment is Script {
         address saltSigner;
         address poolManager;
         address swapRouter02;
+        address v3Factory;
         address whype;
         bool checkCanonicalMainnetConfig;
     }
@@ -106,6 +113,10 @@ contract VerifyDeployment is Script {
         input.swapRouter02 = isMainnet
             ? vm.envOr("POUR_SWAP_ROUTER_02", _canonical.ELYSIUM_SWAP_ROUTER_02())
             : vm.envAddress("POUR_SWAP_ROUTER_02");
+        address configuredV3Factory = vm.envOr("POUR_V3_FACTORY", address(0));
+        input.v3Factory = configuredV3Factory != address(0)
+            ? configuredV3Factory
+            : (input.swapRouter02.code.length > 0 ? ISwapRouter02(input.swapRouter02).factory() : address(0));
         input.whype = isMainnet ? vm.envOr("POUR_WHYPE", _canonical.ELYSIUM_WHYPE()) : vm.envAddress("POUR_WHYPE");
         input.checkCanonicalMainnetConfig = vm.envOr("POUR_VERIFY_CANONICAL_MAINNET", isMainnet);
     }
@@ -122,6 +133,7 @@ contract VerifyDeployment is Script {
         DeployPour.DeployedAddresses memory d = input.deployed;
         _requireCode(input.poolManager, "PoolManager");
         _requireCode(input.swapRouter02, "SwapRouter02");
+        _requireCode(input.v3Factory, "UniswapV3Factory");
         _requireCode(input.whype, "WHYPE");
         _requireCode(d.montraRegistryAdapter, "MontraRegistryAdapter");
         _requireCode(d.assetRegistry, "AssetRegistry");
@@ -191,6 +203,8 @@ contract VerifyDeployment is Script {
 
         AssetRegistry registry = AssetRegistry(d.assetRegistry);
         _requireAddr(address(registry.poolManager()), input.poolManager, "AssetRegistry.poolManager");
+        _requireAddr(registry.v3Factory(), input.v3Factory, "AssetRegistry.v3Factory");
+        _requireAddr(registry.whype(), input.whype, "AssetRegistry.whype");
 
         LaunchFactory factory = LaunchFactory(payable(d.launchFactory));
         _requireAddr(address(factory.poolManager()), input.poolManager, "LaunchFactory.poolManager");

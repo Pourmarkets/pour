@@ -60,6 +60,14 @@ contract MockLiveV4PoolManager {
     }
 }
 
+contract MockSwapRouter02WithFactory {
+    address public immutable factory;
+
+    constructor(address factory_) {
+        factory = factory_;
+    }
+}
+
 contract DeployPourTest is Test {
     // Canonical Arachnid Deterministic Deployment Proxy runtime bytecode.
     bytes internal constant ARACHNID_RUNTIME =
@@ -76,9 +84,12 @@ contract DeployPourTest is Test {
 
         // Etch canonical Arachnid CREATE2 proxy and minimal external dependency stubs at Elysium 99901 addresses.
         MockLiveV4PoolManager mockPm = new MockLiveV4PoolManager();
+        address stubV3Factory = makeAddr("stubV3Factory");
+        vm.etch(stubV3Factory, hex"00");
+        MockSwapRouter02WithFactory mockRouter = new MockSwapRouter02WithFactory(stubV3Factory);
         vm.etch(script.ARACHNID_CREATE2(), ARACHNID_RUNTIME);
         vm.etch(script.ELYSIUM_POOL_MANAGER(), address(mockPm).code);
-        vm.etch(script.ELYSIUM_SWAP_ROUTER_02(), hex"00");
+        vm.etch(script.ELYSIUM_SWAP_ROUTER_02(), address(mockRouter).code);
         vm.etch(script.ELYSIUM_WHYPE(), hex"00");
 
         MockMontraLens mockLens = new MockMontraLens();
@@ -100,6 +111,7 @@ contract DeployPourTest is Test {
             saltSigner: keeper,
             poolManager: script.ELYSIUM_POOL_MANAGER(),
             swapRouter02: script.ELYSIUM_SWAP_ROUTER_02(),
+            v3Factory: address(0),
             whype: script.ELYSIUM_WHYPE(),
             montraRegistry: address(0),
             montraDirectory: address(mockDir),

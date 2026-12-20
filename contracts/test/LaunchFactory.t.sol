@@ -199,7 +199,7 @@ contract LaunchFactoryTest is Test {
         v3Router = new FactoryDummyRouter();
         zapRouter = new FactoryDummyZapRouter();
         montraRegistry = new MockMontraRegistry();
-        registry = new AssetRegistry(governance, address(poolManager));
+        registry = new AssetRegistry(governance, address(poolManager), makeAddr("v3Factory"), address(whype));
         referralVault = new ReferralVault();
         socialFeeVault = new SocialFeeVault(governance, oauthAttestor);
         filler = new HardAssetFiller(governance, keeper, treasury);

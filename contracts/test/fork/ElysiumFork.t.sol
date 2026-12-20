@@ -1475,6 +1475,7 @@ contract ElysiumForkTest is Test {
                 saltSigner: address(0),
                 poolManager: POOL_MANAGER,
                 swapRouter02: SWAP_ROUTER_02,
+                v3Factory: address(0),
                 whype: WHYPE,
                 montraRegistry: address(0),
                 montraDirectory: MONTRA_PROTOCOL_REGISTRY,
@@ -1494,6 +1495,7 @@ contract ElysiumForkTest is Test {
             saltSigner: address(0),
             poolManager: POOL_MANAGER,
             swapRouter02: SWAP_ROUTER_02,
+            v3Factory: UNISWAP_V3_FACTORY,
             whype: WHYPE,
             checkCanonicalMainnetConfig: true
         });
@@ -1513,6 +1515,17 @@ contract ElysiumForkTest is Test {
         AssetRegistry(d.assetRegistry).setPairRoute(address(0), UBTC, emptyRoute);
         vm.expectRevert(bytes("ROUTE_MISMATCH:venue"));
         verifier.verifyWithInput(vInput);
+
+        // Live Elysium V3 WHYPE/USDC pool (fee=500, high cardinality) passes on-chain factory + oracle verification.
+        PairRoute memory v3WhypeUsdc;
+        v3WhypeUsdc.venue = RouteVenue.V3;
+        v3WhypeUsdc.twapPool = deploy.ELYSIUM_V3_WHYPE_USDC_500();
+        v3WhypeUsdc.v3FeeTier = deploy.ELYSIUM_V3_WHYPE_USDC_FEE();
+        vm.prank(governance);
+        AssetRegistry(d.assetRegistry).setPairRoute(address(0), USDC, v3WhypeUsdc);
+        assertEq(
+            AssetRegistry(d.assetRegistry).getPairRoute(address(0), USDC).twapPool, deploy.ELYSIUM_V3_WHYPE_USDC_500()
+        );
     }
 
     /// @notice Verifies full native CTO lifecycle for Mode 4 (`TEAM_CTO_SPLIT`) and Mode 0 (`HARD_ASSET_DIVIDEND`)
@@ -1692,6 +1705,7 @@ contract ElysiumForkTest is Test {
                 saltSigner: address(0),
                 poolManager: POOL_MANAGER,
                 swapRouter02: SWAP_ROUTER_02,
+                v3Factory: address(0),
                 whype: WHYPE,
                 montraRegistry: address(0),
                 montraDirectory: MONTRA_PROTOCOL_REGISTRY,

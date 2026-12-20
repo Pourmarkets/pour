@@ -88,6 +88,10 @@ contract ZapMockSwapRouter02 is ISwapRouter02 {
         fillBps = bps;
     }
 
+    function factory() external pure override returns (address) {
+        return address(0);
+    }
+
     function exactInputSingle(ExactInputSingleParams calldata params)
         external
         payable
@@ -240,7 +244,7 @@ contract ZapRouterTest is Test {
         whype = new ZapMockWHYPE();
         v3Router = new ZapMockSwapRouter02();
         montraRegistry = new ZapMockMontraRegistry();
-        registry = new AssetRegistry(governance, address(poolManager));
+        registry = new AssetRegistry(governance, address(poolManager), makeAddr("v3Factory"), address(whype));
         referralVault = new ReferralVault();
         socialFeeVault = new SocialFeeVault(governance, oauthAttestor);
         filler = new HardAssetFiller(governance, keeper, treasury);

@@ -354,8 +354,45 @@ interface ISwapRouter02 {
         uint160 sqrtPriceLimitX96;
     }
 
+    /// @notice Returns the canonical Uniswap V3 factory used by `SwapRouter02`.
+    function factory() external view returns (address);
+
     /// @notice Swaps `amountIn` of `tokenIn` for as much as possible of `tokenOut` along a single V3 pool.
     function exactInputSingle(ExactInputSingleParams calldata params) external payable returns (uint256 amountOut);
+}
+
+/// @title IUniswapV3FactoryMinimal
+/// @notice Minimal Uniswap V3 factory interface queried to confirm canonical TWAP pool deployment.
+interface IUniswapV3FactoryMinimal {
+    /// @notice Returns the deployed pool address for `(tokenA, tokenB, fee)`, or `address(0)` if none exists.
+    function getPool(address tokenA, address tokenB, uint24 fee) external view returns (address pool);
+}
+
+/// @title IUniswapV3PoolOracleMinimal
+/// @notice Minimal Uniswap V3 pool interface queried to validate pair tokens, fee tier, price init, and TWAP cardinality.
+interface IUniswapV3PoolOracleMinimal {
+    /// @notice Returns the lower sorted pool token address.
+    function token0() external view returns (address);
+
+    /// @notice Returns the higher sorted pool token address.
+    function token1() external view returns (address);
+
+    /// @notice Returns the pool swap fee tier in hundredths of a bip.
+    function fee() external view returns (uint24);
+
+    /// @notice Returns current pool price, tick, and oracle observation cardinality metadata.
+    function slot0()
+        external
+        view
+        returns (
+            uint160 sqrtPriceX96,
+            int24 tick,
+            uint16 observationIndex,
+            uint16 observationCardinality,
+            uint16 observationCardinalityNext,
+            uint8 feeProtocol,
+            bool unlocked
+        );
 }
 
 /// @title IWHYPE

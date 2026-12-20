@@ -19,7 +19,13 @@ import {ReferralVault} from "../src/ReferralVault.sol";
 import {SocialFeeVault} from "../src/SocialFeeVault.sol";
 import {ZapRouter} from "../src/ZapRouter.sol";
 import {MontraRegistryAdapter} from "../src/adapters/MontraRegistryAdapter.sol";
-import {AssetConfig, IMontraRegistry, PairRoute, RouteVenue} from "../src/interfaces/IPourInterfaces.sol";
+import {
+    AssetConfig,
+    IMontraRegistry,
+    ISwapRouter02,
+    PairRoute,
+    RouteVenue
+} from "../src/interfaces/IPourInterfaces.sol";
 import {PourErrors} from "../src/libraries/PourErrors.sol";
 import {PourLens} from "../src/periphery/PourLens.sol";
 
@@ -264,6 +270,7 @@ contract DeployPour is Script {
         address saltSigner;
         address poolManager;
         address swapRouter02;
+        address v3Factory;
         address whype;
         address montraRegistry;
         address montraDirectory;
@@ -282,6 +289,7 @@ contract DeployPour is Script {
         address saltSigner;
         address poolManager;
         address swapRouter02;
+        address v3Factory;
         address whype;
         address montraRegistry;
         uint128 pourBuybackMaxClipHype;
@@ -336,7 +344,7 @@ contract DeployPour is Script {
 
     function _deployAndConfigure(DeployConfig memory cfg) internal returns (DeployedAddresses memory deployed) {
         // 1. Deploy independent core contracts and vaults.
-        AssetRegistry registry = new AssetRegistry(cfg.governance, cfg.poolManager);
+        AssetRegistry registry = new AssetRegistry(cfg.governance, cfg.poolManager, cfg.v3Factory, cfg.whype);
         MemeToken memeImpl = new MemeToken();
         ReferralVault referralVault = new ReferralVault();
         SocialFeeVault socialFeeVault = new SocialFeeVault(cfg.governance, cfg.oauthAttestor);
@@ -438,6 +446,7 @@ contract DeployPour is Script {
         input.pourBuybackCooldownSeconds =
             uint32(vm.envOr("POUR_BUYBACK_COOLDOWN", uint256(DEFAULT_POUR_BUYBACK_COOLDOWN)));
         input.saltSigner = vm.envOr("POUR_SALT_SIGNER", address(0));
+        input.v3Factory = vm.envOr("POUR_V3_FACTORY", address(0));
         input.requireSafe = vm.envOr("POUR_REQUIRE_SAFE", false);
 
         if (block.chainid == ELYSIUM_MAINNET_CHAIN_ID) {
@@ -489,6 +498,7 @@ contract DeployPour is Script {
             cfg.oauthAttestor = input.oauthAttestor;
             cfg.poolManager = input.poolManager != address(0) ? input.poolManager : ELYSIUM_POOL_MANAGER;
             cfg.swapRouter02 = input.swapRouter02 != address(0) ? input.swapRouter02 : ELYSIUM_SWAP_ROUTER_02;
+            cfg.v3Factory = input.v3Factory != address(0) ? input.v3Factory : ISwapRouter02(cfg.swapRouter02).factory();
             cfg.whype = input.whype != address(0) ? input.whype : ELYSIUM_WHYPE;
             // Auto-deploy canonical MontraRegistryAdapter against Elysium's Montra Protocol Directory when unset.
             if (input.montraRegistry != address(0)) {
@@ -517,6 +527,9 @@ contract DeployPour is Script {
             cfg.oauthAttestor = input.oauthAttestor != address(0) ? input.oauthAttestor : deployer;
             cfg.poolManager = input.poolManager;
             cfg.swapRouter02 = input.swapRouter02;
+            cfg.v3Factory = input.v3Factory != address(0)
+                ? input.v3Factory
+                : (cfg.swapRouter02.code.length > 0 ? ISwapRouter02(cfg.swapRouter02).factory() : address(0));
             cfg.whype = input.whype;
             cfg.montraRegistry = input.montraRegistry;
         } else {
@@ -527,6 +540,7 @@ contract DeployPour is Script {
             cfg.oauthAttestor = input.oauthAttestor != address(0) ? input.oauthAttestor : deployer;
             cfg.poolManager = _resolveOrDeployLocalStub(input.poolManager);
             cfg.swapRouter02 = _resolveOrDeployLocalStub(input.swapRouter02);
+            cfg.v3Factory = _resolveOrDeployLocalStub(input.v3Factory);
             cfg.whype = _resolveOrDeployLocalStub(input.whype);
             cfg.montraRegistry = _resolveOrDeployLocalStub(input.montraRegistry);
         }
@@ -534,7 +548,7 @@ contract DeployPour is Script {
         if (
             cfg.governance == address(0) || cfg.treasury == address(0) || cfg.keeper == address(0)
                 || cfg.oauthAttestor == address(0) || cfg.poolManager.code.length == 0
-                || cfg.swapRouter02.code.length == 0 || cfg.whype.code.length == 0
+                || cfg.swapRouter02.code.length == 0 || cfg.v3Factory.code.length == 0 || cfg.whype.code.length == 0
                 || cfg.montraRegistry.code.length == 0
         ) {
             revert PourErrors.ZeroAddress();

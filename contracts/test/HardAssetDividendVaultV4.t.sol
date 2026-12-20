@@ -48,6 +48,10 @@ contract V4TestDummyWHYPE is ERC20, IWHYPE {
 }
 
 contract V4TestDummySwapRouter is ISwapRouter02 {
+    function factory() external pure override returns (address) {
+        return address(0);
+    }
+
     function exactInputSingle(ExactInputSingleParams calldata) external payable override returns (uint256) {
         revert("V3_ROUTER_SHOULD_NOT_BE_USED_ON_V4");
     }
@@ -141,9 +145,9 @@ contract HardAssetDividendVaultV4Test is Test {
 
         poolManager = IPoolManager(deployCode("PoolManager.sol:PoolManager", abi.encode(address(this))));
         seeder = new V4HooklessLiquiditySeeder(poolManager);
-        registry = new AssetRegistry(governance, address(poolManager));
-        tokenImpl = new MemeToken();
         whype = new V4TestDummyWHYPE();
+        registry = new AssetRegistry(governance, address(poolManager), makeAddr("v3Factory"), address(whype));
+        tokenImpl = new MemeToken();
         v3Router = new V4TestDummySwapRouter();
         filler = new HardAssetFiller(governance, treasury, keeper);
         vault = new HardAssetDividendVault(

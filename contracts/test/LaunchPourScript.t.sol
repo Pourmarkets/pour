@@ -343,6 +343,7 @@ contract LaunchPourScriptTest is Test {
                 saltSigner: address(0),
                 poolManager: POOL_MANAGER,
                 swapRouter02: SWAP_ROUTER_02,
+                v3Factory: address(0),
                 whype: WHYPE,
                 montraRegistry: address(0),
                 montraDirectory: MONTRA_PROTOCOL_REGISTRY,
