@@ -5,6 +5,8 @@ import { DEFAULT_KEEPER_STALL_ALERT_SECONDS } from './config.js';
 import { formatKeeperError } from './errors.js';
 
 export const CONVERSION_STALL_ALERT_KEY = 'keeper:conversion_stall';
+/** Run non-HYPE Arena conversion sweep in the final 5 minutes before UTC midnight so fees score in the closing epoch. */
+export const PRE_EPOCH_END_SWEEP_WINDOW_SECONDS = 300;
 import { type ArenaActionReport, type ArenaLoopGateway, runArenaLoop } from './arenaLoop.js';
 import {
   type ArenaAssetActionReport,
@@ -89,6 +91,17 @@ export interface KeeperRunnerOptions {
   readonly onTickComplete?: (report: KeeperTickReport) => void;
 }
 
+/** Returns true shortly before a UTC epoch closes (before the 15-minute challenge window begins). */
+export function isPreEpochEndSweepWindow(
+  nowSeconds: number,
+  windowSeconds: number = PRE_EPOCH_END_SWEEP_WINDOW_SECONDS,
+): boolean {
+  const epochDuration = Number(EPOCH_DURATION);
+  const currentEpochEnd = (Math.floor(nowSeconds / epochDuration) + 1) * epochDuration;
+  const secondsRemaining = currentEpochEnd - nowSeconds;
+  return secondsRemaining > 0 && secondsRemaining <= windowSeconds;
+}
+
 /** Returns true when any non-finalized target epoch is inside its 15-minute challenge window. */
 function hasActiveArenaChallengeWindow(
   epochs: readonly bigint[],
@@ -116,6 +129,8 @@ export class KeeperRunner {
   private activeTickPromise: Promise<KeeperTickReport> | null = null;
   private lastTxSentAtSeconds: number | null = null;
   private readonly arenaAssetSkipTracker = new Map<Address, ArenaAssetSkipTrackerEntry>();
+  private readonly winnerBuybackSkipTracker = new Map<Address, ArenaAssetSkipTrackerEntry>();
+  private readonly collarEdgeAlertActive = new Set<Address>();
 
   constructor(private readonly options: KeeperRunnerOptions) {}
 
@@ -241,8 +256,8 @@ export class KeeperRunner {
       return report;
     }
 
-    // Convert eligible non-HYPE Arena balances to HYPE before epoch settlement so each day's pot includes all pairs
-    if (this.options.arenaAssetGateway) {
+    const runArenaAssets = async (): Promise<void> => {
+      if (!this.options.arenaAssetGateway) return;
       try {
         arenaAssetActions = await runArenaAssetLoop({
           gateway: this.options.arenaAssetGateway,
@@ -254,6 +269,8 @@ export class KeeperRunner {
           stallAlertSeconds:
             this.options.arenaAssetStallAlertSeconds ?? DEFAULT_ARENA_ASSET_STALL_ALERT_SECONDS,
           skipTracker: this.arenaAssetSkipTracker,
+          winnerSkipTracker: this.winnerBuybackSkipTracker,
+          collarEdgeAlertActive: this.collarEdgeAlertActive,
           now: tickNow,
           onAlert: async (message, key) => {
             await this.options.lowGasAlerter.sendOpsAlert(message, key);
@@ -265,9 +282,16 @@ export class KeeperRunner {
       } catch (error: unknown) {
         errors.push(`arena_asset_loop: ${formatKeeperError(error)}`);
       }
+    };
+
+    // Shortly before each UTC epoch ends (before the 15-minute challenge window begins), sweep eligible non-HYPE
+    // Arena balances into HYPE so fees earned during the closing epoch credit that epoch rather than the next day.
+    const preEpochEndSweep = isPreEpochEndSweepWindow(startedAt);
+    if (preEpochEndSweep) {
+      await runArenaAssets();
     }
 
-    // Sequential loop execution guarantees zero nonce contention; Arena runs first so time-sensitive challenge/finalization windows are never starved
+    // Sequential loop execution guarantees zero nonce contention; Arena proposals/finalization always run ahead of routine work.
     try {
       arenaActions = await runArenaLoop({
         gateway: this.options.arenaGateway,
@@ -287,7 +311,8 @@ export class KeeperRunner {
       errors.push(`arena_loop: ${formatKeeperError(error)}`);
     }
 
-    // Defer routine loops during an active 15-minute arena challenge window so routine work never blocks arena proposals
+    // Defer routine conversions and non-HYPE asset sweeps during an active 15-minute challenge window so proposals
+    // are never delayed and post-midnight conversions cleanly credit the new active epoch once the window closes.
     const arenaWindowActive = hasActiveArenaChallengeWindow(
       targets.arenaEpochs,
       tickNow(),
@@ -295,6 +320,9 @@ export class KeeperRunner {
     );
 
     if (!arenaWindowActive) {
+      if (!preEpochEndSweep) {
+        await runArenaAssets();
+      }
       try {
         hookActions = await runHookLoop({
           gateway: this.options.hookGateway,

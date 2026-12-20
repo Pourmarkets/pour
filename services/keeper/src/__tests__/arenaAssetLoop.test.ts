@@ -5,8 +5,14 @@ import {
   type ArenaAssetLoopGateway,
   type ArenaAssetSkipTrackerEntry,
   DEFAULT_ARENA_ASSET_STALL_ALERT_SECONDS,
+  checkCollarEdgeProximity,
   runArenaAssetLoop,
 } from '../arenaAssetLoop.js';
+import {
+  KeeperRunner,
+  PRE_EPOCH_END_SWEEP_WINDOW_SECONDS,
+  isPreEpochEndSweepWindow,
+} from '../runner.js';
 import { type BuybackLoopGateway, runBuybackLoop } from '../buybackLoop.js';
 import { LowGasAlerter } from '../alerts.js';
 import { runKeeperStartupSelfCheck } from '../index.js';
@@ -215,6 +221,266 @@ describe('runArenaAssetLoop (non-HYPE Arena batch conversion)', () => {
     });
     expect(res[0]?.status).toBe('executed');
     expect(onResolveAlert).toHaveBeenCalledTimes(1);
+  });
+
+  it('fires 48h [ALERT][arena] when winner buyback dispatch stalls and resolves once dispatched (M-1)', async () => {
+    const winnerSkipTracker = new Map<Address, ArenaAssetSkipTrackerEntry>();
+    const onAlert = vi.fn().mockResolvedValue(undefined);
+    const onResolveAlert = vi.fn().mockResolvedValue(undefined);
+    const warnLogs: string[] = [];
+    const logger = { info: vi.fn(), warn: (m: string) => warnLogs.push(m) };
+
+    const stalledGateway = createArenaAssetGateway({
+      getPendingArenaAssetPot: vi.fn().mockResolvedValue(0n),
+      getPendingWinnerBuybackHype: vi.fn().mockResolvedValue(parseEther('1')),
+      getTokenQuoteAsset: vi.fn().mockResolvedValue(KNTQ),
+      quoteSafeHypeToAssetMinOut: vi.fn().mockRejectedValue(new Error('EmergencyFallbackUnavailable')),
+      quoteHypeToErc20Out: vi.fn().mockResolvedValue(parseEther('300')),
+      sendDispatchWinnerBuyback: vi.fn().mockResolvedValue(TX_HASH),
+    });
+
+    await runArenaAssetLoop({
+      gateway: stalledGateway,
+      erc20QuoteAssets: [KNTQ],
+      winnerCandidates: [POUR_TOKEN],
+      txDeadlineSeconds: 120,
+      dryRun: false,
+      winnerSkipTracker,
+      now: () => 2_000,
+      logger,
+      onAlert,
+      onResolveAlert,
+    });
+    expect(onAlert).not.toHaveBeenCalled();
+
+    await runArenaAssetLoop({
+      gateway: stalledGateway,
+      erc20QuoteAssets: [KNTQ],
+      winnerCandidates: [POUR_TOKEN],
+      txDeadlineSeconds: 120,
+      dryRun: false,
+      winnerSkipTracker,
+      now: () => 2_000 + DEFAULT_ARENA_ASSET_STALL_ALERT_SECONDS,
+      logger,
+      onAlert,
+      onResolveAlert,
+    });
+    expect(onAlert).toHaveBeenCalledTimes(1);
+    expect(warnLogs.some((m) => m.includes('[ALERT][arena]') && m.includes('winner buyback'))).toBe(true);
+
+    const healthyGateway = createArenaAssetGateway({
+      getPendingArenaAssetPot: vi.fn().mockResolvedValue(0n),
+      getPendingWinnerBuybackHype: vi.fn().mockResolvedValue(parseEther('1')),
+      getTokenQuoteAsset: vi.fn().mockResolvedValue(KNTQ),
+      quoteSafeHypeToAssetMinOut: vi.fn().mockResolvedValue({
+        safeMinAssetOut: parseEther('295'),
+        spotAssetOut: parseEther('300'),
+      }),
+      quoteHypeToErc20Out: vi.fn().mockResolvedValue(parseEther('300')),
+      simulateDispatchWinnerBuyback: vi.fn().mockResolvedValue(undefined),
+      sendDispatchWinnerBuyback: vi.fn().mockResolvedValue(TX_HASH),
+    });
+
+    const okRes = await runArenaAssetLoop({
+      gateway: healthyGateway,
+      erc20QuoteAssets: [KNTQ],
+      winnerCandidates: [POUR_TOKEN],
+      txDeadlineSeconds: 120,
+      dryRun: false,
+      winnerSkipTracker,
+      now: () => 2_000 + DEFAULT_ARENA_ASSET_STALL_ALERT_SECONDS + 60,
+      logger,
+      onAlert,
+      onResolveAlert,
+    });
+    expect(okRes.some((r) => r.kind === 'dispatch_winner_buyback' && r.status === 'executed')).toBe(true);
+    expect(onResolveAlert).toHaveBeenCalledTimes(1);
+  });
+
+  it('alerts [ALERT][price] when spot is within 5% of collar edge and resolves once centered (M-4)', async () => {
+    const activeAlerts = new Set<Address>();
+    const onAlert = vi.fn().mockResolvedValue(undefined);
+    const onResolveAlert = vi.fn().mockResolvedValue(undefined);
+    const warnLogs: string[] = [];
+    const logger = { info: vi.fn(), warn: (m: string) => warnLogs.push(m) };
+
+    const nearEdgeGateway = createArenaAssetGateway({
+      getCollarBounds: vi.fn().mockResolvedValue({
+        minRateE18: parseEther('200'),
+        maxRateE18: parseEther('400'),
+      }),
+      // 208 <= 200 * 1.05 (210) -> within 5% of lower edge!
+      quoteSafeHypeToAssetMinOut: vi.fn().mockResolvedValue({
+        safeMinAssetOut: parseEther('205'),
+        spotAssetOut: parseEther('208'),
+      }),
+    });
+
+    await checkCollarEdgeProximity({
+      gateway: nearEdgeGateway,
+      assets: [KNTQ],
+      activeAlerts,
+      dryRun: false,
+      logger,
+      onAlert,
+      onResolveAlert,
+    });
+    expect(onAlert).toHaveBeenCalledTimes(1);
+    expect(warnLogs.some((m) => m.includes('[ALERT][price]') && m.includes('lower collar edge'))).toBe(true);
+    expect(activeAlerts.has(KNTQ)).toBe(true);
+
+    const centeredGateway = createArenaAssetGateway({
+      getCollarBounds: vi.fn().mockResolvedValue({
+        minRateE18: parseEther('200'),
+        maxRateE18: parseEther('400'),
+      }),
+      // 300 is safely inside (210, 380)
+      quoteSafeHypeToAssetMinOut: vi.fn().mockResolvedValue({
+        safeMinAssetOut: parseEther('297'),
+        spotAssetOut: parseEther('300'),
+      }),
+    });
+
+    await checkCollarEdgeProximity({
+      gateway: centeredGateway,
+      assets: [KNTQ],
+      activeAlerts,
+      dryRun: false,
+      logger,
+      onAlert,
+      onResolveAlert,
+    });
+    expect(onResolveAlert).toHaveBeenCalledTimes(1);
+    expect(activeAlerts.has(KNTQ)).toBe(false);
+  });
+
+  it('runs pre-epoch-end Arena asset sweep before UTC midnight and defers it during challenge window (M-3)', async () => {
+    const epochDay = 20_000;
+    const epochEnd = (epochDay + 1) * 86_400;
+    expect(isPreEpochEndSweepWindow(epochEnd - PRE_EPOCH_END_SWEEP_WINDOW_SECONDS)).toBe(true);
+    expect(isPreEpochEndSweepWindow(epochEnd - 60)).toBe(true);
+    expect(isPreEpochEndSweepWindow(epochEnd - 600)).toBe(false);
+    expect(isPreEpochEndSweepWindow(epochEnd + 10)).toBe(false);
+
+    const callOrder: string[] = [];
+    const alerter = new LowGasAlerter({
+      chainId: 99901,
+      thresholdWei: parseEther('0.25'),
+      cooldownMs: 60_000,
+      telegramBotToken: null,
+      telegramChatId: null,
+      dryRun: true,
+    });
+
+    const mkRunner = (nowSec: number) =>
+      new KeeperRunner({
+        keeperAddress: null,
+        getKeeperBalance: vi.fn().mockResolvedValue(parseEther('1')),
+        lowGasAlerter: alerter,
+        targetsProvider: {
+          getTargets: vi.fn().mockResolvedValue({
+            quoteAssets: [],
+            erc20QuoteAssets: [KNTQ],
+            arenaEpochs: [BigInt(epochDay)],
+            poolIds: [],
+            referralTargets: [],
+            dividendTokens: [],
+            buybackCandidates: [],
+            arenaCandidateTokens: [],
+            arenaCandidateReferrers: [],
+          }),
+        },
+        hookGateway: {
+          getPendingProtocolFees: vi.fn(),
+          getPendingArenaPot: vi.fn(),
+          getPendingPoolCreatorFees: vi.fn(),
+          getPendingReferralFees: vi.fn(),
+          getTokenBuybackState: vi.fn(),
+          getQuoteAssetConfig: vi.fn(),
+          quoteTokenBuybackOut: vi.fn(),
+          sendFlushProtocolFees: vi.fn(),
+          sendFlushArenaPot: vi.fn(),
+          sendFlushPoolCreatorFees: vi.fn(),
+          sendFlushReferralFees: vi.fn(),
+          sendExecuteTokenBuybackBurn: vi.fn(),
+        },
+        dividendGateway: {
+          getTokenState: vi.fn(),
+          getQuoteAssetConfig: vi.fn(),
+          getPairRoute: vi.fn(),
+          getFillerQuoteState: vi.fn(),
+          quoteDexSwap: vi.fn(),
+          sendConvertAndDistribute: vi.fn(),
+          sendEmergencyConvertWithTwap: vi.fn(),
+        },
+        arenaGateway: {
+          getEpochState: vi.fn().mockImplementation(() => {
+            callOrder.push('arenaLoop');
+            return Promise.resolve({
+              finalized: false,
+              potHype: parseEther('1'),
+              leadingToken: '0x0000000000000000000000000000000000000000',
+              leadingTokenScore: 0n,
+              topReferrers: [
+                '0x0000000000000000000000000000000000000000',
+                '0x0000000000000000000000000000000000000000',
+                '0x0000000000000000000000000000000000000000',
+                '0x0000000000000000000000000000000000000000',
+                '0x0000000000000000000000000000000000000000',
+              ] as const,
+              pendingHookArenaPot: 0n,
+            });
+          }),
+          getTokenScore: vi.fn().mockResolvedValue(0n),
+          getReferrerScore: vi.fn().mockResolvedValue(0n),
+          sendFlushArenaPot: vi.fn(),
+          sendProposeTokenWinner: vi.fn(),
+          sendProposeTopReferrer: vi.fn(),
+          sendFinalizeEpoch: vi.fn(),
+        },
+        arenaAssetGateway: createArenaAssetGateway({
+          getPendingHookArenaAssetPot: vi.fn().mockImplementation(() => {
+            callOrder.push('arenaAssetLoop');
+            return Promise.resolve(0n);
+          }),
+          getPendingArenaAssetPot: vi.fn().mockResolvedValue(0n),
+        }),
+        buybackGateway: {
+          getVaultState: vi.fn().mockResolvedValue({
+            configLocked: false,
+            pourToken: '0x0000000000000000000000000000000000000000',
+            pourPoolId: `0x${'00'.repeat(32)}` as Hex,
+            pendingHype: 0n,
+            maxClipHype: 0n,
+            cooldownSeconds: 300,
+            lastBurnAt: 0,
+            whype: ELYSIUM_ADDRESSES.WHYPE,
+          }),
+          getPendingErc20State: vi.fn().mockResolvedValue({ pending: 0n, lastConvertAt: 0 }),
+          getQuoteAssetConfig: vi.fn().mockResolvedValue(null),
+          quoteErc20ToHypeOut: vi.fn().mockResolvedValue(0n),
+          quoteHypeToPourOut: vi.fn().mockResolvedValue(0n),
+          sendConvertErc20ToHype: vi.fn(),
+          sendExecuteBuybackBurn: vi.fn(),
+        },
+        loopIntervalMs: 15_000,
+        minFlushWei: 1n,
+        minBurnHypeWei: parseEther('1'),
+        slippageBps: 100,
+        txDeadlineSeconds: 120,
+        dryRun: true,
+        now: () => nowSec,
+      });
+
+    // 1. Pre-epoch-end window (120s before UTC midnight): arenaAssetLoop runs BEFORE arenaLoop
+    callOrder.length = 0;
+    await mkRunner(epochEnd - 120).runOnce();
+    expect(callOrder[0]).toBe('arenaAssetLoop');
+
+    // 2. Active 15-minute challenge window (120s after UTC midnight): arenaLoop runs, arenaAssetLoop deferred
+    callOrder.length = 0;
+    await mkRunner(epochEnd + 120).runOnce();
+    expect(callOrder).toEqual(['arenaLoop']);
   });
 });
 

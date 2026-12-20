@@ -860,12 +860,15 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
               by trades across all pairs. HYPE pools add directly to the pot; non-HYPE pairs
               (KNTQ, USDC, kHYPE, stocks, etc.) accrue per quote asset and convert to HYPE in safe
               batches (at least 0.05 HYPE, gas under 5%, collar/TWAP-guarded, with a 24-hour
-              permissionless trigger) before each daily epoch settles.
+              permissionless trigger) shortly before UTC midnight so eligible volume credits that
+              day&apos;s Arena. Small non-HYPE volume below the 0.05 HYPE batch minimum rolls into
+              the next day&apos;s Arena once enough accumulates.
             </p>
             <ul className="pour-dlist">
               <li>
                 <b>The winning token</b> gets up to 70% of the pot, spent on buying back and burning
-                that token.
+                that token (for non-HYPE pairs, converted via on-chain collar/TWAP floors with a
+                24-hour permissionless fallback).
               </li>
               <li>
                 <b>The top 5 referrers</b> share up to 30%, split 40, 25, 15, 10 and 10.

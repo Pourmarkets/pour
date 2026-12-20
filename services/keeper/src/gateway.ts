@@ -285,7 +285,7 @@ export function createViemKeeperGateway(
           publicClient.readContract({
             address: config.contracts.hardAssetFiller,
             abi: HARD_ASSET_FILLER_ABI,
-            functionName: 'rateBounds',
+            functionName: 'effectiveRateBounds',
             args: [getAddress(quoteAsset), getAddress(rewardAsset)],
           }),
         ),
@@ -700,6 +700,30 @@ export function createViemKeeperGateway(
       );
       return { safeMinHypeOut: res[0], spotHypeOut: res[1] };
     },
+    async quoteSafeHypeToAssetMinOut(asset, clipAmount) {
+      const res = await boundedRead(() =>
+        publicClient.readContract({
+          address: config.contracts.dailyArena,
+          abi: DAILY_ARENA_ABI,
+          functionName: 'quoteSafeHypeToAssetMinOut',
+          args: [getAddress(asset), clipAmount],
+        }),
+      );
+      return { safeMinAssetOut: res[0], spotAssetOut: res[1] };
+    },
+    async getCollarBounds(asset) {
+      if (config.contracts.assetRegistry === zeroAddress) return null;
+      const res = await boundedRead(() =>
+        publicClient.readContract({
+          address: config.contracts.assetRegistry,
+          abi: ASSET_REGISTRY_ABI,
+          functionName: 'getCollarBounds',
+          args: [zeroAddress, getAddress(asset)],
+        }),
+      );
+      if (res[0] === 0n && res[1] === 0n) return null;
+      return { minRateE18: res[0], maxRateE18: res[1] };
+    },
     quoteErc20ToHypeOut: (asset, clipAmount) => resolvedQuoteProvider.quoteErc20ToHypeOut(asset, clipAmount),
     getGasPrice: () => boundedRead(() => publicClient.getGasPrice()),
     estimateConvertAssetGas: (params) =>
@@ -1061,7 +1085,7 @@ export function createViemKeeperGateway(
         publicClient.readContract({
           address: config.contracts.hardAssetFiller,
           abi: HARD_ASSET_FILLER_ABI,
-          functionName: 'rateBounds',
+          functionName: 'effectiveRateBounds',
           args: [getAddress(quoteAsset), getAddress(rewardAsset)],
         }),
       );
