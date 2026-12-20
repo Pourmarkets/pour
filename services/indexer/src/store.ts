@@ -319,6 +319,7 @@ export interface DailyArenaEntryRecord {
 export interface IndexerStore {
   getState(): Promise<IndexerStateSnapshot | null>;
   getCursor(deploymentId?: string): Promise<DeploymentCursor | null>;
+  getKnownPoolIds?(deploymentId?: string): Promise<ReadonlySet<Hex>>;
   getBlock(blockNumber: bigint): Promise<IndexedBlockRecord | null>;
   getEarliestBlockNumber(): Promise<bigint | null>;
   applyBatch(batch: IndexerBatchInput): Promise<void>;
@@ -1812,6 +1813,16 @@ export class InMemoryIndexerStore implements IndexerStore {
     return Promise.resolve(this.blocks.get(blockNumber) ?? null);
   }
 
+  getKnownPoolIds(deploymentId: string = DEFAULT_DEPLOYMENT_ID): Promise<ReadonlySet<Hex>> {
+    const out = new Set<Hex>();
+    for (const token of this.tokens.values()) {
+      if (token.deployment === deploymentId) {
+        out.add(token.poolId.toLowerCase() as Hex);
+      }
+    }
+    return Promise.resolve(out);
+  }
+
   getEarliestBlockNumber(): Promise<bigint | null> {
     let min: bigint | null = null;
     for (const blockNum of this.blocks.keys()) {
@@ -2433,6 +2444,18 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
     }
 
     return null;
+  }
+
+  async getKnownPoolIds(deploymentId: string = DEFAULT_DEPLOYMENT_ID): Promise<ReadonlySet<Hex>> {
+    const rows = await this.db
+      .select({ poolId: tokens.poolId })
+      .from(tokens)
+      .where(eq(tokens.deployment, deploymentId));
+    const out = new Set<Hex>();
+    for (const row of rows) {
+      out.add(row.poolId.toLowerCase() as Hex);
+    }
+    return out;
   }
 
   private async syncAggregateIndexerState(

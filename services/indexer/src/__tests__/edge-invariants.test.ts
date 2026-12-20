@@ -237,7 +237,7 @@ describe('Indexer edge invariants & schema contract', () => {
 
     const indexer = new ElysiumIndexer({ config, rpc, store });
     const res = await indexer.syncOnce();
-    expect(res.eventsProcessed).toBe(5);
+    expect(res.eventsProcessed).toBe(4); // Foreign V4 swap pre-filtered before header hydration
     expect(store.events.size).toBe(4); // Foreign V4 swap filtered from store & swaps
 
     const token = store.tokens.get(TOKEN);

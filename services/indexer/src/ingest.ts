@@ -503,7 +503,8 @@ export class ElysiumIndexer {
 
     for (let reorgAttempt = 0; reorgAttempt < MAX_REORG_RETRIES_PER_CYCLE; reorgAttempt += 1) {
       const { toBlock, logs } = await this.fetchLogsAdaptive(fromBlock, headBlock);
-      const headers = await this.hydrateBlockHeaders(fromBlock, toBlock, logs);
+      const relevantLogs = await this.filterRelevantLogs(logs);
+      const headers = await this.hydrateBlockHeaders(fromBlock, toBlock, relevantLogs);
 
       // Verify parentHash continuity against deployment_indexer_state.lastIndexedHash (fallback to stored block)
       if (state && fromBlock === state.lastIndexedBlock + 1n) {
@@ -549,7 +550,7 @@ export class ElysiumIndexer {
       // Verify log.blockHash consistency against hydrated headers, then decode using exact block timestamp
       let logBlockHashMismatch = false;
       const decodedEvents: DecodedPourEvent[] = [];
-      for (const log of logs) {
+      for (const log of relevantLogs) {
         const header = headers.get(log.blockNumber);
         if (!header) {
           throw new Error(`Missing hydrated block header for block ${log.blockNumber}`);
@@ -632,7 +633,7 @@ export class ElysiumIndexer {
       return;
     }
     this.running = true;
-    await this.runTick();
+    await this.runTick(1);
   }
 
   /** Stops polling and awaits any active database/RPC cycle before returning. */
@@ -647,11 +648,13 @@ export class ElysiumIndexer {
     }
   }
 
-  private async runTick(): Promise<void> {
+  private async runTick(maxBatches: number = 100): Promise<void> {
     if (!this.running) return;
+    let catchingUp = false;
     const cycle = (async () => {
       try {
-        await this.syncToHead();
+        const result = await this.syncToHead(maxBatches);
+        catchingUp = result.toBlock < result.headBlock;
         this.consecutiveErrors = 0;
       } catch (error) {
         this.consecutiveErrors += 1;
@@ -663,10 +666,49 @@ export class ElysiumIndexer {
     this.activeCyclePromise = null;
 
     if (this.running) {
+      const delayMs = catchingUp && this.consecutiveErrors === 0 ? 100 : this.currentPollDelayMs;
       this.timer = setTimeout(() => {
         void this.runTick();
-      }, this.currentPollDelayMs);
+      }, delayMs);
     }
+  }
+
+  /** Drops unrelated shared-PoolManager logs before block-header hydration to avoid fetching third-party swap blocks. */
+  private async filterRelevantLogs(logs: readonly RawRpcLog[]): Promise<readonly RawRpcLog[]> {
+    if (logs.length === 0) return logs;
+    const poolManagerLower = this.contracts.poolManager.toLowerCase();
+    const nonPoolManager: RawRpcLog[] = [];
+    const poolManagerLogs: RawRpcLog[] = [];
+    const batchPoolIds = new Set<string>();
+
+    for (const log of logs) {
+      if (log.address.toLowerCase() === poolManagerLower) {
+        poolManagerLogs.push(log);
+        continue;
+      }
+      nonPoolManager.push(log);
+      const preview = decodePourLog(log, this.contracts, 0);
+      if (preview && (preview.kind === 'TokenLaunched' || preview.kind === 'PoolRegistered')) {
+        batchPoolIds.add(preview.args.poolId.toLowerCase());
+      }
+    }
+
+    if (poolManagerLogs.length === 0) return nonPoolManager;
+
+    const knownPoolIds = this.store.getKnownPoolIds
+      ? await this.store.getKnownPoolIds(this.deploymentId)
+      : null;
+
+    const kept: RawRpcLog[] = [...nonPoolManager];
+    for (const log of poolManagerLogs) {
+      const preview = decodePourLog(log, this.contracts, 0);
+      if (!preview || (preview.kind !== 'PoolSwap' && preview.kind !== 'PoolInitialized')) continue;
+      const poolIdLower = preview.args.id.toLowerCase();
+      if (knownPoolIds === null || knownPoolIds.has(poolIdLower as Hex) || batchPoolIds.has(poolIdLower)) {
+        kept.push(log);
+      }
+    }
+    return kept;
   }
 
   private async emitCtoSecurityAlerts(events: readonly DecodedPourEvent[]): Promise<void> {
