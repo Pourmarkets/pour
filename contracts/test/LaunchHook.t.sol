@@ -2029,7 +2029,7 @@ contract LaunchHookTest is Test {
         splits[1] = SplitRecipient({account: pourTreasury, bps: hook.POUR_SPLIT_TREASURY_BPS()});
 
         MockQuoteERC20 kntq = new MockQuoteERC20("KNTQ", "KNTQ", 18);
-        kntq.mint(trader, 1_000 ether);
+        kntq.mint(trader, 1000 ether);
         vm.prank(trader);
         kntq.approve(address(swapRouter), type(uint256).max);
 
