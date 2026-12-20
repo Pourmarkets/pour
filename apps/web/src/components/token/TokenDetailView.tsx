@@ -37,7 +37,7 @@ import { TokenAvatar } from '@/components/ui/TokenAvatar';
 import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { fetchStats, fetchTokenCandles, fetchTokenDetail } from '@/lib/api';
-import { getWebConfig } from '@/lib/config';
+import { getWebConfig, resolveWebDeployment } from '@/lib/config';
 import { formatBps, formatCountdown, formatDaysHours, formatUsd } from '@/lib/format';
 import {
   LENS_QUOTE_ASSETS,
@@ -167,10 +167,7 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
   const fallbackChainId = useChainId();
   const chainId = accountChainId ?? fallbackChainId;
   const webConfig = getWebConfig();
-  const pourLensAddress = webConfig.contracts.pourLens;
-  const launchHookAddress = webConfig.contracts.launchHook;
-  const lensConfigured = pourLensAddress !== zeroAddress;
-  const hookConfigured = launchHookAddress !== zeroAddress;
+  const isMultiDeployment = webConfig.deployments.length > 1;
   const onConfiguredChain = chainId === webConfig.chainId;
   const [nowSeconds, setNowSeconds] = useState<number>(0);
   const [editDetailsOpen, setEditDetailsOpen] = useState<boolean>(false);
@@ -181,6 +178,96 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
     trimmed.length > 0 && isAddress(trimmed) && getAddress(trimmed) !== zeroAddress
       ? getAddress(trimmed)
       : null;
+
+  const detailQuery = useQuery({
+    queryKey: pourQueryKeys.tokenDetail(normalizedAddress ?? 'invalid'),
+    queryFn: () => fetchTokenDetail(normalizedAddress!),
+    enabled: normalizedAddress !== null,
+    retry: false,
+    placeholderData: keepPreviousData,
+    refetchInterval: 15_000,
+  });
+
+  const indexerDetail = detailQuery.data?.data ?? null;
+  const indexerDeploymentId = indexerDetail?.token.deployment ?? null;
+  const waitingForApiDeployment =
+    isMultiDeployment &&
+    indexerDeploymentId === null &&
+    Boolean(webConfig.apiUrl) &&
+    detailQuery.isPending;
+
+  const probeDeployments = useMemo(
+    () =>
+      isMultiDeployment
+        ? webConfig.deployments.filter((dep) => dep.contracts.pourLens !== zeroAddress)
+        : [],
+    [isMultiDeployment, webConfig.deployments],
+  );
+  const needsOnChainDeploymentProbe =
+    isMultiDeployment &&
+    indexerDeploymentId === null &&
+    !waitingForApiDeployment &&
+    probeDeployments.length > 0;
+  const probeContracts = useMemo(
+    () =>
+      normalizedAddress && needsOnChainDeploymentProbe
+        ? probeDeployments.map((dep) => ({
+            address: dep.contracts.pourLens,
+            abi: POUR_LENS_ABI,
+            functionName: 'getTokenOverview' as const,
+            args: [normalizedAddress] as const,
+            chainId: webConfig.chainId,
+          }))
+        : [],
+    [needsOnChainDeploymentProbe, normalizedAddress, probeDeployments, webConfig.chainId],
+  );
+  const probeQuery = useReadContracts({
+    contracts: probeContracts as never,
+    query: {
+      enabled: mounted && normalizedAddress !== null && probeContracts.length > 0,
+      placeholderData: keepPreviousData,
+    },
+  });
+  const probeBatchData = probeQuery.data as
+    | readonly { readonly status?: string; readonly result?: unknown }[]
+    | undefined;
+  const probedDeployment = useMemo(() => {
+    if (!needsOnChainDeploymentProbe || !probeBatchData) return null;
+    for (let idx = 0; idx < probeDeployments.length; idx += 1) {
+      const entry = probeBatchData[idx];
+      if (
+        entry?.status === 'success' &&
+        (entry.result as PourLensTokenOverview | undefined)?.exists === true
+      ) {
+        return probeDeployments[idx]!;
+      }
+    }
+    return null;
+  }, [needsOnChainDeploymentProbe, probeBatchData, probeDeployments]);
+  const probeConfirmedMissing = useMemo(() => {
+    if (!needsOnChainDeploymentProbe || !probeBatchData || probeBatchData.length < probeDeployments.length) {
+      return false;
+    }
+    return probeDeployments.every((_, idx) => {
+      const entry = probeBatchData[idx];
+      return (
+        entry?.status === 'success' &&
+        (entry.result as PourLensTokenOverview | undefined)?.exists === false
+      );
+    });
+  }, [needsOnChainDeploymentProbe, probeBatchData, probeDeployments]);
+
+  const tokenDeployment =
+    indexerDeploymentId !== null
+      ? resolveWebDeployment(webConfig, indexerDeploymentId)
+      : probedDeployment ?? resolveWebDeployment(webConfig, null);
+  const pourLensAddress = tokenDeployment.contracts.pourLens;
+  const launchHookAddress = tokenDeployment.contracts.launchHook;
+  const lensConfigured = pourLensAddress !== zeroAddress;
+  const hookConfigured = launchHookAddress !== zeroAddress;
+  const supportsCto = tokenDeployment.supportsCto;
+  const waitingForDeploymentResolution =
+    waitingForApiDeployment || (needsOnChainDeploymentProbe && probeQuery.isPending && probedDeployment === null);
 
   const {
     writeContractAsync: writeVetoAsync,
@@ -263,7 +350,7 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
       }
     }
     let ctoIndex = -1;
-    if (hookConfigured) {
+    if (hookConfigured && supportsCto) {
       ctoIndex = calls.length;
       calls.push({
         address: launchHookAddress,
@@ -283,24 +370,20 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
     mounted,
     normalizedAddress,
     pourLensAddress,
+    supportsCto,
     webConfig.chainId,
   ]);
 
   const lensBatchQuery = useReadContracts({
     contracts: lensContracts as never,
     query: {
-      enabled: mounted && normalizedAddress !== null && lensContracts.length > 0,
+      enabled:
+        mounted &&
+        normalizedAddress !== null &&
+        !waitingForDeploymentResolution &&
+        lensContracts.length > 0,
       placeholderData: keepPreviousData,
     },
-  });
-
-  const detailQuery = useQuery({
-    queryKey: pourQueryKeys.tokenDetail(normalizedAddress ?? 'invalid'),
-    queryFn: () => fetchTokenDetail(normalizedAddress!),
-    enabled: normalizedAddress !== null,
-    retry: false,
-    placeholderData: keepPreviousData,
-    refetchInterval: 15_000,
   });
 
   const candlesQuery = useQuery({
@@ -333,9 +416,10 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
     return parsePendingCtoTakeoverResult(entry.result);
   }, [lensBatchAligned, lensBatchData, pendingCtoCallIndex]);
   const hasActiveCtoProposal =
-    onChainPendingCto !== null
+    supportsCto &&
+    (onChainPendingCto !== null
       ? onChainPendingCto.active
-      : Boolean(detailQuery.data?.data?.token.pendingCto);
+      : Boolean(detailQuery.data?.data?.token.pendingCto));
 
   useEffect(() => {
     if (!mounted) return;
@@ -420,13 +504,22 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
       ? lensBatchData[4].result
       : undefined;
 
-  const indexerDetail = detailQuery.data?.data ?? null;
   const lensConfirmedExists = lensOverview?.exists === true;
-  const lensConfirmedMissing = lensConfigured && lensOverview !== undefined && !lensOverview.exists;
-  const lensWaiting = lensConfigured && (!mounted || lensBatchQuery.isPending);
+  const lensConfirmedMissing =
+    !waitingForDeploymentResolution &&
+    lensConfigured &&
+    lensOverview !== undefined &&
+    !lensOverview.exists &&
+    (!needsOnChainDeploymentProbe || probeConfirmedMissing);
+  const lensWaiting =
+    waitingForDeploymentResolution || (lensConfigured && (!mounted || lensBatchQuery.isPending));
 
   // Loading: wait for lens (when configured) or indexer (when lens is not configured)
-  if ((lensConfigured && lensWaiting && !indexerDetail) || (!lensConfigured && detailQuery.isPending)) {
+  if (
+    waitingForDeploymentResolution ||
+    (lensConfigured && lensWaiting && !indexerDetail) ||
+    (!lensConfigured && detailQuery.isPending)
+  ) {
     return (
       <div aria-label="Loading token terminal" className={`min-h-[85vh] space-y-6 ${className}`.trim()}>
         <div className="pour-box h-28 animate-pulse" />
@@ -503,8 +596,12 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
         onChainSymbol,
         livePrice,
         indexerToken: indexerDetail?.token ?? null,
+        deployment: tokenDeployment.id,
       })
-    : indexerDetail!.token;
+    : {
+        ...indexerDetail!.token,
+        deployment: indexerDetail!.token.deployment ?? tokenDeployment.id,
+      };
 
   const recentSwaps = indexerDetail?.recentSwaps ?? [];
   const feedLastDataAtMs =
@@ -540,8 +637,9 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
     account!.toLowerCase() === token.creator.toLowerCase();
 
   // On-chain getPendingCtoTakeover is authoritative whenever available; fall back to indexed API fields.
-  const effectivePendingCto: PendingCtoTakeover | null =
-    onChainPendingCto !== null
+  const effectivePendingCto: PendingCtoTakeover | null = !supportsCto
+    ? null
+    : onChainPendingCto !== null
       ? onChainPendingCto.active
         ? {
             proposedLead: onChainPendingCto.proposedLead,
@@ -553,15 +651,17 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
           }
         : null
       : (token.pendingCto ?? null);
-  const pendingCtoActive = effectivePendingCto !== null;
-  const effectiveCooldownUntil =
-    onChainPendingCto !== null
+  const pendingCtoActive = supportsCto && effectivePendingCto !== null;
+  const effectiveCooldownUntil = !supportsCto
+    ? 0
+    : onChainPendingCto !== null
       ? onChainPendingCto.cooldownUntil
       : (token.ctoVetoCooldownUntil ?? 0);
-  const vetoCooldownActive = effectiveCooldownUntil > effectiveNow;
+  const vetoCooldownActive = supportsCto && effectiveCooldownUntil > effectiveNow;
   const tokenAgeEligible =
     token.launchedAt > 0 && effectiveNow - token.launchedAt >= CTO_MIN_TOKEN_AGE_SECONDS;
   const canApplyForCto =
+    supportsCto &&
     mounted &&
     tokenAgeEligible &&
     token.vaultMode !== 5 &&
@@ -579,7 +679,7 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
       : null);
 
   async function handleVetoCto(): Promise<void> {
-    if (!normalizedAddress || vetoBusy) return;
+    if (!normalizedAddress || !supportsCto || vetoBusy) return;
     setVetoError(null);
     if (!hookConfigured) {
       setVetoError('LaunchHook contract address is not configured.');
@@ -927,6 +1027,7 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
           <ReferralShareBox
             tokenAddress={token.address}
             quoteAsset={token.quoteAsset}
+            deployment={tokenDeployment.id}
             lensNativeClaimable={userNativeReferralClaim?.referralClaimable}
             lensQuoteClaimable={userQuoteReferralClaim?.referralClaimable}
             onRefetchLens={() => {
@@ -940,6 +1041,7 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
           open={editDetailsOpen && canEditMetadata}
           tokenAddress={getAddress(token.address)}
           tokenSymbol={token.symbol}
+          deployment={tokenDeployment.id}
           initialMetadata={indexerDetail?.metadata ?? null}
           initialImageUrl={token.imageUrl}
           poolId={token.poolId as Hex}

@@ -43,7 +43,7 @@ import { resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { useReferral } from '@/hooks/useReferral';
-import { getWebConfig } from '@/lib/config';
+import { getWebConfig, hasCoreContracts, resolveWebDeployment } from '@/lib/config';
 import { formatBps, formatTokenAmount, formatUsd, shortenAddress } from '@/lib/format';
 import {
   type LiveHypeUsdStatus,
@@ -153,11 +153,12 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
   }, [decayEndSeconds, mounted, token.antiSniperEnabled]);
 
   const webConfig = getWebConfig();
+  const tokenDeployment = resolveWebDeployment(webConfig, token.deployment);
   const publicClient = usePublicClient({ chainId: webConfig.chainId });
-  const zapRouterAddress = webConfig.contracts.zapRouter;
-  const launchHookAddress = webConfig.contracts.launchHook;
+  const zapRouterAddress = tokenDeployment.contracts.zapRouter;
+  const launchHookAddress = tokenDeployment.contracts.launchHook;
   const contractsReady =
-    webConfig.contractsConfigured &&
+    hasCoreContracts(tokenDeployment.contracts) &&
     zapRouterAddress !== zeroAddress &&
     launchHookAddress !== zeroAddress;
   const onConfiguredChain = chainId === webConfig.chainId;

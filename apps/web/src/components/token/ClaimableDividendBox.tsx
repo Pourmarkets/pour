@@ -26,7 +26,7 @@ import {
 import { resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
-import { getWebConfig } from '@/lib/config';
+import { getWebConfig, hasCoreContracts, resolveWebDeployment } from '@/lib/config';
 import { formatTokenAmount, formatUsd } from '@/lib/format';
 import {
   formatFillerConversionSummary,
@@ -137,8 +137,10 @@ export function ClaimableDividendBox({
   const fallbackChainId = useChainId();
   const chainId = accountChainId ?? fallbackChainId;
   const webConfig = getWebConfig();
-  const dividendVaultAddress = webConfig.contracts.dividendVault;
-  const contractsReady = webConfig.contractsConfigured && dividendVaultAddress !== zeroAddress;
+  const tokenDeployment = resolveWebDeployment(webConfig, token.deployment);
+  const dividendVaultAddress = tokenDeployment.contracts.dividendVault;
+  const contractsReady =
+    hasCoreContracts(tokenDeployment.contracts) && dividendVaultAddress !== zeroAddress;
   const onConfiguredChain = chainId === webConfig.chainId;
   const supportsDividends = token.vaultMode === 0 || token.vaultMode === 2 || token.vaultMode === 5;
   const normalizedQuote = getAddress(token.quoteAsset);

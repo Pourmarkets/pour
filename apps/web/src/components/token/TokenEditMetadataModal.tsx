@@ -37,7 +37,7 @@ import {
   updateTokenMetadata,
   uploadTokenImage,
 } from '@/lib/api';
-import { getWebConfig } from '@/lib/config';
+import { getWebConfig, resolveWebDeployment } from '@/lib/config';
 import { formatBps } from '@/lib/format';
 import {
   buildImageUploadMessage,
@@ -63,6 +63,7 @@ export interface TokenEditMetadataModalProps {
   readonly open: boolean;
   readonly tokenAddress: Address;
   readonly tokenSymbol: string;
+  readonly deployment?: string;
   readonly initialMetadata: TokenMetadata | null;
   readonly initialImageUrl?: string | null;
   readonly poolId?: Hex;
@@ -77,6 +78,7 @@ export function TokenEditMetadataModal({
   open,
   tokenAddress,
   tokenSymbol,
+  deployment,
   initialMetadata,
   initialImageUrl = null,
   poolId,
@@ -106,6 +108,7 @@ export function TokenEditMetadataModal({
   const resetFeeWriteRef = useRef(resetFeeWrite);
   resetFeeWriteRef.current = resetFeeWrite;
   const webConfig = getWebConfig();
+  const tokenDeployment = resolveWebDeployment(webConfig, deployment);
   const feeReceipt = useWaitForTransactionReceipt({
     hash: feeTxHash,
     chainId: webConfig.chainId,
@@ -114,7 +117,7 @@ export function TokenEditMetadataModal({
   const feeReverted = feeReceipt.data?.status === 'reverted';
   const feeConfirmed = feeReceipt.isSuccess && !feeReverted;
   const feeFailed = feeReceipt.isError || feeReverted;
-  const launchHookAddress = webConfig.contracts.launchHook;
+  const launchHookAddress = tokenDeployment.contracts.launchHook;
   const hookConfigured = launchHookAddress !== zeroAddress;
   const onConfiguredChain = chainId === webConfig.chainId;
 

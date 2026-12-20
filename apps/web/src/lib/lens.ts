@@ -303,8 +303,9 @@ export function buildTokenSummaryFromLens(params: {
   readonly onChainSymbol?: string | null;
   readonly livePrice: LiveHypeUsdStatus;
   readonly indexerToken?: TokenSummary | null;
+  readonly deployment?: string;
 }): TokenSummary {
-  const { overview, onChainName, onChainSymbol, livePrice, indexerToken } = params;
+  const { overview, onChainName, onChainSymbol, livePrice, indexerToken, deployment } = params;
   const cfg = overview.config;
   const tokenAddress = getAddress(overview.token);
   const quoteAsset = getAddress(cfg.quoteAsset);
@@ -376,6 +377,7 @@ export function buildTokenSummaryFromLens(params: {
         ? onChainDividendsUsd.toFixed(2)
         : (indexerToken?.totalDividendsUsd ?? '0'),
     imageUrl: indexerToken?.imageUrl ?? null,
+    deployment: deployment ?? indexerToken?.deployment,
     pendingCto: indexerToken?.pendingCto ?? null,
     ctoVetoCooldownUntil: indexerToken?.ctoVetoCooldownUntil ?? null,
   };

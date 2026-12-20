@@ -1,4 +1,11 @@
-import { ELYSIUM_MAINNET, ELYSIUM_TESTNET } from '@pour/shared';
+import {
+  DEFAULT_DEPLOYMENT_ID,
+  ELYSIUM_MAINNET,
+  ELYSIUM_TESTNET,
+  getDefaultDeployment,
+  parsePourDeploymentsJson,
+  resolveDeployment,
+} from '@pour/shared';
 import { type Address, type Chain, getAddress, isAddress, zeroAddress } from 'viem';
 
 export type SupportedChainId = 99901 | 99801;
@@ -15,6 +22,14 @@ export interface WebContractAddresses {
   readonly pourLens: Address;
 }
 
+export interface WebDeploymentConfig {
+  readonly id: string;
+  readonly isDefault: boolean;
+  readonly supportsCto: boolean;
+  readonly supportsMultiAssetArena: boolean;
+  readonly contracts: WebContractAddresses;
+}
+
 export interface WebConfig {
   readonly appLive: boolean;
   readonly apiUrl: string | null;
@@ -25,6 +40,7 @@ export interface WebConfig {
   readonly siteUrl: string;
   readonly contracts: WebContractAddresses;
   readonly contractsConfigured: boolean;
+  readonly deployments: readonly WebDeploymentConfig[];
 }
 
 export interface WebEnvInput {
@@ -34,6 +50,7 @@ export interface WebEnvInput {
   readonly NEXT_PUBLIC_CHAIN_ID?: string;
   readonly NEXT_PUBLIC_RPC_URL?: string;
   readonly NEXT_PUBLIC_SITE_URL?: string;
+  readonly NEXT_PUBLIC_POUR_DEPLOYMENTS_JSON?: string;
   readonly NEXT_PUBLIC_LAUNCH_FACTORY_ADDRESS?: string;
   readonly NEXT_PUBLIC_LAUNCH_HOOK_ADDRESS?: string;
   readonly NEXT_PUBLIC_ZAP_ROUTER_ADDRESS?: string;
@@ -56,6 +73,7 @@ function readProcessWebEnv(): WebEnvInput {
     NEXT_PUBLIC_CHAIN_ID: process.env.NEXT_PUBLIC_CHAIN_ID,
     NEXT_PUBLIC_RPC_URL: process.env.NEXT_PUBLIC_RPC_URL,
     NEXT_PUBLIC_SITE_URL: process.env.NEXT_PUBLIC_SITE_URL,
+    NEXT_PUBLIC_POUR_DEPLOYMENTS_JSON: process.env.NEXT_PUBLIC_POUR_DEPLOYMENTS_JSON,
     NEXT_PUBLIC_LAUNCH_FACTORY_ADDRESS: process.env.NEXT_PUBLIC_LAUNCH_FACTORY_ADDRESS,
     NEXT_PUBLIC_LAUNCH_HOOK_ADDRESS: process.env.NEXT_PUBLIC_LAUNCH_HOOK_ADDRESS,
     NEXT_PUBLIC_ZAP_ROUTER_ADDRESS: process.env.NEXT_PUBLIC_ZAP_ROUTER_ADDRESS,
@@ -118,8 +136,8 @@ export function deriveWsUrl(apiUrl: string): string {
   return parsed.toString();
 }
 
-/** Returns true when all core POUR on-chain protocol contracts are configured to non-zero addresses. */
-export function isContractsConfigured(contracts: WebContractAddresses): boolean {
+/** Returns true when all core protocol execution contracts (excluding optional PourLens) are non-zero. */
+export function hasCoreContracts(contracts: WebContractAddresses): boolean {
   return (
     contracts.launchFactory !== zeroAddress &&
     contracts.launchHook !== zeroAddress &&
@@ -127,9 +145,81 @@ export function isContractsConfigured(contracts: WebContractAddresses): boolean 
     contracts.dividendVault !== zeroAddress &&
     contracts.socialFeeVault !== zeroAddress &&
     contracts.referralVault !== zeroAddress &&
-    contracts.dailyArena !== zeroAddress &&
-    contracts.pourLens !== zeroAddress
+    contracts.dailyArena !== zeroAddress
   );
+}
+
+/** Returns true when all core POUR on-chain protocol contracts are configured to non-zero addresses. */
+export function isContractsConfigured(contracts: WebContractAddresses): boolean {
+  return hasCoreContracts(contracts) && contracts.pourLens !== zeroAddress;
+}
+
+/** Resolves a deployment config by internal id, falling back to the default deployment when absent or unknown. */
+export function resolveWebDeployment(
+  config: WebConfig,
+  deploymentId?: string | null,
+): WebDeploymentConfig {
+  return resolveDeployment(config.deployments, deploymentId);
+}
+
+/** Returns true when the resolved deployment supports native Community Takeovers. */
+export function isDeploymentCtoSupported(
+  config: WebConfig,
+  deploymentId?: string | null,
+): boolean {
+  return resolveWebDeployment(config, deploymentId).supportsCto;
+}
+
+function buildFallbackEnvContracts(source: WebEnvInput): WebContractAddresses {
+  return {
+    launchFactory: parseOptionalAddress(source.NEXT_PUBLIC_LAUNCH_FACTORY_ADDRESS),
+    launchHook: parseOptionalAddress(source.NEXT_PUBLIC_LAUNCH_HOOK_ADDRESS),
+    zapRouter: parseOptionalAddress(source.NEXT_PUBLIC_ZAP_ROUTER_ADDRESS),
+    dividendVault: parseOptionalAddress(source.NEXT_PUBLIC_DIVIDEND_VAULT_ADDRESS),
+    socialFeeVault: parseOptionalAddress(source.NEXT_PUBLIC_SOCIAL_FEE_VAULT_ADDRESS),
+    referralVault: parseOptionalAddress(source.NEXT_PUBLIC_REFERRAL_VAULT_ADDRESS),
+    dailyArena: parseOptionalAddress(source.NEXT_PUBLIC_DAILY_ARENA_ADDRESS),
+    montraRegistry: parseOptionalAddress(source.NEXT_PUBLIC_MONTRA_REGISTRY_ADDRESS),
+    pourLens: parseOptionalAddress(source.NEXT_PUBLIC_POUR_LENS_ADDRESS),
+  };
+}
+
+function resolveDeployments(source: WebEnvInput): readonly WebDeploymentConfig[] {
+  const rawJson = source.NEXT_PUBLIC_POUR_DEPLOYMENTS_JSON?.trim();
+  if (rawJson && rawJson.length > 0) {
+    try {
+      const parsed = parsePourDeploymentsJson(rawJson, 'NEXT_PUBLIC_POUR_DEPLOYMENTS_JSON');
+      return parsed.map((entry) => ({
+        id: entry.id,
+        isDefault: entry.isDefault,
+        supportsCto: entry.supportsCto,
+        supportsMultiAssetArena: entry.supportsMultiAssetArena,
+        contracts: {
+          launchFactory: entry.contracts.launchFactory,
+          launchHook: entry.contracts.launchHook,
+          zapRouter: entry.contracts.zapRouter,
+          dividendVault: entry.contracts.dividendVault,
+          socialFeeVault: entry.contracts.socialFeeVault,
+          referralVault: entry.contracts.referralVault,
+          dailyArena: entry.contracts.dailyArena,
+          montraRegistry: entry.contracts.montraRegistry ?? zeroAddress,
+          pourLens: entry.contracts.pourLens ?? zeroAddress,
+        },
+      }));
+    } catch {
+      // Invalid JSON falls back safely to legacy single-deployment NEXT_PUBLIC_*_ADDRESS env vars.
+    }
+  }
+
+  return [
+    {
+      id: DEFAULT_DEPLOYMENT_ID,
+      isDefault: true,
+      supportsCto: true,
+      supportsMultiAssetArena: true,
+      contracts: buildFallbackEnvContracts(source),
+    },
+  ];
 }
 
 /** Reads and normalizes typed `@pour/web` runtime configuration from `NEXT_PUBLIC_*` environment variables. */
@@ -148,17 +238,8 @@ export function getWebConfig(env?: WebEnvInput): WebConfig {
   const rpcUrl = parseOptionalUrl(source.NEXT_PUBLIC_RPC_URL, ['http:', 'https:']) ?? defaultRpc;
   const siteUrl = parseOptionalUrl(source.NEXT_PUBLIC_SITE_URL, ['http:', 'https:']) ?? DEFAULT_SITE_URL;
 
-  const contracts: WebContractAddresses = {
-    launchFactory: parseOptionalAddress(source.NEXT_PUBLIC_LAUNCH_FACTORY_ADDRESS),
-    launchHook: parseOptionalAddress(source.NEXT_PUBLIC_LAUNCH_HOOK_ADDRESS),
-    zapRouter: parseOptionalAddress(source.NEXT_PUBLIC_ZAP_ROUTER_ADDRESS),
-    dividendVault: parseOptionalAddress(source.NEXT_PUBLIC_DIVIDEND_VAULT_ADDRESS),
-    socialFeeVault: parseOptionalAddress(source.NEXT_PUBLIC_SOCIAL_FEE_VAULT_ADDRESS),
-    referralVault: parseOptionalAddress(source.NEXT_PUBLIC_REFERRAL_VAULT_ADDRESS),
-    dailyArena: parseOptionalAddress(source.NEXT_PUBLIC_DAILY_ARENA_ADDRESS),
-    montraRegistry: parseOptionalAddress(source.NEXT_PUBLIC_MONTRA_REGISTRY_ADDRESS),
-    pourLens: parseOptionalAddress(source.NEXT_PUBLIC_POUR_LENS_ADDRESS),
-  };
+  const deployments = resolveDeployments(source);
+  const contracts = getDefaultDeployment(deployments).contracts;
 
   return {
     appLive,
@@ -170,5 +251,6 @@ export function getWebConfig(env?: WebEnvInput): WebConfig {
     siteUrl,
     contracts,
     contractsConfigured: isContractsConfigured(contracts),
+    deployments,
   };
 }

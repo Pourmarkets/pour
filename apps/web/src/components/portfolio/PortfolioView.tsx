@@ -2,6 +2,7 @@
 
 import {
   DAILY_ARENA_ABI,
+  ERC20_ABI,
   HARD_ASSET_DIVIDEND_VAULT_ABI,
   LAUNCH_HOOK_ABI,
   POUR_LENS_ABI,
@@ -28,6 +29,7 @@ import {
   useAccount,
   useChainId,
   useReadContract,
+  useReadContracts,
   useWaitForTransactionReceipt,
   useWriteContract,
 } from 'wagmi';
@@ -40,7 +42,12 @@ import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { useOnChainHypeUsdSlot0 } from '@/hooks/usePourLens';
 import { fetchClaims, fetchStats, fetchTokens } from '@/lib/api';
-import { getWebConfig } from '@/lib/config';
+import {
+  type WebDeploymentConfig,
+  getWebConfig,
+  hasCoreContracts,
+  resolveWebDeployment,
+} from '@/lib/config';
 import { formatHypeFromWei, formatTokenAmount } from '@/lib/format';
 import { DIRECT_QUOTE_OPTIONS } from '@/lib/launch';
 import {
@@ -79,8 +86,12 @@ export function PortfolioView() {
 
   const showConnected = mounted && isConnected && Boolean(address);
   const onConfiguredChain = chainId === webConfig.chainId;
-  const contractsReady = webConfig.contractsConfigured;
-  const pourLensAddress = webConfig.contracts.pourLens;
+  const isMultiDeployment = webConfig.deployments.length > 1;
+  const defaultDeployment = resolveWebDeployment(webConfig, null);
+  const contractsReady =
+    webConfig.contractsConfigured ||
+    webConfig.deployments.some((dep) => hasCoreContracts(dep.contracts));
+  const pourLensAddress = defaultDeployment.contracts.pourLens;
   const lensReady = pourLensAddress !== zeroAddress;
 
   const { connected: streamConnected } = useLiveStream({
@@ -127,14 +138,190 @@ export function PortfolioView() {
     [indexedTokens],
   );
 
-  const { data: portfolioData, refetch: refetchPortfolio } = useReadContract({
+  const { data: singlePortfolioData, refetch: refetchSinglePortfolio } = useReadContract({
     address: pourLensAddress,
     abi: POUR_LENS_ABI,
     functionName: 'getAccountPortfolio',
     args: address ? [address, candidateTokenAddresses, LENS_QUOTE_ASSETS] : undefined,
     chainId: webConfig.chainId,
     query: {
-      enabled: showConnected && Boolean(address) && lensReady,
+      enabled: !isMultiDeployment && showConnected && Boolean(address) && lensReady,
+      placeholderData: keepPreviousData,
+    },
+  });
+
+  const multiPortfolioSpec = useMemo(() => {
+    if (!isMultiDeployment || !address) {
+      return {
+        calls: [] as Array<{
+          readonly address: Address;
+          readonly abi: readonly unknown[];
+          readonly functionName: string;
+          readonly args?: readonly unknown[];
+          readonly chainId: number;
+        }>,
+        descriptors: [] as Array<
+          | {
+              readonly mode: 'lens';
+              readonly deployment: WebDeploymentConfig;
+              readonly lensIndex: number;
+            }
+          | {
+              readonly mode: 'direct';
+              readonly deployment: WebDeploymentConfig;
+              readonly arenaIndex: number;
+              readonly assetIndices: readonly {
+                readonly asset: Address;
+                readonly refIndex: number;
+                readonly teamIndex: number;
+              }[];
+              readonly tokenIndices: readonly {
+                readonly token: Address;
+                readonly rewardAsset: Address;
+                readonly balanceIndex: number;
+                readonly dividendIndex: number;
+              }[];
+            }
+        >,
+      };
+    }
+
+    const calls: Array<{
+      readonly address: Address;
+      readonly abi: readonly unknown[];
+      readonly functionName: string;
+      readonly args?: readonly unknown[];
+      readonly chainId: number;
+    }> = [];
+    const descriptors: Array<
+      | {
+          readonly mode: 'lens';
+          readonly deployment: WebDeploymentConfig;
+          readonly lensIndex: number;
+        }
+      | {
+          readonly mode: 'direct';
+          readonly deployment: WebDeploymentConfig;
+          readonly arenaIndex: number;
+          readonly assetIndices: readonly {
+            readonly asset: Address;
+            readonly refIndex: number;
+            readonly teamIndex: number;
+          }[];
+          readonly tokenIndices: readonly {
+            readonly token: Address;
+            readonly rewardAsset: Address;
+            readonly balanceIndex: number;
+            readonly dividendIndex: number;
+          }[];
+        }
+    > = [];
+
+    for (const dep of webConfig.deployments) {
+      const depTokens = indexedTokens.filter(
+        (t) => resolveWebDeployment(webConfig, t.deployment).id === dep.id,
+      );
+      const depTokenAddresses = depTokens.map((t) => getAddress(t.address));
+
+      if (dep.contracts.pourLens !== zeroAddress) {
+        const lensIndex = calls.length;
+        calls.push({
+          address: dep.contracts.pourLens,
+          abi: POUR_LENS_ABI,
+          functionName: 'getAccountPortfolio',
+          args: [address, depTokenAddresses, LENS_QUOTE_ASSETS],
+          chainId: webConfig.chainId,
+        });
+        descriptors.push({ mode: 'lens', deployment: dep, lensIndex });
+      } else {
+        let arenaIndex = -1;
+        if (dep.contracts.dailyArena !== zeroAddress) {
+          arenaIndex = calls.length;
+          calls.push({
+            address: dep.contracts.dailyArena,
+            abi: DAILY_ARENA_ABI,
+            functionName: 'claimablePrizes',
+            args: [address],
+            chainId: webConfig.chainId,
+          });
+        }
+        const assetIndices: Array<{ asset: Address; refIndex: number; teamIndex: number }> = [];
+        for (const asset of LENS_QUOTE_ASSETS) {
+          let refIndex = -1;
+          if (dep.contracts.referralVault !== zeroAddress) {
+            refIndex = calls.length;
+            calls.push({
+              address: dep.contracts.referralVault,
+              abi: REFERRAL_VAULT_ABI,
+              functionName: 'claimable',
+              args: [address, asset],
+              chainId: webConfig.chainId,
+            });
+          }
+          let teamIndex = -1;
+          if (dep.contracts.launchHook !== zeroAddress) {
+            teamIndex = calls.length;
+            calls.push({
+              address: dep.contracts.launchHook,
+              abi: LAUNCH_HOOK_ABI,
+              functionName: 'teamClaimable',
+              args: [address, asset],
+              chainId: webConfig.chainId,
+            });
+          }
+          assetIndices.push({ asset, refIndex, teamIndex });
+        }
+        const tokenIndices: Array<{
+          token: Address;
+          rewardAsset: Address;
+          balanceIndex: number;
+          dividendIndex: number;
+        }> = [];
+        for (const tok of depTokens) {
+          const tokAddr = getAddress(tok.address);
+          const balanceIndex = calls.length;
+          calls.push({
+            address: tokAddr,
+            abi: ERC20_ABI,
+            functionName: 'balanceOf',
+            args: [address],
+            chainId: webConfig.chainId,
+          });
+          let dividendIndex = -1;
+          if (dep.contracts.dividendVault !== zeroAddress) {
+            dividendIndex = calls.length;
+            calls.push({
+              address: dep.contracts.dividendVault,
+              abi: HARD_ASSET_DIVIDEND_VAULT_ABI,
+              functionName: 'pendingReward',
+              args: [tokAddr, address],
+              chainId: webConfig.chainId,
+            });
+          }
+          tokenIndices.push({
+            token: tokAddr,
+            rewardAsset: getAddress(tok.dividendRewardAsset),
+            balanceIndex,
+            dividendIndex,
+          });
+        }
+        descriptors.push({
+          mode: 'direct',
+          deployment: dep,
+          arenaIndex,
+          assetIndices,
+          tokenIndices,
+        });
+      }
+    }
+
+    return { calls, descriptors };
+  }, [address, indexedTokens, isMultiDeployment, webConfig]);
+
+  const { data: multiPortfolioRaw, refetch: refetchMultiPortfolios } = useReadContracts({
+    contracts: multiPortfolioSpec.calls as never,
+    query: {
+      enabled: isMultiDeployment && showConnected && Boolean(address) && multiPortfolioSpec.calls.length > 0,
       placeholderData: keepPreviousData,
     },
   });
@@ -150,30 +337,157 @@ export function PortfolioView() {
 
   useEffect(() => {
     if (!isClaimConfirmed) return;
-    void refetchPortfolio();
+    if (isMultiDeployment) {
+      void refetchMultiPortfolios();
+    } else {
+      void refetchSinglePortfolio();
+    }
     void queryClient.invalidateQueries({ queryKey: pourQueryKeys.claimsAll() });
-  }, [isClaimConfirmed, queryClient, refetchPortfolio]);
+  }, [
+    isClaimConfirmed,
+    isMultiDeployment,
+    queryClient,
+    refetchMultiPortfolios,
+    refetchSinglePortfolio,
+  ]);
 
-  const lensPortfolio = portfolioData as PourLensAccountPortfolio | undefined;
-  const nativeBalanceWei = lensPortfolio?.nativeBalance ?? 0n;
-  const arenaPrize = lensPortfolio?.arenaClaimablePrize ?? 0n;
-  const nativeClaims = lensPortfolio?.assetClaims.find(
-    (entry) => entry.asset.toLowerCase() === zeroAddress,
+  const deploymentPortfolios = useMemo(() => {
+    if (!isMultiDeployment) {
+      const single = singlePortfolioData as PourLensAccountPortfolio | undefined;
+      return single ? [{ deployment: defaultDeployment, portfolio: single }] : [];
+    }
+    const batch = multiPortfolioRaw as
+      | readonly { readonly status?: string; readonly result?: unknown }[]
+      | undefined;
+    if (!batch || batch.length !== multiPortfolioSpec.calls.length || !address) {
+      return [];
+    }
+    const readBigInt = (idx: number): bigint => {
+      if (idx < 0) return 0n;
+      const entry = batch[idx];
+      return entry?.status === 'success' && typeof entry.result === 'bigint' ? entry.result : 0n;
+    };
+    const results: Array<{
+      readonly deployment: WebDeploymentConfig;
+      readonly portfolio: PourLensAccountPortfolio;
+    }> = [];
+
+    for (const desc of multiPortfolioSpec.descriptors) {
+      if (desc.mode === 'lens') {
+        const entry = batch[desc.lensIndex];
+        if (entry?.status === 'success' && entry.result && typeof entry.result === 'object') {
+          results.push({
+            deployment: desc.deployment,
+            portfolio: entry.result as PourLensAccountPortfolio,
+          });
+        }
+      } else {
+        results.push({
+          deployment: desc.deployment,
+          portfolio: {
+            account: address,
+            nativeBalance: 0n,
+            arenaClaimablePrize: readBigInt(desc.arenaIndex),
+            tokenPositions: desc.tokenIndices.map((item) => ({
+              token: item.token,
+              balance: readBigInt(item.balanceIndex),
+              pendingDividend: readBigInt(item.dividendIndex),
+              dividendRewardAsset: item.rewardAsset,
+              dividendExcluded: false,
+            })),
+            assetClaims: desc.assetIndices.map((item) => ({
+              asset: item.asset,
+              referralClaimable: readBigInt(item.refIndex),
+              pendingDeferredReferral: 0n,
+              teamClaimable: readBigInt(item.teamIndex),
+            })),
+          },
+        });
+      }
+    }
+    return results;
+  }, [
+    address,
+    defaultDeployment,
+    isMultiDeployment,
+    multiPortfolioRaw,
+    multiPortfolioSpec,
+    singlePortfolioData,
+  ]);
+
+  const nativeBalanceWei = useMemo(() => {
+    for (const entry of deploymentPortfolios) {
+      if (entry.portfolio.nativeBalance > 0n) {
+        return entry.portfolio.nativeBalance;
+      }
+    }
+    return deploymentPortfolios[0]?.portfolio.nativeBalance ?? 0n;
+  }, [deploymentPortfolios]);
+
+  const nativeRefBuckets = useMemo(
+    () =>
+      deploymentPortfolios
+        .map(({ deployment, portfolio }) => {
+          const nativeClaims = portfolio.assetClaims.find(
+            (entry) => entry.asset.toLowerCase() === zeroAddress,
+          );
+          return { deployment, amount: nativeClaims?.referralClaimable ?? 0n };
+        })
+        .filter((bucket) => bucket.amount > 0n),
+    [deploymentPortfolios],
   );
-  const refClaimable = nativeClaims?.referralClaimable ?? 0n;
-  const teamClaimable = nativeClaims?.teamClaimable ?? 0n;
+  const arenaBuckets = useMemo(
+    () =>
+      deploymentPortfolios
+        .map(({ deployment, portfolio }) => ({
+          deployment,
+          amount: portfolio.arenaClaimablePrize,
+        }))
+        .filter((bucket) => bucket.amount > 0n),
+    [deploymentPortfolios],
+  );
+  const nativeTeamBuckets = useMemo(
+    () =>
+      deploymentPortfolios
+        .map(({ deployment, portfolio }) => {
+          const nativeClaims = portfolio.assetClaims.find(
+            (entry) => entry.asset.toLowerCase() === zeroAddress,
+          );
+          return { deployment, amount: nativeClaims?.teamClaimable ?? 0n };
+        })
+        .filter((bucket) => bucket.amount > 0n),
+    [deploymentPortfolios],
+  );
+
+  const refClaimable = nativeRefBuckets.reduce((acc, b) => acc + b.amount, 0n);
+  const arenaPrize = arenaBuckets.reduce((acc, b) => acc + b.amount, 0n);
+  const teamClaimable = nativeTeamBuckets.reduce((acc, b) => acc + b.amount, 0n);
   const totalClaimableHype = refClaimable + arenaPrize + teamClaimable;
 
   const erc20QuoteAssets = DIRECT_QUOTE_OPTIONS.filter((opt) => opt.address !== zeroAddress);
   const erc20Claimables = erc20QuoteAssets
     .map((asset) => {
-      const matched = lensPortfolio?.assetClaims.find(
-        (entry) => entry.asset.toLowerCase() === asset.address.toLowerCase(),
-      );
+      const refBuckets: Array<{ readonly deployment: WebDeploymentConfig; readonly amount: bigint }> = [];
+      const teamBuckets: Array<{ readonly deployment: WebDeploymentConfig; readonly amount: bigint }> = [];
+      for (const { deployment, portfolio } of deploymentPortfolios) {
+        const matched = portfolio.assetClaims.find(
+          (entry) => entry.asset.toLowerCase() === asset.address.toLowerCase(),
+        );
+        if (matched && matched.referralClaimable > 0n) {
+          refBuckets.push({ deployment, amount: matched.referralClaimable });
+        }
+        if (matched && matched.teamClaimable > 0n) {
+          teamBuckets.push({ deployment, amount: matched.teamClaimable });
+        }
+      }
+      const refWei = refBuckets.reduce((acc, b) => acc + b.amount, 0n);
+      const teamWei = teamBuckets.reduce((acc, b) => acc + b.amount, 0n);
       return {
         asset,
-        refWei: matched?.referralClaimable ?? 0n,
-        teamWei: matched?.teamClaimable ?? 0n,
+        refWei,
+        teamWei,
+        refBuckets,
+        teamBuckets,
       };
     })
     .filter((entry) => entry.refWei > 0n || entry.teamWei > 0n);
@@ -188,11 +502,13 @@ export function PortfolioView() {
         readonly dividendExcluded: boolean;
       }
     >();
-    for (const pos of lensPortfolio?.tokenPositions ?? []) {
-      map.set(pos.token.toLowerCase(), pos);
+    for (const { portfolio } of deploymentPortfolios) {
+      for (const pos of portfolio.tokenPositions) {
+        map.set(pos.token.toLowerCase(), pos);
+      }
     }
     return map;
-  }, [lensPortfolio]);
+  }, [deploymentPortfolios]);
 
   const referralLink =
     showConnected && address ? buildReferralUrl(webConfig.siteUrl, '/', address) : null;
@@ -200,7 +516,19 @@ export function PortfolioView() {
   const myLaunchedTokens = indexedTokens.filter(
     (t) => address && t.creator.toLowerCase() === address.toLowerCase(),
   );
-  const activeMarkets = indexedTokens.slice(0, 12);
+  const activeMarkets = useMemo(() => {
+    const withPosition: typeof indexedTokens = [];
+    const rest: typeof indexedTokens = [];
+    for (const t of indexedTokens) {
+      const pos = positionByToken.get(t.address.toLowerCase());
+      if (pos && (pos.balance > 0n || pos.pendingDividend > 0n)) {
+        withPosition.push(t);
+      } else {
+        rest.push(t);
+      }
+    }
+    return [...withPosition, ...rest].slice(0, Math.max(12, withPosition.length));
+  }, [indexedTokens, positionByToken]);
 
   async function handleCopyReferral(): Promise<void> {
     if (!referralLink || typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return;
@@ -216,6 +544,7 @@ export function PortfolioView() {
   async function handleClaim(
     kind: 'referral' | 'arena' | 'team' | 'dividend',
     assetAddress: Address = zeroAddress,
+    targetDeployment: WebDeploymentConfig = defaultDeployment,
   ): Promise<void> {
     resetWrite?.();
     setClaimError(null);
@@ -227,27 +556,27 @@ export function PortfolioView() {
     try {
       if (kind === 'dividend') {
         await writeContractAsync({
-          address: webConfig.contracts.dividendVault,
+          address: targetDeployment.contracts.dividendVault,
           abi: HARD_ASSET_DIVIDEND_VAULT_ABI,
           functionName: 'claim',
           args: [assetAddress],
         });
       } else if (kind === 'referral') {
         await writeContractAsync({
-          address: webConfig.contracts.referralVault,
+          address: targetDeployment.contracts.referralVault,
           abi: REFERRAL_VAULT_ABI,
           functionName: 'claim',
           args: [assetAddress],
         });
       } else if (kind === 'arena') {
         await writeContractAsync({
-          address: webConfig.contracts.dailyArena,
+          address: targetDeployment.contracts.dailyArena,
           abi: DAILY_ARENA_ABI,
           functionName: 'claimPrize',
         });
       } else {
         await writeContractAsync({
-          address: webConfig.contracts.launchHook,
+          address: targetDeployment.contracts.launchHook,
           abi: LAUNCH_HOOK_ABI,
           functionName: 'claimTeamFees',
           args: [assetAddress],
@@ -443,22 +772,45 @@ export function PortfolioView() {
                       {formatHypeFromWei(refClaimable, 4)} HYPE
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    disabled={
-                      refClaimable === 0n ||
-                      isClaimWriting ||
-                      isClaimConfirming ||
-                      !contractsReady ||
-                      !onConfiguredChain
-                    }
-                    onClick={() => {
-                      void handleClaim('referral');
-                    }}
-                    className="pour-btn pour-btn-solid pour-btn-sm w-full justify-center disabled:cursor-not-allowed disabled:opacity-45"
-                  >
-                    {refClaimable > 0n ? 'Claim Referrals' : 'Nothing to claim'}
-                  </button>
+                  {nativeRefBuckets.length <= 1 ? (
+                    <button
+                      type="button"
+                      disabled={
+                        refClaimable === 0n ||
+                        isClaimWriting ||
+                        isClaimConfirming ||
+                        !contractsReady ||
+                        !onConfiguredChain
+                      }
+                      onClick={() => {
+                        void handleClaim('referral', zeroAddress, nativeRefBuckets[0]?.deployment);
+                      }}
+                      className="pour-btn pour-btn-solid pour-btn-sm w-full justify-center disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      {refClaimable > 0n ? 'Claim Referrals' : 'Nothing to claim'}
+                    </button>
+                  ) : (
+                    <div className="flex flex-col gap-2">
+                      {nativeRefBuckets.map((bucket) => (
+                        <button
+                          key={bucket.deployment.contracts.referralVault}
+                          type="button"
+                          disabled={
+                            isClaimWriting ||
+                            isClaimConfirming ||
+                            !contractsReady ||
+                            !onConfiguredChain
+                          }
+                          onClick={() => {
+                            void handleClaim('referral', zeroAddress, bucket.deployment);
+                          }}
+                          className="pour-btn pour-btn-solid pour-btn-sm w-full justify-center disabled:cursor-not-allowed disabled:opacity-45"
+                        >
+                          Claim {formatHypeFromWei(bucket.amount, 6)} HYPE
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 <div className="pour-card flex flex-col justify-between gap-4 p-5">
@@ -471,22 +823,45 @@ export function PortfolioView() {
                       {formatHypeFromWei(arenaPrize, 4)} HYPE
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    disabled={
-                      arenaPrize === 0n ||
-                      isClaimWriting ||
-                      isClaimConfirming ||
-                      !contractsReady ||
-                      !onConfiguredChain
-                    }
-                    onClick={() => {
-                      void handleClaim('arena');
-                    }}
-                    className="pour-btn pour-btn-solid pour-btn-sm w-full justify-center disabled:cursor-not-allowed disabled:opacity-45"
-                  >
-                    {arenaPrize > 0n ? 'Claim Arena Prize' : 'Nothing to claim'}
-                  </button>
+                  {arenaBuckets.length <= 1 ? (
+                    <button
+                      type="button"
+                      disabled={
+                        arenaPrize === 0n ||
+                        isClaimWriting ||
+                        isClaimConfirming ||
+                        !contractsReady ||
+                        !onConfiguredChain
+                      }
+                      onClick={() => {
+                        void handleClaim('arena', zeroAddress, arenaBuckets[0]?.deployment);
+                      }}
+                      className="pour-btn pour-btn-solid pour-btn-sm w-full justify-center disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      {arenaPrize > 0n ? 'Claim Arena Prize' : 'Nothing to claim'}
+                    </button>
+                  ) : (
+                    <div className="flex flex-col gap-2">
+                      {arenaBuckets.map((bucket) => (
+                        <button
+                          key={bucket.deployment.contracts.dailyArena}
+                          type="button"
+                          disabled={
+                            isClaimWriting ||
+                            isClaimConfirming ||
+                            !contractsReady ||
+                            !onConfiguredChain
+                          }
+                          onClick={() => {
+                            void handleClaim('arena', zeroAddress, bucket.deployment);
+                          }}
+                          className="pour-btn pour-btn-solid pour-btn-sm w-full justify-center disabled:cursor-not-allowed disabled:opacity-45"
+                        >
+                          Claim {formatHypeFromWei(bucket.amount, 6)} HYPE
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 <div className="pour-card flex flex-col justify-between gap-4 p-5">
@@ -499,28 +874,51 @@ export function PortfolioView() {
                       {formatHypeFromWei(teamClaimable, 4)} HYPE
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    disabled={
-                      teamClaimable === 0n ||
-                      isClaimWriting ||
-                      isClaimConfirming ||
-                      !contractsReady ||
-                      !onConfiguredChain
-                    }
-                    onClick={() => {
-                      void handleClaim('team');
-                    }}
-                    className="pour-btn pour-btn-solid pour-btn-sm w-full justify-center disabled:cursor-not-allowed disabled:opacity-45"
-                  >
-                    {teamClaimable > 0n ? 'Claim Team Fees' : 'Nothing to claim'}
-                  </button>
+                  {nativeTeamBuckets.length <= 1 ? (
+                    <button
+                      type="button"
+                      disabled={
+                        teamClaimable === 0n ||
+                        isClaimWriting ||
+                        isClaimConfirming ||
+                        !contractsReady ||
+                        !onConfiguredChain
+                      }
+                      onClick={() => {
+                        void handleClaim('team', zeroAddress, nativeTeamBuckets[0]?.deployment);
+                      }}
+                      className="pour-btn pour-btn-solid pour-btn-sm w-full justify-center disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      {teamClaimable > 0n ? 'Claim Team Fees' : 'Nothing to claim'}
+                    </button>
+                  ) : (
+                    <div className="flex flex-col gap-2">
+                      {nativeTeamBuckets.map((bucket) => (
+                        <button
+                          key={bucket.deployment.contracts.launchHook}
+                          type="button"
+                          disabled={
+                            isClaimWriting ||
+                            isClaimConfirming ||
+                            !contractsReady ||
+                            !onConfiguredChain
+                          }
+                          onClick={() => {
+                            void handleClaim('team', zeroAddress, bucket.deployment);
+                          }}
+                          className="pour-btn pour-btn-solid pour-btn-sm w-full justify-center disabled:cursor-not-allowed disabled:opacity-45"
+                        >
+                          Claim {formatHypeFromWei(bucket.amount, 6)} HYPE
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
 
               {erc20Claimables.length > 0 && (
                 <div className="pour-card divide-y divide-[var(--line)] overflow-hidden">
-                  {erc20Claimables.map(({ asset, refWei, teamWei }) => {
+                  {erc20Claimables.map(({ asset, refWei, teamWei, refBuckets, teamBuckets }) => {
                     const displayDigits = claimFractionDigits(asset.decimals);
                     return (
                       <div
@@ -539,8 +937,8 @@ export function PortfolioView() {
                               : ''}
                           </span>
                         </div>
-                        <div className="flex items-center gap-2">
-                          {refWei > 0n && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          {refBuckets.length === 1 && (
                             <button
                               type="button"
                               disabled={
@@ -550,14 +948,34 @@ export function PortfolioView() {
                                 !onConfiguredChain
                               }
                               onClick={() => {
-                                void handleClaim('referral', asset.address);
+                                void handleClaim('referral', asset.address, refBuckets[0]!.deployment);
                               }}
                               className="pour-btn pour-btn-sm text-xs disabled:opacity-45"
                             >
                               Claim {asset.symbol} Ref
                             </button>
                           )}
-                          {teamWei > 0n && (
+                          {refBuckets.length > 1 &&
+                            refBuckets.map((bucket) => (
+                              <button
+                                key={`${asset.address}-ref-${bucket.deployment.contracts.referralVault}`}
+                                type="button"
+                                disabled={
+                                  isClaimWriting ||
+                                  isClaimConfirming ||
+                                  !contractsReady ||
+                                  !onConfiguredChain
+                                }
+                                onClick={() => {
+                                  void handleClaim('referral', asset.address, bucket.deployment);
+                                }}
+                                className="pour-btn pour-btn-sm text-xs disabled:opacity-45"
+                              >
+                                Claim {formatTokenAmount(bucket.amount, asset.decimals, 6)}{' '}
+                                {asset.symbol} Ref
+                              </button>
+                            ))}
+                          {teamBuckets.length === 1 && (
                             <button
                               type="button"
                               disabled={
@@ -567,13 +985,33 @@ export function PortfolioView() {
                                 !onConfiguredChain
                               }
                               onClick={() => {
-                                void handleClaim('team', asset.address);
+                                void handleClaim('team', asset.address, teamBuckets[0]!.deployment);
                               }}
                               className="pour-btn pour-btn-sm text-xs disabled:opacity-45"
                             >
                               Claim {asset.symbol} Team
                             </button>
                           )}
+                          {teamBuckets.length > 1 &&
+                            teamBuckets.map((bucket) => (
+                              <button
+                                key={`${asset.address}-team-${bucket.deployment.contracts.launchHook}`}
+                                type="button"
+                                disabled={
+                                  isClaimWriting ||
+                                  isClaimConfirming ||
+                                  !contractsReady ||
+                                  !onConfiguredChain
+                                }
+                                onClick={() => {
+                                  void handleClaim('team', asset.address, bucket.deployment);
+                                }}
+                                className="pour-btn pour-btn-sm text-xs disabled:opacity-45"
+                              >
+                                Claim {formatTokenAmount(bucket.amount, asset.decimals, 6)}{' '}
+                                {asset.symbol} Team
+                              </button>
+                            ))}
                         </div>
                       </div>
                     );
@@ -718,7 +1156,11 @@ export function PortfolioView() {
                                       !onConfiguredChain
                                     }
                                     onClick={() => {
-                                      void handleClaim('dividend', getAddress(token.address));
+                                      void handleClaim(
+                                        'dividend',
+                                        getAddress(token.address),
+                                        resolveWebDeployment(webConfig, token.deployment),
+                                      );
                                     }}
                                     className="pour-btn pour-btn-solid pour-btn-sm text-xs disabled:opacity-45"
                                   >

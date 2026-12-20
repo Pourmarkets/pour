@@ -41,7 +41,7 @@ import {
   listCtoApplications,
   submitCtoApplication,
 } from '@/lib/api';
-import { getWebConfig } from '@/lib/config';
+import { getWebConfig, isDeploymentCtoSupported } from '@/lib/config';
 import { formatCountdown, formatDaysHours, shortenAddress } from '@/lib/format';
 import { formatWalletError } from '@/lib/walletError';
 import {
@@ -200,7 +200,10 @@ export function NativeCtoFlow({ initialToken = '', className = '' }: NativeCtoFl
     meta: { skipBlockRefresh: true },
   });
 
-  const tokenSummary = tokenDetailQuery.data?.data?.token ?? null;
+  const rawTokenSummary = tokenDetailQuery.data?.data?.token ?? null;
+  const tokenCtoSupported =
+    rawTokenSummary === null || isDeploymentCtoSupported(webConfig, rawTokenSummary.deployment);
+  const tokenSummary = rawTokenSummary !== null && tokenCtoSupported ? rawTokenSummary : null;
 
   const chainContractsSpec = useMemo(() => {
     const contracts: Array<{
@@ -228,7 +231,7 @@ export function NativeCtoFlow({ initialToken = '', className = '' }: NativeCtoFl
         abi: LAUNCH_HOOK_ABI,
         functionName: 'activeCtoProposalCount',
       });
-      if (validToken) {
+      if (validToken && tokenCtoSupported) {
         pendingIdx = contracts.length;
         contracts.push({
           address: hookAddress,
@@ -257,7 +260,7 @@ export function NativeCtoFlow({ initialToken = '', className = '' }: NativeCtoFl
       }
     }
     return { contracts, pendingIdx, applicantBalIdx, creatorBalIdx };
-  }, [connectedAddress, hookAddress, hookReady, tokenSummary?.creator, validToken]);
+  }, [connectedAddress, hookAddress, hookReady, tokenCtoSupported, tokenSummary?.creator, validToken]);
 
   const chainQuery = useReadContracts({
     contracts: chainContractsSpec.contracts,
@@ -365,6 +368,9 @@ export function NativeCtoFlow({ initialToken = '', className = '' }: NativeCtoFl
     if (!hookReady) {
       return 'On-chain CTO verification is unavailable right now.';
     }
+    if (rawTokenSummary !== null && !tokenCtoSupported) {
+      return 'This token is not eligible for community takeover.';
+    }
     if (!validToken || !tokenSummary) {
       return 'Enter a valid POUR token address to check eligibility.';
     }
@@ -404,7 +410,9 @@ export function NativeCtoFlow({ initialToken = '', className = '' }: NativeCtoFl
     isMode5,
     mounted,
     proposalActive,
+    rawTokenSummary,
     stakeEligible,
+    tokenCtoSupported,
     tokenSummary,
     validToken,
   ]);
@@ -580,6 +588,19 @@ export function NativeCtoFlow({ initialToken = '', className = '' }: NativeCtoFl
                 {tokenDetailQuery.isError
                   ? 'Could not load token details right now. Please try again.'
                   : 'No POUR token was found for this address.'}
+              </div>
+            )}
+
+          {validToken &&
+            !tokenDetailQuery.isLoading &&
+            rawTokenSummary !== null &&
+            !tokenCtoSupported && (
+              <div
+                role="alert"
+                data-testid="cto-unsupported-token"
+                className="rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-4 text-xs font-medium text-[var(--ink2)]"
+              >
+                This token is not eligible for community takeover.
               </div>
             )}
 
