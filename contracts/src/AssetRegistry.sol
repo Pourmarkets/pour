@@ -369,6 +369,8 @@ contract AssetRegistry is IAssetRegistry {
             revert PourErrors.InvalidRoute();
         }
 
+        // Only sqrtPriceX96 and observationCardinality from slot0 are needed for TWAP pool validation.
+        // forge-lint: disable-next-line(unused-return)
         try pool.slot0() returns (uint160 sqrtPriceX96_, int24, uint16, uint16 cardinality_, uint16, uint8, bool) {
             sqrtPriceX96 = sqrtPriceX96_;
             observationCardinality = cardinality_;
