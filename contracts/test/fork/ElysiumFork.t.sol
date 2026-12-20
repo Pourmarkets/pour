@@ -7,10 +7,14 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {IUnlockCallback} from "@uniswap/v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
+import {SafeCast} from "@uniswap/v4-core/src/libraries/SafeCast.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
-import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
+import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
+import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
+import {Currency, CurrencyLibrary} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {AssetRegistry} from "../../src/AssetRegistry.sol";
@@ -37,6 +41,7 @@ import {
     SplitRecipient,
     VaultMode
 } from "../../src/interfaces/IPourInterfaces.sol";
+import {LaunchHookMath} from "../../src/libraries/LaunchHookMath.sol";
 import {PourErrors} from "../../src/libraries/PourErrors.sol";
 import {VanityCloneLib} from "../../src/libraries/VanityCloneLib.sol";
 import {DeployPour} from "../../script/DeployPour.s.sol";
@@ -66,6 +71,69 @@ contract ForkSmartWallet {
         uint256 deadline
     ) external payable returns (uint256) {
         return router.buyExactHype{value: msg.value}(key, minOut, referrer, v3FeeTier, deadline);
+    }
+}
+
+/// @notice Minimal exact-in ERC-20 quote -> meme V4 swapper avoiding external HYPE/asset V4 pool price distortion.
+contract ForkDirectQuoteSwapper is IUnlockCallback {
+    using CurrencyLibrary for Currency;
+
+    IPoolManager public immutable poolManager;
+
+    constructor(IPoolManager poolManager_) {
+        poolManager = poolManager_;
+    }
+
+    function swapExactQuoteForToken(
+        PoolKey calldata key,
+        address quoteAsset,
+        address token,
+        bool tokenIsCurrency0,
+        uint256 quoteIn,
+        address recipient,
+        bytes calldata hookData
+    ) external returns (uint256 tokenOut) {
+        require(IERC20(quoteAsset).transferFrom(msg.sender, address(this), quoteIn), "XFER_IN_FAIL");
+        bytes memory res =
+            poolManager.unlock(abi.encode(key, quoteAsset, token, tokenIsCurrency0, quoteIn, recipient, hookData));
+        tokenOut = abi.decode(res, (uint256));
+    }
+
+    function unlockCallback(bytes calldata data) external override returns (bytes memory) {
+        require(msg.sender == address(poolManager), "ONLY_PM");
+        (
+            PoolKey memory key,
+            address quoteAsset,
+            address token,
+            bool tokenIsCurrency0,
+            uint256 quoteIn,
+            address recipient,
+            bytes memory hookData
+        ) = abi.decode(data, (PoolKey, address, address, bool, uint256, address, bytes));
+
+        Currency quoteCurrency = Currency.wrap(quoteAsset);
+        poolManager.sync(quoteCurrency);
+        require(IERC20(quoteAsset).transfer(address(poolManager), quoteIn), "SETTLE_XFER_FAIL");
+        require(poolManager.settle() == quoteIn, "SETTLE_MISMATCH");
+
+        bool zeroForOne = !tokenIsCurrency0;
+        BalanceDelta delta = poolManager.swap(
+            key,
+            IPoolManager.SwapParams({
+                zeroForOne: zeroForOne,
+                amountSpecified: -SafeCast.toInt256(quoteIn),
+                sqrtPriceLimitX96: zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
+            }),
+            hookData
+        );
+
+        int128 outDelta = zeroForOne ? delta.amount1() : delta.amount0();
+        require(outDelta > 0, "ZERO_OUT");
+        // Verified `outDelta > 0` immediately above.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        uint256 tokenOut = uint256(int256(outDelta));
+        poolManager.take(Currency.wrap(token), recipient, tokenOut);
+        return abi.encode(tokenOut);
     }
 }
 
@@ -1713,6 +1781,304 @@ contract ElysiumForkTest is Test {
         vm.prank(trader);
         s.dividendVault.claim(token);
         assertEq(IERC20(WNVDAX).balanceOf(trader) - traderBefore, claimable, "holder wNVDAx claim mismatch");
+    }
+
+    struct ArenaPairPool {
+        address token;
+        PoolId poolId;
+        PoolKey key;
+        bool tokenIsCurrency0;
+    }
+
+    /// @notice Proves multi-pair DailyArena accrual, safety guards (`BatchBelowMinimum`, `GasCostTooHigh`,
+    ///         `EmergencyFallbackUnavailable`), keeper + permissionless 24h conversions, and full epoch settlement
+    ///         across KNTQ (`$POUR` Mode 5), USDC (Mode 0), and wNVDAx (Mode 0) on the pinned Elysium mainnet fork.
+    function test_fork_multiPairArenaAccrualConversionLimitsAndSettlement() public {
+        ForkStack memory s = _deployForkStack();
+        ForkDirectQuoteSwapper directSwapper = new ForkDirectQuoteSwapper(IPoolManager(POOL_MANAGER));
+
+        ArenaPairPool memory pourPool = _launchPourKntqPool(s, 4_000_000);
+        ArenaPairPool memory usdcPool = _launchDirectQuoteMode0Pool(s, USDC, "Arena Dollar", "AUSD", 4_300_000);
+        ArenaPairPool memory nvdaPool = _launchDirectQuoteMode0Pool(s, WNVDAX, "Arena Nvidia", "ANVDA", 4_600_000);
+
+        // 1. Small referred Zap buys accrue Arena pot fees on all 3 non-HYPE assets, all below 0.05 HYPE.
+        vm.deal(trader, 50 ether);
+        vm.startPrank(trader, trader);
+        assertGt(
+            s.zapRouter.buyExactHype{value: 1 ether}(pourPool.key, 1, referrer, 3000, vm.getBlockTimestamp() + 60), 0
+        );
+        assertGt(
+            s.zapRouter.buyExactHype{value: 1 ether}(usdcPool.key, 1, referrer, 3000, vm.getBlockTimestamp() + 60), 0
+        );
+        assertGt(
+            s.zapRouter.buyExactHype{value: 1 ether}(nvdaPool.key, 1, referrer, 3000, vm.getBlockTimestamp() + 60), 0
+        );
+        vm.stopPrank();
+        _flushArenaAssetPots(s.hook);
+
+        uint256 kntqSmall = s.dailyArena.pendingAssetPot(KNTQ);
+        uint256 usdcSmall = s.dailyArena.pendingAssetPot(USDC);
+        uint256 nvdaSmall = s.dailyArena.pendingAssetPot(WNVDAX);
+        assertGt(kntqSmall, 0, "KNTQ arena pot must accrue");
+        assertGt(usdcSmall, 0, "USDC arena pot must accrue");
+        assertGt(nvdaSmall, 0, "wNVDAx arena pot must accrue");
+
+        // 2. Below 0.05 HYPE minBatchHype -> reverts BatchBelowMinimum and leaves pendingAssetPot untouched.
+        vm.prank(keeper);
+        vm.expectRevert(PourErrors.BatchBelowMinimum.selector);
+        s.dailyArena.convertAssetToHype(KNTQ, kntqSmall, 1, vm.getBlockTimestamp() + 60);
+        assertEq(s.dailyArena.pendingAssetPot(KNTQ), kntqSmall, "below-min KNTQ pot must stay untouched");
+
+        // 3. No safe price floor (default DeployPour USDC has neither collar nor TWAP) -> EmergencyFallbackUnavailable.
+        vm.expectRevert(PourErrors.EmergencyFallbackUnavailable.selector);
+        s.dailyArena.quoteSafeAssetToHypeMinOut(USDC, usdcSmall);
+        vm.prank(keeper);
+        vm.expectRevert(PourErrors.EmergencyFallbackUnavailable.selector);
+        s.dailyArena.convertAssetToHype(USDC, usdcSmall, 1, vm.getBlockTimestamp() + 60);
+        assertEq(s.dailyArena.pendingAssetPot(USDC), usdcSmall, "uncollared USDC pot must stay untouched");
+
+        // Configure canonical live V3 WHYPE/USDC TWAP pool on USDC so safe USDC->HYPE conversions are enabled.
+        _configureUsdcTwapPool(s.registry);
+
+        // 4. Push wNVDAx above 0.05 HYPE now so its 24h emergency conversion clock starts ticking.
+        assertGt(_directBuyQuote(directSwapper, nvdaPool, WNVDAX, 90 ether, referrer), 0);
+        _flushArenaAssetPots(s.hook);
+        assertGt(s.dailyArena.assetAboveMinSince(WNVDAX), 0, "wNVDAx above-min timer must arm");
+
+        address randomCaller = makeAddr("randomArenaCaller");
+        vm.prank(randomCaller);
+        vm.expectRevert(PourErrors.EmergencyNotReady.selector);
+        s.dailyArena.emergencyConvertAssetToHype(WNVDAX);
+
+        // 5. Warp 24h into next epoch and execute permissionless emergencyConvertAssetToHype on wNVDAx.
+        vm.warp(vm.getBlockTimestamp() + s.dailyArena.EMERGENCY_CONVERT_DELAY() + 1);
+        uint256 epoch = s.dailyArena.currentEpoch();
+        vm.txGasPrice(0.5 gwei);
+
+        uint256 nvdaPotBeforeEmergency = s.dailyArena.pendingAssetPot(WNVDAX);
+        uint256 potBeforeNvda = s.dailyArena.epochPot(epoch);
+        vm.prank(randomCaller);
+        s.dailyArena.emergencyConvertAssetToHype(WNVDAX);
+        uint256 nvdaHypeConverted = s.dailyArena.epochPot(epoch) - potBeforeNvda;
+        assertGt(nvdaHypeConverted, 0.05 ether, "emergency wNVDAx conversion must add > 0.05 HYPE");
+        assertEq(s.dailyArena.pendingAssetPot(WNVDAX), 0, "wNVDAx pot must drain after emergency conversion");
+
+        // 6. Generate qualifying epoch volume on KNTQ ($POUR) and USDC with 15 unique referred buyers.
+        for (uint256 i; i < 15; ++i) {
+            address buyer = makeAddr(string.concat("arenaBuyer_", vm.toString(i)));
+            vm.deal(buyer, 1 ether);
+            vm.prank(buyer, buyer);
+            assertGt(
+                s.zapRouter.buyExactHype{value: 0.5 ether}(pourPool.key, 1, referrer, 3000, vm.getBlockTimestamp() + 60),
+                0
+            );
+        }
+        assertEq(s.dailyArena.epochTokenUniqueBuyers(epoch, pourPool.token), 15, "15 unique buyers required");
+        assertEq(s.dailyArena.epochRefUniqueUsers(epoch, referrer), 15, "15 unique referred buyers required");
+
+        assertGt(_directBuyQuote(directSwapper, pourPool, KNTQ, 55_000 ether, referrer), 0);
+        assertGt(_directBuyQuote(directSwapper, usdcPool, USDC, 12_000e6, referrer), 0);
+        _flushArenaAssetPots(s.hook);
+
+        uint256 kntqPotReady = s.dailyArena.pendingAssetPot(KNTQ);
+        uint256 usdcPotReady = s.dailyArena.pendingAssetPot(USDC);
+
+        // 7. Gas > 5% of converted HYPE value (100 gwei * 250k = 0.025 HYPE > 5% of ~0.11 HYPE) -> GasCostTooHigh.
+        vm.txGasPrice(100 gwei);
+        vm.prank(keeper);
+        vm.expectRevert(PourErrors.GasCostTooHigh.selector);
+        s.dailyArena.convertAssetToHype(KNTQ, kntqPotReady, 1, vm.getBlockTimestamp() + 60);
+        assertEq(s.dailyArena.pendingAssetPot(KNTQ), kntqPotReady, "gas-capped KNTQ pot must stay untouched");
+
+        // 8. Reset gas to 0.5 gwei and convert KNTQ and USDC via keeper convertAssetToHype.
+        vm.txGasPrice(0.5 gwei);
+        uint256 kntqHypeConverted = _keeperConvertArenaAsset(s.dailyArena, epoch, KNTQ, kntqPotReady);
+        uint256 usdcHypeConverted = _keeperConvertArenaAsset(s.dailyArena, epoch, USDC, usdcPotReady);
+
+        uint256 totalEpochPot = s.dailyArena.epochPot(epoch);
+        assertEq(
+            totalEpochPot,
+            nvdaHypeConverted + kntqHypeConverted + usdcHypeConverted,
+            "epochPot must equal exact sum of converted KNTQ + USDC + wNVDAx HYPE"
+        );
+
+        // 9. Propose winner + top referrer, finalize epoch, claim referrer HYPE, and dispatch + burn $POUR buyback.
+        (uint256 winnerQueued, uint256 refPrize, uint256 rolledSurplus, uint256 winnerPourBurned) =
+            _settleAndVerifyArenaEpoch(s, epoch, pourPool.token, totalEpochPot);
+
+        console2.log("=== Multi-Pair DailyArena Fork Conversion & Settlement ===");
+        console2.log("wNVDAxEmergencyIn:    ", nvdaPotBeforeEmergency);
+        console2.log("wNVDAxEmergencyHype:  ", nvdaHypeConverted);
+        console2.log("kntqKeeperIn:         ", kntqPotReady);
+        console2.log("kntqKeeperHype:       ", kntqHypeConverted);
+        console2.log("usdcKeeperIn:         ", usdcPotReady);
+        console2.log("usdcKeeperHype:       ", usdcHypeConverted);
+        console2.log("totalEpochPotHype:    ", totalEpochPot);
+        console2.log("winnerBuybackHype:    ", winnerQueued);
+        console2.log("referrerPrizeHype:    ", refPrize);
+        console2.log("surplusRolledHype:    ", rolledSurplus);
+        console2.log("winnerPourBurned:     ", winnerPourBurned);
+    }
+
+    function _launchPourKntqPool(ForkStack memory s, uint256 saltStart) internal returns (ArenaPairPool memory p) {
+        SplitRecipient[] memory splits = new SplitRecipient[](2);
+        splits[0] = SplitRecipient({account: makeAddr("arenaPourMarketing"), bps: LaunchHookMath.POUR_SPLIT_MARKETING_BPS});
+        splits[1] = SplitRecipient({account: makeAddr("arenaPourTreasury"), bps: LaunchHookMath.POUR_SPLIT_TREASURY_BPS});
+
+        (bytes32 salt,) = _mineClientSalt(address(s.memeImpl), address(s.factory), creator, saltStart);
+        vm.prank(creator);
+        (address token, bytes32 rawPoolId) = s.factory.launch(
+            LaunchParams({
+                name: "POUR Arena",
+                symbol: "POUR",
+                quoteAsset: KNTQ,
+                totalFeeBps: 100,
+                antiSniperEnabled: false,
+                vaultMode: VaultMode.POUR_SPLIT,
+                dividendRewardAsset: KNTQ,
+                xHandleHash: bytes32(0),
+                teamSplits: splits,
+                ctoOriginAddress: address(0),
+                userSalt: salt,
+                saltSig: "",
+                saltDeadline: 0,
+                devBuyQuote: 0,
+                minDevTokensOut: 0
+            })
+        );
+        p = _loadArenaPairPool(s.hook, token, rawPoolId);
+    }
+
+    function _launchDirectQuoteMode0Pool(
+        ForkStack memory s,
+        address quoteAsset,
+        string memory name_,
+        string memory symbol_,
+        uint256 saltStart
+    ) internal returns (ArenaPairPool memory p) {
+        (bytes32 salt,) = _mineClientSalt(address(s.memeImpl), address(s.factory), creator, saltStart);
+        vm.prank(creator);
+        (address token, bytes32 rawPoolId) = s.factory.launch(
+            LaunchParams({
+                name: name_,
+                symbol: symbol_,
+                quoteAsset: quoteAsset,
+                totalFeeBps: 200,
+                antiSniperEnabled: false,
+                vaultMode: VaultMode.HARD_ASSET_DIVIDEND,
+                dividendRewardAsset: quoteAsset,
+                xHandleHash: bytes32(0),
+                teamSplits: new SplitRecipient[](0),
+                ctoOriginAddress: address(0),
+                userSalt: salt,
+                saltSig: "",
+                saltDeadline: 0,
+                devBuyQuote: 0,
+                minDevTokensOut: 0
+            })
+        );
+        p = _loadArenaPairPool(s.hook, token, rawPoolId);
+    }
+
+    function _loadArenaPairPool(LaunchHook hook, address token, bytes32 rawPoolId)
+        internal
+        view
+        returns (ArenaPairPool memory p)
+    {
+        PoolId poolId = PoolId.wrap(rawPoolId);
+        (Currency c0, Currency c1, uint24 fee, int24 tickSpacing, IHooks hooks_) = hook.poolKeys(poolId);
+        (,,,,,,,, bool tokenIsCurrency0,,,) = hook.poolConfigs(poolId);
+        p = ArenaPairPool({
+            token: token,
+            poolId: poolId,
+            key: PoolKey({currency0: c0, currency1: c1, fee: fee, tickSpacing: tickSpacing, hooks: hooks_}),
+            tokenIsCurrency0: tokenIsCurrency0
+        });
+    }
+
+    function _configureUsdcTwapPool(AssetRegistry registry) internal {
+        DeployPour deploy = new DeployPour();
+        AssetConfig memory usdcCfg = registry.getAssetConfig(USDC);
+        usdcCfg.twapPool = deploy.ELYSIUM_V3_WHYPE_USDC_500();
+        vm.prank(governance);
+        registry.setAssetConfig(USDC, usdcCfg);
+    }
+
+    function _directBuyQuote(
+        ForkDirectQuoteSwapper swapper,
+        ArenaPairPool memory p,
+        address quoteAsset,
+        uint256 quoteIn,
+        address ref
+    ) internal returns (uint256 tokenOut) {
+        deal(quoteAsset, trader, quoteIn);
+        vm.startPrank(trader, trader);
+        IERC20(quoteAsset).approve(address(swapper), quoteIn);
+        tokenOut = swapper.swapExactQuoteForToken(
+            p.key, quoteAsset, p.token, p.tokenIsCurrency0, quoteIn, trader, abi.encode(ref)
+        );
+        vm.stopPrank();
+    }
+
+    function _flushArenaAssetPots(LaunchHook hook) internal {
+        if (hook.pendingArenaAssetPot(KNTQ) > 0) hook.flushArenaAssetPot(KNTQ);
+        if (hook.pendingArenaAssetPot(USDC) > 0) hook.flushArenaAssetPot(USDC);
+        if (hook.pendingArenaAssetPot(WNVDAX) > 0) hook.flushArenaAssetPot(WNVDAX);
+    }
+
+    function _keeperConvertArenaAsset(DailyArena dailyArena, uint256 epoch, address asset, uint256 amount)
+        internal
+        returns (uint256 hypeReceived)
+    {
+        (uint256 safeMin,) = dailyArena.quoteSafeAssetToHypeMinOut(asset, amount);
+        assertGt(safeMin, 0, "safeMinHypeOut must be positive");
+        uint256 potBefore = dailyArena.epochPot(epoch);
+        vm.prank(keeper);
+        dailyArena.convertAssetToHype(asset, amount, safeMin, block.timestamp + 60);
+        hypeReceived = dailyArena.epochPot(epoch) - potBefore;
+        assertGe(hypeReceived, safeMin, "converted HYPE must satisfy safeMinHypeOut");
+        assertEq(dailyArena.pendingAssetPot(asset), 0, "converted asset pot must drain");
+    }
+
+    function _settleAndVerifyArenaEpoch(ForkStack memory s, uint256 epoch, address pourToken, uint256 totalEpochPot)
+        internal
+        returns (uint256 winnerQueued, uint256 refPrize, uint256 rolledSurplus, uint256 winnerPourBurned)
+    {
+        uint256 epochEnd = (epoch + 1) * s.dailyArena.EPOCH_DURATION();
+        vm.warp(epochEnd + 1);
+        s.dailyArena.proposeTokenWinner(epoch, pourToken);
+        s.dailyArena.proposeTopReferrer(epoch, referrer);
+
+        vm.warp(epochEnd + s.dailyArena.CHALLENGE_WINDOW() + 1);
+        uint256 nextEpoch = s.dailyArena.currentEpoch();
+        uint256 nextPotBefore = s.dailyArena.epochPot(nextEpoch);
+        s.dailyArena.finalizeEpoch(epoch);
+
+        winnerQueued = s.dailyArena.pendingWinnerBuybackHype(pourToken);
+        refPrize = s.dailyArena.claimablePrizes(referrer);
+        rolledSurplus = s.dailyArena.epochPot(nextEpoch) - nextPotBefore;
+
+        assertGt(winnerQueued, 0, "winner buyback must be > 0 from converted non-HYPE pot");
+        assertGt(refPrize, 0, "referrer prize must be > 0 from converted non-HYPE pot");
+        assertEq(winnerQueued + refPrize + rolledSurplus, totalEpochPot, "zero funds lost in Arena settlement");
+        assertEq(address(s.dailyArena).balance, totalEpochPot, "DailyArena HYPE balance mismatch");
+
+        uint256 refHypeBefore = referrer.balance;
+        vm.prank(referrer);
+        s.dailyArena.claimPrize();
+        assertEq(referrer.balance - refHypeBefore, refPrize, "referrer HYPE prize payout mismatch");
+
+        vm.prank(keeper);
+        s.dailyArena.dispatchWinnerBuyback(pourToken, winnerQueued, 1, vm.getBlockTimestamp() + 60);
+        uint256 pendingKntqBuyback = s.hook.tokenBuybackPending(pourToken, KNTQ);
+        assertGt(pendingKntqBuyback, 0, "winner buyback must convert HYPE to KNTQ on LaunchHook");
+
+        uint256 deadBefore = IERC20(pourToken).balanceOf(s.hook.DEAD_ADDRESS());
+        vm.prank(keeper);
+        s.hook.executeTokenBuybackBurn(pourToken, pendingKntqBuyback, 1, vm.getBlockTimestamp() + 60);
+        winnerPourBurned = IERC20(pourToken).balanceOf(s.hook.DEAD_ADDRESS()) - deadBefore;
+        assertGt(winnerPourBurned, 0, "winner buyback must burn real $POUR to DEAD_ADDRESS");
+        assertEq(address(s.dailyArena).balance, rolledSurplus, "remaining Arena HYPE must equal exact rollover surplus");
     }
 
     function _launchForkPool(

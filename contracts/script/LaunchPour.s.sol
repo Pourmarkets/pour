@@ -3,17 +3,35 @@ pragma solidity 0.8.28;
 
 import {Script} from "forge-std/Script.sol";
 import {console2} from "forge-std/console2.sol";
+import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
+import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {FixedPoint96} from "@uniswap/v4-core/src/libraries/FixedPoint96.sol";
+import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
+import {SqrtPriceMath} from "@uniswap/v4-core/src/libraries/SqrtPriceMath.sol";
+import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
+import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
+import {Currency, CurrencyLibrary} from "@uniswap/v4-core/src/types/Currency.sol";
+import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
+import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {LaunchFactory} from "../src/LaunchFactory.sol";
 import {LaunchHook} from "../src/LaunchHook.sol";
 import {HardAssetDividendVault} from "../src/HardAssetDividendVault.sol";
-import {LaunchParams, SplitRecipient, VaultMode} from "../src/interfaces/IPourInterfaces.sol";
+import {ZapRouter} from "../src/ZapRouter.sol";
+import {AssetConfig, LaunchParams, SplitRecipient, VaultMode} from "../src/interfaces/IPourInterfaces.sol";
 import {LaunchHookMath} from "../src/libraries/LaunchHookMath.sol";
 import {VanityCloneLib} from "../src/libraries/VanityCloneLib.sol";
 
 /// @title LaunchPour
-/// @notice Safe, dry-run-by-default launch script for the `$POUR` pool (`VaultMode.POUR_SPLIT`, Mode 5).
+/// @notice Safe, dry-run-by-default launch script for the `$POUR` pool (`VaultMode.POUR_SPLIT`, Mode 5, KNTQ quote).
 contract LaunchPour is Script {
+    using PoolIdLibrary for PoolKey;
+    using StateLibrary for IPoolManager;
+
     uint256 private constant BPS_DENOMINATOR = LaunchHookMath.BPS_DENOMINATOR;
+    uint16 public constant DEFAULT_DEV_BUY_SLIPPAGE_BPS = 200;
+    uint24 private constant HYPE_KNTQ_V4_FEE = 3000;
+    int24 private constant HYPE_KNTQ_V4_TICK_SPACING = 60;
+    uint256 private constant V4_FEE_DENOMINATOR = 1_000_000;
     uint256 private constant MAX_SALT_NONCES = 500_000;
     bytes32 private constant CONFIRM_YES_HASH = keccak256("yes");
 
@@ -37,6 +55,8 @@ contract LaunchPour is Script {
         bool antiSniperEnabled;
         uint256 devBuyQuote;
         uint256 minDevTokensOut;
+        uint256 devBuyHype;
+        uint16 devBuySlippageBps;
         bytes32 userSalt;
         bool lockFee;
         bool confirmLaunch;
@@ -59,8 +79,17 @@ contract LaunchPour is Script {
         bool antiSniperEnabled;
         uint256 devBuyQuote;
         uint256 minDevTokensOut;
+        uint256 devBuyHype;
+        uint16 devBuySlippageBps;
         bool lockFee;
         bool confirmLaunch;
+    }
+
+    /// @notice Dry-run and broadcast slippage quote for an optional HYPE-funded `$POUR` dev buy.
+    struct DevBuyEstimate {
+        uint256 expectedKntq;
+        uint256 expectedPour;
+        uint256 minPourOut;
     }
 
     /// @notice Loads launch inputs from environment variables and executes dry-run or confirmed launch.
@@ -103,7 +132,9 @@ contract LaunchPour is Script {
         require(treasury != governance, "POUR_LAUNCH:TREASURY_IS_GOVERNANCE");
         require(marketing != keeper, "POUR_LAUNCH:MARKETING_IS_KEEPER");
         require(treasury != keeper, "POUR_LAUNCH:TREASURY_IS_KEEPER");
-        require(input.quoteAsset == address(0), "POUR_LAUNCH:QUOTE_MUST_BE_HYPE");
+
+        address expectedQuote = factory.pourQuoteAsset();
+        require(expectedQuote != address(0) && input.quoteAsset == expectedQuote, "POUR_LAUNCH:QUOTE_MUST_BE_KNTQ");
         require(
             input.totalFeeBps == 100 || input.totalFeeBps == 200 || input.totalFeeBps == 300
                 || input.totalFeeBps == 500,
@@ -119,25 +150,28 @@ contract LaunchPour is Script {
             "POUR_LAUNCH:INVALID_POUR_SPLIT_BPS"
         );
 
-        cfg = ValidatedConfig({
-            factory: input.factory,
-            hook: hookAddr,
-            memeTokenImpl: memeTokenImpl,
-            governance: governance,
-            keeper: keeper,
-            launcher: launcher,
-            marketingWallet: marketing,
-            treasuryWallet: treasury,
-            name: input.name,
-            symbol: input.symbol,
-            quoteAsset: input.quoteAsset,
-            totalFeeBps: input.totalFeeBps,
-            antiSniperEnabled: input.antiSniperEnabled,
-            devBuyQuote: input.devBuyQuote,
-            minDevTokensOut: input.minDevTokensOut,
-            lockFee: input.lockFee,
-            confirmLaunch: input.confirmLaunch
-        });
+        uint16 slippageBps = input.devBuySlippageBps == 0 ? DEFAULT_DEV_BUY_SLIPPAGE_BPS : input.devBuySlippageBps;
+        require(slippageBps < BPS_DENOMINATOR, "POUR_LAUNCH:INVALID_SLIPPAGE_BPS");
+
+        cfg.factory = input.factory;
+        cfg.hook = hookAddr;
+        cfg.memeTokenImpl = memeTokenImpl;
+        cfg.governance = governance;
+        cfg.keeper = keeper;
+        cfg.launcher = launcher;
+        cfg.marketingWallet = marketing;
+        cfg.treasuryWallet = treasury;
+        cfg.name = input.name;
+        cfg.symbol = input.symbol;
+        cfg.quoteAsset = input.quoteAsset;
+        cfg.totalFeeBps = input.totalFeeBps;
+        cfg.antiSniperEnabled = input.antiSniperEnabled;
+        cfg.devBuyQuote = input.devBuyQuote;
+        cfg.minDevTokensOut = input.minDevTokensOut;
+        cfg.devBuyHype = input.devBuyHype;
+        cfg.devBuySlippageBps = slippageBps;
+        cfg.lockFee = input.lockFee;
+        cfg.confirmLaunch = input.confirmLaunch;
     }
 
     /// @notice Verifies a caller-supplied `userSalt` or deterministically mines one predicting `0x...901d`.
@@ -176,6 +210,54 @@ contract LaunchPour is Script {
         revert("POUR_LAUNCH:VANITY_SALT_NOT_FOUND");
     }
 
+    /// @notice Estimates expected KNTQ, expected `$POUR`, and slippage-protected `minPourOut` for a HYPE dev buy.
+    function estimateDevBuy(ValidatedConfig memory cfg, address predictedToken)
+        public
+        view
+        returns (DevBuyEstimate memory est)
+    {
+        if (cfg.devBuyHype == 0) {
+            return est;
+        }
+
+        LaunchFactory factory = LaunchFactory(payable(cfg.factory));
+        IPoolManager pm = factory.poolManager();
+        PoolKey memory hypeKntqKey = PoolKey({
+            currency0: CurrencyLibrary.ADDRESS_ZERO,
+            currency1: Currency.wrap(cfg.quoteAsset),
+            fee: HYPE_KNTQ_V4_FEE,
+            tickSpacing: HYPE_KNTQ_V4_TICK_SPACING,
+            hooks: IHooks(address(0))
+        });
+
+        // Only `sqrtPriceX96` is needed for the dry-run KNTQ estimate.
+        // forge-lint: disable-next-line(unused-return)
+        (uint160 sqrtPriceX96,,,) = pm.getSlot0(hypeKntqKey.toId());
+        require(sqrtPriceX96 > 0, "POUR_LAUNCH:HYPE_KNTQ_POOL_UNINITIALIZED");
+
+        uint256 hypeAfterFee = FullMath.mulDiv(cfg.devBuyHype, V4_FEE_DENOMINATOR - HYPE_KNTQ_V4_FEE, V4_FEE_DENOMINATOR);
+        if (sqrtPriceX96 <= type(uint128).max) {
+            uint256 ratioX192 = uint256(sqrtPriceX96) * uint256(sqrtPriceX96);
+            est.expectedKntq = FullMath.mulDiv(hypeAfterFee, ratioX192, uint256(1) << 192);
+        } else {
+            uint256 ratioX128 = FullMath.mulDiv(sqrtPriceX96, sqrtPriceX96, uint256(1) << 64);
+            est.expectedKntq = FullMath.mulDiv(hypeAfterFee, ratioX128, uint256(1) << 128);
+        }
+        require(est.expectedKntq > 0, "POUR_LAUNCH:ZERO_EXPECTED_KNTQ");
+
+        uint256 netKntq =
+            FullMath.mulDiv(est.expectedKntq, BPS_DENOMINATOR - uint256(cfg.totalFeeBps), BPS_DENOMINATOR);
+        AssetConfig memory qCfg = factory.assetRegistry().getAssetConfig(cfg.quoteAsset);
+        est.expectedPour =
+            _estimateSingleSidedBuyOut(qCfg, factory.FIXED_SUPPLY(), predictedToken < cfg.quoteAsset, netKntq);
+        require(est.expectedPour > 0, "POUR_LAUNCH:ZERO_EXPECTED_POUR");
+
+        uint256 computedMin =
+            FullMath.mulDiv(est.expectedPour, BPS_DENOMINATOR - uint256(cfg.devBuySlippageBps), BPS_DENOMINATOR);
+        est.minPourOut = cfg.minDevTokensOut > 0 ? cfg.minDevTokensOut : computedMin;
+        require(est.minPourOut > 0, "POUR_LAUNCH:ZERO_MIN_POUR_OUT");
+    }
+
     /// @notice Validates inputs, mines or verifies the vanity salt, and constructs `LaunchParams`.
     function prepareLaunch(LaunchPourInput memory input)
         public
@@ -192,19 +274,19 @@ contract LaunchPour is Script {
         params = LaunchParams({
             name: cfg.name,
             symbol: cfg.symbol,
-            quoteAsset: address(0),
+            quoteAsset: cfg.quoteAsset,
             totalFeeBps: cfg.totalFeeBps,
             antiSniperEnabled: cfg.antiSniperEnabled,
             vaultMode: VaultMode.POUR_SPLIT,
-            dividendRewardAsset: address(0),
+            dividendRewardAsset: cfg.quoteAsset,
             xHandleHash: bytes32(0),
             teamSplits: teamSplits,
             ctoOriginAddress: address(0),
             userSalt: userSalt,
             saltSig: "",
             saltDeadline: 0,
-            devBuyQuote: cfg.devBuyQuote,
-            minDevTokensOut: cfg.minDevTokensOut
+            devBuyQuote: 0,
+            minDevTokensOut: 0
         });
     }
 
@@ -212,7 +294,8 @@ contract LaunchPour is Script {
     function executeLaunch(LaunchPourInput memory input) public returns (address token, bytes32 poolId, bool launched) {
         (ValidatedConfig memory cfg, LaunchParams memory params, bytes32 userSalt, address predictedToken) =
             prepareLaunch(input);
-        _logSummary(cfg, userSalt, predictedToken);
+        DevBuyEstimate memory devEst = estimateDevBuy(cfg, predictedToken);
+        _logSummary(cfg, devEst, userSalt, predictedToken);
 
         if (!cfg.confirmLaunch) {
             console2.log("Status: DRY RUN ONLY (set CONFIRM_POUR_LAUNCH=yes to broadcast)");
@@ -225,12 +308,25 @@ contract LaunchPour is Script {
             vm.startBroadcast(cfg.launcher);
         }
 
-        (token, poolId) = LaunchFactory(payable(cfg.factory)).launch{value: cfg.devBuyQuote}(params);
+        (token, poolId) = LaunchFactory(payable(cfg.factory)).launch(params);
         require(token == predictedToken, "POUR_LAUNCH:PREDICTED_TOKEN_MISMATCH");
         require(
             VanityCloneLib.hasSuffix(token, VanityCloneLib.DEFAULT_VANITY_SUFFIX, VanityCloneLib.DEFAULT_VANITY_MASK),
             "POUR_LAUNCH:INVALID_VANITY_SALT"
         );
+
+        uint256 devPourReceived;
+        if (cfg.devBuyHype > 0) {
+            LaunchHook hook = LaunchHook(payable(cfg.hook));
+            (Currency c0, Currency c1, uint24 fee, int24 tickSpacing, IHooks hooks_) = hook.poolKeys(PoolId.wrap(poolId));
+            PoolKey memory poolKey =
+                PoolKey({currency0: c0, currency1: c1, fee: fee, tickSpacing: tickSpacing, hooks: hooks_});
+            // Broadcast deadline window tolerates minor validator timestamp drift.
+            // forge-lint: disable-next-line(block-timestamp)
+            devPourReceived = ZapRouter(payable(hook.zapRouter())).buyExactHype{value: cfg.devBuyHype}(
+                poolKey, devEst.minPourOut, address(0), HYPE_KNTQ_V4_FEE, block.timestamp + 300
+            );
+        }
 
         if (cfg.lockFee) {
             LaunchHook(payable(cfg.hook)).lockFeePermanently(poolId);
@@ -241,6 +337,9 @@ contract LaunchPour is Script {
         console2.log("Status:   LAUNCHED");
         console2.log("Token:   ", token);
         console2.log("PoolId:  ", vm.toString(poolId));
+        if (cfg.devBuyHype > 0) {
+            console2.log("Dev buy $POUR received:", devPourReceived);
+        }
         return (token, poolId, true);
     }
 
@@ -250,34 +349,79 @@ contract LaunchPour is Script {
             feeBpsRaw == 100 || feeBpsRaw == 200 || feeBpsRaw == 300 || feeBpsRaw == 500, "POUR_LAUNCH:INVALID_FEE_TIER"
         );
 
+        uint256 slippageRaw = vm.envOr("POUR_DEV_BUY_SLIPPAGE_BPS", uint256(DEFAULT_DEV_BUY_SLIPPAGE_BPS));
+        require(slippageRaw > 0 && slippageRaw < BPS_DENOMINATOR, "POUR_LAUNCH:INVALID_SLIPPAGE_BPS");
+
+        address factoryAddr = vm.envOr("POUR_LAUNCH_FACTORY", address(0));
+        string memory quoteRaw = vm.envOr("POUR_QUOTE_ASSET", string(""));
+        address quoteAsset;
+        if (bytes(quoteRaw).length > 0) {
+            quoteAsset = vm.parseAddress(quoteRaw);
+        } else if (factoryAddr != address(0) && factoryAddr.code.length > 0) {
+            quoteAsset = LaunchFactory(payable(factoryAddr)).pourQuoteAsset();
+        }
+
         string memory confirm = vm.envOr("CONFIRM_POUR_LAUNCH", string(""));
         uint256 launcherPk = vm.envOr("POUR_LAUNCHER_PRIVATE_KEY", uint256(0));
 
-        input = LaunchPourInput({
-            factory: vm.envOr("POUR_LAUNCH_FACTORY", address(0)),
-            launcherPk: launcherPk,
-            launcher: launcherPk != 0 ? vm.addr(launcherPk) : address(0),
-            marketingWalletRaw: vm.envOr("POUR_MARKETING_WALLET", string("")),
-            marketingWallet: address(0),
-            treasuryWalletRaw: vm.envOr("POUR_TREASURY_WALLET", string("")),
-            treasuryWallet: address(0),
-            name: vm.envOr("POUR_LAUNCH_NAME", string("POUR")),
-            symbol: vm.envOr("POUR_LAUNCH_SYMBOL", string("POUR")),
-            quoteAsset: address(0),
-            // Validated above to be one of `{100, 200, 300, 500}`.
+        input.factory = factoryAddr;
+        input.launcherPk = launcherPk;
+        input.launcher = launcherPk != 0 ? vm.addr(launcherPk) : address(0);
+        input.marketingWalletRaw = vm.envOr("POUR_MARKETING_WALLET", string(""));
+        input.treasuryWalletRaw = vm.envOr("POUR_TREASURY_WALLET", string(""));
+        input.name = vm.envOr("POUR_LAUNCH_NAME", string("POUR"));
+        input.symbol = vm.envOr("POUR_LAUNCH_SYMBOL", string("POUR"));
+        input.quoteAsset = quoteAsset;
+        // Validated above to be one of `{100, 200, 300, 500}`.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        input.totalFeeBps = uint16(feeBpsRaw);
+        input.burnBps = LaunchHookMath.POUR_SPLIT_BURN_BPS;
+        input.dividendBps = LaunchHookMath.POUR_SPLIT_DIVIDEND_BPS;
+        input.marketingBps = LaunchHookMath.POUR_SPLIT_MARKETING_BPS;
+        input.treasuryBps = LaunchHookMath.POUR_SPLIT_TREASURY_BPS;
+        input.antiSniperEnabled = vm.envOr("POUR_LAUNCH_ANTI_SNIPER", false);
+        input.devBuyQuote = vm.envOr("POUR_LAUNCH_DEV_BUY_WEI", uint256(0));
+        input.minDevTokensOut = vm.envOr("POUR_LAUNCH_MIN_DEV_OUT", uint256(0));
+        input.devBuyHype = vm.envOr("POUR_DEV_BUY_HYPE", uint256(0));
+        // Validated above to be in `(0, BPS_DENOMINATOR)`.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        input.devBuySlippageBps = uint16(slippageRaw);
+        input.userSalt = vm.envOr("POUR_LAUNCH_USER_SALT", bytes32(0));
+        input.lockFee = vm.envOr("POUR_LAUNCH_LOCK_FEE", true);
+        input.confirmLaunch = keccak256(bytes(confirm)) == CONFIRM_YES_HASH;
+    }
+
+    function _estimateSingleSidedBuyOut(
+        AssetConfig memory qCfg,
+        uint256 fixedSupply,
+        bool tokenIsCurrency0,
+        uint256 netQuoteIn
+    ) internal pure returns (uint256 expectedPour) {
+        int24 tickLower = tokenIsCurrency0 ? -qCfg.startTick : qCfg.startTick - qCfg.lpRangeTicks;
+        int24 tickUpper = tokenIsCurrency0 ? tickLower + qCfg.lpRangeTicks : qCfg.startTick;
+        uint160 sqrtLower = TickMath.getSqrtPriceAtTick(tickLower);
+        uint160 sqrtUpper = TickMath.getSqrtPriceAtTick(tickUpper);
+
+        if (!tokenIsCurrency0) {
+            uint256 liq256 = FullMath.mulDiv(fixedSupply, FixedPoint96.Q96, uint256(sqrtUpper) - uint256(sqrtLower));
+            require(liq256 > 0 && liq256 <= type(uint128).max, "POUR_LAUNCH:INVALID_POOL_LIQUIDITY");
+            // Bounded by `<= type(uint128).max` immediately above.
             // forge-lint: disable-next-line(unsafe-typecast)
-            totalFeeBps: uint16(feeBpsRaw),
-            burnBps: LaunchHookMath.POUR_SPLIT_BURN_BPS,
-            dividendBps: LaunchHookMath.POUR_SPLIT_DIVIDEND_BPS,
-            marketingBps: LaunchHookMath.POUR_SPLIT_MARKETING_BPS,
-            treasuryBps: LaunchHookMath.POUR_SPLIT_TREASURY_BPS,
-            antiSniperEnabled: vm.envOr("POUR_LAUNCH_ANTI_SNIPER", false),
-            devBuyQuote: vm.envOr("POUR_LAUNCH_DEV_BUY_WEI", uint256(0)),
-            minDevTokensOut: vm.envOr("POUR_LAUNCH_MIN_DEV_OUT", uint256(0)),
-            userSalt: vm.envOr("POUR_LAUNCH_USER_SALT", bytes32(0)),
-            lockFee: vm.envOr("POUR_LAUNCH_LOCK_FEE", true),
-            confirmLaunch: keccak256(bytes(confirm)) == CONFIRM_YES_HASH
-        });
+            uint128 liq = uint128(liq256);
+            uint160 sqrtNext = SqrtPriceMath.getNextSqrtPriceFromAmount0RoundingUp(sqrtUpper, liq, netQuoteIn, true);
+            if (sqrtNext < sqrtLower) sqrtNext = sqrtLower;
+            expectedPour = SqrtPriceMath.getAmount1Delta(sqrtNext, sqrtUpper, liq, false);
+        } else {
+            uint256 intermediate = FullMath.mulDiv(sqrtLower, sqrtUpper, FixedPoint96.Q96);
+            uint256 liq256 = FullMath.mulDiv(fixedSupply, intermediate, uint256(sqrtUpper) - uint256(sqrtLower));
+            require(liq256 > 0 && liq256 <= type(uint128).max, "POUR_LAUNCH:INVALID_POOL_LIQUIDITY");
+            // Bounded by `<= type(uint128).max` immediately above.
+            // forge-lint: disable-next-line(unsafe-typecast)
+            uint128 liq = uint128(liq256);
+            uint160 sqrtNext = SqrtPriceMath.getNextSqrtPriceFromAmount1RoundingDown(sqrtLower, liq, netQuoteIn, true);
+            if (sqrtNext > sqrtUpper) sqrtNext = sqrtUpper;
+            expectedPour = SqrtPriceMath.getAmount0Delta(sqrtLower, sqrtNext, liq, false);
+        }
     }
 
     function _resolveWallet(string memory raw, address fallbackAddr, string memory zeroErr, string memory checksumErr)
@@ -295,23 +439,33 @@ contract LaunchPour is Script {
         return fallbackAddr;
     }
 
-    function _logSummary(ValidatedConfig memory cfg, bytes32 userSalt, address predictedToken) internal pure {
+    function _logSummary(
+        ValidatedConfig memory cfg,
+        DevBuyEstimate memory devEst,
+        bytes32 userSalt,
+        address predictedToken
+    ) internal pure {
         console2.log("=== POUR_SPLIT Launch Summary ===");
-        console2.log("Factory:            ", cfg.factory);
-        console2.log("LaunchHook:         ", cfg.hook);
-        console2.log("Launcher:           ", cfg.launcher);
-        console2.log("Name:               ", cfg.name);
-        console2.log("Symbol:             ", cfg.symbol);
-        console2.log("Fee tier (bps):     ", uint256(cfg.totalFeeBps));
-        console2.log("Quote asset:        HYPE (0x0000000000000000000000000000000000000000)");
-        console2.log("Anti-sniper:        ", cfg.antiSniperEnabled);
-        console2.log("Dev buy (wei):      ", cfg.devBuyQuote);
-        console2.log("Marketing wallet:   ", cfg.marketingWallet, "(1500 bps)");
-        console2.log("Treasury wallet:    ", cfg.treasuryWallet, "(1500 bps)");
-        console2.log("Burn share (bps):   ", uint256(LaunchHookMath.POUR_SPLIT_BURN_BPS));
-        console2.log("Dividend HYPE (bps):", uint256(LaunchHookMath.POUR_SPLIT_DIVIDEND_BPS));
-        console2.log("Lock fee permanently:", cfg.lockFee);
-        console2.log("User salt:          ", vm.toString(userSalt));
-        console2.log("Predicted token:    ", predictedToken);
+        console2.log("Factory:              ", cfg.factory);
+        console2.log("LaunchHook:           ", cfg.hook);
+        console2.log("Launcher:             ", cfg.launcher);
+        console2.log("Name:                 ", cfg.name);
+        console2.log("Symbol:               ", cfg.symbol);
+        console2.log("Fee tier (bps):       ", uint256(cfg.totalFeeBps));
+        console2.log("Quote asset (KNTQ):   ", cfg.quoteAsset);
+        console2.log("Dividend asset (KNTQ):", cfg.quoteAsset);
+        console2.log("Anti-sniper:          ", cfg.antiSniperEnabled);
+        console2.log("POUR_DEV_BUY_HYPE:    ", cfg.devBuyHype);
+        console2.log("Expected KNTQ out:    ", devEst.expectedKntq);
+        console2.log("Expected $POUR out:   ", devEst.expectedPour);
+        console2.log("Min $POUR out:        ", devEst.minPourOut);
+        console2.log("Dev buy slippage bps: ", uint256(cfg.devBuySlippageBps));
+        console2.log("Marketing wallet:     ", cfg.marketingWallet, "(1500 bps)");
+        console2.log("Treasury wallet:      ", cfg.treasuryWallet, "(1500 bps)");
+        console2.log("Burn share (bps):     ", uint256(LaunchHookMath.POUR_SPLIT_BURN_BPS));
+        console2.log("Dividend KNTQ (bps):  ", uint256(LaunchHookMath.POUR_SPLIT_DIVIDEND_BPS));
+        console2.log("Lock fee permanently: ", cfg.lockFee);
+        console2.log("User salt:            ", vm.toString(userSalt));
+        console2.log("Predicted token:      ", predictedToken);
     }
 }
