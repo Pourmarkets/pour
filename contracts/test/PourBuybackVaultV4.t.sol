@@ -255,6 +255,8 @@ contract PourBuybackVaultV4Test is Test {
         registry.setAssetConfig(address(tokenA), cfg);
         registry.setPairRoute(address(khype), address(0), oneHopRoute);
         registry.setPairRoute(address(tokenA), address(0), twoHopRoute);
+        registry.setInitialCollarBounds(address(0), address(khype), 0.5e18, 2e18);
+        registry.setInitialCollarBounds(address(0), address(tokenA), 0.5e18, 2e18);
         vm.stopPrank();
     }
 

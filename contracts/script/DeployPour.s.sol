@@ -372,6 +372,7 @@ contract DeployPour is Script {
         dailyArena.setHookOnce(address(hook));
         pourBuybackVault.setHookOnce(address(hook));
         filler.setDividendVaultOnce(address(dividendVault));
+        filler.setAssetRegistryOnce(address(registry));
 
         // 5. Post-deploy wiring assertions guaranteeing zero unwired dependencies.
         _verifyWiring(
@@ -670,17 +671,24 @@ contract DeployPour is Script {
             registry.setAssetConfigsBatch(assets, configs);
             if (seedMainnetAssets) {
                 ExtendedRateBound[12] memory coreBounds = canonicalMainnetCoreRateBounds();
+                address[] memory coreQuotes = new address[](coreBounds.length);
+                address[] memory coreRewards = new address[](coreBounds.length);
+                uint256[] memory coreMins = new uint256[](coreBounds.length);
+                uint256[] memory coreMaxs = new uint256[](coreBounds.length);
                 for (uint256 i = 0; i < coreBounds.length; ++i) {
-                    ExtendedRateBound memory b = coreBounds[i];
-                    filler.setRateBounds(b.quote, b.reward, b.minRateE18, b.maxRateE18);
+                    coreQuotes[i] = coreBounds[i].quote;
+                    coreRewards[i] = coreBounds[i].reward;
+                    coreMins[i] = coreBounds[i].minRateE18;
+                    coreMaxs[i] = coreBounds[i].maxRateE18;
                 }
+                registry.setInitialCollarBoundsBatch(coreQuotes, coreRewards, coreMins, coreMaxs);
                 _applyExtendedMainnetRoutes(registry, filler);
             }
             require(registry.configuredAssets().length == assets.length, "ASSET_SEED_MISMATCH");
             console2.log("Seeded AssetRegistry entries directly:", assets.length);
             console2.log("=== Post-Deploy Checklist (Direct Governance Setup Complete) ===");
             console2.log(
-                "  1. AssetRegistry configs, 90 Uniswap V4 routes, and HardAssetFiller bounds were executed during deploy on",
+                "  1. AssetRegistry configs, 90 Uniswap V4 routes, and 40 bounded collar bounds were executed during deploy on",
                 address(registry)
             );
             console2.log(
@@ -1268,9 +1276,19 @@ contract DeployPour is Script {
         }
         {
             ExtendedRateBound[28] memory bounds = _extendedMainnetRateBounds();
+            address[] memory extQuotes = new address[](bounds.length);
+            address[] memory extRewards = new address[](bounds.length);
+            uint256[] memory extMins = new uint256[](bounds.length);
+            uint256[] memory extMaxs = new uint256[](bounds.length);
             for (uint256 i; i < bounds.length; ++i) {
-                filler.setRateBounds(bounds[i].quote, bounds[i].reward, bounds[i].minRateE18, bounds[i].maxRateE18);
+                extQuotes[i] = bounds[i].quote;
+                extRewards[i] = bounds[i].reward;
+                extMins[i] = bounds[i].minRateE18;
+                extMaxs[i] = bounds[i].maxRateE18;
             }
+            registry.setInitialCollarBoundsBatch(extQuotes, extRewards, extMins, extMaxs);
+            // Keep `filler` parameter referenced for external-governance parity without changing helper signature.
+            require(address(filler.assetRegistry()) == address(registry), "FILLER_REGISTRY_UNWIRED");
         }
     }
 
@@ -1302,7 +1320,7 @@ contract DeployPour is Script {
             ExtendedRateBound[28] memory bounds = _extendedMainnetRateBounds();
             for (uint256 i; i < bounds.length; ++i) {
                 _logRateBoundsTx(
-                    fillerAddr,
+                    registryAddr,
                     bounds[i].label,
                     bounds[i].quote,
                     bounds[i].reward,
@@ -1310,11 +1328,13 @@ contract DeployPour is Script {
                     bounds[i].maxRateE18
                 );
             }
+            // Keep `fillerAddr` parameter referenced without changing helper signature.
+            require(fillerAddr != address(0), "ZERO_FILLER");
         }
     }
 
     function _logRateBoundsTx(
-        address fillerAddr,
+        address registryAddr,
         string memory label,
         address quoteAsset,
         address rewardAsset,
@@ -1322,9 +1342,9 @@ contract DeployPour is Script {
         uint256 maxRateE18
     ) internal pure {
         bytes memory data = abi.encodeCall(
-            HardAssetFiller.setRateBounds, (quoteAsset, rewardAsset, minRateE18, maxRateE18)
+            AssetRegistry.setInitialCollarBounds, (quoteAsset, rewardAsset, minRateE18, maxRateE18)
         );
-        console2.log(label, fillerAddr);
+        console2.log(label, registryAddr);
         console2.logBytes(data);
     }
 

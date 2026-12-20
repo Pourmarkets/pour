@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.28;
 
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
@@ -13,8 +14,10 @@ import {Currency, CurrencyLibrary} from "@uniswap/v4-core/src/types/Currency.sol
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {
+    ArenaAssetConfig,
     AssetConfig,
     IAssetRegistry,
+    IHardAssetFiller,
     ILaunchHook,
     IPourBuybackVault,
     ISwapRouter02,
@@ -22,6 +25,7 @@ import {
     PairRoute,
     RouteVenue
 } from "./interfaces/IPourInterfaces.sol";
+import {DailyArenaLib} from "./libraries/DailyArenaLib.sol";
 import {PourErrors} from "./libraries/PourErrors.sol";
 
 /// @title PourBuybackVault
@@ -405,12 +409,25 @@ contract PourBuybackVault is IPourBuybackVault, IUnlockCallback, ReentrancyGuard
             }
 
             if (route.venue == RouteVenue.V4) {
+                // Only `safeMinHypeOut` is needed; spot output is already incorporated into `safeMinHypeOut`.
+                // forge-lint: disable-start(unused-return)
+                (uint256 safeMinHypeOut,) = DailyArenaLib.quoteSafeAssetToHypeMinOut(
+                    assetRegistry,
+                    poolManager,
+                    IHardAssetFiller(address(0)),
+                    asset,
+                    clipAmount,
+                    ArenaAssetConfig({minBatchHype: 0, maxGasShareBps: 0, maxImpactBps: assetCfg.maxImpactBps})
+                );
+                // forge-lint: disable-end(unused-return)
+                uint256 effectiveMinHypeOut = Math.max(safeMinHypeOut, minHypeOut);
+
                 pendingErc20[asset] -= clipAmount;
                 // uint40 unix timestamp will not overflow for >34,000 years.
                 // forge-lint: disable-next-line(unsafe-typecast)
                 lastConvertAt[asset] = uint40(block.timestamp);
 
-                uint256 v4Received = _swapViaV4(asset, address(0), route, clipAmount, minHypeOut);
+                uint256 v4Received = _swapViaV4(asset, address(0), route, clipAmount, effectiveMinHypeOut);
                 pendingHype += v4Received;
                 // Emitted under `nonReentrant` after V4 swap settles exact `v4Received` native HYPE.
                 // forge-lint: disable-next-line(reentrancy-events)
@@ -509,12 +526,21 @@ contract PourBuybackVault is IPourBuybackVault, IUnlockCallback, ReentrancyGuard
             revert PourErrors.CooldownActive();
         }
 
+        AssetConfig memory quoteCfg = assetRegistry.getAssetConfig(quoteAsset);
+        // Only `safeMinQuoteOut` is needed; spot output is already incorporated into `safeMinQuoteOut`.
+        // forge-lint: disable-start(unused-return)
+        (uint256 safeMinQuoteOut,) = DailyArenaLib.quoteSafeHypeToAssetMinOut(
+            assetRegistry, poolManager, IHardAssetFiller(address(0)), quoteAsset, clipAmount, quoteCfg.maxImpactBps
+        );
+        // forge-lint: disable-end(unused-return)
+        uint256 effectiveMinQuoteOut = Math.max(safeMinQuoteOut, minQuoteOut);
+
         pendingHype -= clipAmount;
         // uint40 unix timestamp will not overflow for >34,000 years.
         // forge-lint: disable-next-line(unsafe-typecast)
         lastConvertAt[address(0)] = uint40(block.timestamp);
 
-        uint256 received = _swapViaV4(address(0), quoteAsset, route, clipAmount, minQuoteOut);
+        uint256 received = _swapViaV4(address(0), quoteAsset, route, clipAmount, effectiveMinQuoteOut);
         pendingErc20[quoteAsset] += received;
 
         // Emitted under `nonReentrant` after V4 swap settles exact `received` quote tokens.

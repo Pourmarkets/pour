@@ -15,6 +15,7 @@ import {PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {
     ArenaAssetConfig,
+    AssetConfig,
     IAssetRegistry,
     IHardAssetFiller,
     PairRoute,
@@ -33,7 +34,7 @@ interface IUniswapV3PoolTwapMinimal {
 }
 
 /// @title DailyArenaLib
-/// @notice External delegatecall library handling multi-pair V4/TWAP pricing and V4 swap settlement for `DailyArena`.
+/// @notice External delegatecall library handling flash-loan-resistant V4/TWAP/collar price floors and V4 swap settlement.
 library DailyArenaLib {
     using SafeERC20 for IERC20;
     using CurrencyLibrary for Currency;
@@ -42,9 +43,10 @@ library DailyArenaLib {
 
     uint256 private constant BPS_DENOMINATOR = 10_000;
     uint256 private constant RATE_PRECISION = 1e18;
+    uint16 internal constant MAX_IMPACT_BPS = 300;
     uint32 internal constant TWAP_WINDOW = 1800;
 
-    /// @notice Computes the flash-loan-resistant minimum `HYPE` output and live V4 spot output for an ERC-20 clip.
+    /// @notice Computes the flash-loan-resistant minimum `HYPE` output and live V4 spot output for an `asset -> HYPE` clip.
     function quoteSafeAssetToHypeMinOut(
         IAssetRegistry assetRegistry,
         IPoolManager poolManager,
@@ -55,18 +57,19 @@ library DailyArenaLib {
     ) external view returns (uint256 safeMinHypeOut, uint256 spotHypeOut) {
         if (asset == address(0)) revert PourErrors.ZeroAddress();
         if (clipAmount == 0) revert PourErrors.ZeroAmount();
+        if (cfg.maxImpactBps == 0 || cfg.maxImpactBps > MAX_IMPACT_BPS) revert PourErrors.InvalidImpactCap();
 
         PairRoute memory route = assetRegistry.getPairRoute(asset, address(0));
         if (route.venue != RouteVenue.V4) revert PourErrors.InvalidRoute();
 
-        spotHypeOut = _quoteV4SpotToHype(poolManager, asset, route, clipAmount);
+        spotHypeOut = _quoteV4Spot(poolManager, asset, address(0), route, clipAmount);
 
         uint256 impactFactor = BPS_DENOMINATOR - uint256(cfg.maxImpactBps);
 
         uint256 collarMin = 0;
         // Only the upper asset-per-HYPE bound (`maxRateE18`) is needed for the conservative HYPE output floor.
         // forge-lint: disable-next-line(unused-return)
-        (, uint256 maxAssetPerHypeE18) = filler.rateBounds(address(0), asset);
+        (, uint256 maxAssetPerHypeE18) = _getCollarBounds(assetRegistry, filler, address(0), asset);
         if (maxAssetPerHypeE18 > 0) {
             uint256 collarHype = FullMath.mulDiv(clipAmount, RATE_PRECISION, maxAssetPerHypeE18);
             collarMin = FullMath.mulDiv(collarHype, impactFactor, BPS_DENOMINATOR);
@@ -75,7 +78,7 @@ library DailyArenaLib {
         uint256 twapMin = 0;
         address twapPool = route.twapPool != address(0) ? route.twapPool : assetRegistry.getAssetConfig(asset).twapPool;
         if (twapPool != address(0)) {
-            uint256 twapHype = _quoteTwapHype(assetRegistry, twapPool, asset, clipAmount);
+            uint256 twapHype = _quoteTwap(assetRegistry, twapPool, asset, address(0), clipAmount);
             twapMin = FullMath.mulDiv(twapHype, impactFactor, BPS_DENOMINATOR);
         }
 
@@ -84,6 +87,156 @@ library DailyArenaLib {
         uint256 spotMin = FullMath.mulDiv(spotHypeOut, impactFactor, BPS_DENOMINATOR);
         safeMinHypeOut = Math.max(Math.max(collarMin, twapMin), spotMin);
         if (safeMinHypeOut == 0) revert PourErrors.EmergencyFallbackUnavailable();
+    }
+
+    /// @notice Computes the flash-loan-resistant minimum `asset` output and live V4 spot output for a `HYPE -> asset` clip.
+    function quoteSafeHypeToAssetMinOut(
+        IAssetRegistry assetRegistry,
+        IPoolManager poolManager,
+        IHardAssetFiller filler,
+        address asset,
+        uint256 clipAmount,
+        uint16 maxImpactBps
+    ) external view returns (uint256 safeMinAssetOut, uint256 spotAssetOut) {
+        if (asset == address(0)) revert PourErrors.ZeroAddress();
+        if (clipAmount == 0) revert PourErrors.ZeroAmount();
+        if (maxImpactBps == 0 || maxImpactBps > MAX_IMPACT_BPS) revert PourErrors.InvalidImpactCap();
+
+        PairRoute memory route = assetRegistry.getPairRoute(address(0), asset);
+        if (route.venue != RouteVenue.V4) revert PourErrors.InvalidRoute();
+
+        spotAssetOut = _quoteV4Spot(poolManager, address(0), asset, route, clipAmount);
+
+        uint256 impactFactor = BPS_DENOMINATOR - uint256(maxImpactBps);
+
+        uint256 collarMin = 0;
+        // Only the lower asset-per-HYPE bound (`minRateE18`) is needed for the conservative asset output floor.
+        // forge-lint: disable-next-line(unused-return)
+        (uint256 minAssetPerHypeE18,) = _getCollarBounds(assetRegistry, filler, address(0), asset);
+        if (minAssetPerHypeE18 > 0) {
+            uint256 collarAsset = FullMath.mulDiv(clipAmount, minAssetPerHypeE18, RATE_PRECISION);
+            collarMin = FullMath.mulDiv(collarAsset, impactFactor, BPS_DENOMINATOR);
+        }
+
+        uint256 twapMin = 0;
+        address twapPool = route.twapPool != address(0) ? route.twapPool : assetRegistry.getAssetConfig(asset).twapPool;
+        if (twapPool != address(0)) {
+            uint256 twapAsset = _quoteTwap(assetRegistry, twapPool, address(0), asset, clipAmount);
+            twapMin = FullMath.mulDiv(twapAsset, impactFactor, BPS_DENOMINATOR);
+        }
+
+        if (collarMin == 0 && twapMin == 0) revert PourErrors.EmergencyFallbackUnavailable();
+
+        uint256 spotMin = FullMath.mulDiv(spotAssetOut, impactFactor, BPS_DENOMINATOR);
+        safeMinAssetOut = Math.max(Math.max(collarMin, twapMin), spotMin);
+        if (safeMinAssetOut == 0) revert PourErrors.EmergencyFallbackUnavailable();
+    }
+
+    /// @notice Computes the flash-loan-resistant V4 output floor for any `(quoteAsset, rewardAsset)` dividend swap.
+    function quoteSafePairMinOut(
+        IAssetRegistry assetRegistry,
+        IPoolManager poolManager,
+        IHardAssetFiller filler,
+        address quoteAsset,
+        address rewardAsset,
+        AssetConfig memory quoteCfg,
+        AssetConfig memory rewardCfg,
+        PairRoute memory route,
+        uint256 clipAmount
+    ) external view returns (uint256 minRewardOut) {
+        if (rewardCfg.maxImpactBps == 0 || rewardCfg.maxImpactBps > MAX_IMPACT_BPS) {
+            revert PourErrors.InvalidImpactCap();
+        }
+        uint256 impactFactor = BPS_DENOMINATOR - uint256(rewardCfg.maxImpactBps);
+
+        uint256 refFloor = 0;
+        if (quoteAsset == address(0)) {
+            // HYPE -> rewardAsset
+            // forge-lint: disable-next-line(unused-return)
+            (uint256 minRateE18,) = _getCollarBounds(assetRegistry, filler, address(0), rewardAsset);
+            if (minRateE18 > 0) {
+                refFloor = FullMath.mulDiv(clipAmount, minRateE18, RATE_PRECISION);
+            }
+            address twapPool = route.twapPool != address(0) ? route.twapPool : rewardCfg.twapPool;
+            if (twapPool != address(0)) {
+                uint256 twapOut = _quoteTwap(assetRegistry, twapPool, address(0), rewardAsset, clipAmount);
+                refFloor = Math.max(refFloor, FullMath.mulDiv(twapOut, impactFactor, BPS_DENOMINATOR));
+            }
+        } else if (rewardAsset == address(0)) {
+            // quoteAsset -> HYPE
+            // forge-lint: disable-next-line(unused-return)
+            (, uint256 maxRateE18) = _getCollarBounds(assetRegistry, filler, address(0), quoteAsset);
+            if (maxRateE18 > 0) {
+                refFloor = FullMath.mulDiv(clipAmount, RATE_PRECISION, maxRateE18);
+            }
+            address twapPool = route.twapPool != address(0) ? route.twapPool : quoteCfg.twapPool;
+            if (twapPool != address(0)) {
+                uint256 twapOut = _quoteTwap(assetRegistry, twapPool, quoteAsset, address(0), clipAmount);
+                refFloor = Math.max(refFloor, FullMath.mulDiv(twapOut, impactFactor, BPS_DENOMINATOR));
+            }
+        } else {
+            // Cross-asset quoteAsset -> rewardAsset: prefer direct collar/TWAP, else compose via HYPE legs.
+            // forge-lint: disable-next-line(unused-return)
+            (uint256 directMinRateE18,) = _getCollarBounds(assetRegistry, filler, quoteAsset, rewardAsset);
+            if (directMinRateE18 > 0) {
+                refFloor = FullMath.mulDiv(clipAmount, directMinRateE18, RATE_PRECISION);
+            }
+            if (route.twapPool != address(0)) {
+                uint256 twapOut = _quoteTwap(assetRegistry, route.twapPool, quoteAsset, rewardAsset, clipAmount);
+                refFloor = Math.max(refFloor, FullMath.mulDiv(twapOut, impactFactor, BPS_DENOMINATOR));
+            }
+            if (refFloor == 0) {
+                uint256 leg1Hype = 0;
+                // forge-lint: disable-next-line(unused-return)
+                (, uint256 maxQuotePerHypeE18) = _getCollarBounds(assetRegistry, filler, address(0), quoteAsset);
+                if (maxQuotePerHypeE18 > 0) {
+                    leg1Hype = FullMath.mulDiv(clipAmount, RATE_PRECISION, maxQuotePerHypeE18);
+                }
+                if (quoteCfg.twapPool != address(0)) {
+                    uint256 twapHype = _quoteTwap(assetRegistry, quoteCfg.twapPool, quoteAsset, address(0), clipAmount);
+                    leg1Hype = Math.max(leg1Hype, FullMath.mulDiv(twapHype, impactFactor, BPS_DENOMINATOR));
+                }
+                if (leg1Hype > 0) {
+                    // forge-lint: disable-next-line(unused-return)
+                    (uint256 minRewardPerHypeE18,) = _getCollarBounds(assetRegistry, filler, address(0), rewardAsset);
+                    if (minRewardPerHypeE18 > 0) {
+                        refFloor = FullMath.mulDiv(leg1Hype, minRewardPerHypeE18, RATE_PRECISION);
+                    }
+                    if (rewardCfg.twapPool != address(0)) {
+                        uint256 twapRew =
+                            _quoteTwap(assetRegistry, rewardCfg.twapPool, address(0), rewardAsset, leg1Hype);
+                        refFloor = Math.max(refFloor, FullMath.mulDiv(twapRew, impactFactor, BPS_DENOMINATOR));
+                    }
+                }
+            }
+        }
+
+        if (refFloor == 0) revert PourErrors.EmergencyFallbackUnavailable();
+
+        if (route.venue == RouteVenue.V4) {
+            uint256 spotOut = _quoteV4Spot(poolManager, quoteAsset, rewardAsset, route, clipAmount);
+            uint256 spotMinOut = FullMath.mulDiv(spotOut, impactFactor, BPS_DENOMINATOR);
+            minRewardOut = Math.max(refFloor, spotMinOut);
+        } else {
+            minRewardOut = refFloor;
+        }
+        if (minRewardOut == 0) revert PourErrors.EmergencyFallbackUnavailable();
+    }
+
+    /// @notice Computes the 30-minute Uniswap V3 TWAP minimum output discounted by `maxImpactBps`.
+    function quoteTwapMinOut(
+        IAssetRegistry assetRegistry,
+        address twapPool,
+        address quoteAsset,
+        address rewardAsset,
+        uint256 clipAmount,
+        uint16 maxImpactBps
+    ) external view returns (uint256 minRewardOut) {
+        if (twapPool == address(0)) revert PourErrors.EmergencyFallbackUnavailable();
+        if (maxImpactBps == 0 || maxImpactBps > MAX_IMPACT_BPS) revert PourErrors.InvalidImpactCap();
+        uint256 expectedOut = _quoteTwap(assetRegistry, twapPool, quoteAsset, rewardAsset, clipAmount);
+        minRewardOut = FullMath.mulDiv(expectedOut, BPS_DENOMINATOR - uint256(maxImpactBps), BPS_DENOMINATOR);
+        if (minRewardOut == 0) revert PourErrors.SlippageExceeded();
     }
 
     /// @notice Conservatively estimates native `HYPE` value of `amount` of `asset` without reverting.
@@ -99,7 +252,7 @@ library DailyArenaLib {
         uint256 spotHype = _tryQuoteV4SpotToHype(assetRegistry, poolManager, asset, amount);
         // Only the upper asset-per-HYPE bound (`maxRateE18`) is needed for conservative buyer valuation.
         // forge-lint: disable-next-line(unused-return)
-        (, uint256 maxAssetPerHypeE18) = filler.rateBounds(address(0), asset);
+        (, uint256 maxAssetPerHypeE18) = _getCollarBounds(assetRegistry, filler, address(0), asset);
         if (maxAssetPerHypeE18 > 0) {
             uint256 collarHype = FullMath.mulDiv(amount, RATE_PRECISION, maxAssetPerHypeE18);
             if (spotHype == 0) return collarHype;
@@ -119,7 +272,7 @@ library DailyArenaLib {
         return _tryQuoteV4SpotToHype(assetRegistry, poolManager, asset, amountIn);
     }
 
-    /// @notice Executes 1-hop or 2-hop V4 swap settlement in `DailyArena`'s `unlockCallback` context.
+    /// @notice Executes 1-hop or 2-hop V4 swap settlement inside a caller's `unlockCallback` context.
     function executeV4UnlockCallback(IPoolManager poolManager, bytes calldata data) external returns (bytes memory) {
         (address tokenIn, address tokenOut, PairRoute memory route, uint256 amountIn) =
             abi.decode(data, (address, address, PairRoute, uint256));
@@ -144,6 +297,21 @@ library DailyArenaLib {
         return abi.encode(amountOut);
     }
 
+    /// @dev Resolves collar bounds preferring canonical `AssetRegistry`, falling back to `HardAssetFiller` when unset.
+    function _getCollarBounds(
+        IAssetRegistry assetRegistry,
+        IHardAssetFiller filler,
+        address quoteAsset,
+        address rewardAsset
+    ) internal view returns (uint256 minRateE18, uint256 maxRateE18) {
+        // `lastRecenteredAt` is unused when computing price floors.
+        // forge-lint: disable-next-line(unused-return)
+        (minRateE18, maxRateE18,) = assetRegistry.getCollarBounds(quoteAsset, rewardAsset);
+        if (minRateE18 == 0 && address(filler) != address(0)) {
+            (minRateE18, maxRateE18) = filler.rateBounds(quoteAsset, rewardAsset);
+        }
+    }
+
     function _tryQuoteV4SpotToHype(
         IAssetRegistry assetRegistry,
         IPoolManager poolManager,
@@ -163,19 +331,21 @@ library DailyArenaLib {
         return out1 == address(0) ? amt1 : 0;
     }
 
-    function _quoteV4SpotToHype(IPoolManager poolManager, address asset, PairRoute memory route, uint256 amountIn)
-        internal
-        view
-        returns (uint256)
-    {
-        (bool ok1, address out1, uint256 amt1) = _tryQuoteV4HopSpot(poolManager, route.hop1, asset, amountIn);
+    function _quoteV4Spot(
+        IPoolManager poolManager,
+        address tokenIn,
+        address tokenOut,
+        PairRoute memory route,
+        uint256 amountIn
+    ) internal view returns (uint256) {
+        (bool ok1, address out1, uint256 amt1) = _tryQuoteV4HopSpot(poolManager, route.hop1, tokenIn, amountIn);
         if (!ok1) revert PourErrors.InsufficientLiquidity();
         if (route.hasHop2) {
             (bool ok2, address out2, uint256 amt2) = _tryQuoteV4HopSpot(poolManager, route.hop2, out1, amt1);
-            if (!ok2 || out2 != address(0)) revert PourErrors.InvalidRoute();
+            if (!ok2 || out2 != tokenOut) revert PourErrors.InvalidRoute();
             return amt2;
         }
-        if (out1 != address(0)) revert PourErrors.InvalidRoute();
+        if (out1 != tokenOut) revert PourErrors.InvalidRoute();
         return amt1;
     }
 
@@ -204,19 +374,24 @@ library DailyArenaLib {
         return (true, tokenOut, _quoteFromSqrtPriceX96(sqrtPriceX96, zeroForOne, amountIn));
     }
 
-    function _quoteTwapHype(IAssetRegistry assetRegistry, address twapPool, address asset, uint256 clipAmount)
-        internal
-        view
-        returns (uint256)
-    {
+    function _quoteTwap(
+        IAssetRegistry assetRegistry,
+        address twapPool,
+        address quoteAsset,
+        address rewardAsset,
+        uint256 clipAmount
+    ) internal view returns (uint256) {
         address whypeAddr = assetRegistry.whype();
+        address tokenIn = quoteAsset == address(0) ? whypeAddr : quoteAsset;
+        address tokenOut = rewardAsset == address(0) ? whypeAddr : rewardAsset;
+
         address poolToken0 = IUniswapV3PoolTwapMinimal(twapPool).token0();
         address poolToken1 = IUniswapV3PoolTwapMinimal(twapPool).token1();
 
         bool zeroForOne;
-        if (asset == poolToken0 && whypeAddr == poolToken1) {
+        if (tokenIn == poolToken0 && tokenOut == poolToken1) {
             zeroForOne = true;
-        } else if (asset == poolToken1 && whypeAddr == poolToken0) {
+        } else if (tokenIn == poolToken1 && tokenOut == poolToken0) {
             zeroForOne = false;
         } else {
             revert PourErrors.InsufficientLiquidity();

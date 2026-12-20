@@ -5,7 +5,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
-import {IHardAssetFiller} from "./interfaces/IPourInterfaces.sol";
+import {IAssetRegistry, IHardAssetFiller} from "./interfaces/IPourInterfaces.sol";
 import {PourErrors} from "./libraries/PourErrors.sol";
 
 /// @title HardAssetFiller
@@ -64,6 +64,9 @@ contract HardAssetFiller is IHardAssetFiller, ReentrancyGuard {
     /// @notice Canonical `HardAssetDividendVault` authorized to invoke `fillQuoteToAsset`.
     address public dividendVault;
 
+    /// @notice Optional canonical `AssetRegistry` supplying bounded re-centerable price collars.
+    IAssetRegistry public assetRegistry;
+
     /// @notice Configured exchange rate per `(quoteAsset, rewardAsset)` pair (`address(0)` denotes native `HYPE`).
     mapping(address quoteAsset => mapping(address rewardAsset => RateConfig)) public rates;
 
@@ -81,6 +84,9 @@ contract HardAssetFiller is IHardAssetFiller, ReentrancyGuard {
 
     /// @notice Emitted once when the canonical `HardAssetDividendVault` is permanently bound.
     event DividendVaultSet(address indexed vault);
+
+    /// @notice Emitted once when the canonical `AssetRegistry` is permanently bound for bounded collars.
+    event AssetRegistrySet(address indexed registry);
 
     /// @notice Emitted whenever governance configures or updates keeper rate bounds for a pair.
     event RateBoundsUpdated(
@@ -165,7 +171,35 @@ contract HardAssetFiller is IHardAssetFiller, ReentrancyGuard {
         emit DividendVaultSet(vault);
     }
 
+    /// @notice Permanently binds the canonical `AssetRegistry` supplying bounded collars for rate validation.
+    /// @param registry Non-zero `AssetRegistry` address.
+    function setAssetRegistryOnce(address registry) external {
+        if (msg.sender != deployer && msg.sender != governance) revert PourErrors.Unauthorized();
+        if (address(assetRegistry) != address(0)) revert PourErrors.ConfigLocked();
+        if (registry == address(0) || registry.code.length == 0) revert PourErrors.ZeroAddress();
+
+        assetRegistry = IAssetRegistry(registry);
+        emit AssetRegistrySet(registry);
+    }
+
+    /// @notice Returns the effective `[minRateE18, maxRateE18]` collar, preferring `assetRegistry` when initialized.
+    function effectiveRateBounds(address quoteAsset, address rewardAsset)
+        public
+        view
+        returns (uint256 minRateE18, uint256 maxRateE18)
+    {
+        if (address(assetRegistry) != address(0)) {
+            // Only min/max bounds are needed; lastRecenteredAt is unused during rate validation.
+            // forge-lint: disable-next-line(unused-return)
+            (minRateE18, maxRateE18,) = assetRegistry.getCollarBounds(quoteAsset, rewardAsset);
+            if (minRateE18 != 0) return (minRateE18, maxRateE18);
+        }
+        RateBounds memory localBounds = rateBounds[quoteAsset][rewardAsset];
+        return (localBounds.minRateE18, localBounds.maxRateE18);
+    }
+
     /// @notice Configures the governance-enforced `[minRateE18, maxRateE18]` collar for keeper rate updates.
+    /// @dev Locked once `assetRegistry` owns an initialized collar for the pair (use `AssetRegistry.recenterCollarBounds`).
     /// @param quoteAsset Quote currency address (`address(0)` denotes native `HYPE`).
     /// @param rewardAsset ERC-20 hard-asset reward token address.
     /// @param minRateE18 Minimum allowed `rewardPerQuoteE18` value (non-zero).
@@ -176,6 +210,12 @@ contract HardAssetFiller is IHardAssetFiller, ReentrancyGuard {
     {
         if (rewardAsset == address(0)) revert PourErrors.ZeroAddress();
         if (minRateE18 == 0 || maxRateE18 < minRateE18) revert PourErrors.InvalidImpactCap();
+        if (address(assetRegistry) != address(0)) {
+            // Only minRateE18 is needed to check whether `AssetRegistry` owns this pair's collar.
+            // forge-lint: disable-next-line(unused-return)
+            (uint256 regMin,,) = assetRegistry.getCollarBounds(quoteAsset, rewardAsset);
+            if (regMin != 0) revert PourErrors.ConfigLocked();
+        }
 
         rateBounds[quoteAsset][rewardAsset] = RateBounds({minRateE18: minRateE18, maxRateE18: maxRateE18});
 
@@ -200,8 +240,8 @@ contract HardAssetFiller is IHardAssetFiller, ReentrancyGuard {
         if (rewardPerQuoteE18 == 0 || maxAge == 0) revert PourErrors.ZeroAmount();
         if (spreadBps > MAX_SPREAD_BPS) revert PourErrors.InvalidImpactCap();
 
-        RateBounds memory bounds = rateBounds[quoteAsset][rewardAsset];
-        if (bounds.minRateE18 == 0 || rewardPerQuoteE18 < bounds.minRateE18 || rewardPerQuoteE18 > bounds.maxRateE18) {
+        (uint256 minRateE18, uint256 maxRateE18) = effectiveRateBounds(quoteAsset, rewardAsset);
+        if (minRateE18 == 0 || rewardPerQuoteE18 < minRateE18 || rewardPerQuoteE18 > maxRateE18) {
             revert PourErrors.InvalidImpactCap();
         }
 
@@ -247,11 +287,8 @@ contract HardAssetFiller is IHardAssetFiller, ReentrancyGuard {
             revert PourErrors.InsufficientLiquidity();
         }
 
-        RateBounds memory bounds = rateBounds[quoteAsset][rewardAsset];
-        if (
-            bounds.minRateE18 != 0
-                && (rate.rewardPerQuoteE18 < bounds.minRateE18 || rate.rewardPerQuoteE18 > bounds.maxRateE18)
-        ) {
+        (uint256 minRateE18, uint256 maxRateE18) = effectiveRateBounds(quoteAsset, rewardAsset);
+        if (minRateE18 != 0 && (rate.rewardPerQuoteE18 < minRateE18 || rate.rewardPerQuoteE18 > maxRateE18)) {
             revert PourErrors.InvalidImpactCap();
         }
 

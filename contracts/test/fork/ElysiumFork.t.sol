@@ -1739,7 +1739,7 @@ contract ElysiumForkTest is Test {
         assertEq(IERC20(WNVDAX).balanceOf(address(s.filler)), 0, "filler must start with zero wNVDAx");
         (uint256 publishedRate,,,) = s.filler.rates(address(0), WNVDAX);
         assertEq(publishedRate, 0, "filler must start with zero published rate");
-        (uint256 minRateE18,) = s.filler.rateBounds(address(0), WNVDAX);
+        (uint256 minRateE18,) = s.filler.effectiveRateBounds(address(0), WNVDAX);
         assertGt(minRateE18, 0, "DeployPour must seed wNVDAx rateBounds");
 
         vm.deal(creator, 10 ether);

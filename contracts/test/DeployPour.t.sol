@@ -218,13 +218,19 @@ contract DeployPourTest is Test {
         ];
         HardAssetFiller filler = HardAssetFiller(d.hardAssetFiller);
         for (uint256 i; i < firstWave.length; ++i) {
-            (uint256 minHype, uint256 maxHype) = filler.rateBounds(address(0), firstWave[i]);
+            (uint256 minHype, uint256 maxHype,) = reg.getCollarBounds(address(0), firstWave[i]);
+            (uint256 effMinHype, uint256 effMaxHype) = filler.effectiveRateBounds(address(0), firstWave[i]);
             assertGt(minHype, 0, "HYPE min bound missing");
             assertGt(maxHype, minHype, "HYPE max bound invalid");
+            assertEq(effMinHype, minHype, "filler effective HYPE min mismatch");
+            assertEq(effMaxHype, maxHype, "filler effective HYPE max mismatch");
 
-            (uint256 minUsdc, uint256 maxUsdc) = filler.rateBounds(script.ELYSIUM_USDC(), firstWave[i]);
+            (uint256 minUsdc, uint256 maxUsdc,) = reg.getCollarBounds(script.ELYSIUM_USDC(), firstWave[i]);
+            (uint256 effMinUsdc, uint256 effMaxUsdc) = filler.effectiveRateBounds(script.ELYSIUM_USDC(), firstWave[i]);
             assertGt(minUsdc, 0, "USDC min bound missing");
             assertGt(maxUsdc, minUsdc, "USDC max bound invalid");
+            assertEq(effMinUsdc, minUsdc, "filler effective USDC min mismatch");
+            assertEq(effMaxUsdc, maxUsdc, "filler effective USDC max mismatch");
         }
 
         // 2. With requireSafe=true, plain EOA governance/treasury must revert Unauthorized.

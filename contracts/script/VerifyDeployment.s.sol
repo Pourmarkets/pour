@@ -73,7 +73,9 @@ contract VerifyDeployment is Script {
         if (input.checkCanonicalMainnetConfig) {
             _verifyCanonicalAssets(AssetRegistry(input.deployed.assetRegistry));
             _verifyCanonicalV4Routes(AssetRegistry(input.deployed.assetRegistry), IPoolManager(input.poolManager));
-            _verifyCanonicalFillerBounds(HardAssetFiller(input.deployed.hardAssetFiller));
+            _verifyCanonicalFillerBounds(
+                AssetRegistry(input.deployed.assetRegistry), HardAssetFiller(input.deployed.hardAssetFiller)
+            );
         }
 
         console2.log("=== POUR Deployment Verification PASSED ===");
@@ -268,6 +270,11 @@ contract VerifyDeployment is Script {
             d.hardAssetDividendVault,
             "HardAssetFiller.dividendVault"
         );
+        _requireAddr(
+            address(HardAssetFiller(d.hardAssetFiller).assetRegistry()),
+            d.assetRegistry,
+            "HardAssetFiller.assetRegistry"
+        );
 
         PourLens lens = PourLens(d.pourLens);
         _requireAddr(address(lens.poolManager()), input.poolManager, "PourLens.poolManager");
@@ -359,21 +366,29 @@ contract VerifyDeployment is Script {
         }
     }
 
-    function _verifyCanonicalFillerBounds(HardAssetFiller filler) internal view {
+    function _verifyCanonicalFillerBounds(AssetRegistry registry, HardAssetFiller filler) internal view {
         DeployPour.ExtendedRateBound[12] memory coreBounds = _canonical.canonicalMainnetCoreRateBounds();
         for (uint256 i; i < coreBounds.length; ++i) {
-            (uint256 minR, uint256 maxR) = filler.rateBounds(coreBounds[i].quote, coreBounds[i].reward);
+            // Only min/max bounds are verified against canonical presets.
+            // forge-lint: disable-next-line(unused-return)
+            (uint256 regMin, uint256 regMax,) = registry.getCollarBounds(coreBounds[i].quote, coreBounds[i].reward);
+            (uint256 effMin, uint256 effMax) = filler.effectiveRateBounds(coreBounds[i].quote, coreBounds[i].reward);
             require(
-                minR == coreBounds[i].minRateE18 && maxR == coreBounds[i].maxRateE18,
+                regMin == coreBounds[i].minRateE18 && regMax == coreBounds[i].maxRateE18 && effMin == regMin
+                    && effMax == regMax,
                 string.concat("FILLER_BOUND_MISMATCH:", coreBounds[i].label)
             );
         }
 
         DeployPour.ExtendedRateBound[28] memory extBounds = _canonical.canonicalMainnetExtendedRateBounds();
         for (uint256 i; i < extBounds.length; ++i) {
-            (uint256 minR, uint256 maxR) = filler.rateBounds(extBounds[i].quote, extBounds[i].reward);
+            // Only min/max bounds are verified against canonical presets.
+            // forge-lint: disable-next-line(unused-return)
+            (uint256 regMin, uint256 regMax,) = registry.getCollarBounds(extBounds[i].quote, extBounds[i].reward);
+            (uint256 effMin, uint256 effMax) = filler.effectiveRateBounds(extBounds[i].quote, extBounds[i].reward);
             require(
-                minR == extBounds[i].minRateE18 && maxR == extBounds[i].maxRateE18,
+                regMin == extBounds[i].minRateE18 && regMax == extBounds[i].maxRateE18 && effMin == regMin
+                    && effMax == regMax,
                 string.concat("FILLER_BOUND_MISMATCH:", extBounds[i].label)
             );
         }
