@@ -78,7 +78,7 @@ Every token locks its creator fee route immutably at launch across one of six no
 ## Security & Immutability
 
 - **Non-Upgradeable Contracts:** Zero UUPS/transparent proxies across the entire protocol. Liquidity positions lock permanently in `LaunchHook` with no withdraw or pause backdoors.
-- **MEV & Flash-Loan Hardening:** Linear dividend reward streaming (`HardAssetDividendVault`), rounding-up Exact-In fee math (`LaunchHook`), bounded keeper clips with `HardAssetFiller` rate ceilings on normal conversions, 30-minute Uniswap V3 TWAP bounds on the 24-hour emergency dividend fallback (`HardAssetDividendVault.emergencyConvertWithTwap`), and fee-exempt protocol buyback paths.
+- **MEV & Flash-Loan Hardening:** Linear dividend reward streaming (`HardAssetDividendVault`), rounding-up Exact-In fee math (`LaunchHook`), bounded keeper clips with `HardAssetFiller` rate ceilings on normal conversions, bounded 24-hour emergency dividend fallback (`HardAssetDividendVault.emergencyConvertWithTwap`: 30-minute Uniswap V3 TWAP on V3 routes; stocked fresh `HardAssetFiller` when available or direct Uniswap V4 swap bounded by governance rate collars / V3 TWAP and max impact cap on V4 routes), and fee-exempt protocol buyback paths.
 - **Privacy-First App & Infrastructure:** Zero analytics SDKs, zero tracking cookies, `localStorage`-only wallet state, `Referrer-Policy: no-referrer`, redacted API request logs, and self-hosted fonts.
 - **Verification & Governance:** Two-step governance transfers (supporting plain-wallet launch with optional later handoff to a Safe multisig; `LaunchHook` treasury is immutable at deploy), optional `POUR_REQUIRE_SAFE=true` deployment gate, 24-hour timelocked OAuth attestor rotation, invariant fuzzing, and live Elysium fork dry-runs. See [SECURITY.md](SECURITY.md) to report vulnerabilities.
 
@@ -90,7 +90,7 @@ Every token locks its creator fee route immutably at launch across one of six no
 | `LaunchHook.sol` | Uniswap V4 hook enforcing swap fees, anti-sniper decay, ERC-6909 deferrals, fee-exempt buybacks, and on-chain Team/CTO & `POUR_SPLIT` fee splits (`claimTeamFees`) |
 | `ZapRouter.sol` | Single-transaction native `HYPE` buy/sell router across all 10 live Elysium V4 direct quote assets (`HYPE`, `USDC`, `kHYPE`, `KNTQ`, `UBTC`, `wNVDAx`, `EQSPCX`, `wSPYx`, `EQTSLA`, `wQQQx`) |
 | `MemeToken.sol` | Minimal EIP-1167 ERC-20 clone wired to `HardAssetDividendVault` balance hooks |
-| `HardAssetDividendVault.sol` | Non-custodial streamed pro-rata hard-asset dividend accumulator & 24-hour emergency TWAP fallback converter |
+| `HardAssetDividendVault.sol` | Non-custodial streamed pro-rata hard-asset dividend accumulator & 24-hour emergency fallback converter (V3 TWAP / V4 collar-bounded) |
 | `HardAssetFiller.sol` | Treasury-funded, rate-bounded hard-asset liquidity filler for thin-pool dividend conversions |
 | `SocialFeeVault.sol` | EIP-712 X-handle fee escrow, permanent wallet binding, and 60-day expiry sweep |
 | `ReferralVault.sol` | Same-block `25%` protocol fee kickback pull vault |

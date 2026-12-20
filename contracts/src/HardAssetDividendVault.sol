@@ -9,9 +9,11 @@ import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {IUnlockCallback} from "@uniswap/v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {SafeCast} from "@uniswap/v4-core/src/libraries/SafeCast.sol";
+import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
 import {Currency, CurrencyLibrary} from "@uniswap/v4-core/src/types/Currency.sol";
+import {PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {
     AssetConfig,
@@ -42,6 +44,8 @@ interface IUniswapV3PoolMinimal {
 contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlockCallback, ReentrancyGuard {
     using SafeERC20 for IERC20;
     using CurrencyLibrary for Currency;
+    using PoolIdLibrary for PoolKey;
+    using StateLibrary for IPoolManager;
 
     /// @notice Fixed-point scaling factor for cumulative rewards per eligible token share (`1e36`).
     uint256 public constant ACC_PRECISION = 1e36;
@@ -446,8 +450,8 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
     }
 
     /// @notice Permissionless fallback conversion after a 24-hour keeper stall.
-    /// @dev Uses a 30-minute Uniswap V3 TWAP bound for `V3` routes; `V4` routes (hookless pools without TWAP history)
-    ///      convert via `HardAssetFiller` when stocked with a fresh rate and revert `EmergencyFallbackUnavailable` otherwise.
+    /// @dev Uses a 30-minute Uniswap V3 TWAP bound for `V3` routes; `V4` routes prefer a stocked fresh `HardAssetFiller`
+    ///      and otherwise swap directly on V4 bounded by governance rate collars / V3 TWAP and `maxImpactBps`.
     /// @param token Registered `MemeToken` address with stalled pending quote fees.
     function emergencyConvertWithTwap(address token) external nonReentrant {
         TokenDividendState storage state = tokenStates[token];
@@ -493,7 +497,13 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
             received = clipAmount;
         } else {
             if (route.venue == RouteVenue.V4) {
-                received = _emergencyFillViaFiller(quoteAsset, rewardAsset, clipAmount);
+                bool filled;
+                (filled, received) = _tryEmergencyFillViaFiller(quoteAsset, rewardAsset, clipAmount);
+                if (!filled) {
+                    uint256 minRewardOut =
+                        _emergencyV4MinOut(quoteAsset, rewardAsset, quoteCfg, rewardCfg, route, clipAmount);
+                    received = _swapViaV4(quoteAsset, rewardAsset, route, clipAmount, minRewardOut);
+                }
             } else if (route.venue == RouteVenue.V3) {
                 if (route.twapPool == address(0)) revert PourErrors.InsufficientLiquidity();
                 if (rewardCfg.maxImpactBps == 0 || rewardCfg.maxImpactBps > MAX_IMPACT_BPS) {
@@ -687,25 +697,105 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
     }
 
     /// @dev Executes an emergency fallback fill for a V4-routed asset when `filler` holds stock and a fresh rate.
-    function _emergencyFillViaFiller(address quoteAsset, address rewardAsset, uint256 clipAmount)
+    function _tryEmergencyFillViaFiller(address quoteAsset, address rewardAsset, uint256 clipAmount)
         internal
-        returns (uint256 received)
+        returns (bool filled, uint256 received)
     {
-        if (rewardAsset == address(0)) revert PourErrors.EmergencyFallbackUnavailable();
+        if (rewardAsset == address(0)) return (false, 0);
         (uint256 rateE18, uint40 updatedAt, uint32 maxAge, uint16 spreadBps) = filler.rates(quoteAsset, rewardAsset);
         // Filler rate staleness window is minutes/hours, unaffected by validator timestamp drift.
         // forge-lint: disable-next-line(block-timestamp)
         if (rateE18 == 0 || block.timestamp > uint256(updatedAt) + uint256(maxAge) || spreadBps >= BPS_DENOMINATOR) {
-            revert PourErrors.EmergencyFallbackUnavailable();
+            return (false, 0);
         }
         uint256 netFactor = BPS_DENOMINATOR - uint256(spreadBps);
         uint256 expectedOut = rateE18 <= type(uint256).max / BPS_DENOMINATOR
             ? FullMath.mulDiv(clipAmount, rateE18 * netFactor, RATE_PRECISION * BPS_DENOMINATOR)
             : FullMath.mulDiv(FullMath.mulDiv(clipAmount, rateE18, RATE_PRECISION), netFactor, BPS_DENOMINATOR);
         if (expectedOut == 0 || IERC20(rewardAsset).balanceOf(address(filler)) < expectedOut) {
-            revert PourErrors.EmergencyFallbackUnavailable();
+            return (false, 0);
         }
         received = _fillViaFiller(quoteAsset, rewardAsset, clipAmount, expectedOut);
+        return (true, received);
+    }
+
+    /// @dev Computes a flash-loan-resistant V4 emergency floor from governance rate collars or V3 TWAP plus live spot.
+    function _emergencyV4MinOut(
+        address quoteAsset,
+        address rewardAsset,
+        AssetConfig memory quoteCfg,
+        AssetConfig memory rewardCfg,
+        PairRoute memory route,
+        uint256 clipAmount
+    ) internal view returns (uint256 minRewardOut) {
+        uint256 collarMinOut = 0;
+        if (rewardAsset != address(0)) {
+            // Only the lower rate collar is needed for the emergency output floor.
+            // forge-lint: disable-next-line(unused-return)
+            (uint256 minRateE18,) = filler.rateBounds(quoteAsset, rewardAsset);
+            if (minRateE18 > 0) {
+                collarMinOut = FullMath.mulDiv(clipAmount, minRateE18, RATE_PRECISION);
+            }
+        }
+
+        address twapPool = quoteAsset == address(0)
+            ? rewardCfg.twapPool
+            : (rewardAsset == address(0) ? quoteCfg.twapPool : address(0));
+        if (collarMinOut == 0 && twapPool == address(0)) revert PourErrors.EmergencyFallbackUnavailable();
+        if (rewardCfg.maxImpactBps == 0 || rewardCfg.maxImpactBps > MAX_IMPACT_BPS) {
+            revert PourErrors.InvalidImpactCap();
+        }
+
+        uint256 twapMinOut = 0;
+        if (twapPool != address(0)) {
+            twapMinOut = _quoteTwapMinOut(twapPool, quoteAsset, rewardAsset, clipAmount, rewardCfg.maxImpactBps);
+        }
+        if (collarMinOut == 0 && twapMinOut == 0) revert PourErrors.EmergencyFallbackUnavailable();
+
+        uint256 v4SpotMinOut = _quoteV4SpotMinOut(quoteAsset, rewardAsset, route, clipAmount, rewardCfg.maxImpactBps);
+        minRewardOut = Math.max(Math.max(collarMinOut, twapMinOut), v4SpotMinOut);
+        if (minRewardOut == 0) revert PourErrors.EmergencyFallbackUnavailable();
+    }
+
+    /// @dev Computes an impact-discounted spot minimum across a 1- or 2-hop Uniswap V4 route.
+    function _quoteV4SpotMinOut(
+        address quoteAsset,
+        address rewardAsset,
+        PairRoute memory route,
+        uint256 clipAmount,
+        uint16 maxImpactBps
+    ) internal view returns (uint256) {
+        (address outAsset, uint256 spotOut) = _quoteV4HopSpot(route.hop1, quoteAsset, clipAmount);
+        if (route.hasHop2) {
+            (outAsset, spotOut) = _quoteV4HopSpot(route.hop2, outAsset, spotOut);
+        }
+        if (outAsset != rewardAsset) revert PourErrors.InvalidRoute();
+        return FullMath.mulDiv(spotOut, BPS_DENOMINATOR - uint256(maxImpactBps), BPS_DENOMINATOR);
+    }
+
+    /// @dev Reads `slot0.sqrtPriceX96` for one V4 hop and quotes the theoretical spot output without fee or impact.
+    function _quoteV4HopSpot(PoolKey memory key, address tokenIn, uint256 amountIn)
+        internal
+        view
+        returns (address tokenOut, uint256 amountOut)
+    {
+        address c0 = Currency.unwrap(key.currency0);
+        address c1 = Currency.unwrap(key.currency1);
+        bool zeroForOne;
+        if (tokenIn == c0) {
+            zeroForOne = true;
+            tokenOut = c1;
+        } else if (tokenIn == c1) {
+            zeroForOne = false;
+            tokenOut = c0;
+        } else {
+            revert PourErrors.InvalidRoute();
+        }
+        // Only `sqrtPriceX96` is needed for spot conversion bounds.
+        // forge-lint: disable-next-line(unused-return)
+        (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(key.toId());
+        if (sqrtPriceX96 == 0) revert PourErrors.InsufficientLiquidity();
+        amountOut = _quoteFromSqrtPriceX96(sqrtPriceX96, zeroForOne, amountIn);
     }
 
     /// @dev Converts `clipAmount` through one or two hookless Uniswap V4 pools via `poolManager.unlock`.
@@ -876,21 +966,29 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
         // `arithmeticMeanTick` was explicitly bounded by `[TickMath.MIN_TICK, TickMath.MAX_TICK]` above.
         // forge-lint: disable-next-line(unsafe-typecast)
         uint160 sqrtPriceX96 = TickMath.getSqrtPriceAtTick(int24(arithmeticMeanTick));
-        uint256 expectedOut;
-        if (sqrtPriceX96 <= type(uint128).max) {
-            uint256 ratioX192 = uint256(sqrtPriceX96) * uint256(sqrtPriceX96);
-            expectedOut = zeroForOne
-                ? FullMath.mulDiv(clipAmount, ratioX192, uint256(1) << 192)
-                : FullMath.mulDiv(clipAmount, uint256(1) << 192, ratioX192);
-        } else {
-            uint256 ratioX128 = FullMath.mulDiv(sqrtPriceX96, sqrtPriceX96, uint256(1) << 64);
-            expectedOut = zeroForOne
-                ? FullMath.mulDiv(clipAmount, ratioX128, uint256(1) << 128)
-                : FullMath.mulDiv(clipAmount, uint256(1) << 128, ratioX128);
-        }
+        uint256 expectedOut = _quoteFromSqrtPriceX96(sqrtPriceX96, zeroForOne, clipAmount);
 
         minRewardOut = FullMath.mulDiv(expectedOut, BPS_DENOMINATOR - uint256(maxImpactBps), BPS_DENOMINATOR);
         if (minRewardOut == 0) revert PourErrors.SlippageExceeded();
+    }
+
+    /// @dev Overflow-safe `sqrtPriceX96` conversion matching Uniswap V3/V4 Q96 fixed-point price scaling.
+    function _quoteFromSqrtPriceX96(uint160 sqrtPriceX96, bool zeroForOne, uint256 amountIn)
+        internal
+        pure
+        returns (uint256 expectedOut)
+    {
+        if (sqrtPriceX96 <= type(uint128).max) {
+            uint256 ratioX192 = uint256(sqrtPriceX96) * uint256(sqrtPriceX96);
+            expectedOut = zeroForOne
+                ? FullMath.mulDiv(amountIn, ratioX192, uint256(1) << 192)
+                : FullMath.mulDiv(amountIn, uint256(1) << 192, ratioX192);
+        } else {
+            uint256 ratioX128 = FullMath.mulDiv(sqrtPriceX96, sqrtPriceX96, uint256(1) << 64);
+            expectedOut = zeroForOne
+                ? FullMath.mulDiv(amountIn, ratioX128, uint256(1) << 128)
+                : FullMath.mulDiv(amountIn, uint256(1) << 128, ratioX128);
+        }
     }
 
     /// @dev Computes elapsed streamed rewards and accumulator increment for `token` without mutating state.

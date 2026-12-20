@@ -609,8 +609,11 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
             </p>
             <h3>If conversions stop</h3>
             <p>
-              The vault guards conversions with bounded minimum-output checks (and 30-minute TWAP
-              on Uniswap V3 routes), falling back to HardAssetFiller after 24 hours if needed.
+              After a 24-hour stall, anyone can trigger the fallback converter. Uniswap V3 routes
+              use a 30-minute TWAP bound. Uniswap V4 routes use the stocked HardAssetFiller when a
+              fresh rate exists, or swap directly on Uniswap V4 bounded by governance rate collars
+              (or a V3 TWAP when configured) and the asset&apos;s max impact cap. Filler-only assets
+              with no V4 or V3 route still require filler stock and a fresh rate.
             </p>
           </section>
         );
@@ -948,7 +951,9 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
               <li>Arena settlement is open to anyone.</li>
               <li>
                 Dividend conversions wait. After 24 hours the public backup uses a 30-minute TWAP on
-                V3 routes, or the stocked filler on V4 routes when a fresh rate is available.
+                V3 routes. On V4 routes it uses the stocked filler when a fresh rate exists, or swaps
+                directly on Uniswap V4 bounded by governance rate collars (or a V3 TWAP when
+                configured) and the max impact cap.
               </li>
               <li>First-time X claims wait for the login service. Linked accounts aren&apos;t affected.</li>
             </ul>
@@ -969,10 +974,11 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
               </li>
               <DocsFillerLimitsItem />
               <li>
-                Hookless Uniswap V4 pools have no on-chain TWAP price history, so the 24-hour
-                emergency fallback does not trust V4 spot prices. For V4-routed dividend assets, the
-                emergency fallback converts through HardAssetFiller only when the filler holds stock
-                and a fresh rate, and reverts otherwise.
+                Hookless Uniswap V4 pools have no on-chain TWAP price history. After a 24-hour stall,
+                the emergency fallback for V4-routed dividend assets uses HardAssetFiller when
+                stocked with a fresh rate; otherwise it swaps directly on Uniswap V4 with a minimum
+                output floor set by the max of governance rate collars, a configured V3 TWAP, and the
+                impact-discounted V4 spot quote (reverting if no on-chain collar or V3 TWAP exists).
               </li>
               <li>
                 Normal conversions take their minimum price from the keeper, inside batch size and

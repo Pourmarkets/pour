@@ -29,6 +29,7 @@ export const DEFAULT_LOW_GAS_THRESHOLD_WEI = parseEther(DEFAULT_LOW_GAS_THRESHOL
 export const DEFAULT_LOW_GAS_ALERT_COOLDOWN_MS = 30 * 60 * 1_000;
 export const DEFAULT_MAX_FEE_PER_GAS_GWEI = '50';
 export const DEFAULT_MAX_FEE_PER_GAS_WEI = parseGwei(DEFAULT_MAX_FEE_PER_GAS_GWEI);
+export const DEFAULT_KEEPER_STALL_ALERT_SECONDS = 21_600; // 6 hours
 
 function optionalNonEmpty(value: string | undefined): string | undefined {
   if (value === undefined) return undefined;
@@ -103,8 +104,16 @@ const RawKeeperEnvSchema = z.object({
   FILLER_SPREAD_BPS: z.coerce.number().int().min(0).max(300).default(DEFAULT_FILLER_SPREAD_BPS),
   FILLER_RATE_MOVE_BPS: z.coerce.number().int().min(1).max(5_000).default(DEFAULT_FILLER_RATE_MOVE_BPS),
   FILLER_LOW_STOCK_DAYS: z.coerce.number().int().min(1).max(365).default(DEFAULT_FILLER_LOW_STOCK_DAYS),
+  KEEPER_STALL_ALERT_SECONDS: z.coerce
+    .number()
+    .int()
+    .min(60)
+    .max(604_800)
+    .default(DEFAULT_KEEPER_STALL_ALERT_SECONDS),
   TELEGRAM_OPS_BOT_TOKEN: z.string().optional(),
   TELEGRAM_OPS_CHAT_ID: z.string().optional(),
+  TELEGRAM_BOT_TOKEN: z.string().optional(),
+  TELEGRAM_CHAT_ID: z.string().optional(),
   LAUNCH_HOOK_ADDRESS: AddressSchema.default(zeroAddress),
   ASSET_REGISTRY_ADDRESS: AddressSchema.default(zeroAddress),
   HARD_ASSET_DIVIDEND_VAULT_ADDRESS: AddressSchema.optional(),
@@ -146,6 +155,7 @@ export interface KeeperConfig {
   readonly fillerSpreadBps: number;
   readonly fillerRateMoveBps: number;
   readonly fillerLowStockDays: number;
+  readonly stallAlertSeconds: number;
   readonly telegramBotToken: string | null;
   readonly telegramChatId: string | null;
   readonly contracts: KeeperContractAddresses;
@@ -234,8 +244,14 @@ export function loadKeeperConfig(env: NodeJS.ProcessEnv = process.env): KeeperCo
     throw new Error('LOW_GAS_THRESHOLD_HYPE must be greater than 0');
   }
 
-  const telegramBotToken = optionalNonEmpty(parsed.TELEGRAM_OPS_BOT_TOKEN) ?? null;
-  const telegramChatId = optionalNonEmpty(parsed.TELEGRAM_OPS_CHAT_ID) ?? null;
+  const telegramBotToken =
+    optionalNonEmpty(parsed.TELEGRAM_OPS_BOT_TOKEN) ??
+    optionalNonEmpty(parsed.TELEGRAM_BOT_TOKEN) ??
+    null;
+  const telegramChatId =
+    optionalNonEmpty(parsed.TELEGRAM_OPS_CHAT_ID) ??
+    optionalNonEmpty(parsed.TELEGRAM_CHAT_ID) ??
+    null;
 
   return {
     nodeEnv: parsed.NODE_ENV,
@@ -258,6 +274,7 @@ export function loadKeeperConfig(env: NodeJS.ProcessEnv = process.env): KeeperCo
     fillerSpreadBps: parsed.FILLER_SPREAD_BPS,
     fillerRateMoveBps: parsed.FILLER_RATE_MOVE_BPS,
     fillerLowStockDays: parsed.FILLER_LOW_STOCK_DAYS,
+    stallAlertSeconds: parsed.KEEPER_STALL_ALERT_SECONDS,
     telegramBotToken,
     telegramChatId,
     contracts,

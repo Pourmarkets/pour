@@ -127,6 +127,7 @@ export async function runDividendLoop(options: DividendLoopOptions): Promise<rea
 
   for (const rawToken of options.candidateTokens) {
     const token = getAddress(rawToken);
+    let pendingClipAmount: bigint | undefined;
     try {
       const state = await options.gateway.getTokenState(token);
       if (!state || !state.registered) {
@@ -180,6 +181,7 @@ export async function runDividendLoop(options: DividendLoopOptions): Promise<rea
       }
 
       const clipAmount = state.pendingQuote > effectiveMaxClip ? effectiveMaxClip : state.pendingQuote;
+      pendingClipAmount = clipAmount;
       const deadline = BigInt(nowSeconds + options.txDeadlineSeconds);
 
       let minRewardOut = 0n;
@@ -275,6 +277,7 @@ export async function runDividendLoop(options: DividendLoopOptions): Promise<rea
       reports.push({
         token,
         action: 'failed',
+        ...(pendingClipAmount !== undefined ? { clipAmount: pendingClipAmount } : {}),
         error: formatKeeperError(error),
       });
     }

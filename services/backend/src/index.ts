@@ -189,8 +189,10 @@ export async function startBackendService(
       });
     }
     if (toggles.runIndexer) {
-      const telegramBotToken = env.TELEGRAM_OPS_BOT_TOKEN?.trim() || null;
-      const telegramChatId = env.TELEGRAM_OPS_CHAT_ID?.trim() || null;
+      const telegramBotToken =
+        env.TELEGRAM_OPS_BOT_TOKEN?.trim() || env.TELEGRAM_BOT_TOKEN?.trim() || null;
+      const telegramChatId =
+        env.TELEGRAM_OPS_CHAT_ID?.trim() || env.TELEGRAM_CHAT_ID?.trim() || null;
       const ctoAlerter =
         telegramBotToken && telegramChatId
           ? new LowGasAlerter({

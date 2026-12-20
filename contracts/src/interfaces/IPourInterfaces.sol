@@ -206,6 +206,12 @@ interface IHardAssetFiller {
         view
         returns (uint256 rewardPerQuoteE18, uint40 updatedAt, uint32 maxAge, uint16 spreadBps);
 
+    /// @notice Returns the governance-enforced `[minRateE18, maxRateE18]` safety collar for a pair.
+    function rateBounds(address quoteAsset, address rewardAsset)
+        external
+        view
+        returns (uint256 minRateE18, uint256 maxRateE18);
+
     /// @notice Swaps `quoteIn` of `quoteAsset` into at least `minRewardOut` of `rewardAsset`.
     function fillQuoteToAsset(address quoteAsset, address rewardAsset, uint256 quoteIn, uint256 minRewardOut)
         external

@@ -73,13 +73,40 @@ contract V4HooklessLiquiditySeeder is IUnlockCallback {
         external
         payable
     {
-        poolManager.unlock(abi.encode(key, tickLower, tickUpper, liquidityDelta));
+        poolManager.unlock(abi.encode(uint8(0), key, tickLower, tickUpper, liquidityDelta, address(0), uint256(0)));
+    }
+
+    function swapExactIn(PoolKey memory key, address tokenIn, uint256 amountIn) external payable {
+        poolManager.unlock(abi.encode(uint8(1), key, int24(0), int24(0), int256(0), tokenIn, amountIn));
     }
 
     function unlockCallback(bytes calldata data) external override returns (bytes memory) {
         require(msg.sender == address(poolManager), "ONLY_PM");
-        (PoolKey memory key, int24 tickLower, int24 tickUpper, int256 liquidityDelta) =
-            abi.decode(data, (PoolKey, int24, int24, int256));
+        (
+            uint8 action,
+            PoolKey memory key,
+            int24 tickLower,
+            int24 tickUpper,
+            int256 liquidityDelta,
+            address tokenIn,
+            uint256 amountIn
+        ) = abi.decode(data, (uint8, PoolKey, int24, int24, int256, address, uint256));
+
+        if (action == 1) {
+            bool zeroForOne = tokenIn == Currency.unwrap(key.currency0);
+            BalanceDelta swapDelta = poolManager.swap(
+                key,
+                IPoolManager.SwapParams({
+                    zeroForOne: zeroForOne,
+                    amountSpecified: -int256(amountIn),
+                    sqrtPriceLimitX96: zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
+                }),
+                ""
+            );
+            _settleOrTake(key.currency0, swapDelta.amount0());
+            _settleOrTake(key.currency1, swapDelta.amount1());
+            return "";
+        }
 
         (BalanceDelta delta,) = poolManager.modifyLiquidity(
             key,
@@ -439,26 +466,12 @@ contract HardAssetDividendVaultV4Test is Test {
         vm.expectRevert(PourErrors.EmergencyFallbackUnavailable.selector);
         vault.emergencyConvertWithTwap(address(token));
 
-        // 3. Rate set, but zero filler inventory -> reverts EmergencyFallbackUnavailable.
+        // 3. Stock filler with fresh rate -> permissionless emergency conversion still uses filler path cleanly.
         vm.prank(governance);
         filler.setRateBounds(address(0), address(ubtc), 0.5e18, 2e18);
         vm.prank(keeper);
         filler.setRate(address(0), address(ubtc), 1e18, 600, 100);
-
-        vm.prank(stranger);
-        vm.expectRevert(PourErrors.EmergencyFallbackUnavailable.selector);
-        vault.emergencyConvertWithTwap(address(token));
-
-        // 4. Stock filler, then let rate go stale -> reverts EmergencyFallbackUnavailable.
         ubtc.mint(address(filler), 100 ether);
-        skip(601);
-        vm.prank(stranger);
-        vm.expectRevert(PourErrors.EmergencyFallbackUnavailable.selector);
-        vault.emergencyConvertWithTwap(address(token));
-
-        // 5. Refresh rate with stock present -> permissionless emergency conversion succeeds via filler!
-        vm.prank(keeper);
-        filler.setRate(address(0), address(ubtc), 1e18, 600, 100);
 
         uint256 treasuryBefore = treasury.balance;
         uint256 expectedOut = (5 ether * 1e18 * (10_000 - 100)) / (1e18 * 10_000);
@@ -472,6 +485,79 @@ contract HardAssetDividendVaultV4Test is Test {
         vm.prank(alice);
         vault.claim(address(token));
         assertEq(ubtc.balanceOf(alice), expectedOut);
+    }
+
+    function test_v4_emergency_fallback_converts_via_v4_with_rate_bounds_and_zero_filler_or_stale_rate() public {
+        MemeToken zeroStockToken = _deployToken(address(0), address(ubtc));
+        MemeToken staleRateToken = _deployToken(address(0), address(ubtc));
+
+        vm.deal(launchHook, 10 ether);
+        vm.startPrank(launchHook);
+        vault.accrueQuote{value: 5 ether}(address(zeroStockToken), 5 ether);
+        vault.accrueQuote{value: 5 ether}(address(staleRateToken), 5 ether);
+        vm.stopPrank();
+
+        // Set governance collar without stocking filler or setting any rate.
+        vm.prank(governance);
+        filler.setRateBounds(address(0), address(ubtc), 0.5e18, 2e18);
+        assertEq(ubtc.balanceOf(address(filler)), 0);
+
+        skip(vault.EMERGENCY_STALL_WINDOW() + 1);
+
+        // 1. Zero filler stock -> converts permissionlessly via V4 after 24h from stranger.
+        uint256 treasuryBefore = treasury.balance;
+        uint256 vaultBefore = ubtc.balanceOf(address(vault));
+        vm.prank(stranger);
+        vault.emergencyConvertWithTwap(address(zeroStockToken));
+        uint256 received1 = ubtc.balanceOf(address(vault)) - vaultBefore;
+        assertEq(treasury.balance, treasuryBefore);
+        assertGt(received1, 4 ether);
+
+        // 2. Stock filler but let rate go stale -> falls through to V4 conversion instead of reverting.
+        vm.prank(keeper);
+        filler.setRate(address(0), address(ubtc), 1e18, 600, 100);
+        ubtc.mint(address(filler), 100 ether);
+        skip(601);
+
+        vaultBefore = ubtc.balanceOf(address(vault));
+        vm.prank(stranger);
+        vault.emergencyConvertWithTwap(address(staleRateToken));
+        uint256 received2 = ubtc.balanceOf(address(vault)) - vaultBefore;
+        assertEq(treasury.balance, treasuryBefore);
+        assertGt(received2, 4 ether);
+
+        // Holders claim exact V4 received amounts after linear 6h stream.
+        skip(vault.REWARD_STREAM_DURATION());
+        vm.prank(alice);
+        vault.claim(address(zeroStockToken));
+        assertEq(ubtc.balanceOf(alice), received1);
+
+        vm.prank(alice);
+        vault.claim(address(staleRateToken));
+        assertEq(ubtc.balanceOf(alice), received1 + received2);
+    }
+
+    function test_v4_emergency_fallback_reverts_slippage_when_spot_pushed_below_collar() public {
+        MemeToken token = _deployToken(address(0), address(ubtc));
+
+        vm.deal(launchHook, 5 ether);
+        vm.prank(launchHook);
+        vault.accrueQuote{value: 5 ether}(address(token), 5 ether);
+
+        // Governance collar floor at 0.9 UBTC/HYPE; zero filler inventory.
+        vm.prank(governance);
+        filler.setRateBounds(address(0), address(ubtc), 0.9e18, 2e18);
+
+        skip(vault.EMERGENCY_STALL_WINDOW() + 1);
+
+        // Attacker swaps a large HYPE clip to push V4 spot price far below 0.9 UBTC/HYPE.
+        vm.deal(stranger, 20_000 ether);
+        vm.prank(stranger);
+        seeder.swapExactIn{value: 15_000 ether}(hypeUbtcKey, address(0), 15_000 ether);
+
+        vm.prank(stranger);
+        vm.expectRevert(PourErrors.SlippageExceeded.selector);
+        vault.emergencyConvertWithTwap(address(token));
     }
 
     function test_effective_clip_cap_follows_thinner_route_cap_in_normal_and_emergency_conversion() public {

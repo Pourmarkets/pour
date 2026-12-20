@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { IndexerDbHandle } from '@pour/indexer/db';
+import { indexerState } from '@pour/indexer/schema';
 import {
   ELYSIUM_ADDRESSES,
   ELYSIUM_MAINNET,
@@ -9,7 +10,8 @@ import {
   assertRpcChainId,
   sanitizeErrorMessage,
 } from '@pour/shared';
-import { type PublicClient, createPublicClient, http, zeroAddress } from 'viem';
+import { eq } from 'drizzle-orm';
+import { type Address, type PublicClient, createPublicClient, formatEther, http, zeroAddress } from 'viem';
 import { LowGasAlerter } from './alerts.js';
 import { loadKeeperConfig } from './config.js';
 import {
@@ -43,6 +45,66 @@ export interface StartKeeperServiceOptions {
   readonly dbHandle?: IndexerDbHandle;
   readonly publicClient?: PublicClient;
   readonly skipChainIdCheck?: boolean;
+}
+
+export interface KeeperStartupSelfCheckOptions {
+  readonly keeperAddress: Address | null;
+  readonly dryRun: boolean;
+  readonly getKeeperBalance: (address: Address) => Promise<bigint>;
+  readonly lowGasAlerter: LowGasAlerter;
+  readonly getLastProcessedBlock?: () => Promise<bigint | null>;
+  readonly getPendingConversionsCount?: () => Promise<number>;
+  readonly logger?: { info(message: string): void; warn(message: string): void };
+}
+
+export interface KeeperStartupSelfCheckResult {
+  readonly balanceWei: bigint | null;
+  readonly lastProcessedBlock: bigint | null;
+  readonly pendingConversions: number;
+}
+
+/** Logs keeper wallet balance, last processed block, and pending dividend conversions without aborting startup on read failures. */
+export async function runKeeperStartupSelfCheck(
+  options: KeeperStartupSelfCheckOptions,
+): Promise<KeeperStartupSelfCheckResult> {
+  const logger = options.logger ?? console;
+  let balanceWei: bigint | null = null;
+  let lastProcessedBlock: bigint | null = null;
+  let pendingConversions = 0;
+
+  if (options.keeperAddress) {
+    try {
+      balanceWei = await options.getKeeperBalance(options.keeperAddress);
+      await options.lowGasAlerter.checkBalance(options.keeperAddress, balanceWei);
+    } catch (error: unknown) {
+      logger.warn(`[keeper][startup] balance check failed: ${sanitizeErrorMessage(error)}`);
+    }
+  }
+
+  if (options.getLastProcessedBlock) {
+    try {
+      lastProcessedBlock = await options.getLastProcessedBlock();
+    } catch (error: unknown) {
+      logger.warn(`[keeper][startup] lastProcessedBlock check failed: ${sanitizeErrorMessage(error)}`);
+    }
+  }
+
+  if (options.getPendingConversionsCount) {
+    try {
+      pendingConversions = await options.getPendingConversionsCount();
+    } catch (error: unknown) {
+      logger.warn(`[keeper][startup] pendingConversions check failed: ${sanitizeErrorMessage(error)}`);
+    }
+  }
+
+  const addrLabel = options.keeperAddress ?? 'none';
+  const balanceLabel = balanceWei !== null ? formatEther(balanceWei) : 'unknown';
+  const blockLabel = lastProcessedBlock !== null ? lastProcessedBlock.toString() : 'unknown';
+  logger.info(
+    `[keeper][startup] address=${addrLabel} balance=${balanceLabel} HYPE lastProcessedBlock=${blockLabel} pendingConversions=${pendingConversions} dryRun=${options.dryRun}`,
+  );
+
+  return { balanceWei, lastProcessedBlock, pendingConversions };
 }
 
 /** Boots the POUR keeper service with bounded-concurrency RPC, serialized tx queue, and low-gas ops alerts. */
@@ -152,6 +214,48 @@ export async function startKeeperService(
     txDeadlineSeconds: config.txDeadlineSeconds,
     dryRun: config.dryRun,
     enableEmergencyFallback: config.enableEmergencyFallback,
+    stallAlertSeconds: config.stallAlertSeconds,
+  });
+
+  await runKeeperStartupSelfCheck({
+    keeperAddress: config.keeperAddress,
+    dryRun: config.dryRun,
+    getKeeperBalance: gateways.getKeeperBalance,
+    lowGasAlerter,
+    getLastProcessedBlock: async () => {
+      if (dbHandle) {
+        const rows = await dbHandle.db
+          .select({ lastIndexedBlock: indexerState.lastIndexedBlock })
+          .from(indexerState)
+          .where(eq(indexerState.id, 1))
+          .limit(1);
+        if (rows[0]?.lastIndexedBlock !== undefined) {
+          return rows[0].lastIndexedBlock;
+        }
+      }
+      return publicClient.getBlockNumber();
+    },
+    getPendingConversionsCount: async () => {
+      const targets = await targetsProvider.getTargets(Math.floor(Date.now() / 1000));
+      const cfgCache = new Map<
+        Address,
+        Awaited<ReturnType<typeof gateways.dividendGateway.getQuoteAssetConfig>>
+      >();
+      let pending = 0;
+      for (const token of targets.dividendTokens) {
+        const state = await gateways.dividendGateway.getTokenState(token);
+        if (!state || !state.registered || state.pendingQuote <= 0n) continue;
+        let cfg = cfgCache.get(state.quoteAsset);
+        if (cfg === undefined) {
+          cfg = await gateways.dividendGateway.getQuoteAssetConfig(state.quoteAsset);
+          cfgCache.set(state.quoteAsset, cfg);
+        }
+        if (cfg && cfg.minConvertAmount > 0n && state.pendingQuote >= cfg.minConvertAmount) {
+          pending += 1;
+        }
+      }
+      return pending;
+    },
   });
 
   runner.start();

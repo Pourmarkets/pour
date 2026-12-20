@@ -34,6 +34,29 @@ describe('loadKeeperConfig', () => {
     expect(cfg.maxFeePerGasWei).toBe(parseGwei('50'));
     expect(cfg.slippageBps).toBe(100);
     expect(cfg.txDeadlineSeconds).toBe(120);
+    expect(cfg.stallAlertSeconds).toBe(21_600);
+  });
+
+  it('accepts TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID aliases and KEEPER_STALL_ALERT_SECONDS override', () => {
+    const aliasCfg = loadKeeperConfig({
+      NODE_ENV: 'development',
+      TELEGRAM_BOT_TOKEN: 'alias-bot',
+      TELEGRAM_CHAT_ID: '-100999',
+      KEEPER_STALL_ALERT_SECONDS: '3600',
+    });
+    expect(aliasCfg.telegramBotToken).toBe('alias-bot');
+    expect(aliasCfg.telegramChatId).toBe('-100999');
+    expect(aliasCfg.stallAlertSeconds).toBe(3600);
+
+    const primaryCfg = loadKeeperConfig({
+      NODE_ENV: 'development',
+      TELEGRAM_OPS_BOT_TOKEN: 'ops-bot',
+      TELEGRAM_OPS_CHAT_ID: '-100111',
+      TELEGRAM_BOT_TOKEN: 'alias-bot',
+      TELEGRAM_CHAT_ID: '-100999',
+    });
+    expect(primaryCfg.telegramBotToken).toBe('ops-bot');
+    expect(primaryCfg.telegramChatId).toBe('-100111');
   });
 
   it('rejects public Elysium RPC hosts and placeholder endpoints in production', () => {
