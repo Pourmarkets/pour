@@ -1,4 +1,4 @@
-FROM node:22-alpine AS base
+FROM node:25-alpine AS base
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"
 ENV CI=true
@@ -33,7 +33,7 @@ COPY services/api/package.json services/api/
 COPY services/backend/package.json services/backend/
 RUN pnpm install --prod --frozen-lockfile --filter @pour/backend...
 
-FROM node:22-alpine AS runner
+FROM node:25-alpine AS runner
 ENV NODE_ENV=production
 ENV HOST=0.0.0.0
 ENV PORT=4000
