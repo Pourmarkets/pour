@@ -77,7 +77,7 @@ contract ElysiumForkTest is Test {
     using StateLibrary for IPoolManager;
 
     uint256 internal constant ELYSIUM_MAINNET_CHAIN_ID = 99_901;
-    uint256 internal constant PINNED_FORK_BLOCK = 26_031_073;
+    uint256 internal constant PINNED_FORK_BLOCK = 28_086_546;
 
     uint160 internal constant HOOK_FLAGS = Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.AFTER_SWAP_FLAG
         | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG | Hooks.AFTER_SWAP_RETURNS_DELTA_FLAG;

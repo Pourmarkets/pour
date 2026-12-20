@@ -64,7 +64,7 @@ contract MockFactoryForLaunchScript {
 /// @notice Unit guard tests and pinned Elysium mainnet fork test for `LaunchPour` and `VerifyPourLaunch`.
 contract LaunchPourScriptTest is Test {
     uint256 internal constant ELYSIUM_MAINNET_CHAIN_ID = 99_901;
-    uint256 internal constant PINNED_FORK_BLOCK = 26_031_073;
+    uint256 internal constant PINNED_FORK_BLOCK = 28_086_546;
 
     address internal constant POOL_MANAGER = 0xE2e105d3F7209A9DA11f83cCf3E7398a753823F1;
     address internal constant SWAP_ROUTER_02 = 0x2d01411773c8C24805306E89A41F7855C3c4Fe65;
