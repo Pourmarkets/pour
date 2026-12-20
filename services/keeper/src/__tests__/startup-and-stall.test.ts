@@ -143,6 +143,7 @@ describe('keeper startup self-check and 6-hour pending-conversion stall alert', 
       balanceWei: parseEther('0.2'),
       lastProcessedBlock: 26_031_073n,
       pendingConversions: 3,
+      pendingArenaAssets: [],
     });
     expect(infoLogs).toHaveLength(1);
     expect(infoLogs[0]).toContain(`[keeper][startup] address=${KEEPER_ADDR}`);

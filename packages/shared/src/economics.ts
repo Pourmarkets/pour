@@ -167,19 +167,13 @@ export function computeFeeSplits(input: FeeSplitsInput): FeeSplits {
 
   if (hasReferrer) {
     actualRefCut = refShare;
-  } else if (isNativeHype) {
+  } else {
     const unrefArena = refShare / 2n;
     arenaTotal += unrefArena;
     pourCut += refShare - unrefArena;
-  } else {
-    pourCut += refShare;
   }
 
-  if (isNativeHype) {
-    arenaTotal += arenaShare;
-  } else {
-    pourCut += arenaShare;
-  }
+  arenaTotal += arenaShare;
 
   if (sniperExcess > 0n) {
     if (isNativeHype) {

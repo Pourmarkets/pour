@@ -69,6 +69,8 @@ contract VerifyPourLaunch is Script {
         console2.log("Hook:    ", address(hook));
         console2.log("Token:   ", input.token);
         console2.log("PoolId:  ", vm.toString(PoolId.unwrap(poolId)));
+        address expectedQuote = factory.pourQuoteAsset();
+        console2.log("Quote:   ", expectedQuote);
 
         allPassed = _report(
             "Token bytecode deployed & ends in 901d",
@@ -98,8 +100,8 @@ contract VerifyPourLaunch is Script {
         ) && allPassed;
 
         allPassed = _report(
-            "quoteAsset == address(0) & dividendRewardAsset == address(0)",
-            quoteAsset == address(0) && dividendRewardAsset == address(0)
+            "quoteAsset == KNTQ & dividendRewardAsset == KNTQ",
+            expectedQuote != address(0) && quoteAsset == expectedQuote && dividendRewardAsset == expectedQuote
         ) && allPassed;
 
         SplitRecipient[] memory splits = hook.getTeamSplits(poolId);

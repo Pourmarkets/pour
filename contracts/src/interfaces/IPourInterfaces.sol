@@ -39,6 +39,16 @@ struct AssetConfig {
     uint24 v3FeeTier;
 }
 
+/// @notice Per-asset conversion batching and slippage configuration stored in `DailyArena`.
+struct ArenaAssetConfig {
+    /// @notice Minimum estimated native `HYPE` batch value required before converting accrued ERC-20 pot fees.
+    uint128 minBatchHype;
+    /// @notice Maximum allowed gas cost as a share of converted `HYPE` value in basis points (`50..1000`).
+    uint16 maxGasShareBps;
+    /// @notice Maximum allowed price impact in basis points during asset-to-HYPE conversion (`10..300`).
+    uint16 maxImpactBps;
+}
+
 /// @notice Execution venue configured for converting a `(quoteAsset, rewardAsset)` pair.
 enum RouteVenue {
     NONE,
@@ -86,7 +96,7 @@ struct LaunchParams {
     bool antiSniperEnabled;
     /// @notice Creator fee routing mode for the pool.
     VaultMode vaultMode;
-    /// @notice Hard-asset reward token (required for `HARD_ASSET_DIVIDEND`, `COMBO_50_50`, and `POUR_SPLIT` where it must be `address(0)` for native `HYPE`).
+    /// @notice Hard-asset reward token (required for `HARD_ASSET_DIVIDEND`, `COMBO_50_50`, and `POUR_SPLIT` where it must match `pourQuoteAsset`).
     address dividendRewardAsset;
     /// @notice `keccak256` hash of the normalized X handle (required for `X_HANDLE_SOCIAL` and `COMBO_50_50`).
     bytes32 xHandleHash;
@@ -160,6 +170,9 @@ interface IAssetRegistry {
 
     /// @notice Returns the configured swap route for converting `quoteAsset` into `rewardAsset`.
     function getPairRoute(address quoteAsset, address rewardAsset) external view returns (PairRoute memory);
+
+    /// @notice Returns the canonical wrapped native `HYPE` (`WHYPE`) token address.
+    function whype() external view returns (address);
 }
 
 /// @title IDividendHook
@@ -250,8 +263,23 @@ interface IDailyArena {
         bool isCtoDayOne
     ) external payable;
 
+    /// @notice Records a non-HYPE ERC-20 pool swap and deposits `potContributionAsset` into the pending asset pot.
+    function recordAssetSwap(
+        address asset,
+        address token,
+        address buyer,
+        address referrer,
+        uint256 buyQuoteVolume,
+        uint256 protocolFeeAsset,
+        uint256 potContributionAsset,
+        bool isCtoDayOne
+    ) external;
+
     /// @notice Credits deferred native `HYPE` pot contributions directly to `epoch` (or `currentEpoch()` if finalized).
     function creditEpochPot(uint256 epoch) external payable;
+
+    /// @notice Credits deferred ERC-20 pot contributions for `asset` redeemed from `PoolManager`.
+    function creditAssetPot(address asset, uint256 amount) external;
 
     /// @notice One-time wiring setter authorizing the canonical `LaunchHook`.
     function setHookOnce(address hook) external;
@@ -294,8 +322,8 @@ interface ILaunchHook {
     /// @notice Accrues `amount` of `quoteAsset` to buy back and burn `token`.
     function accrueTokenBuyback(address token, address quoteAsset, uint256 amount) external payable;
 
-    /// @notice Executes a fee-exempt native `HYPE -> pourToken` buyback-and-burn directly to `DEAD_ADDRESS`.
-    function executePourBuybackBurn(bytes32 poolId, address pourToken, uint256 minPourOut)
+    /// @notice Executes a fee-exempt `quoteAsset -> pourToken` buyback-and-burn directly to `DEAD_ADDRESS`.
+    function executePourBuybackBurn(bytes32 poolId, address pourToken, uint256 quoteAmount, uint256 minPourOut)
         external
         payable
         returns (uint256 pourOut);

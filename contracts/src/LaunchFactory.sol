@@ -60,7 +60,7 @@ contract LaunchFactory is IUnlockCallback, EIP712, ReentrancyGuard {
     /// @notice Creator fee share routed to `$POUR` buyback-and-burn in `VaultMode.POUR_SPLIT` (`50%`).
     uint16 public constant POUR_SPLIT_BURN_BPS = LaunchHookMath.POUR_SPLIT_BURN_BPS;
 
-    /// @notice Creator fee share routed to native `HYPE` holder dividends in `VaultMode.POUR_SPLIT` (`20%`).
+    /// @notice Creator fee share routed to `pourQuoteAsset` holder dividends in `VaultMode.POUR_SPLIT` (`20%`).
     uint16 public constant POUR_SPLIT_DIVIDEND_BPS = LaunchHookMath.POUR_SPLIT_DIVIDEND_BPS;
 
     /// @notice Creator fee share routed to the marketing wallet in `VaultMode.POUR_SPLIT` (`15%`).
@@ -99,6 +99,9 @@ contract LaunchFactory is IUnlockCallback, EIP712, ReentrancyGuard {
 
     /// @notice External Montra token registry verifying eligible CTO origin addresses.
     address public immutable montraRegistry;
+
+    /// @notice Canonical quote asset required for `VaultMode.POUR_SPLIT` launches (e.g., `KNTQ`).
+    address public immutable pourQuoteAsset;
 
     /// @notice Immutable deployer authorized to bind `zapRouter` strictly once.
     address public immutable deployer;
@@ -177,6 +180,7 @@ contract LaunchFactory is IUnlockCallback, EIP712, ReentrancyGuard {
     /// @param montraRegistry_ Deployed `IMontraRegistry` contract.
     /// @param governance_ Non-zero initial governance address.
     /// @param saltSigner_ Optional initial EIP-712 signer for pre-mined vanity salt reservations.
+    /// @param pourQuoteAsset_ Non-zero canonical ERC-20 quote asset required for `VaultMode.POUR_SPLIT` launches.
     constructor(
         address poolManager_,
         address assetRegistry_,
@@ -191,7 +195,8 @@ contract LaunchFactory is IUnlockCallback, EIP712, ReentrancyGuard {
         address montraRegistry_,
         address governance_,
         // forge-lint: disable-next-line(missing-zero-check)
-        address saltSigner_
+        address saltSigner_,
+        address pourQuoteAsset_
     ) EIP712("POUR LaunchFactory", "1") {
         _requireContract(poolManager_);
         _requireContract(assetRegistry_);
@@ -200,7 +205,7 @@ contract LaunchFactory is IUnlockCallback, EIP712, ReentrancyGuard {
         _requireContract(memeTokenImpl_);
         _requireContract(whype_);
         _requireContract(montraRegistry_);
-        if (governance_ == address(0)) revert PourErrors.ZeroAddress();
+        if (governance_ == address(0) || pourQuoteAsset_ == address(0)) revert PourErrors.ZeroAddress();
 
         poolManager = IPoolManager(poolManager_);
         assetRegistry = IAssetRegistry(assetRegistry_);
@@ -209,6 +214,7 @@ contract LaunchFactory is IUnlockCallback, EIP712, ReentrancyGuard {
         memeTokenImpl = memeTokenImpl_;
         whype = whype_;
         montraRegistry = montraRegistry_;
+        pourQuoteAsset = pourQuoteAsset_;
         deployer = msg.sender;
         governance = governance_;
         saltSigner = saltSigner_;
@@ -477,9 +483,10 @@ contract LaunchFactory is IUnlockCallback, EIP712, ReentrancyGuard {
         }
 
         if (p.vaultMode == VaultMode.POUR_SPLIT) {
+            address pourQuote = pourQuoteAsset;
             if (
-                p.quoteAsset != address(0) || p.dividendRewardAsset != address(0)
-                    || !assetRegistry.isDividendRewardEnabled(address(0))
+                p.quoteAsset != pourQuote || p.dividendRewardAsset != pourQuote
+                    || !assetRegistry.isDividendRewardEnabled(pourQuote)
             ) {
                 revert PourErrors.AssetNotRewardEnabled();
             }

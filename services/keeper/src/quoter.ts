@@ -421,24 +421,37 @@ export function createOnChainQuoteProvider(options: OnChainQuoterOptions): Keepe
     }
   }
 
-  async function simulateNativeHookBuyback(
+  async function simulatePourHookBuyback(
     poolId: Hex,
     token: Address,
+    quoteAsset: Address,
     clipAmount: bigint,
   ): Promise<bigint> {
     if (pourBuybackVault !== zeroAddress && options.launchHook !== zeroAddress) {
       const data = encodeFunctionData({
         abi: LAUNCH_HOOK_ABI,
         functionName: 'executePourBuybackBurn',
-        args: [poolId, token, 1n],
+        args: [poolId, token, clipAmount, 1n],
       });
+      const isNative = quoteAsset === zeroAddress;
+      const stateOverride: StateOverride = isNative
+        ? [{ address: pourBuybackVault, balance: clipAmount + SIM_GAS_BUFFER_WEI }]
+        : [
+            { address: pourBuybackVault, balance: SIM_GAS_BUFFER_WEI },
+            ...buildErc20SimulationStateOverride({
+              token: quoteAsset,
+              owner: pourBuybackVault,
+              spender: options.launchHook,
+              amount: clipAmount,
+            }),
+          ];
       const res = await boundedRead(() =>
         options.publicClient.call({
           account: pourBuybackVault,
           to: options.launchHook,
           data,
-          value: clipAmount,
-          stateOverride: [{ address: pourBuybackVault, balance: clipAmount + SIM_GAS_BUFFER_WEI }],
+          value: isNative ? clipAmount : 0n,
+          stateOverride,
         }),
       );
       if (res.data && res.data !== '0x') {
@@ -512,17 +525,22 @@ export function createOnChainQuoteProvider(options: OnChainQuoterOptions): Keepe
         }),
       );
       if (poolId === `0x${'00'.repeat(32)}`) return 0n;
-      return await simulateNativeHookBuyback(poolId, token, params.clipAmount);
+      return await simulatePourHookBuyback(poolId, token, zeroAddress, params.clipAmount);
     } catch {
       return 0n;
     }
   }
 
-  async function quoteHypeToPour(pourToken: Address, clipAmount: bigint): Promise<bigint> {
+  async function quoteQuoteToPour(
+    pourToken: Address,
+    quoteAssetRaw: Address,
+    clipAmount: bigint,
+  ): Promise<bigint> {
     if (clipAmount <= 0n || options.launchHook === zeroAddress) {
       return 0n;
     }
     const token = getAddress(pourToken);
+    const quoteAsset = getAddress(quoteAssetRaw);
     try {
       const poolId = await boundedRead(() =>
         options.publicClient.readContract({
@@ -533,7 +551,7 @@ export function createOnChainQuoteProvider(options: OnChainQuoterOptions): Keepe
         }),
       );
       if (poolId === `0x${'00'.repeat(32)}`) return 0n;
-      return await simulateNativeHookBuyback(poolId, token, clipAmount);
+      return await simulatePourHookBuyback(poolId, token, quoteAsset, clipAmount);
     } catch {
       return 0n;
     }
@@ -544,7 +562,10 @@ export function createOnChainQuoteProvider(options: OnChainQuoterOptions): Keepe
       quoteDexPair(quoteAsset, rewardAsset, clipAmount),
     quoteTokenBuybackOut: (params) => quoteTokenBuyback(params),
     quoteErc20ToHypeOut: (asset, clipAmount) => quoteErc20ToHype(asset, clipAmount),
-    quoteHypeToPourOut: (pourToken, clipAmount) => quoteHypeToPour(pourToken, clipAmount),
+    quoteHypeToErc20Out: (asset, clipAmount) => quoteDexPair(zeroAddress, asset, clipAmount),
+    quoteHypeToPourOut: (pourToken, clipAmount) => quoteQuoteToPour(pourToken, zeroAddress, clipAmount),
+    quoteQuoteToPourOut: (pourToken, quoteAsset, clipAmount) =>
+      quoteQuoteToPour(pourToken, quoteAsset, clipAmount),
   };
 }
 

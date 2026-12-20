@@ -6,7 +6,12 @@ import {Vm} from "forge-std/Vm.sol";
 import {console2} from "forge-std/console2.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
-import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
+import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {IUnlockCallback} from "@uniswap/v4-core/src/interfaces/callback/IUnlockCallback.sol";
+import {SafeCast} from "@uniswap/v4-core/src/libraries/SafeCast.sol";
+import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
+import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
+import {Currency, CurrencyLibrary} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {AssetRegistry} from "../src/AssetRegistry.sol";
@@ -16,10 +21,10 @@ import {LaunchFactory} from "../src/LaunchFactory.sol";
 import {LaunchHook} from "../src/LaunchHook.sol";
 import {MemeToken} from "../src/MemeToken.sol";
 import {PourBuybackVault} from "../src/PourBuybackVault.sol";
-import {ReferralVault} from "../src/ReferralVault.sol";
 import {ZapRouter} from "../src/ZapRouter.sol";
 import {LaunchParams, SplitRecipient, VaultMode} from "../src/interfaces/IPourInterfaces.sol";
 import {LaunchHookMath} from "../src/libraries/LaunchHookMath.sol";
+import {PourErrors} from "../src/libraries/PourErrors.sol";
 import {VanityCloneLib} from "../src/libraries/VanityCloneLib.sol";
 import {DeployPour} from "../script/DeployPour.s.sol";
 import {LaunchPour} from "../script/LaunchPour.s.sol";
@@ -46,17 +51,82 @@ contract MockFactoryForLaunchScript {
     address public governance;
     address public launchHook;
     address public memeTokenImpl;
+    address public pourQuoteAsset;
     uint256 public launchCalls;
 
-    constructor(address governance_, address launchHook_, address memeTokenImpl_) {
+    constructor(address governance_, address launchHook_, address memeTokenImpl_, address pourQuoteAsset_) {
         governance = governance_;
         launchHook = launchHook_;
         memeTokenImpl = memeTokenImpl_;
+        pourQuoteAsset = pourQuoteAsset_;
     }
 
     function launch(LaunchParams calldata) external payable returns (address, bytes32) {
         ++launchCalls;
         return (address(0), bytes32(0));
+    }
+}
+
+/// @notice Minimal Uniswap V4 exact-in swapper for direct ERC-20 quote -> meme token buys on the live fork.
+contract DirectQuoteSwapper is IUnlockCallback {
+    using CurrencyLibrary for Currency;
+
+    IPoolManager public immutable poolManager;
+
+    constructor(IPoolManager poolManager_) {
+        poolManager = poolManager_;
+    }
+
+    function swapExactQuoteForToken(
+        PoolKey calldata key,
+        address quoteAsset,
+        address token,
+        bool tokenIsCurrency0,
+        uint256 quoteIn,
+        address recipient,
+        bytes calldata hookData
+    ) external returns (uint256 tokenOut) {
+        require(IERC20(quoteAsset).transferFrom(msg.sender, address(this), quoteIn), "XFER_IN_FAIL");
+        bytes memory res =
+            poolManager.unlock(abi.encode(key, quoteAsset, token, tokenIsCurrency0, quoteIn, recipient, hookData));
+        tokenOut = abi.decode(res, (uint256));
+    }
+
+    function unlockCallback(bytes calldata data) external override returns (bytes memory) {
+        require(msg.sender == address(poolManager), "ONLY_PM");
+        (
+            PoolKey memory key,
+            address quoteAsset,
+            address token,
+            bool tokenIsCurrency0,
+            uint256 quoteIn,
+            address recipient,
+            bytes memory hookData
+        ) = abi.decode(data, (PoolKey, address, address, bool, uint256, address, bytes));
+
+        Currency quoteCurrency = Currency.wrap(quoteAsset);
+        poolManager.sync(quoteCurrency);
+        require(IERC20(quoteAsset).transfer(address(poolManager), quoteIn), "SETTLE_XFER_FAIL");
+        require(poolManager.settle() == quoteIn, "SETTLE_MISMATCH");
+
+        bool zeroForOne = !tokenIsCurrency0;
+        BalanceDelta delta = poolManager.swap(
+            key,
+            IPoolManager.SwapParams({
+                zeroForOne: zeroForOne,
+                amountSpecified: -SafeCast.toInt256(quoteIn),
+                sqrtPriceLimitX96: zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
+            }),
+            hookData
+        );
+
+        int128 outDelta = zeroForOne ? delta.amount1() : delta.amount0();
+        require(outDelta > 0, "ZERO_OUT");
+        // Verified `outDelta > 0` immediately above.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        uint256 tokenOut = uint256(int256(outDelta));
+        poolManager.take(Currency.wrap(token), recipient, tokenOut);
+        return abi.encode(tokenOut);
     }
 }
 
@@ -91,6 +161,7 @@ contract LaunchPourScriptTest is Test {
     address internal unitLauncher = makeAddr("unitLauncher");
     address internal unitMarketing = makeAddr("unitMarketing");
     address internal unitTreasury = makeAddr("unitTreasury");
+    address internal unitKntq = makeAddr("unitKntq");
     address internal unitMemeImpl = address(new MemeToken());
 
     function setUp() public {
@@ -98,33 +169,26 @@ contract LaunchPourScriptTest is Test {
         verifyScript = new VerifyPourLaunch();
         mockVault = new MockDividendVaultForLaunchScript(unitKeeper);
         mockHook = new MockHookForLaunchScript(address(mockVault));
-        mockFactory = new MockFactoryForLaunchScript(unitGovernance, address(mockHook), unitMemeImpl);
+        mockFactory = new MockFactoryForLaunchScript(unitGovernance, address(mockHook), unitMemeImpl, unitKntq);
     }
 
     function _baseUnitInput() internal view returns (LaunchPour.LaunchPourInput memory input) {
-        input = LaunchPour.LaunchPourInput({
-            factory: address(mockFactory),
-            launcherPk: 0,
-            launcher: unitLauncher,
-            marketingWalletRaw: vm.toString(unitMarketing),
-            marketingWallet: unitMarketing,
-            treasuryWalletRaw: vm.toString(unitTreasury),
-            treasuryWallet: unitTreasury,
-            name: "POUR",
-            symbol: "POUR",
-            quoteAsset: address(0),
-            totalFeeBps: 100,
-            burnBps: LaunchHookMath.POUR_SPLIT_BURN_BPS,
-            dividendBps: LaunchHookMath.POUR_SPLIT_DIVIDEND_BPS,
-            marketingBps: LaunchHookMath.POUR_SPLIT_MARKETING_BPS,
-            treasuryBps: LaunchHookMath.POUR_SPLIT_TREASURY_BPS,
-            antiSniperEnabled: false,
-            devBuyQuote: 0,
-            minDevTokensOut: 0,
-            userSalt: bytes32(0),
-            lockFee: true,
-            confirmLaunch: false
-        });
+        input.factory = address(mockFactory);
+        input.launcher = unitLauncher;
+        input.marketingWalletRaw = vm.toString(unitMarketing);
+        input.marketingWallet = unitMarketing;
+        input.treasuryWalletRaw = vm.toString(unitTreasury);
+        input.treasuryWallet = unitTreasury;
+        input.name = "POUR";
+        input.symbol = "POUR";
+        input.quoteAsset = unitKntq;
+        input.totalFeeBps = 100;
+        input.burnBps = LaunchHookMath.POUR_SPLIT_BURN_BPS;
+        input.dividendBps = LaunchHookMath.POUR_SPLIT_DIVIDEND_BPS;
+        input.marketingBps = LaunchHookMath.POUR_SPLIT_MARKETING_BPS;
+        input.treasuryBps = LaunchHookMath.POUR_SPLIT_TREASURY_BPS;
+        input.devBuySlippageBps = 200;
+        input.lockFee = true;
     }
 
     function _toLower(string memory str) internal pure returns (string memory) {
@@ -273,10 +337,17 @@ contract LaunchPourScriptTest is Test {
         launchScript.validateConfig(input);
     }
 
-    function test_revertsWhenQuoteNotHype() public {
+    function test_revertsWhenQuoteIsNativeHype() public {
+        LaunchPour.LaunchPourInput memory input = _baseUnitInput();
+        input.quoteAsset = address(0);
+        vm.expectRevert(bytes("POUR_LAUNCH:QUOTE_MUST_BE_KNTQ"));
+        launchScript.validateConfig(input);
+    }
+
+    function test_revertsWhenQuoteNotKntq() public {
         LaunchPour.LaunchPourInput memory input = _baseUnitInput();
         input.quoteAsset = makeAddr("usdc");
-        vm.expectRevert(bytes("POUR_LAUNCH:QUOTE_MUST_BE_HYPE"));
+        vm.expectRevert(bytes("POUR_LAUNCH:QUOTE_MUST_BE_KNTQ"));
         launchScript.validateConfig(input);
     }
 
@@ -330,9 +401,11 @@ contract LaunchPourScriptTest is Test {
 
         vm.deal(governance, 50 ether);
         vm.deal(launcher, 20 ether);
-        vm.deal(trader, 50 ether);
+        vm.deal(trader, 100 ether);
 
         DeployPour deploy = new DeployPour();
+        address kntq = deploy.ELYSIUM_KNTQ();
+        address usdc = deploy.ELYSIUM_USDC();
         DeployPour.DeployedAddresses memory d = deploy.runWithInput(
             DeployPour.DeployInput({
                 deployerPk: FORK_DEPLOYER_PK,
@@ -347,6 +420,7 @@ contract LaunchPourScriptTest is Test {
                 whype: WHYPE,
                 montraRegistry: address(0),
                 montraDirectory: MONTRA_PROTOCOL_REGISTRY,
+                pourQuoteAsset: kntq,
                 pourBuybackMaxClipHype: 0,
                 pourBuybackCooldownSeconds: 0,
                 requireSafe: false
@@ -358,36 +432,33 @@ contract LaunchPourScriptTest is Test {
         ZapRouter zapRouter = ZapRouter(payable(d.zapRouter));
         HardAssetDividendVault dividendVault = HardAssetDividendVault(payable(d.hardAssetDividendVault));
         PourBuybackVault buybackVault = PourBuybackVault(payable(d.pourBuybackVault));
+        DailyArena dailyArena = DailyArena(payable(d.dailyArena));
 
-        LaunchPour.LaunchPourInput memory dryInput = LaunchPour.LaunchPourInput({
-            factory: address(factory),
-            launcherPk: FORK_LAUNCHER_PK,
-            launcher: launcher,
-            marketingWalletRaw: vm.toString(marketing),
-            marketingWallet: marketing,
-            treasuryWalletRaw: vm.toString(pourTreasury),
-            treasuryWallet: pourTreasury,
-            name: "POUR",
-            symbol: "POUR",
-            quoteAsset: address(0),
-            totalFeeBps: 100,
-            burnBps: LaunchHookMath.POUR_SPLIT_BURN_BPS,
-            dividendBps: LaunchHookMath.POUR_SPLIT_DIVIDEND_BPS,
-            marketingBps: LaunchHookMath.POUR_SPLIT_MARKETING_BPS,
-            treasuryBps: LaunchHookMath.POUR_SPLIT_TREASURY_BPS,
-            antiSniperEnabled: false,
-            devBuyQuote: 0,
-            minDevTokensOut: 0,
-            userSalt: bytes32(0),
-            lockFee: true,
-            confirmLaunch: false
-        });
+        LaunchPour.LaunchPourInput memory dryInput;
+        dryInput.factory = address(factory);
+        dryInput.launcherPk = FORK_LAUNCHER_PK;
+        dryInput.launcher = launcher;
+        dryInput.marketingWalletRaw = vm.toString(marketing);
+        dryInput.marketingWallet = marketing;
+        dryInput.treasuryWalletRaw = vm.toString(pourTreasury);
+        dryInput.treasuryWallet = pourTreasury;
+        dryInput.name = "POUR";
+        dryInput.symbol = "POUR";
+        dryInput.quoteAsset = kntq;
+        dryInput.totalFeeBps = 100;
+        dryInput.burnBps = LaunchHookMath.POUR_SPLIT_BURN_BPS;
+        dryInput.dividendBps = LaunchHookMath.POUR_SPLIT_DIVIDEND_BPS;
+        dryInput.marketingBps = LaunchHookMath.POUR_SPLIT_MARKETING_BPS;
+        dryInput.treasuryBps = LaunchHookMath.POUR_SPLIT_TREASURY_BPS;
+        dryInput.devBuyHype = 1 ether;
+        dryInput.devBuySlippageBps = 200;
+        dryInput.lockFee = true;
 
         // Instantiate scripts on the selected fork (state created in setUp() lives on the pre-fork EVM).
         LaunchPour forkLaunch = new LaunchPour();
         VerifyPourLaunch forkVerify = new VerifyPourLaunch();
 
-        // Verify dry-run does not deploy or mutate LaunchFactory.
+        // Verify dry-run does not deploy or mutate LaunchFactory and computes a non-zero HYPE dev buy quote.
         (address predictedToken, bytes32 dryPoolId, bool dryLaunched) = forkLaunch.executeLaunch(dryInput);
         assertFalse(dryLaunched);
         assertEq(dryPoolId, bytes32(0));
@@ -396,7 +467,16 @@ contract LaunchPourScriptTest is Test {
             uint256(uint160(predictedToken)) & VanityCloneLib.DEFAULT_VANITY_MASK, VanityCloneLib.DEFAULT_VANITY_SUFFIX
         );
 
-        // Execute live launch from separate non-governance launcher wallet with fee lock enabled.
+        (LaunchPour.ValidatedConfig memory dryCfg,,,) = forkLaunch.prepareLaunch(dryInput);
+        LaunchPour.DevBuyEstimate memory devEst = forkLaunch.estimateDevBuy(dryCfg, predictedToken);
+        assertGt(devEst.expectedKntq, 0, "expected KNTQ dev buy quote must be > 0");
+        assertGt(devEst.expectedPour, 0, "expected $POUR dev buy quote must be > 0");
+        assertGt(devEst.minPourOut, 0, "minPourOut must be > 0");
+
+        // Record logs starting before live launch so the 1 HYPE dev buy swap fees are included in wei accounting.
+        vm.recordLogs();
+
+        // Execute live launch from separate non-governance launcher wallet with 1 HYPE dev buy and fee lock enabled.
         LaunchPour.LaunchPourInput memory liveInput = dryInput;
         liveInput.confirmLaunch = true;
         (address token, bytes32 rawPoolId, bool launched) = forkLaunch.executeLaunch(liveInput);
@@ -405,6 +485,9 @@ contract LaunchPourScriptTest is Test {
         assertTrue(launched, "confirmed launch must execute");
         assertEq(token, predictedToken, "deployed token must match dry-run prediction");
         assertEq(factory.totalLaunches(), 1, "factory launch count must increment");
+
+        uint256 launcherPour = IERC20(token).balanceOf(launcher);
+        assertGe(launcherPour, devEst.minPourOut, "launcher dev buy must deliver real $POUR >= minPourOut");
 
         // Verify full on-chain post-launch invariants via VerifyPourLaunch.
         VerifyPourLaunch.VerifyPourLaunchInput memory verifyInput = VerifyPourLaunch.VerifyPourLaunchInput({
@@ -423,21 +506,40 @@ contract LaunchPourScriptTest is Test {
         vm.expectRevert(bytes("POUR_VERIFY:FAILED"));
         forkVerify.verifyWithInput(badVerifyInput);
 
-        // Execute buy and sell trades through ZapRouter while recording fee events for exact wei accounting.
         (Currency c0, Currency c1, uint24 fee, int24 tickSpacing, IHooks hooks_) = hook.poolKeys(poolId);
         PoolKey memory key = PoolKey({currency0: c0, currency1: c1, fee: fee, tickSpacing: tickSpacing, hooks: hooks_});
+        (,,,,,,,, bool tokenIsCurrency0,,,) = hook.poolConfigs(poolId);
 
-        vm.recordLogs();
+        // 1. Buy $POUR with native HYPE via ZapRouter (HYPE -> KNTQ -> $POUR) with real slippage floor.
+        uint256 minHypeBuyOut = launcherPour * 5;
         vm.prank(trader, trader);
-        uint256 memeOut = zapRouter.buyExactHype{value: 10 ether}(key, 1, address(0), 0, block.timestamp + 60);
-        assertGt(memeOut, 0, "buyExactHype must return tokens");
+        uint256 hypeBuyPour = zapRouter.buyExactHype{value: 40 ether}(
+            key, minHypeBuyOut, address(0), 3000, vm.getBlockTimestamp() + 60
+        );
+        assertGe(hypeBuyPour, minHypeBuyOut, "HYPE buyExactHype must return real $POUR");
 
-        uint256 sellIn = memeOut / 2;
+        // 2. Buy $POUR directly with KNTQ on PoolManager (exact-in KNTQ -> $POUR).
+        DirectQuoteSwapper directSwapper = new DirectQuoteSwapper(IPoolManager(POOL_MANAGER));
+        uint256 directKntqIn = 15_000 ether;
+        deal(kntq, trader, directKntqIn);
+        vm.startPrank(trader, trader);
+        IERC20(kntq).approve(address(directSwapper), directKntqIn);
+        uint256 directBuyPour = directSwapper.swapExactQuoteForToken(
+            key, kntq, token, tokenIsCurrency0, directKntqIn, trader, ""
+        );
+        vm.stopPrank();
+        assertGt(directBuyPour, 0, "direct KNTQ buy must deliver $POUR");
+
+        // 3. Sell 50% back to native HYPE via ZapRouter ($POUR -> KNTQ -> HYPE, keepQuote = false).
+        uint256 sellIn = (hypeBuyPour + directBuyPour) / 2;
+        uint256 minSellHypeOut = 10 ether;
         vm.startPrank(trader, trader);
         IERC20(token).approve(address(zapRouter), sellIn);
-        uint256 hypeOut = zapRouter.sellExactMeme(key, sellIn, 1, address(0), false, 0, block.timestamp + 60);
+        uint256 hypeOut = zapRouter.sellExactMeme(
+            key, sellIn, minSellHypeOut, address(0), false, 3000, vm.getBlockTimestamp() + 60
+        );
         vm.stopPrank();
-        assertGt(hypeOut, 0, "sellExactMeme must return HYPE");
+        assertGe(hypeOut, minSellHypeOut, "sellExactMeme must return real HYPE");
 
         Vm.Log[] memory logs = vm.getRecordedLogs();
         (uint256 expectedProtocolPourCut, uint256 expectedTotalCreatorFee) =
@@ -447,54 +549,171 @@ contract LaunchPourScriptTest is Test {
         if (hook.pendingPoolCreatorFees(poolId) > 0) {
             hook.flushPoolCreatorFees(poolId);
         }
-        if (hook.pendingPourFees(address(0)) > 0 || hook.pendingTreasuryFees(address(0)) > 0) {
-            hook.flushProtocolFees(address(0));
+        if (hook.pendingPourFees(kntq) > 0 || hook.pendingTreasuryFees(kntq) > 0) {
+            hook.flushProtocolFees(kntq);
+        }
+        if (hook.pendingArenaAssetPot(kntq) > 0) {
+            hook.flushArenaAssetPot(kntq);
         }
 
-        uint256 expectedDividendCut =
-            (expectedTotalCreatorFee * LaunchHookMath.POUR_SPLIT_DIVIDEND_BPS) / LaunchHookMath.BPS_DENOMINATOR;
-        uint256 expectedMarketingCut =
-            (expectedTotalCreatorFee * LaunchHookMath.POUR_SPLIT_MARKETING_BPS) / LaunchHookMath.BPS_DENOMINATOR;
-        uint256 expectedTreasuryCut =
-            (expectedTotalCreatorFee * LaunchHookMath.POUR_SPLIT_TREASURY_BPS) / LaunchHookMath.BPS_DENOMINATOR;
-        uint256 expectedBurnCut =
-            expectedTotalCreatorFee - expectedDividendCut - expectedMarketingCut - expectedTreasuryCut;
-
-        // If any trade took the direct route, per-swap rounding could differ from aggregate only by <= 1 wei per swap;
-        // compute exact per-swap expectations inside `_sumExpectedPourSplits` below and compare to 0 wei.
         (uint256 exactBurnCut, uint256 exactDividendCut, uint256 exactMarketingCut, uint256 exactTreasuryCut) =
             _sumExactCreatorSplits(logs, address(hook), rawPoolId);
-
-        assertEq(
-            expectedDividendCut + expectedMarketingCut + expectedTreasuryCut + expectedBurnCut,
-            expectedTotalCreatorFee,
-            "aggregate split invariant"
-        );
         assertEq(
             exactBurnCut + exactDividendCut + exactMarketingCut + exactTreasuryCut,
             expectedTotalCreatorFee,
             "per-swap exact split invariant"
         );
 
-        uint256 actualBuybackTotal = buybackVault.pendingHype();
-        (,,,, uint256 actualDividendPending,,,,, bool registered) = dividendVault.tokenStates(token);
-        uint256 actualMarketingClaimable = hook.teamClaimable(marketing, address(0));
-        uint256 actualTreasuryClaimable = hook.teamClaimable(pourTreasury, address(0));
+        // Verify exact KNTQ wei splits across all four destinations.
+        uint256 actualBuybackKntq = buybackVault.pendingErc20(kntq);
+        (address qAsset, address rAsset,,, uint256 actualDividendPending,,,,, bool registered) =
+            dividendVault.tokenStates(token);
+        uint256 actualMarketingClaimable = hook.teamClaimable(marketing, kntq);
+        uint256 actualTreasuryClaimable = hook.teamClaimable(pourTreasury, kntq);
 
         assertTrue(registered, "$POUR must be registered in dividend vault");
-        assertEq(actualBuybackTotal, expectedProtocolPourCut + exactBurnCut, "50% burn share wei mismatch");
-        assertEq(actualDividendPending, exactDividendCut, "20% HYPE dividend share wei mismatch");
-        assertEq(actualMarketingClaimable, exactMarketingCut, "15% marketing share wei mismatch");
-        assertEq(actualTreasuryClaimable, exactTreasuryCut, "15% treasury share wei mismatch");
+        assertEq(qAsset, kntq, "dividend vault quoteAsset must be KNTQ");
+        assertEq(rAsset, kntq, "dividend vault rewardAsset must be KNTQ");
+        assertEq(actualBuybackKntq, expectedProtocolPourCut + exactBurnCut, "50% burn + protocol KNTQ wei mismatch");
+        assertEq(actualDividendPending, exactDividendCut, "20% KNTQ dividend share wei mismatch");
+        assertEq(actualMarketingClaimable, exactMarketingCut, "15% marketing KNTQ share wei mismatch");
+        assertEq(actualTreasuryClaimable, exactTreasuryCut, "15% treasury KNTQ share wei mismatch");
+        assertGt(dailyArena.pendingAssetPot(kntq), 0, "DailyArena must accrue KNTQ arena pot");
 
-        console2.log("=== POUR_SPLIT Fork Exact Wei Breakdown ===");
-        console2.log("creatorFeeTotalWei:   ", expectedTotalCreatorFee);
-        console2.log("burn50CreatorWei:     ", exactBurnCut);
-        console2.log("protocolPourCutWei:   ", expectedProtocolPourCut);
-        console2.log("buybackPendingTotal:  ", actualBuybackTotal);
-        console2.log("dividend20Wei:        ", actualDividendPending);
-        console2.log("marketing15Wei:       ", actualMarketingClaimable);
-        console2.log("treasury15Wei:        ", actualTreasuryClaimable);
+        // 20% creator KNTQ dividends: 1:1 distribute without swap, warp 6h, holders claim exact KNTQ.
+        vm.prank(keeper);
+        dividendVault.convertAndDistribute(
+            token, actualDividendPending, actualDividendPending, vm.getBlockTimestamp() + 60
+        );
+
+        vm.warp(vm.getBlockTimestamp() + dividendVault.REWARD_STREAM_DURATION() + 1);
+        uint256 traderClaimable = dividendVault.pendingReward(token, trader);
+        uint256 launcherClaimable = dividendVault.pendingReward(token, launcher);
+        assertGt(traderClaimable, 0, "trader must accrue KNTQ dividends");
+        assertGt(launcherClaimable, 0, "launcher must accrue KNTQ dividends");
+        assertApproxEqAbs(traderClaimable + launcherClaimable, actualDividendPending, 2, "dividend total mismatch");
+
+        uint256 traderKntqBefore = IERC20(kntq).balanceOf(trader);
+        vm.prank(trader);
+        dividendVault.claim(token);
+        assertEq(IERC20(kntq).balanceOf(trader) - traderKntqBefore, traderClaimable, "trader KNTQ claim mismatch");
+
+        uint256 launcherKntqBefore = IERC20(kntq).balanceOf(launcher);
+        vm.prank(launcher);
+        dividendVault.claim(token);
+        assertEq(IERC20(kntq).balanceOf(launcher) - launcherKntqBefore, launcherClaimable, "launcher KNTQ claim mismatch");
+
+        // 15% marketing + 15% treasury claimable as exact KNTQ via claimTeamFees(KNTQ).
+        uint256 marketingKntqBefore = IERC20(kntq).balanceOf(marketing);
+        vm.prank(marketing);
+        hook.claimTeamFees(kntq);
+        assertEq(IERC20(kntq).balanceOf(marketing) - marketingKntqBefore, exactMarketingCut, "marketing KNTQ claim mismatch");
+
+        uint256 treasuryKntqBefore = IERC20(kntq).balanceOf(pourTreasury);
+        vm.prank(pourTreasury);
+        hook.claimTeamFees(kntq);
+        assertEq(IERC20(kntq).balanceOf(pourTreasury) - treasuryKntqBefore, exactTreasuryCut, "treasury KNTQ claim mismatch");
+
+        // 50% burn + protocol burn in PourBuybackVault.pendingErc20[KNTQ]: lock pool after 48h and burn real $POUR.
+        vm.prank(governance);
+        buybackVault.proposePourPool(token, rawPoolId);
+        vm.warp(vm.getBlockTimestamp() + buybackVault.CONFIG_TIMELOCK());
+        vm.prank(governance);
+        buybackVault.executePourPool();
+        assertEq(buybackVault.pourQuoteAsset(), kntq, "buybackVault pourQuoteAsset must lock to KNTQ");
+
+        uint256 maxClip = AssetRegistry(d.assetRegistry).getAssetConfig(kntq).maxClipQuote;
+        uint256 burnClip = actualBuybackKntq > maxClip ? maxClip : actualBuybackKntq;
+        uint256 deadBefore = IERC20(token).balanceOf(buybackVault.DEAD_ADDRESS());
+        vm.prank(keeper);
+        buybackVault.executeBuybackBurn(burnClip, 1, vm.getBlockTimestamp() + 60);
+        uint256 pourBurned = IERC20(token).balanceOf(buybackVault.DEAD_ADDRESS()) - deadBefore;
+        assertGt(pourBurned, 0, "executeBuybackBurn must burn real $POUR to DEAD_ADDRESS");
+        assertEq(buybackVault.totalPourBurned(), pourBurned, "totalPourBurned mismatch");
+
+        // Prove Mode 5 reverts on LaunchFactory with HYPE quote and USDC quote, while Modes 0-4 stay unchanged.
+        _assertFactoryMode5RejectsNonKntqAndMode0Works(factory, forkLaunch, launcher, marketing, pourTreasury, kntq, usdc);
+
+        console2.log("=== POUR_SPLIT (KNTQ) Fork Exact Wei Breakdown ===");
+        console2.log("devBuyPourReceived:   ", launcherPour);
+        console2.log("creatorFeeTotalKntq:  ", expectedTotalCreatorFee);
+        console2.log("burn50CreatorKntq:    ", exactBurnCut);
+        console2.log("protocolPourCutKntq:  ", expectedProtocolPourCut);
+        console2.log("buybackPendingKntq:   ", actualBuybackKntq);
+        console2.log("dividend20Kntq:       ", actualDividendPending);
+        console2.log("marketing15Kntq:      ", exactMarketingCut);
+        console2.log("treasury15Kntq:       ", exactTreasuryCut);
+        console2.log("arenaPotKntq:         ", dailyArena.pendingAssetPot(kntq));
+        console2.log("pourBurnedToDead:     ", pourBurned);
+    }
+
+    function _assertFactoryMode5RejectsNonKntqAndMode0Works(
+        LaunchFactory factory,
+        LaunchPour forkLaunch,
+        address launcher,
+        address marketing,
+        address pourTreasury,
+        address kntq,
+        address usdc
+    ) internal {
+        SplitRecipient[] memory splits = new SplitRecipient[](2);
+        splits[0] = SplitRecipient({account: marketing, bps: LaunchHookMath.POUR_SPLIT_MARKETING_BPS});
+        splits[1] = SplitRecipient({account: pourTreasury, bps: LaunchHookMath.POUR_SPLIT_TREASURY_BPS});
+
+        (bytes32 salt,) = forkLaunch.mineOrVerifySalt(address(factory), launcher, bytes32(0));
+
+        LaunchParams memory mode5Hype = LaunchParams({
+            name: "Bad Hype Pour",
+            symbol: "BHP",
+            quoteAsset: address(0),
+            totalFeeBps: 100,
+            antiSniperEnabled: false,
+            vaultMode: VaultMode.POUR_SPLIT,
+            dividendRewardAsset: address(0),
+            xHandleHash: bytes32(0),
+            teamSplits: splits,
+            ctoOriginAddress: address(0),
+            userSalt: salt,
+            saltSig: "",
+            saltDeadline: 0,
+            devBuyQuote: 0,
+            minDevTokensOut: 0
+        });
+        vm.prank(launcher);
+        vm.expectRevert(PourErrors.AssetNotRewardEnabled.selector);
+        factory.launch(mode5Hype);
+
+        LaunchParams memory mode5Usdc = mode5Hype;
+        mode5Usdc.quoteAsset = usdc;
+        mode5Usdc.dividendRewardAsset = usdc;
+        vm.prank(launcher);
+        vm.expectRevert(PourErrors.AssetNotRewardEnabled.selector);
+        factory.launch(mode5Usdc);
+
+        // Mode 0 on HYPE quote still launches cleanly.
+        address mode0Creator = makeAddr("mode0Creator");
+        (bytes32 mode0Salt,) = forkLaunch.mineOrVerifySalt(address(factory), mode0Creator, bytes32(0));
+        vm.prank(mode0Creator);
+        (address mode0Token,) = factory.launch(
+            LaunchParams({
+                name: "Standard Hype Div",
+                symbol: "SHD",
+                quoteAsset: address(0),
+                totalFeeBps: 200,
+                antiSniperEnabled: false,
+                vaultMode: VaultMode.HARD_ASSET_DIVIDEND,
+                dividendRewardAsset: kntq,
+                xHandleHash: bytes32(0),
+                teamSplits: new SplitRecipient[](0),
+                ctoOriginAddress: address(0),
+                userSalt: mode0Salt,
+                saltSig: "",
+                saltDeadline: 0,
+                devBuyQuote: 0,
+                minDevTokensOut: 0
+            })
+        );
+        assertGt(mode0Token.code.length, 0, "Mode 0 HYPE launch must remain unaffected");
     }
 
     function _sumExpectedFeeShares(Vm.Log[] memory logs, address hookAddr, bytes32 poolId)
@@ -509,12 +728,12 @@ contract LaunchPourScriptTest is Test {
             if (entry.topics[0] == SWAP_FEE_ROUTED_SIG) {
                 (uint256 totalFee,,,, address referrer) =
                     abi.decode(entry.data, (uint256, uint256, uint256, uint256, address));
-                LaunchHookMath.FeeSplits memory s = LaunchHookMath.computeSplits(totalFee, 100, 100, true, referrer);
+                LaunchHookMath.FeeSplits memory s = LaunchHookMath.computeSplits(totalFee, 100, 100, false, referrer);
                 protocolPourCut += s.pourCut;
                 totalCreatorFee += s.creatorFee;
             } else if (entry.topics[0] == SWAP_FEE_DEFERRED_SIG) {
                 (uint256 totalFee, address referrer) = abi.decode(entry.data, (uint256, address));
-                LaunchHookMath.FeeSplits memory s = LaunchHookMath.computeSplits(totalFee, 100, 100, true, referrer);
+                LaunchHookMath.FeeSplits memory s = LaunchHookMath.computeSplits(totalFee, 100, 100, false, referrer);
                 protocolPourCut += s.pourCut;
                 totalCreatorFee += s.creatorFee;
             }
@@ -534,7 +753,7 @@ contract LaunchPourScriptTest is Test {
             if (entry.topics[0] == SWAP_FEE_ROUTED_SIG) {
                 (uint256 totalFee,,,, address referrer) =
                     abi.decode(entry.data, (uint256, uint256, uint256, uint256, address));
-                LaunchHookMath.FeeSplits memory s = LaunchHookMath.computeSplits(totalFee, 100, 100, true, referrer);
+                LaunchHookMath.FeeSplits memory s = LaunchHookMath.computeSplits(totalFee, 100, 100, false, referrer);
                 uint256 d = (s.creatorFee * LaunchHookMath.POUR_SPLIT_DIVIDEND_BPS) / LaunchHookMath.BPS_DENOMINATOR;
                 uint256 m = (s.creatorFee * LaunchHookMath.POUR_SPLIT_MARKETING_BPS) / LaunchHookMath.BPS_DENOMINATOR;
                 uint256 t = (s.creatorFee * LaunchHookMath.POUR_SPLIT_TREASURY_BPS) / LaunchHookMath.BPS_DENOMINATOR;
@@ -544,7 +763,7 @@ contract LaunchPourScriptTest is Test {
                 treasuryCut += t;
             } else if (entry.topics[0] == SWAP_FEE_DEFERRED_SIG) {
                 (uint256 totalFee, address referrer) = abi.decode(entry.data, (uint256, address));
-                LaunchHookMath.FeeSplits memory s = LaunchHookMath.computeSplits(totalFee, 100, 100, true, referrer);
+                LaunchHookMath.FeeSplits memory s = LaunchHookMath.computeSplits(totalFee, 100, 100, false, referrer);
                 deferredCreatorTotal += s.creatorFee;
             }
         }

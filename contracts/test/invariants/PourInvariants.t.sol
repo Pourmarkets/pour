@@ -522,7 +522,7 @@ contract PourInvariantsTest is StdInvariant, Test {
             address(whype),
             address(filler)
         );
-        dailyArena = new DailyArena();
+        dailyArena = new DailyArena(governance, keeper, address(registry), address(poolManager), address(filler));
         pourBuybackVault = new PourBuybackVault(
             governance,
             keeper,
@@ -575,7 +575,8 @@ contract PourInvariantsTest is StdInvariant, Test {
             address(whype),
             address(montraRegistry),
             governance,
-            address(0)
+            address(0),
+            makeAddr("pourQuoteAsset")
         );
 
         factory.setZapRouterOnce(address(zapRouter));

@@ -169,6 +169,12 @@ library PourErrors {
     /// @notice Thrown when an arena candidate fails on-chain eligibility requirements.
     error IneligibleCandidate();
 
+    /// @notice Thrown when an arena asset conversion clip is below the configured minimum HYPE batch threshold.
+    error BatchBelowMinimum();
+
+    /// @notice Thrown when estimated conversion gas exceeds the configured maximum share of converted HYPE value.
+    error GasCostTooHigh();
+
     /*//////////////////////////////////////////////////////////////
                        HOOK, POOL & TRANSFERS
     //////////////////////////////////////////////////////////////*/

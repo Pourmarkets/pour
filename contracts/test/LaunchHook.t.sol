@@ -409,7 +409,7 @@ contract LaunchHookTest is Test {
             address(whype),
             address(filler)
         );
-        dailyArena = new DailyArena();
+        dailyArena = new DailyArena(governance, keeper, address(registry), address(poolManager), address(filler));
         pourBuybackVault = new PourBuybackVault(
             governance,
             keeper,
@@ -530,6 +530,9 @@ contract LaunchHookTest is Test {
         if (quoteAsset == address(0) && hook.pendingArenaPot(epoch) > 0) {
             hook.flushArenaPot(epoch);
         }
+        if (quoteAsset != address(0) && hook.pendingArenaAssetPot(quoteAsset) > 0) {
+            hook.flushArenaAssetPot(quoteAsset);
+        }
         if (ref != address(0) && hook.pendingReferralFees(ref, quoteAsset) > 0) {
             hook.flushReferralFees(ref, quoteAsset);
         }
@@ -541,6 +544,8 @@ contract LaunchHookTest is Test {
         assertEq(hook.pendingTreasuryFees(quoteAsset), 0);
         if (quoteAsset == address(0)) {
             assertEq(hook.pendingArenaPot(epoch), 0);
+        } else {
+            assertEq(hook.pendingArenaAssetPot(quoteAsset), 0);
         }
         if (ref != address(0)) {
             assertEq(hook.pendingReferralFees(ref, quoteAsset), 0);
@@ -830,8 +835,9 @@ contract LaunchHookTest is Test {
 
         _assertAllFourQuadrantsErc20(keyB, tokenB, address(quote), false);
 
-        // Non-HYPE pools must never touch DailyArena.
+        // Non-HYPE pools accrue pendingAssetPot without touching native HYPE epochPot until converted.
         assertEq(dailyArena.epochPot(dailyArena.currentEpoch()), 0);
+        assertGt(dailyArena.pendingAssetPot(address(quote)), 0);
     }
 
     function _assertAllFourQuadrantsErc20(PoolKey memory key, address token, address quote, bool tokenIsC0) internal {
@@ -842,6 +848,7 @@ contract LaunchHookTest is Test {
 
         uint256 treasuryBefore = hook.teamClaimable(treasury, quote);
         uint256 refBefore = referralVault.claimable(referrer, quote);
+        uint256 arenaBefore = dailyArena.pendingAssetPot(quote);
         uint256 pourBefore = pourBuybackVault.pendingErc20(quote);
         uint256 buybackBefore = hook.tokenBuybackPending(token, quote);
 
@@ -861,10 +868,11 @@ contract LaunchHookTest is Test {
         assertGt(bought, 0);
         _flushAllPending(key.toId(), quote, referrer, dailyArena.currentEpoch());
         assertEq(IERC20(token).balanceOf(address(hook)), 0);
-        // 200 bps of 100 = 2 quote: 0.1 treasury, 0.1 ref, 0.2 pour (14+6 bps non-HYPE), 1.6 token buyback.
+        // 200 bps of 100 = 2 quote: 0.1 treasury, 0.1 ref, 0.06 arena (6 bps), 0.14 pour (14 bps), 1.6 token buyback.
         assertEq(hook.teamClaimable(treasury, quote) - treasuryBefore, 0.1 ether);
         assertEq(referralVault.claimable(referrer, quote) - refBefore, 0.1 ether);
-        assertEq(pourBuybackVault.pendingErc20(quote) - pourBefore, 0.2 ether);
+        assertEq(dailyArena.pendingAssetPot(quote) - arenaBefore, 0.06 ether);
+        assertEq(pourBuybackVault.pendingErc20(quote) - pourBefore, 0.14 ether);
         assertEq(hook.tokenBuybackPending(token, quote) - buybackBefore, 1.6 ether);
 
         // 2) Exact-In Sell: sell 1/4 bought tokens for quote.
@@ -2020,80 +2028,106 @@ contract LaunchHookTest is Test {
         splits[0] = SplitRecipient({account: marketing, bps: hook.POUR_SPLIT_MARKETING_BPS()});
         splits[1] = SplitRecipient({account: pourTreasury, bps: hook.POUR_SPLIT_TREASURY_BPS()});
 
-        (address token, PoolKey memory key) =
-            _launchNativePool(bytes32("pour-split-1"), 200, false, VaultMode.POUR_SPLIT, bytes32(0), splits);
+        MockQuoteERC20 kntq = new MockQuoteERC20("KNTQ", "KNTQ", 18);
+        kntq.mint(trader, 1_000 ether);
+        vm.prank(trader);
+        kntq.approve(address(swapRouter), type(uint256).max);
+
+        address token = factory.deployCloneWithOrder(bytes32("pour-split-1"), address(kntq), false);
+        PoolKey memory key = PoolKey({
+            currency0: Currency.wrap(address(kntq)),
+            currency1: Currency.wrap(token),
+            fee: 0,
+            tickSpacing: 60,
+            hooks: IHooks(address(hook))
+        });
+        PoolConfig memory cfg = PoolConfig({
+            token: token,
+            quoteAsset: address(kntq),
+            creator: creator,
+            launchedAt: uint40(block.timestamp),
+            totalFeeBps: 200,
+            feeLocked: false,
+            antiSniperEnabled: false,
+            isCto: false,
+            tokenIsCurrency0: false,
+            vaultMode: VaultMode.POUR_SPLIT,
+            dividendRewardAsset: address(kntq),
+            xHandleHash: bytes32(0)
+        });
+        factory.launchPool(token, key, cfg, splits, TickMath.getSqrtPriceAtTick(60_000), 0, 60_000, 10_000_000e18, true);
 
         PoolId poolId = key.toId();
         bytes memory refData = abi.encode(referrer);
         uint256 epoch = dailyArena.currentEpoch();
 
-        // 1) Clean divisible 10 HYPE swap (200 bps = 0.20 HYPE: 0.04 protocol + 0.16 creator).
+        // 1) Clean divisible 10 KNTQ swap (200 bps = 0.20 KNTQ: 0.04 protocol + 0.16 creator).
         vm.prank(trader, trader);
-        swapRouter.swap{value: 10 ether}(
+        swapRouter.swap(
             key,
             IPoolManager.SwapParams({
                 zeroForOne: true, amountSpecified: -10 ether, sqrtPriceLimitX96: TickMath.MIN_SQRT_PRICE + 1
             }),
             refData
         );
-        _flushAllPending(poolId, address(0), referrer, epoch);
-        _assertZeroPending(poolId, address(0), referrer, epoch);
+        _flushAllPending(poolId, address(kntq), referrer, epoch);
+        _assertZeroPending(poolId, address(kntq), referrer, epoch);
 
-        // Protocol fee 40 bps (0.04 HYPE) unchanged: 25% treasury, 25% ref, 15% arena, 35% pour buyback.
-        assertEq(hook.teamClaimable(treasury, address(0)), 0.01 ether);
-        assertEq(referralVault.claimable(referrer, address(0)), 0.01 ether);
-        assertEq(dailyArena.epochPot(epoch), 0.006 ether);
+        // Protocol fee 40 bps (0.04 KNTQ): 25% treasury, 25% ref, 15% arena asset pot, 35% pour buyback.
+        assertEq(hook.teamClaimable(treasury, address(kntq)), 0.01 ether);
+        assertEq(referralVault.claimable(referrer, address(kntq)), 0.01 ether);
+        assertEq(dailyArena.pendingAssetPot(address(kntq)), 0.006 ether);
 
-        // Creator fee 160 bps (0.16 HYPE): 50% burn (0.08) + 20% HYPE dividend (0.032) + 15% mkt (0.024) + 15% trs (0.024).
-        assertEq(pourBuybackVault.pendingHype(), 0.014 ether + 0.08 ether);
+        // Creator fee 160 bps (0.16 KNTQ): 50% burn (0.08) + 20% KNTQ dividend (0.032) + 15% mkt (0.024) + 15% trs (0.024).
+        assertEq(pourBuybackVault.pendingErc20(address(kntq)), 0.014 ether + 0.08 ether);
         (,,,, uint256 divPending,,,,,) = dividendVault.tokenStates(token);
         assertEq(divPending, 0.032 ether);
-        assertEq(hook.teamClaimable(marketing, address(0)), 0.024 ether);
-        assertEq(hook.teamClaimable(pourTreasury, address(0)), 0.024 ether);
+        assertEq(hook.teamClaimable(marketing, address(kntq)), 0.024 ether);
+        assertEq(hook.teamClaimable(pourTreasury, address(kntq)), 0.024 ether);
 
         // Claim marketing and treasury splits via claimTeamFees.
-        uint256 mktBalBefore = marketing.balance;
-        uint256 trsBalBefore = pourTreasury.balance;
+        uint256 mktBalBefore = kntq.balanceOf(marketing);
+        uint256 trsBalBefore = kntq.balanceOf(pourTreasury);
         vm.prank(marketing);
-        hook.claimTeamFees(address(0));
+        hook.claimTeamFees(address(kntq));
         vm.prank(pourTreasury);
-        hook.claimTeamFees(address(0));
-        assertEq(marketing.balance - mktBalBefore, 0.024 ether);
-        assertEq(pourTreasury.balance - trsBalBefore, 0.024 ether);
-        assertEq(hook.teamClaimable(marketing, address(0)), 0);
-        assertEq(hook.teamClaimable(pourTreasury, address(0)), 0);
+        hook.claimTeamFees(address(kntq));
+        assertEq(kntq.balanceOf(marketing) - mktBalBefore, 0.024 ether);
+        assertEq(kntq.balanceOf(pourTreasury) - trsBalBefore, 0.024 ether);
+        assertEq(hook.teamClaimable(marketing, address(kntq)), 0);
+        assertEq(hook.teamClaimable(pourTreasury, address(kntq)), 0);
 
         // 2) Odd-wei non-divisible swap (1_000_101 wei at 200 bps -> totalFee = 20_003 wei, protocolFee = 4_000 wei,
         //    creatorFee = 16_003 wei) on funded PoolManager (direct take path) proving exact wei conservation and
         //    rounding remainder (+2 wei) routed to PourBuybackVault.
-        uint256 treasuryBefore = hook.teamClaimable(treasury, address(0));
-        uint256 refBefore = referralVault.claimable(referrer, address(0));
-        uint256 arenaBefore = dailyArena.epochPot(epoch);
-        uint256 pourBefore = pourBuybackVault.pendingHype();
+        uint256 treasuryBefore = hook.teamClaimable(treasury, address(kntq));
+        uint256 refBefore = referralVault.claimable(referrer, address(kntq));
+        uint256 arenaBefore = dailyArena.pendingAssetPot(address(kntq));
+        uint256 pourBefore = pourBuybackVault.pendingErc20(address(kntq));
         uint256 divBefore = divPending;
 
         uint256 oddSwapIn = 1_000_101;
         vm.prank(trader, trader);
-        swapRouter.swap{value: oddSwapIn}(
+        swapRouter.swap(
             key,
             IPoolManager.SwapParams({
                 zeroForOne: true, amountSpecified: -int256(oddSwapIn), sqrtPriceLimitX96: TickMath.MIN_SQRT_PRICE + 1
             }),
             refData
         );
-        _assertZeroPending(poolId, address(0), referrer, epoch);
+        _assertZeroPending(poolId, address(kntq), referrer, epoch);
 
         uint256 expectedTotalFee = FullMath.mulDivRoundingUp(oddSwapIn, 200, 10_000);
         assertEq(expectedTotalFee, 20_003);
 
-        uint256 treasuryDelta = hook.teamClaimable(treasury, address(0)) - treasuryBefore;
-        uint256 refDelta = referralVault.claimable(referrer, address(0)) - refBefore;
-        uint256 arenaDelta = dailyArena.epochPot(epoch) - arenaBefore;
-        uint256 pourDelta = pourBuybackVault.pendingHype() - pourBefore;
+        uint256 treasuryDelta = hook.teamClaimable(treasury, address(kntq)) - treasuryBefore;
+        uint256 refDelta = referralVault.claimable(referrer, address(kntq)) - refBefore;
+        uint256 arenaDelta = dailyArena.pendingAssetPot(address(kntq)) - arenaBefore;
+        uint256 pourDelta = pourBuybackVault.pendingErc20(address(kntq)) - pourBefore;
         (,,,, divPending,,,,,) = dividendVault.tokenStates(token);
         uint256 divDelta = divPending - divBefore;
-        uint256 mktDelta = hook.teamClaimable(marketing, address(0));
-        uint256 trsDelta = hook.teamClaimable(pourTreasury, address(0));
+        uint256 mktDelta = hook.teamClaimable(marketing, address(kntq));
+        uint256 trsDelta = hook.teamClaimable(pourTreasury, address(kntq));
 
         // Protocol fee 4_000 wei split 25/25/15/35 -> 1_000 / 1_000 / 600 / 1_400.
         assertEq(treasuryDelta, 1000);
@@ -2108,29 +2142,36 @@ contract LaunchHookTest is Test {
         assertEq(treasuryDelta + refDelta + arenaDelta + pourDelta + divDelta + mktDelta + trsDelta, expectedTotalFee);
 
         // Claim odd-wei marketing and treasury balances cleanly.
-        mktBalBefore = marketing.balance;
-        trsBalBefore = pourTreasury.balance;
+        mktBalBefore = kntq.balanceOf(marketing);
+        trsBalBefore = kntq.balanceOf(pourTreasury);
         vm.prank(marketing);
-        hook.claimTeamFees(address(0));
+        hook.claimTeamFees(address(kntq));
         vm.prank(pourTreasury);
-        hook.claimTeamFees(address(0));
-        assertEq(marketing.balance - mktBalBefore, 2400);
-        assertEq(pourTreasury.balance - trsBalBefore, 2400);
+        hook.claimTeamFees(address(kntq));
+        assertEq(kntq.balanceOf(marketing) - mktBalBefore, 2400);
+        assertEq(kntq.balanceOf(pourTreasury) - trsBalBefore, 2400);
     }
 
     function test_pour_split_register_validation_and_wallet_immutability() public {
         address marketing = makeAddr("hookMkt");
         address pourTreasury = makeAddr("hookTrs");
-        address token = factory.deployCloneWithOrder(bytes32("pour-val"), address(0), false);
-        PoolKey memory key = PoolKey({
+        MockQuoteERC20 kntq = new MockQuoteERC20("KNTQ", "KNTQ", 18);
+
+        SplitRecipient[] memory validSplits = new SplitRecipient[](2);
+        validSplits[0] = SplitRecipient({account: marketing, bps: 1500});
+        validSplits[1] = SplitRecipient({account: pourTreasury, bps: 1500});
+
+        // Native HYPE quoteAsset reverts AssetNotRewardEnabled on POUR_SPLIT.
+        address hypeToken = factory.deployCloneWithOrder(bytes32("pour-val-hype"), address(0), false);
+        PoolKey memory hypeKey = PoolKey({
             currency0: CurrencyLibrary.ADDRESS_ZERO,
-            currency1: Currency.wrap(token),
+            currency1: Currency.wrap(hypeToken),
             fee: 0,
             tickSpacing: 60,
             hooks: IHooks(address(hook))
         });
-        PoolConfig memory cfg = PoolConfig({
-            token: token,
+        PoolConfig memory hypeCfg = PoolConfig({
+            token: hypeToken,
             quoteAsset: address(0),
             creator: creator,
             launchedAt: uint40(block.timestamp),
@@ -2143,16 +2184,40 @@ contract LaunchHookTest is Test {
             dividendRewardAsset: address(0),
             xHandleHash: bytes32(0)
         });
+        vm.expectRevert(PourErrors.AssetNotRewardEnabled.selector);
+        factory.registerOnly(hypeKey, hypeCfg, validSplits);
 
-        SplitRecipient[] memory validSplits = new SplitRecipient[](2);
-        validSplits[0] = SplitRecipient({account: marketing, bps: 1500});
-        validSplits[1] = SplitRecipient({account: pourTreasury, bps: 1500});
+        address token = factory.deployCloneWithOrder(bytes32("pour-val"), address(kntq), false);
+        PoolKey memory key = PoolKey({
+            currency0: Currency.wrap(address(kntq)),
+            currency1: Currency.wrap(token),
+            fee: 0,
+            tickSpacing: 60,
+            hooks: IHooks(address(hook))
+        });
+        PoolConfig memory cfg = PoolConfig({
+            token: token,
+            quoteAsset: address(kntq),
+            creator: creator,
+            launchedAt: uint40(block.timestamp),
+            totalFeeBps: 200,
+            feeLocked: false,
+            antiSniperEnabled: false,
+            isCto: false,
+            tokenIsCurrency0: false,
+            vaultMode: VaultMode.POUR_SPLIT,
+            dividendRewardAsset: address(kntq),
+            xHandleHash: bytes32(0)
+        });
 
-        // Non-HYPE dividendRewardAsset reverts AssetNotRewardEnabled.
-        cfg.dividendRewardAsset = makeAddr("nonHypeReward");
+        // Mismatched dividendRewardAsset reverts AssetNotRewardEnabled.
+        cfg.dividendRewardAsset = address(0);
         vm.expectRevert(PourErrors.AssetNotRewardEnabled.selector);
         factory.registerOnly(key, cfg, validSplits);
-        cfg.dividendRewardAsset = address(0);
+        cfg.dividendRewardAsset = makeAddr("otherReward");
+        vm.expectRevert(PourErrors.AssetNotRewardEnabled.selector);
+        factory.registerOnly(key, cfg, validSplits);
+        cfg.dividendRewardAsset = address(kntq);
 
         // Wrong split counts (0, 1, 3) revert InvalidSplitBps.
         vm.expectRevert(PourErrors.InvalidSplitBps.selector);

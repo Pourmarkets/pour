@@ -60,7 +60,7 @@ Every token locks its creator fee route immutably at launch across one of six no
 | **2** | **50/50 Combo** | Splits creator fees `50%` to holder hard-asset dividends and `50%` to an X `@handle` | Both pull-claim vaults settle independently |
 | **3** | **Buyback & Burn** | Uses `100%` of creator fees to buy the token from its own V4 pool and burn to `0x...dEaD` | Permissionless fee-exempt execution on `LaunchHook` |
 | **4** | **Team / CTO Split** | Splits creator fees across 1–5 wallets totaling `100%` | Direct pull claims anytime via `LaunchHook.claimTeamFees` |
-| **5** | **POUR Split (50/20/15/15)** | Routes `50%` to `$POUR` buyback-and-burn (`PourBuybackVault`), `20%` to `HYPE` holder dividends (`HardAssetDividendVault`), `15%` marketing wallet, `15%` treasury wallet | Immutable wallets pull via `LaunchHook.claimTeamFees`; dividends stream on-chain |
+| **5** | **POUR Split (50/20/15/15)** | Paired with `KNTQ`: routes `50%` to `$POUR` buyback-and-burn (`PourBuybackVault`, buying `$POUR` directly with `KNTQ`), `20%` to `KNTQ` holder dividends (`HardAssetDividendVault`, zero swap), `15%` marketing wallet, `15%` treasury wallet | Immutable wallets pull `KNTQ` via `LaunchHook.claimTeamFees`; `KNTQ` dividends stream over 6h |
 
 > **Filler Conversion Scope:** Assets routed through `HardAssetFiller` convert from `HYPE` and `USDC` pools and are offered on `/launch` only while stocked with a fresh on-chain rate (first wave: `UBTC`, `EQTSLA`, `EQSPCX`, `wNVDAx`, `wSPYx`, `wQQQx`).
 
@@ -70,9 +70,9 @@ Every token locks its creator fee route immutably at launch across one of six no
 | :--- | :--- |
 | **Launch Fee** | `0 HYPE` (gas only; fixed `1,000,000,000` token supply) |
 | **Swap Fee Tiers** | `1.00%` · `2.00%` · `3.00%` · `5.00%` (creators may only lower fees post-launch, never raise) |
-| **Protocol Fee** | Fixed `0.40%` (`40 bps`): split across `35%` `$POUR` buyback-and-burn (`0.14%`), `25%` instant on-chain referrer kickbacks (`0.10%`), `25%` treasury (`0.10%`), and `15%` Daily Buyback Arena pot (`0.06%` on HYPE pools; routes to `$POUR` buyback-and-burn on non-HYPE pools for `0.20%` total). Direct same-wallet self-referrals are blocked; a second-wallet self-referral collects the `0.10%` referrer share for an effective `0.30%` protocol fee |
+| **Protocol Fee** | Fixed `0.40%` (`40 bps`): split across `35%` `$POUR` buyback-and-burn (`0.14%`), `25%` instant on-chain referrer kickbacks (`0.10%`), `25%` treasury (`0.10%`), and `15%` Daily Buyback Arena pot (`0.06%` across **all pairs**; non-HYPE Arena shares accrue per quote asset and convert to `HYPE` in safe batches). Unreferred swaps split the `0.10%` referral share 50/50 between Arena and `$POUR` burn across all pairs. Direct same-wallet self-referrals are blocked; a second-wallet self-referral collects the `0.10%` referrer share for an effective `0.30%` protocol fee |
 | **Anti-Sniper Shield** | Optional 15-minute launch decay (`99%` → base fee on buys) with rounding-up dust protection; `sniperExcess` routes 50/50 to the Daily Arena pot and `$POUR` burn on HYPE pools, and 100% to `$POUR` burn on non-HYPE pools (0% to token creator or holders) |
-| **Daily Buyback Arena** | 24h UTC leaderboard settled via a permissionless 15-minute challenge window with strict anti-wash-trade payout caps (`≤ 50%` winning token buyback, `≤ 20%` top-5 referrers) |
+| **Daily Buyback Arena** | 24h UTC leaderboard funded by **all pairs** (non-HYPE quote shares accrue per asset and convert to `HYPE` in safe batches `>= 0.05 HYPE`, gas `<= 5%`, with a 24h permissionless fallback), settled via a permissionless 15-minute challenge window with strict anti-wash-trade payout caps (`≤ 50%` winning token converted HYPE fees, `≤ 20%` top-5 referrers) |
 | **Montra CTO Migration** | Verified on-chain via `MontraRegistryAdapter` for a transparent `1.2x` Day-1 Arena ranking boost |
 
 ## Security & Immutability

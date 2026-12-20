@@ -32,7 +32,7 @@ export const FEE_FLOW_ROWS: readonly FeeFlowRow[] = [
   },
   {
     label: 'Daily Arena pot',
-    sublabel: 'HYPE pools only',
+    sublabel: 'all pairs (converted to HYPE)',
     share: 0.06,
   },
 ];

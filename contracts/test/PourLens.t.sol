@@ -255,7 +255,7 @@ contract PourLensTest is Test {
             address(whype),
             address(filler)
         );
-        dailyArena = new DailyArena();
+        dailyArena = new DailyArena(governance, keeper, address(registry), address(poolManager), address(filler));
         pourBuybackVault = new PourBuybackVault(
             governance,
             keeper,
@@ -309,7 +309,8 @@ contract PourLensTest is Test {
             address(whype),
             address(montraRegistry),
             governance,
-            address(0)
+            address(0),
+            address(rewardAsset)
         );
 
         factory.setZapRouterOnce(address(zapRouter));

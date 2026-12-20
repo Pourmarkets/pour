@@ -6,6 +6,13 @@ import { formatKeeperError } from './errors.js';
 
 export const CONVERSION_STALL_ALERT_KEY = 'keeper:conversion_stall';
 import { type ArenaActionReport, type ArenaLoopGateway, runArenaLoop } from './arenaLoop.js';
+import {
+  type ArenaAssetActionReport,
+  type ArenaAssetLoopGateway,
+  type ArenaAssetSkipTrackerEntry,
+  DEFAULT_ARENA_ASSET_STALL_ALERT_SECONDS,
+  runArenaAssetLoop,
+} from './arenaAssetLoop.js';
 import { type BuybackActionReport, type BuybackLoopGateway, runBuybackLoop } from './buybackLoop.js';
 import { type DividendActionReport, type DividendLoopGateway, runDividendLoop } from './dividendLoop.js';
 import {
@@ -46,6 +53,7 @@ export interface KeeperTickReport {
   readonly hookActions: readonly HookActionReport[];
   readonly dividendActions: readonly DividendActionReport[];
   readonly arenaActions: readonly ArenaActionReport[];
+  readonly arenaAssetActions: readonly ArenaAssetActionReport[];
   readonly buybackActions: readonly BuybackActionReport[];
   readonly fillerActions: readonly FillerRateActionReport[];
   readonly fillerLowStockWarnings: readonly FillerLowStockWarning[];
@@ -60,6 +68,8 @@ export interface KeeperRunnerOptions {
   readonly hookGateway: HookLoopGateway;
   readonly dividendGateway: DividendLoopGateway;
   readonly arenaGateway: ArenaLoopGateway;
+  readonly arenaAssetGateway?: ArenaAssetLoopGateway | null;
+  readonly arenaAssetStallAlertSeconds?: number;
   readonly buybackGateway: BuybackLoopGateway;
   readonly fillerGateway?: FillerLoopGateway | null;
   readonly fillerRateMaxAge?: number;
@@ -105,6 +115,7 @@ export class KeeperRunner {
   private runningTick = false;
   private activeTickPromise: Promise<KeeperTickReport> | null = null;
   private lastTxSentAtSeconds: number | null = null;
+  private readonly arenaAssetSkipTracker = new Map<Address, ArenaAssetSkipTrackerEntry>();
 
   constructor(private readonly options: KeeperRunnerOptions) {}
 
@@ -152,6 +163,7 @@ export class KeeperRunner {
     let hookActions: readonly HookActionReport[] = [];
     let dividendActions: readonly DividendActionReport[] = [];
     let arenaActions: readonly ArenaActionReport[] = [];
+    let arenaAssetActions: readonly ArenaAssetActionReport[] = [];
     let buybackActions: readonly BuybackActionReport[] = [];
     let fillerActions: readonly FillerRateActionReport[] = [];
     let fillerLowStockWarnings: readonly FillerLowStockWarning[] = [];
@@ -174,6 +186,7 @@ export class KeeperRunner {
       hookActions.some((a) => Boolean(a.txHash)) ||
       dividendActions.some((a) => Boolean(a.txHash)) ||
       arenaActions.some((a) => Boolean(a.txHash)) ||
+      arenaAssetActions.some((a) => Boolean(a.txHash)) ||
       buybackActions.some((a) => Boolean(a.txHash)) ||
       fillerActions.some((a) => Boolean(a.txHash));
     const pendingConversionCount = dividendActions.filter(
@@ -218,6 +231,7 @@ export class KeeperRunner {
         hookActions,
         dividendActions,
         arenaActions,
+        arenaAssetActions,
         buybackActions,
         fillerActions,
         fillerLowStockWarnings,
@@ -225,6 +239,32 @@ export class KeeperRunner {
       };
       this.notifyTickComplete(report);
       return report;
+    }
+
+    // Convert eligible non-HYPE Arena balances to HYPE before epoch settlement so each day's pot includes all pairs
+    if (this.options.arenaAssetGateway) {
+      try {
+        arenaAssetActions = await runArenaAssetLoop({
+          gateway: this.options.arenaAssetGateway,
+          erc20QuoteAssets: targets.erc20QuoteAssets,
+          winnerCandidates: targets.arenaCandidateTokens,
+          txDeadlineSeconds: this.options.txDeadlineSeconds,
+          slippageBps: this.options.slippageBps,
+          dryRun: this.options.dryRun,
+          stallAlertSeconds:
+            this.options.arenaAssetStallAlertSeconds ?? DEFAULT_ARENA_ASSET_STALL_ALERT_SECONDS,
+          skipTracker: this.arenaAssetSkipTracker,
+          now: tickNow,
+          onAlert: async (message, key) => {
+            await this.options.lowGasAlerter.sendOpsAlert(message, key);
+          },
+          onResolveAlert: async (key, message) => {
+            await this.options.lowGasAlerter.resolveOpsAlert(key, message);
+          },
+        });
+      } catch (error: unknown) {
+        errors.push(`arena_asset_loop: ${formatKeeperError(error)}`);
+      }
     }
 
     // Sequential loop execution guarantees zero nonce contention; Arena runs first so time-sensitive challenge/finalization windows are never starved
@@ -330,6 +370,7 @@ export class KeeperRunner {
       hookActions.some((a) => Boolean(a.txHash)) ||
       dividendActions.some((a) => Boolean(a.txHash)) ||
       arenaActions.some((a) => Boolean(a.txHash)) ||
+      arenaAssetActions.some((a) => Boolean(a.txHash)) ||
       buybackActions.some((a) => Boolean(a.txHash)) ||
       fillerActions.some((a) => Boolean(a.txHash));
     const pendingConversionCount = dividendActions.filter(
@@ -374,6 +415,7 @@ export class KeeperRunner {
       hookActions,
       dividendActions,
       arenaActions,
+      arenaAssetActions,
       buybackActions,
       fillerActions,
       fillerLowStockWarnings,

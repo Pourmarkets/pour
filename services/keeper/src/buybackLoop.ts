@@ -7,6 +7,7 @@ export interface PourBuybackOnChainState {
   readonly configLocked: boolean;
   readonly pourToken: Address;
   readonly pourPoolId: Hex;
+  readonly pourQuoteAsset?: Address;
   readonly pendingHype: bigint;
   readonly maxClipHype: bigint;
   readonly cooldownSeconds: number;
@@ -23,11 +24,18 @@ export interface BuybackLoopGateway {
     rewardAsset: Address,
   ): Promise<{ readonly venue: number; readonly maxClipQuote: bigint } | null>;
   quoteErc20ToHypeOut(asset: Address, clipAmount: bigint): Promise<bigint>;
+  quoteHypeToErc20Out?(asset: Address, clipAmount: bigint): Promise<bigint>;
   quoteHypeToPourOut(pourToken: Address, clipAmount: bigint): Promise<bigint>;
+  quoteQuoteToPourOut?(pourToken: Address, quoteAsset: Address, clipAmount: bigint): Promise<bigint>;
   sendConvertErc20ToHype(params: {
     readonly asset: Address;
     readonly clipAmount: bigint;
     readonly minHypeOut: bigint;
+    readonly deadline: bigint;
+  }): Promise<Hex>;
+  sendConvertHypeToPourQuote?(params: {
+    readonly clipAmount: bigint;
+    readonly minQuoteOut: bigint;
     readonly deadline: bigint;
   }): Promise<Hex>;
   sendExecuteBuybackBurn(params: {
@@ -48,7 +56,7 @@ export interface BuybackLoopOptions {
 }
 
 export interface BuybackActionReport {
-  readonly kind: 'convert_erc20' | 'burn_pour';
+  readonly kind: 'convert_erc20' | 'convert_hype_to_pour_quote' | 'burn_pour';
   readonly asset: Address;
   readonly status:
     | 'executed'
@@ -85,11 +93,14 @@ export async function runBuybackLoop(options: BuybackLoopOptions): Promise<reado
   }
 
   const whypeAddr = getAddress(vaultState.whype || ELYSIUM_ADDRESSES.WHYPE);
+  const pourQuoteAsset = vaultState.pourQuoteAsset ? getAddress(vaultState.pourQuoteAsset) : zeroAddress;
+  const usesErc20PourQuote = vaultState.configLocked && pourQuoteAsset !== zeroAddress;
 
-  // Phase A: Convert accumulated ERC-20 quote fees into native HYPE (runs both pre-TGE and post-TGE)
+  // Phase A: Convert non-pourQuote ERC-20 protocol fees into native HYPE (keep pourQuoteAsset e.g. KNTQ directly for burns)
   for (const rawAsset of options.erc20QuoteAssets) {
     const asset = getAddress(rawAsset);
     if (asset === zeroAddress) continue;
+    if (usesErc20PourQuote && asset === pourQuoteAsset) continue;
 
     try {
       const { pending, lastConvertAt } = await options.gateway.getPendingErc20State(asset);
@@ -185,7 +196,83 @@ export async function runBuybackLoop(options: BuybackLoopOptions): Promise<reado
     }
   }
 
-  // Phase B: Post-TGE clipped native HYPE -> $POUR buyback and burn to 0xdead
+  // Phase A2: When $POUR is paired with an ERC-20 quote (e.g. KNTQ), convert accrued native HYPE into pourQuoteAsset
+  if (
+    usesErc20PourQuote &&
+    options.gateway.quoteHypeToErc20Out &&
+    options.gateway.sendConvertHypeToPourQuote &&
+    vaultState.pendingHype >= options.minBurnHypeWei &&
+    vaultState.maxClipHype > 0n
+  ) {
+    try {
+      const [{ lastConvertAt }, pairRoute] = await Promise.all([
+        options.gateway.getPendingErc20State(zeroAddress),
+        options.gateway.getPairRoute
+          ? options.gateway.getPairRoute(zeroAddress, pourQuoteAsset)
+          : Promise.resolve(null),
+      ]);
+      const routeMax = pairRoute?.maxClipQuote ?? 0n;
+      const effectiveMaxHype =
+        routeMax > 0n && routeMax < vaultState.maxClipHype ? routeMax : vaultState.maxClipHype;
+      if (
+        lastConvertAt !== 0 &&
+        vaultState.cooldownSeconds > 0 &&
+        nowSeconds < lastConvertAt + vaultState.cooldownSeconds
+      ) {
+        reports.push({
+          kind: 'convert_hype_to_pour_quote',
+          asset: pourQuoteAsset,
+          status: 'skipped_cooldown',
+          clipAmount: vaultState.pendingHype,
+        });
+      } else {
+        const clipAmount =
+          vaultState.pendingHype > effectiveMaxHype ? effectiveMaxHype : vaultState.pendingHype;
+        const expectedQuote = await options.gateway.quoteHypeToErc20Out(pourQuoteAsset, clipAmount);
+        const minQuoteOut = applySlippageBps(expectedQuote, options.slippageBps);
+        if (minQuoteOut <= 0n) {
+          reports.push({
+            kind: 'convert_hype_to_pour_quote',
+            asset: pourQuoteAsset,
+            status: 'skipped_zero_min_out',
+            clipAmount,
+          });
+        } else if (options.dryRun) {
+          reports.push({
+            kind: 'convert_hype_to_pour_quote',
+            asset: pourQuoteAsset,
+            status: 'dry_run',
+            clipAmount,
+            minOut: minQuoteOut,
+          });
+        } else {
+          const deadline = BigInt(nowSeconds + options.txDeadlineSeconds);
+          const txHash = await options.gateway.sendConvertHypeToPourQuote({
+            clipAmount,
+            minQuoteOut,
+            deadline,
+          });
+          reports.push({
+            kind: 'convert_hype_to_pour_quote',
+            asset: pourQuoteAsset,
+            status: 'executed',
+            clipAmount,
+            minOut: minQuoteOut,
+            txHash,
+          });
+        }
+      }
+    } catch (error: unknown) {
+      reports.push({
+        kind: 'convert_hype_to_pour_quote',
+        asset: pourQuoteAsset,
+        status: 'failed',
+        error: formatKeeperError(error),
+      });
+    }
+  }
+
+  // Phase B: Post-TGE clipped $POUR buyback and burn to 0xdead (native HYPE or ERC-20 pourQuoteAsset such as KNTQ)
   const pourToken = getAddress(vaultState.pourToken);
   if (!vaultState.configLocked || pourToken === zeroAddress) {
     reports.push({ kind: 'burn_pour', asset: pourToken, status: 'skipped_pre_tge' });
@@ -193,17 +280,38 @@ export async function runBuybackLoop(options: BuybackLoopOptions): Promise<reado
   }
 
   try {
-    if (vaultState.maxClipHype <= 0n) {
-      reports.push({ kind: 'burn_pour', asset: pourToken, status: 'skipped_invalid_clip_config' });
-      return reports;
+    let availableBalance: bigint;
+    let maxClip: bigint;
+    let minThreshold: bigint;
+
+    if (usesErc20PourQuote) {
+      const [{ pending }, quoteCfg] = await Promise.all([
+        options.gateway.getPendingErc20State(pourQuoteAsset),
+        options.gateway.getQuoteAssetConfig(pourQuoteAsset),
+      ]);
+      if (!quoteCfg || quoteCfg.maxClipQuote <= 0n) {
+        reports.push({ kind: 'burn_pour', asset: pourToken, status: 'skipped_invalid_clip_config' });
+        return reports;
+      }
+      availableBalance = pending;
+      maxClip = quoteCfg.maxClipQuote;
+      minThreshold = quoteCfg.minConvertAmount;
+    } else {
+      if (vaultState.maxClipHype <= 0n) {
+        reports.push({ kind: 'burn_pour', asset: pourToken, status: 'skipped_invalid_clip_config' });
+        return reports;
+      }
+      availableBalance = vaultState.pendingHype;
+      maxClip = vaultState.maxClipHype;
+      minThreshold = options.minBurnHypeWei;
     }
 
-    if (vaultState.pendingHype <= 0n || vaultState.pendingHype < options.minBurnHypeWei) {
+    if (availableBalance <= 0n || availableBalance < minThreshold) {
       reports.push({
         kind: 'burn_pour',
         asset: pourToken,
         status: 'skipped_below_threshold',
-        clipAmount: vaultState.pendingHype,
+        clipAmount: availableBalance,
       });
       return reports;
     }
@@ -217,14 +325,17 @@ export async function runBuybackLoop(options: BuybackLoopOptions): Promise<reado
         kind: 'burn_pour',
         asset: pourToken,
         status: 'skipped_cooldown',
-        clipAmount: vaultState.pendingHype,
+        clipAmount: availableBalance,
       });
       return reports;
     }
 
-    const clipAmount =
-      vaultState.pendingHype > vaultState.maxClipHype ? vaultState.maxClipHype : vaultState.pendingHype;
-    const expectedPour = await options.gateway.quoteHypeToPourOut(pourToken, clipAmount);
+    const clipAmount = availableBalance > maxClip ? maxClip : availableBalance;
+    const expectedPour = usesErc20PourQuote
+      ? options.gateway.quoteQuoteToPourOut
+        ? await options.gateway.quoteQuoteToPourOut(pourToken, pourQuoteAsset, clipAmount)
+        : 0n
+      : await options.gateway.quoteHypeToPourOut(pourToken, clipAmount);
     const minPourOut = applySlippageBps(expectedPour, options.slippageBps);
 
     if (minPourOut <= 0n) {

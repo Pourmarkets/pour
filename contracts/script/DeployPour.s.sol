@@ -243,6 +243,7 @@ contract DeployPour is Script {
         address whype;
         address montraRegistry;
         address montraDirectory;
+        address pourQuoteAsset;
         uint128 pourBuybackMaxClipHype;
         uint32 pourBuybackCooldownSeconds;
         bool requireSafe;
@@ -261,6 +262,7 @@ contract DeployPour is Script {
         address v3Factory;
         address whype;
         address montraRegistry;
+        address pourQuoteAsset;
         uint128 pourBuybackMaxClipHype;
         uint32 pourBuybackCooldownSeconds;
     }
@@ -321,7 +323,8 @@ contract DeployPour is Script {
         HardAssetDividendVault dividendVault = new HardAssetDividendVault(
             cfg.governance, cfg.keeper, address(registry), cfg.poolManager, cfg.swapRouter02, cfg.whype, address(filler)
         );
-        DailyArena dailyArena = new DailyArena();
+        DailyArena dailyArena =
+            new DailyArena(cfg.governance, cfg.keeper, address(registry), cfg.poolManager, address(filler));
         PourBuybackVault pourBuybackVault = new PourBuybackVault(
             cfg.governance,
             cfg.keeper,
@@ -355,7 +358,8 @@ contract DeployPour is Script {
             cfg.whype,
             cfg.montraRegistry,
             cfg.governance,
-            cfg.saltSigner
+            cfg.saltSigner,
+            cfg.pourQuoteAsset
         );
 
         // 4. Execute all immutable one-time cross-contract wiring calls.
@@ -428,6 +432,7 @@ contract DeployPour is Script {
             input.whype = vm.envOr("POUR_WHYPE", ELYSIUM_WHYPE);
             input.montraRegistry = vm.envOr("POUR_MONTRA_REGISTRY", address(0));
             input.montraDirectory = vm.envOr("POUR_MONTRA_DIRECTORY", ELYSIUM_MONTRA_DIRECTORY);
+            input.pourQuoteAsset = vm.envOr("POUR_KNTQ_ADDRESS", ELYSIUM_KNTQ);
         } else if (block.chainid == ELYSIUM_TESTNET_CHAIN_ID) {
             input.governance = vm.envOr("POUR_GOVERNANCE", deployer);
             input.treasury = vm.envOr("POUR_TREASURY", deployer);
@@ -437,6 +442,7 @@ contract DeployPour is Script {
             input.swapRouter02 = vm.envAddress("POUR_SWAP_ROUTER_02");
             input.whype = vm.envAddress("POUR_WHYPE");
             input.montraRegistry = vm.envAddress("POUR_MONTRA_REGISTRY");
+            input.pourQuoteAsset = vm.envOr("POUR_KNTQ_ADDRESS", ELYSIUM_KNTQ);
         } else {
             input.governance = vm.envOr("POUR_GOVERNANCE", deployer);
             input.treasury = vm.envOr("POUR_TREASURY", deployer);
@@ -446,6 +452,7 @@ contract DeployPour is Script {
             input.swapRouter02 = vm.envOr("POUR_SWAP_ROUTER_02", address(0));
             input.whype = vm.envOr("POUR_WHYPE", address(0));
             input.montraRegistry = vm.envOr("POUR_MONTRA_REGISTRY", address(0));
+            input.pourQuoteAsset = vm.envOr("POUR_KNTQ_ADDRESS", address(0));
         }
     }
 
@@ -469,6 +476,7 @@ contract DeployPour is Script {
             cfg.swapRouter02 = input.swapRouter02 != address(0) ? input.swapRouter02 : ELYSIUM_SWAP_ROUTER_02;
             cfg.v3Factory = input.v3Factory != address(0) ? input.v3Factory : ISwapRouter02(cfg.swapRouter02).factory();
             cfg.whype = input.whype != address(0) ? input.whype : ELYSIUM_WHYPE;
+            cfg.pourQuoteAsset = input.pourQuoteAsset != address(0) ? input.pourQuoteAsset : ELYSIUM_KNTQ;
             // Auto-deploy canonical MontraRegistryAdapter against Elysium's Montra Protocol Directory when unset.
             if (input.montraRegistry != address(0)) {
                 cfg.montraRegistry = input.montraRegistry;
@@ -501,6 +509,7 @@ contract DeployPour is Script {
                 : (cfg.swapRouter02.code.length > 0 ? ISwapRouter02(cfg.swapRouter02).factory() : address(0));
             cfg.whype = input.whype;
             cfg.montraRegistry = input.montraRegistry;
+            cfg.pourQuoteAsset = input.pourQuoteAsset != address(0) ? input.pourQuoteAsset : ELYSIUM_KNTQ;
         } else {
             // Local simulation (chainId 31337): allow zero-env dry-run by deploying stubs for missing external deps.
             cfg.governance = input.governance != address(0) ? input.governance : deployer;
@@ -512,13 +521,14 @@ contract DeployPour is Script {
             cfg.v3Factory = _resolveOrDeployLocalStub(input.v3Factory);
             cfg.whype = _resolveOrDeployLocalStub(input.whype);
             cfg.montraRegistry = _resolveOrDeployLocalStub(input.montraRegistry);
+            cfg.pourQuoteAsset = input.pourQuoteAsset != address(0) ? input.pourQuoteAsset : ELYSIUM_KNTQ;
         }
 
         if (
             cfg.governance == address(0) || cfg.treasury == address(0) || cfg.keeper == address(0)
-                || cfg.oauthAttestor == address(0) || cfg.poolManager.code.length == 0
-                || cfg.swapRouter02.code.length == 0 || cfg.v3Factory.code.length == 0 || cfg.whype.code.length == 0
-                || cfg.montraRegistry.code.length == 0
+                || cfg.oauthAttestor == address(0) || cfg.pourQuoteAsset == address(0)
+                || cfg.poolManager.code.length == 0 || cfg.swapRouter02.code.length == 0
+                || cfg.v3Factory.code.length == 0 || cfg.whype.code.length == 0 || cfg.montraRegistry.code.length == 0
         ) {
             revert PourErrors.ZeroAddress();
         }
@@ -632,6 +642,7 @@ contract DeployPour is Script {
         ZapRouter zapRouter
     ) internal view {
         require(factory.zapRouter() == address(zapRouter) && address(zapRouter) != address(0), "ZAP_ROUTER_UNWIRED");
+        require(factory.pourQuoteAsset() != address(0), "POUR_QUOTE_ASSET_UNSET");
         require(hook.launchFactory() == address(factory) && address(factory) != address(0), "HOOK_FACTORY_UNWIRED");
         require(referralVault.launchHook() == address(hook) && address(hook) != address(0), "REFERRAL_HOOK_UNWIRED");
         require(socialFeeVault.launchHook() == address(hook), "SOCIAL_HOOK_UNWIRED");
@@ -1329,7 +1340,7 @@ contract DeployPour is Script {
     /// @notice Exposes the canonical Elysium 22-asset registry configuration for fork route verification.
     function canonicalElysiumAssetConfigs()
         external
-        pure
+        view
         returns (address[] memory assets, AssetConfig[] memory configs)
     {
         return _canonicalElysiumAssetConfigs();
@@ -1337,7 +1348,7 @@ contract DeployPour is Script {
 
     function _canonicalElysiumAssetConfigs()
         internal
-        pure
+        view
         returns (address[] memory assets, AssetConfig[] memory configs)
     {
         assets = new address[](22);
@@ -1352,8 +1363,11 @@ contract DeployPour is Script {
         assets[1] = ELYSIUM_KNTQ; // KNTQ (18 dec): startTick 112_200 ~= 13,410 KNTQ (~$2,801 FDV); V4 fee 3000, ts 60
         configs[1] = _quoteAndRewardCfg(112_200, 49_600, 30 ether, 10_000 ether, 3000);
 
-        assets[2] = ELYSIUM_USDC; // USDC (6 dec): startTick 403_400 ~= $3,030 FDV; V4 fee 3000 + V3 fee 500 fallback
+        assets[2] = ELYSIUM_USDC; // USDC (6 dec): startTick 403_400 ~= $3,030 FDV; V4 fee 3000 + V3 fee 500 TWAP
         configs[2] = _quoteAndRewardCfg(403_400, 49_600, 5e6, 2500e6, 500);
+        if (ELYSIUM_V3_WHYPE_USDC_500.code.length > 0) {
+            configs[2].twapPool = ELYSIUM_V3_WHYPE_USDC_500;
+        }
 
         assets[3] = ELYSIUM_KHYPE; // kHYPE (18 dec): startTick 170_000 ~= 41.43 kHYPE (~$2,826 FDV); V4 fee 100, ts 1
         configs[3] = _quoteAndRewardCfg(170_000, 49_600, 0.1 ether, 50 ether, 100);
