@@ -319,13 +319,7 @@ contract DailyArena is IDailyArena, IUnlockCallback, ReentrancyGuard {
     /// @param assetRegistry_ Non-zero `AssetRegistry` contract address.
     /// @param poolManager_ Non-zero Uniswap V4 `PoolManager` contract address.
     /// @param filler_ Non-zero `HardAssetFiller` contract address supplying governance rate collars.
-    constructor(
-        address governance_,
-        address keeper_,
-        address assetRegistry_,
-        address poolManager_,
-        address filler_
-    ) {
+    constructor(address governance_, address keeper_, address assetRegistry_, address poolManager_, address filler_) {
         if (
             governance_ == address(0) || keeper_ == address(0) || assetRegistry_ == address(0)
                 || poolManager_ == address(0) || filler_ == address(0)
@@ -421,9 +415,8 @@ contract DailyArena is IDailyArena, IUnlockCallback, ReentrancyGuard {
             revert PourErrors.InvalidImpactCap();
         }
 
-        _arenaAssetConfigs[asset] = ArenaAssetConfig({
-            minBatchHype: minBatchHype, maxGasShareBps: maxGasShareBps, maxImpactBps: maxImpactBps
-        });
+        _arenaAssetConfigs[asset] =
+            ArenaAssetConfig({minBatchHype: minBatchHype, maxGasShareBps: maxGasShareBps, maxImpactBps: maxImpactBps});
         _refreshAboveMinClock(asset, false);
 
         emit ArenaAssetConfigUpdated(asset, minBatchHype, maxGasShareBps, maxImpactBps);
@@ -613,7 +606,9 @@ contract DailyArena is IDailyArena, IUnlockCallback, ReentrancyGuard {
             address a = assets[i];
             uint256 cIn = epochAssetConvertedIn[epoch][a];
             if (cIn > 0) {
-                totalHype += FullMath.mulDiv(epochRefAssetFees[epoch][referrer][a], epochAssetConvertedHype[epoch][a], cIn);
+                totalHype += FullMath.mulDiv(
+                    epochRefAssetFees[epoch][referrer][a], epochAssetConvertedHype[epoch][a], cIn
+                );
             }
         }
     }

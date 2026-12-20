@@ -1878,7 +1878,9 @@ contract ElysiumForkTest is Test {
             vm.deal(buyer, 1 ether);
             vm.prank(buyer, buyer);
             assertGt(
-                s.zapRouter.buyExactHype{value: 0.5 ether}(pourPool.key, 1, referrer, 3000, vm.getBlockTimestamp() + 60),
+                s.zapRouter.buyExactHype{value: 0.5 ether}(
+                    pourPool.key, 1, referrer, 3000, vm.getBlockTimestamp() + 60
+                ),
                 0
             );
         }
@@ -1931,30 +1933,33 @@ contract ElysiumForkTest is Test {
 
     function _launchPourKntqPool(ForkStack memory s, uint256 saltStart) internal returns (ArenaPairPool memory p) {
         SplitRecipient[] memory splits = new SplitRecipient[](2);
-        splits[0] = SplitRecipient({account: makeAddr("arenaPourMarketing"), bps: LaunchHookMath.POUR_SPLIT_MARKETING_BPS});
-        splits[1] = SplitRecipient({account: makeAddr("arenaPourTreasury"), bps: LaunchHookMath.POUR_SPLIT_TREASURY_BPS});
+        splits[0] =
+            SplitRecipient({account: makeAddr("arenaPourMarketing"), bps: LaunchHookMath.POUR_SPLIT_MARKETING_BPS});
+        splits[1] =
+            SplitRecipient({account: makeAddr("arenaPourTreasury"), bps: LaunchHookMath.POUR_SPLIT_TREASURY_BPS});
 
         (bytes32 salt,) = _mineClientSalt(address(s.memeImpl), address(s.factory), creator, saltStart);
         vm.prank(creator);
-        (address token, bytes32 rawPoolId) = s.factory.launch(
-            LaunchParams({
-                name: "POUR Arena",
-                symbol: "POUR",
-                quoteAsset: KNTQ,
-                totalFeeBps: 100,
-                antiSniperEnabled: false,
-                vaultMode: VaultMode.POUR_SPLIT,
-                dividendRewardAsset: KNTQ,
-                xHandleHash: bytes32(0),
-                teamSplits: splits,
-                ctoOriginAddress: address(0),
-                userSalt: salt,
-                saltSig: "",
-                saltDeadline: 0,
-                devBuyQuote: 0,
-                minDevTokensOut: 0
-            })
-        );
+        (address token, bytes32 rawPoolId) = s.factory
+            .launch(
+                LaunchParams({
+                    name: "POUR Arena",
+                    symbol: "POUR",
+                    quoteAsset: KNTQ,
+                    totalFeeBps: 100,
+                    antiSniperEnabled: false,
+                    vaultMode: VaultMode.POUR_SPLIT,
+                    dividendRewardAsset: KNTQ,
+                    xHandleHash: bytes32(0),
+                    teamSplits: splits,
+                    ctoOriginAddress: address(0),
+                    userSalt: salt,
+                    saltSig: "",
+                    saltDeadline: 0,
+                    devBuyQuote: 0,
+                    minDevTokensOut: 0
+                })
+            );
         p = _loadArenaPairPool(s.hook, token, rawPoolId);
     }
 
@@ -1967,25 +1972,26 @@ contract ElysiumForkTest is Test {
     ) internal returns (ArenaPairPool memory p) {
         (bytes32 salt,) = _mineClientSalt(address(s.memeImpl), address(s.factory), creator, saltStart);
         vm.prank(creator);
-        (address token, bytes32 rawPoolId) = s.factory.launch(
-            LaunchParams({
-                name: name_,
-                symbol: symbol_,
-                quoteAsset: quoteAsset,
-                totalFeeBps: 200,
-                antiSniperEnabled: false,
-                vaultMode: VaultMode.HARD_ASSET_DIVIDEND,
-                dividendRewardAsset: quoteAsset,
-                xHandleHash: bytes32(0),
-                teamSplits: new SplitRecipient[](0),
-                ctoOriginAddress: address(0),
-                userSalt: salt,
-                saltSig: "",
-                saltDeadline: 0,
-                devBuyQuote: 0,
-                minDevTokensOut: 0
-            })
-        );
+        (address token, bytes32 rawPoolId) = s.factory
+            .launch(
+                LaunchParams({
+                    name: name_,
+                    symbol: symbol_,
+                    quoteAsset: quoteAsset,
+                    totalFeeBps: 200,
+                    antiSniperEnabled: false,
+                    vaultMode: VaultMode.HARD_ASSET_DIVIDEND,
+                    dividendRewardAsset: quoteAsset,
+                    xHandleHash: bytes32(0),
+                    teamSplits: new SplitRecipient[](0),
+                    ctoOriginAddress: address(0),
+                    userSalt: salt,
+                    saltSig: "",
+                    saltDeadline: 0,
+                    devBuyQuote: 0,
+                    minDevTokensOut: 0
+                })
+            );
         p = _loadArenaPairPool(s.hook, token, rawPoolId);
     }
 

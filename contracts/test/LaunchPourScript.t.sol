@@ -513,9 +513,8 @@ contract LaunchPourScriptTest is Test {
         // 1. Buy $POUR with native HYPE via ZapRouter (HYPE -> KNTQ -> $POUR) with real slippage floor.
         uint256 minHypeBuyOut = launcherPour * 5;
         vm.prank(trader, trader);
-        uint256 hypeBuyPour = zapRouter.buyExactHype{value: 40 ether}(
-            key, minHypeBuyOut, address(0), 3000, vm.getBlockTimestamp() + 60
-        );
+        uint256 hypeBuyPour =
+            zapRouter.buyExactHype{value: 40 ether}(key, minHypeBuyOut, address(0), 3000, vm.getBlockTimestamp() + 60);
         assertGe(hypeBuyPour, minHypeBuyOut, "HYPE buyExactHype must return real $POUR");
 
         // 2. Buy $POUR directly with KNTQ on PoolManager (exact-in KNTQ -> $POUR).
@@ -524,9 +523,8 @@ contract LaunchPourScriptTest is Test {
         deal(kntq, trader, directKntqIn);
         vm.startPrank(trader, trader);
         IERC20(kntq).approve(address(directSwapper), directKntqIn);
-        uint256 directBuyPour = directSwapper.swapExactQuoteForToken(
-            key, kntq, token, tokenIsCurrency0, directKntqIn, trader, ""
-        );
+        uint256 directBuyPour =
+            directSwapper.swapExactQuoteForToken(key, kntq, token, tokenIsCurrency0, directKntqIn, trader, "");
         vm.stopPrank();
         assertGt(directBuyPour, 0, "direct KNTQ buy must deliver $POUR");
 
@@ -535,9 +533,8 @@ contract LaunchPourScriptTest is Test {
         uint256 minSellHypeOut = 10 ether;
         vm.startPrank(trader, trader);
         IERC20(token).approve(address(zapRouter), sellIn);
-        uint256 hypeOut = zapRouter.sellExactMeme(
-            key, sellIn, minSellHypeOut, address(0), false, 3000, vm.getBlockTimestamp() + 60
-        );
+        uint256 hypeOut =
+            zapRouter.sellExactMeme(key, sellIn, minSellHypeOut, address(0), false, 3000, vm.getBlockTimestamp() + 60);
         vm.stopPrank();
         assertGe(hypeOut, minSellHypeOut, "sellExactMeme must return real HYPE");
 
@@ -601,18 +598,24 @@ contract LaunchPourScriptTest is Test {
         uint256 launcherKntqBefore = IERC20(kntq).balanceOf(launcher);
         vm.prank(launcher);
         dividendVault.claim(token);
-        assertEq(IERC20(kntq).balanceOf(launcher) - launcherKntqBefore, launcherClaimable, "launcher KNTQ claim mismatch");
+        assertEq(
+            IERC20(kntq).balanceOf(launcher) - launcherKntqBefore, launcherClaimable, "launcher KNTQ claim mismatch"
+        );
 
         // 15% marketing + 15% treasury claimable as exact KNTQ via claimTeamFees(KNTQ).
         uint256 marketingKntqBefore = IERC20(kntq).balanceOf(marketing);
         vm.prank(marketing);
         hook.claimTeamFees(kntq);
-        assertEq(IERC20(kntq).balanceOf(marketing) - marketingKntqBefore, exactMarketingCut, "marketing KNTQ claim mismatch");
+        assertEq(
+            IERC20(kntq).balanceOf(marketing) - marketingKntqBefore, exactMarketingCut, "marketing KNTQ claim mismatch"
+        );
 
         uint256 treasuryKntqBefore = IERC20(kntq).balanceOf(pourTreasury);
         vm.prank(pourTreasury);
         hook.claimTeamFees(kntq);
-        assertEq(IERC20(kntq).balanceOf(pourTreasury) - treasuryKntqBefore, exactTreasuryCut, "treasury KNTQ claim mismatch");
+        assertEq(
+            IERC20(kntq).balanceOf(pourTreasury) - treasuryKntqBefore, exactTreasuryCut, "treasury KNTQ claim mismatch"
+        );
 
         // 50% burn + protocol burn in PourBuybackVault.pendingErc20[KNTQ]: lock pool after 48h and burn real $POUR.
         vm.prank(governance);
@@ -632,7 +635,9 @@ contract LaunchPourScriptTest is Test {
         assertEq(buybackVault.totalPourBurned(), pourBurned, "totalPourBurned mismatch");
 
         // Prove Mode 5 reverts on LaunchFactory with HYPE quote and USDC quote, while Modes 0-4 stay unchanged.
-        _assertFactoryMode5RejectsNonKntqAndMode0Works(factory, forkLaunch, launcher, marketing, pourTreasury, kntq, usdc);
+        _assertFactoryMode5RejectsNonKntqAndMode0Works(
+            factory, forkLaunch, launcher, marketing, pourTreasury, kntq, usdc
+        );
 
         console2.log("=== POUR_SPLIT (KNTQ) Fork Exact Wei Breakdown ===");
         console2.log("devBuyPourReceived:   ", launcherPour);

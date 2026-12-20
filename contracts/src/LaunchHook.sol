@@ -668,10 +668,7 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
 
         _redeemClaim(quoteAsset, amount);
         LaunchHookFeeRouter.callVault(
-            address(dailyArena),
-            quoteAsset,
-            amount,
-            abi.encodeCall(IDailyArena.creditAssetPot, (quoteAsset, amount))
+            address(dailyArena), quoteAsset, amount, abi.encodeCall(IDailyArena.creditAssetPot, (quoteAsset, amount))
         );
 
         // Emitted under `nonReentrant` after pending balance is zeroed and credited to `dailyArena`.

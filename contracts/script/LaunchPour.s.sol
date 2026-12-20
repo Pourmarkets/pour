@@ -235,7 +235,8 @@ contract LaunchPour is Script {
         (uint160 sqrtPriceX96,,,) = pm.getSlot0(hypeKntqKey.toId());
         require(sqrtPriceX96 > 0, "POUR_LAUNCH:HYPE_KNTQ_POOL_UNINITIALIZED");
 
-        uint256 hypeAfterFee = FullMath.mulDiv(cfg.devBuyHype, V4_FEE_DENOMINATOR - HYPE_KNTQ_V4_FEE, V4_FEE_DENOMINATOR);
+        uint256 hypeAfterFee =
+            FullMath.mulDiv(cfg.devBuyHype, V4_FEE_DENOMINATOR - HYPE_KNTQ_V4_FEE, V4_FEE_DENOMINATOR);
         if (sqrtPriceX96 <= type(uint128).max) {
             uint256 ratioX192 = uint256(sqrtPriceX96) * uint256(sqrtPriceX96);
             est.expectedKntq = FullMath.mulDiv(hypeAfterFee, ratioX192, uint256(1) << 192);
@@ -245,8 +246,7 @@ contract LaunchPour is Script {
         }
         require(est.expectedKntq > 0, "POUR_LAUNCH:ZERO_EXPECTED_KNTQ");
 
-        uint256 netKntq =
-            FullMath.mulDiv(est.expectedKntq, BPS_DENOMINATOR - uint256(cfg.totalFeeBps), BPS_DENOMINATOR);
+        uint256 netKntq = FullMath.mulDiv(est.expectedKntq, BPS_DENOMINATOR - uint256(cfg.totalFeeBps), BPS_DENOMINATOR);
         AssetConfig memory qCfg = factory.assetRegistry().getAssetConfig(cfg.quoteAsset);
         est.expectedPour =
             _estimateSingleSidedBuyOut(qCfg, factory.FIXED_SUPPLY(), predictedToken < cfg.quoteAsset, netKntq);
@@ -318,7 +318,8 @@ contract LaunchPour is Script {
         uint256 devPourReceived;
         if (cfg.devBuyHype > 0) {
             LaunchHook hook = LaunchHook(payable(cfg.hook));
-            (Currency c0, Currency c1, uint24 fee, int24 tickSpacing, IHooks hooks_) = hook.poolKeys(PoolId.wrap(poolId));
+            (Currency c0, Currency c1, uint24 fee, int24 tickSpacing, IHooks hooks_) =
+                hook.poolKeys(PoolId.wrap(poolId));
             PoolKey memory poolKey =
                 PoolKey({currency0: c0, currency1: c1, fee: fee, tickSpacing: tickSpacing, hooks: hooks_});
             // Broadcast deadline window tolerates minor validator timestamp drift.

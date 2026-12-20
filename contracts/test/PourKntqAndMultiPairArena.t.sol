@@ -548,8 +548,9 @@ contract PourKntqAndMultiPairArenaTest is Test {
         dailyArena.quoteSafeAssetToHypeMinOut(address(altAsset), 1 ether);
 
         // Configure a valid V3 TWAP pool for altAsset -> WHYPE and confirm floor succeeds without collar.
-        (address t0, address t1) =
-            address(altAsset) < address(whype) ? (address(altAsset), address(whype)) : (address(whype), address(altAsset));
+        (address t0, address t1) = address(altAsset) < address(whype)
+            ? (address(altAsset), address(whype))
+            : (address(whype), address(altAsset));
         MpMockV3TwapPool twapPool = new MpMockV3TwapPool(t0, t1, 3000, 0);
         v3Factory.setPool(address(altAsset), address(whype), 3000, address(twapPool));
         vm.prank(governance);

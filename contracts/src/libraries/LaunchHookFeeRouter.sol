@@ -267,9 +267,8 @@ library LaunchHookFeeRouter {
                     cfg.token, payer, referrer, buyQuoteVolume, 0, 0, isCtoDayOne
                 );
             } else {
-                targets.dailyArena.recordAssetSwap(
-                    quoteAsset, cfg.token, payer, referrer, buyQuoteVolume, 0, 0, isCtoDayOne
-                );
+                targets.dailyArena
+                    .recordAssetSwap(quoteAsset, cfg.token, payer, referrer, buyQuoteVolume, 0, 0, isCtoDayOne);
             }
             return;
         }
@@ -345,9 +344,8 @@ library LaunchHookFeeRouter {
                 pendingArenaPot[block.timestamp / 1 days] += s.arenaTotal;
             }
         } else {
-            targets.dailyArena.recordAssetSwap(
-                quoteAsset, cfg.token, payer, referrer, buyQuoteVolume, s.protocolFee, 0, isCtoDayOne
-            );
+            targets.dailyArena
+                .recordAssetSwap(quoteAsset, cfg.token, payer, referrer, buyQuoteVolume, s.protocolFee, 0, isCtoDayOne);
             if (s.arenaTotal > 0) {
                 pendingArenaAssetPot[quoteAsset] += s.arenaTotal;
             }
