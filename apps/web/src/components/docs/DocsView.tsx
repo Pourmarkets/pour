@@ -725,7 +725,10 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
               </div>
               <div>
                 <b>Team split</b>
-                <span>Fees go to 1 to 5 wallets with fixed shares that add up to 100%.</span>
+                <span>
+                  Fees go to 1 to 5 wallets with fixed shares that add up to 100%, auto-delivered
+                  permissionlessly via <code>pushTeamFees</code> or claimable anytime in Portfolio.
+                </span>
               </div>
               <div>
                 <b>POUR split</b>
@@ -901,10 +904,11 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
             <p>
               0.14% of every trade, plus the shares redirected above, buys $POUR on its KNTQ pool
               and sends it to the burn address. The vault that holds this money has no withdraw
-              function, so it can only ever become burned $POUR. Locking the $POUR pool takes a
-              public 48-hour waiting period, and only a token launched through Pour&apos;s factory
-              with an authorized direct-quote pool (KNTQ for $POUR) can be locked. Running totals
-              spent and $POUR burned are public on-chain.
+              function, so it can only ever become burned $POUR. Governance locks the $POUR pool
+              once permanently via <code>setPourPoolOnce</code> with no waiting period, and only a
+              token launched through Pour&apos;s factory with an authorized direct-quote pool (KNTQ
+              for $POUR) can be locked. Buyback clips run with a 15-second cooldown, and running
+              totals spent and $POUR burned are public on-chain.
             </p>
           </section>
         );
@@ -926,16 +930,21 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
                     <td>Governance</td>
                     <td>
                       Lists assets and pairs, sets conversion limits and filler rate ranges, and
-                      replaces the keeper. Locking the $POUR buyback pool or changing the buyback
-                      router before lock requires a 48-hour public timelock. For native CTOs
-                      (Modes 0 to 4 only), governance can reject applications or propose and execute
-                      eligible takeovers after a 48-hour timelock (up to 3 active globally, blocked
-                      by creator veto and a 14-day cooldown).
+                      replaces the keeper. Locks the $POUR buyback pool once permanently via{' '}
+                      <code>setPourPoolOnce</code> with no waiting period (only an authorized Pour
+                      factory pool is accepted). For native CTOs (Modes 0 to 4 only), governance
+                      can reject applications or propose and execute eligible takeovers after a
+                      48-hour timelock (up to 3 active globally, blocked by creator veto and a
+                      14-day cooldown).
                     </td>
                   </tr>
                   <tr>
                     <td>Treasury</td>
-                    <td>Receives the 0.10% treasury fee and funds the filler.</td>
+                    <td>
+                      Receives the 0.10% treasury fee (auto-delivered permissionlessly via{' '}
+                      <code>pushTeamFees</code> or claimable anytime via{' '}
+                      <code>claimTeamFees</code> in Portfolio) and funds the filler.
+                    </td>
                   </tr>
                   <tr>
                     <td>Keeper</td>

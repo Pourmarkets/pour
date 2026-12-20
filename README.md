@@ -59,8 +59,8 @@ Every token locks its creator fee route immutably at launch across one of six no
 | **1** | **X Creator Vault** | Escrows creator fees to any `@handle` on X | Self-custodial wallet binding via EIP-712 attestation; 60-day unclaimed burn fallback |
 | **2** | **50/50 Combo** | Splits creator fees `50%` to holder hard-asset dividends and `50%` to an X `@handle` | Both pull-claim vaults settle independently |
 | **3** | **Buyback & Burn** | Uses `100%` of creator fees to buy the token from its own V4 pool and burn to `0x...dEaD` | Permissionless fee-exempt execution on `LaunchHook` |
-| **4** | **Team / CTO Split** | Splits creator fees across 1–5 wallets totaling `100%` | Direct pull claims anytime via `LaunchHook.claimTeamFees` |
-| **5** | **POUR Split (50/20/15/15)** | Paired with `KNTQ`: routes `50%` to `$POUR` buyback-and-burn (`PourBuybackVault`, buying `$POUR` directly with `KNTQ`), `20%` to `KNTQ` holder dividends (`HardAssetDividendVault`, zero swap), `15%` marketing wallet, `15%` treasury wallet | Immutable wallets pull `KNTQ` via `LaunchHook.claimTeamFees`; `KNTQ` dividends stream over 6h |
+| **4** | **Team / CTO Split** | Splits creator fees across 1–5 wallets totaling `100%` | Auto-delivered via permissionless `LaunchHook.pushTeamFees` (manual pull claims also available in `/portfolio` via `LaunchHook.claimTeamFees`) |
+| **5** | **POUR Split (50/20/15/15)** | Paired with `KNTQ`: routes `50%` to `$POUR` buyback-and-burn (`PourBuybackVault`, buying `$POUR` directly with `KNTQ`), `20%` to `KNTQ` holder dividends (`HardAssetDividendVault`, zero swap), `15%` marketing wallet, `15%` treasury wallet | Immutable wallets receive `KNTQ` auto-delivered via permissionless `LaunchHook.pushTeamFees` (manual pull via `LaunchHook.claimTeamFees` in `/portfolio` also available); `KNTQ` dividends stream over 6h |
 
 > **Filler Conversion Scope:** Assets routed through `HardAssetFiller` convert from `HYPE` and `USDC` pools and are offered on `/launch` only while stocked with a fresh on-chain rate (first wave: `UBTC`, `EQTSLA`, `EQSPCX`, `wNVDAx`, `wSPYx`, `wQQQx`).
 
@@ -87,7 +87,7 @@ Every token locks its creator fee route immutably at launch across one of six no
 | Contract | Purpose |
 | :--- | :--- |
 | `LaunchFactory.sol` | Deterministic `0x...901d` CREATE2 deployment, single-sided V4 LP minting, optional dev buy |
-| `LaunchHook.sol` | Uniswap V4 hook enforcing swap fees, anti-sniper decay, ERC-6909 deferrals, fee-exempt buybacks, and on-chain Team/CTO & `POUR_SPLIT` fee splits (`claimTeamFees`) |
+| `LaunchHook.sol` | Uniswap V4 hook enforcing swap fees, anti-sniper decay, ERC-6909 deferrals, fee-exempt buybacks, and on-chain Team/CTO & `POUR_SPLIT` fee splits (permissionless `pushTeamFees` auto-delivery + `claimTeamFees`) |
 | `ZapRouter.sol` | Single-transaction native `HYPE` buy/sell router across all 10 live Elysium V4 direct quote assets (`HYPE`, `USDC`, `kHYPE`, `KNTQ`, `UBTC`, `wNVDAx`, `EQSPCX`, `wSPYx`, `EQTSLA`, `wQQQx`) |
 | `MemeToken.sol` | Minimal EIP-1167 ERC-20 clone wired to `HardAssetDividendVault` balance hooks |
 | `HardAssetDividendVault.sol` | Non-custodial streamed pro-rata hard-asset dividend accumulator & 24-hour emergency fallback converter (V3 TWAP / V4 collar-bounded) |
@@ -95,7 +95,7 @@ Every token locks its creator fee route immutably at launch across one of six no
 | `SocialFeeVault.sol` | EIP-712 X-handle fee escrow, permanent wallet binding, and 60-day expiry sweep |
 | `ReferralVault.sol` | Same-block `25%` protocol fee kickback pull vault |
 | `DailyArena.sol` | Trustless 24h UTC leaderboard, 15-minute challenge window, and anti-wash payout caps |
-| `PourBuybackVault.sol` | Automated `$POUR` buyback-and-burn treasury vault |
+| `PourBuybackVault.sol` | Automated `$POUR` buyback-and-burn treasury vault (one-time permanent `setPourPoolOnce` instant pool lock, `15s` clip cooldown) |
 | `AssetRegistry.sol` | Governance registry for the 22 canonical Elysium assets (10 live V4 direct quotes: `HYPE`, `USDC`, `kHYPE`, `KNTQ`, `UBTC`, `wNVDAx`, `EQSPCX`, `wSPYx`, `EQTSLA`, `wQQQx`; 22 dividend rewards), 90 Uniswap V4 conversion routes, and bounded price collars (`recenterCollarBounds`: max 20% center move, once per 24h, never widens) |
 | `adapters/MontraRegistryAdapter.sol` | Trustless on-chain verification of Montra origin tokens for CTO migrations |
 | `periphery/PourLens.sol` | Stateless single-RPC view aggregator for markets, dividends, portfolios, X vaults, and Arena state |

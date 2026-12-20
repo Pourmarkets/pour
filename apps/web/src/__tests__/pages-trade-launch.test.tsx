@@ -33,6 +33,8 @@ import {
 const navigationMock = vi.hoisted(() => ({
   pathname: '/launch',
   search: '',
+  push: vi.fn(),
+  replace: vi.fn(),
   notFound: vi.fn(() => {
     throw new Error('NEXT_NOT_FOUND');
   }),
@@ -40,6 +42,10 @@ const navigationMock = vi.hoisted(() => ({
 
 vi.mock('next/navigation', () => ({
   usePathname: () => navigationMock.pathname,
+  useRouter: () => ({
+    push: navigationMock.push,
+    replace: navigationMock.replace,
+  }),
   useSearchParams: () => new URLSearchParams(navigationMock.search),
   notFound: () => navigationMock.notFound(),
 }));

@@ -31,11 +31,13 @@ const SAMPLE_SIG = `0x${'ab'.repeat(65)}` as const;
 
 const navMock = vi.hoisted(() => ({
   search: '',
+  push: vi.fn(),
+  replace: vi.fn(),
 }));
 
 vi.mock('next/navigation', () => ({
   usePathname: () => '/cto',
-  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+  useRouter: () => ({ push: navMock.push, replace: navMock.replace }),
   useSearchParams: () => new URLSearchParams(navMock.search),
 }));
 
@@ -420,6 +422,8 @@ const VALID_REASON =
 
 beforeEach(() => {
   navMock.search = '';
+  navMock.push.mockReset();
+  navMock.replace.mockReset();
   wagmiMock.address = undefined;
   wagmiMock.isConnected = false;
   wagmiMock.chainId = 99901;
@@ -510,7 +514,7 @@ describe('CTO API client helpers', () => {
 });
 
 describe('/cto 2-tab hub and query params', () => {
-  it('renders both tabs, switches cleanly to Montra migration, and respects ?token= and ?tab=montra', async () => {
+  it('renders both tabs, navigates to ?tab=migrate on click, opens ?tab=migrate directly, and silently redirects ?tab=montra', async () => {
     await withConfiguredEnv(() => {
       setupChainMock({});
       setupFetchMock({
@@ -520,21 +524,48 @@ describe('/cto 2-tab hub and query params', () => {
       const { unmount } = renderWithProviders(<CtoPage />);
       expect(screen.getByRole('tab', { name: 'Community takeover' })).toHaveAttribute('aria-selected', 'true');
       expect(screen.getByRole('tab', { name: 'Migrate a token' })).toHaveAttribute('aria-selected', 'false');
+      expect(navMock.replace).not.toHaveBeenCalled();
 
       fireEvent.click(screen.getByRole('tab', { name: 'Migrate a token' }));
       expect(screen.getByRole('heading', { name: /^Migrate a token$/i })).toBeInTheDocument();
+      expect(navMock.replace).toHaveBeenCalledWith('/cto?tab=migrate', { scroll: false });
+      expect(navMock.replace.mock.calls.flat().join(' ')).not.toMatch(/montra/i);
       unmount();
 
+      navMock.replace.mockReset();
       navMock.search = `token=${TOKEN_MODE0}`;
       const prefilled = renderWithProviders(<CtoPage />);
       expect(screen.getByRole('tab', { name: 'Community takeover' })).toHaveAttribute('aria-selected', 'true');
       expect((screen.getByLabelText(/POUR Token Address/i) as HTMLInputElement).value).toBe(TOKEN_MODE0);
+      expect(navMock.replace).not.toHaveBeenCalled();
       prefilled.unmount();
 
-      navMock.search = 'tab=montra';
-      renderWithProviders(<CtoPage />);
+      navMock.replace.mockReset();
+      navMock.search = 'tab=migrate';
+      const migrateDirect = renderWithProviders(<CtoPage />);
       expect(screen.getByRole('tab', { name: 'Migrate a token' })).toHaveAttribute('aria-selected', 'true');
       expect(screen.getByRole('heading', { name: /^Migrate a token$/i })).toBeInTheDocument();
+      expect(navMock.replace).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('tab', { name: 'Community takeover' }));
+      expect(navMock.replace).toHaveBeenCalledWith('/cto', { scroll: false });
+      migrateDirect.unmount();
+
+      navMock.replace.mockReset();
+      navMock.search = 'tab=montra';
+      const legacyRedirect = renderWithProviders(<CtoPage />);
+      expect(screen.getByRole('tab', { name: 'Migrate a token' })).toHaveAttribute('aria-selected', 'true');
+      expect(screen.getByRole('heading', { name: /^Migrate a token$/i })).toBeInTheDocument();
+      expect(navMock.replace).toHaveBeenCalledWith('/cto?tab=migrate', { scroll: false });
+      legacyRedirect.unmount();
+
+      navMock.replace.mockReset();
+      navMock.search = `tab=montra&token=${TOKEN_MODE0}`;
+      const legacyWithToken = renderWithProviders(<CtoPage />);
+      expect(screen.getByRole('tab', { name: 'Migrate a token' })).toHaveAttribute('aria-selected', 'true');
+      expect(navMock.replace).toHaveBeenCalledWith(`/cto?tab=migrate&token=${TOKEN_MODE0}`, {
+        scroll: false,
+      });
+      legacyWithToken.unmount();
     });
   });
 });
