@@ -156,6 +156,8 @@ contract DeployPourTest is Test {
         assertEq(HardAssetDividendVault(payable(d.hardAssetDividendVault)).governance(), deployer);
         assertEq(HardAssetDividendVault(payable(d.hardAssetDividendVault)).keeper(), keeper);
         assertEq(PourBuybackVault(payable(d.pourBuybackVault)).governance(), deployer);
+        assertEq(PourBuybackVault(payable(d.pourBuybackVault)).cooldownSeconds(), 15);
+        assertEq(PourBuybackVault(payable(d.pourBuybackVault)).maxClipHype(), 50 ether);
         assertEq(LaunchHook(payable(d.launchHook)).governance(), deployer);
         assertEq(LaunchHook(payable(d.launchHook)).treasury(), treasury);
         assertEq(LaunchHook(payable(d.launchHook)).keeper(), keeper);

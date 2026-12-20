@@ -298,6 +298,8 @@ export async function startKeeperService(
       loopIntervalMs: config.loopIntervalMs,
       minFlushWei: config.minFlushWei,
       minBurnHypeWei: config.minBurnHypeWei,
+      minPushHypeWei: config.minPushHypeWei,
+      supportsAutoPushTeamFees: deployment.supportsAutoPushTeamFees,
       slippageBps: config.slippageBps,
       txDeadlineSeconds: config.txDeadlineSeconds,
       dryRun: config.dryRun,

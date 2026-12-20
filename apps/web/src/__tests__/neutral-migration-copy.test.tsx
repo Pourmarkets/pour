@@ -166,6 +166,8 @@ function collectVisibleAndAriaText(container: HTMLElement): string {
 
 afterEach(() => {
   navMock.search = '';
+  navMock.push.mockReset();
+  navMock.replace.mockReset();
   wagmiMock.readContractByFn = {};
   wagmiMock.readContractLoadingByFn = {};
   wagmiMock.readContractErrorByFn = {};
@@ -217,8 +219,9 @@ describe('Neutral migration copy regression guard', () => {
       expect(screen.getByRole('tab', { name: 'Migrate a token' })).toHaveAttribute('aria-selected', 'false');
       expect(collectVisibleAndAriaText(container)).not.toMatch(/montra/i);
 
-      // Switch to Migrate tab ("Migrate a token")
+      // Switch to Migrate tab ("Migrate a token") — URL must use ?tab=migrate, never ?tab=montra
       fireEvent.click(screen.getByRole('tab', { name: 'Migrate a token' }));
+      expect(navMock.replace).toHaveBeenCalledWith('/cto?tab=migrate', { scroll: false });
       expect(screen.getByText(ALLOWED_INFO_LINE)).toBeInTheDocument();
 
       const assertOnlySingleAllowedLine = () => {
@@ -289,6 +292,23 @@ describe('Neutral migration copy regression guard', () => {
       assertOnlySingleAllowedLine();
 
       unmount();
+
+      // Direct ?tab=migrate opens Migrate tab without redirect; legacy ?tab=montra silently replaces to ?tab=migrate
+      navMock.replace.mockReset();
+      navMock.search = 'tab=migrate';
+      const directMigrate = renderWithProviders(<CtoPage />);
+      expect(screen.getByRole('tab', { name: 'Migrate a token' })).toHaveAttribute('aria-selected', 'true');
+      expect(navMock.replace).not.toHaveBeenCalled();
+      expect(screen.getByText(ALLOWED_INFO_LINE)).toBeInTheDocument();
+      directMigrate.unmount();
+
+      navMock.replace.mockReset();
+      navMock.search = 'tab=montra';
+      const legacyRedirect = renderWithProviders(<CtoPage />);
+      expect(screen.getByRole('tab', { name: 'Migrate a token' })).toHaveAttribute('aria-selected', 'true');
+      expect(navMock.replace).toHaveBeenCalledWith('/cto?tab=migrate', { scroll: false });
+      expect(screen.getByText(ALLOWED_INFO_LINE)).toBeInTheDocument();
+      legacyRedirect.unmount();
     });
   });
 

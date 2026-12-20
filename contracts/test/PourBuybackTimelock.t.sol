@@ -11,15 +11,22 @@ import {PourErrors} from "../src/libraries/PourErrors.sol";
 
 contract DummyErc20 is ERC20 {
     constructor(string memory n, string memory s) ERC20(n, s) {}
+
+    function mint(address to, uint256 amount) external {
+        _mint(to, amount);
+    }
 }
 
 contract DummyContract {}
 
 contract MinimalMockHook {
+    address public constant DEAD_ADDRESS = 0x000000000000000000000000000000000000dEaD;
+
     address public launchFactory;
     mapping(PoolId => bool) public poolAuthorized;
     mapping(address => PoolId) public tokenToPoolId;
     mapping(PoolId => PoolConfig) private _configs;
+    uint256 public nextBurnOut = 1000 ether;
 
     constructor(address factory_) {
         launchFactory = factory_;
@@ -79,6 +86,16 @@ contract MinimalMockHook {
             c.xHandleHash
         );
     }
+
+    function executePourBuybackBurn(bytes32 poolId, address pourToken, uint256, uint256)
+        external
+        payable
+        returns (uint256 pourOut)
+    {
+        require(poolAuthorized[PoolId.wrap(poolId)], "UNAUTH_POOL");
+        pourOut = nextBurnOut;
+        DummyErc20(pourToken).mint(DEAD_ADDRESS, pourOut);
+    }
 }
 
 contract PourBuybackTimelockTest is Test {
@@ -91,7 +108,6 @@ contract PourBuybackTimelockTest is Test {
     DummyErc20 internal pourToken;
     DummyErc20 internal fakeToken;
     DummyErc20 internal usdcToken;
-    DummyContract internal router;
 
     bytes32 internal pourPoolId = keccak256("POUR_HYPE_POOL");
     bytes32 internal usdcPoolId = keccak256("POUR_USDC_POOL");
@@ -103,7 +119,6 @@ contract PourBuybackTimelockTest is Test {
             new AssetRegistry(governance, makeAddr("poolManager"), makeAddr("v3Factory"), makeAddr("whype"));
         DummyContract swapRouter = new DummyContract();
         DummyContract whype = new DummyContract();
-        router = new DummyContract();
         pourToken = new DummyErc20("POUR", "POUR");
         fakeToken = new DummyErc20("Fake", "FAKE");
         usdcToken = new DummyErc20("USDC Token", "USDCT");
@@ -120,64 +135,90 @@ contract PourBuybackTimelockTest is Test {
             address(swapRouter),
             address(whype),
             25 ether,
-            10 minutes
+            15
         );
         vault.setHookOnce(address(hook));
     }
 
-    function test_timelock_enforces_48h_delay_cancel_governance_and_factory_pool_auth() public {
-        uint256 delay = vault.CONFIG_TIMELOCK();
-        assertEq(delay, 48 hours);
+    function test_setPourPoolOnce_enforces_governance_validation_single_lock_and_instant_burn() public {
+        // Accrue fees BEFORE setPourPoolOnce: must remain safe and immediately burnable after lock.
+        vm.deal(address(this), 20 ether);
+        vault.accrueFee{value: 12 ether}(address(0), 12 ether);
+        assertEq(vault.pendingHype(), 12 ether);
+        assertFalse(vault.configLocked());
 
-        // Only governance can propose, cancel, or execute.
+        // Pre-lock buyback burn MUST revert PoolNotAuthorized.
+        vm.prank(keeper);
+        vm.expectRevert(PourErrors.PoolNotAuthorized.selector);
+        vault.executeBuybackBurn(5 ether, 1, block.timestamp + 60);
+
+        // Non-governance caller MUST revert Unauthorized.
         vm.prank(stranger);
         vm.expectRevert(PourErrors.Unauthorized.selector);
-        vault.proposePourPool(address(pourToken), pourPoolId);
+        vault.setPourPoolOnce(address(pourToken), pourPoolId);
 
-        // Non-LaunchFactory token or non-HYPE pool MUST revert PoolNotAuthorized.
+        // Zero address / EOA token / zero poolId MUST revert ZeroAddress.
+        vm.prank(governance);
+        vm.expectRevert(PourErrors.ZeroAddress.selector);
+        vault.setPourPoolOnce(address(0), pourPoolId);
+
+        vm.prank(governance);
+        vm.expectRevert(PourErrors.ZeroAddress.selector);
+        vault.setPourPoolOnce(makeAddr("eoaToken"), pourPoolId);
+
+        vm.prank(governance);
+        vm.expectRevert(PourErrors.ZeroAddress.selector);
+        vault.setPourPoolOnce(address(pourToken), bytes32(0));
+
+        // Non-factory token MUST revert PoolNotAuthorized.
         vm.prank(governance);
         vm.expectRevert(PourErrors.PoolNotAuthorized.selector);
-        vault.proposePourPool(address(fakeToken), keccak256("FAKE_POOL"));
+        vault.setPourPoolOnce(address(fakeToken), keccak256("FAKE_POOL"));
 
+        // Wrong poolId for authorized token MUST revert PoolNotAuthorized.
         vm.prank(governance);
         vm.expectRevert(PourErrors.PoolNotAuthorized.selector);
-        vault.proposePourPool(address(usdcToken), usdcPoolId);
+        vault.setPourPoolOnce(address(pourToken), keccak256("WRONG_POOL_ID"));
 
-        // Authorized $POUR pool proposal: early execute reverts, cancel clears, re-propose + 48h locks permanently.
-        uint256 t2 = START_TS;
+        // Non-enabled quote asset MUST revert PoolNotAuthorized.
         vm.prank(governance);
-        vm.expectEmit(true, true, false, true);
-        emit PourBuybackVault.PourPoolProposed(address(pourToken), pourPoolId, t2 + delay);
-        vault.proposePourPool(address(pourToken), pourPoolId);
+        vm.expectRevert(PourErrors.PoolNotAuthorized.selector);
+        vault.setPourPoolOnce(address(usdcToken), usdcPoolId);
 
-        vm.warp(t2 + delay - 1);
-        vm.prank(governance);
-        vm.expectRevert(PourErrors.CooldownActive.selector);
-        vault.executePourPool();
-
-        vm.prank(governance);
-        vm.expectEmit(true, true, false, false);
-        emit PourBuybackVault.PourPoolProposalCancelled(address(pourToken), pourPoolId);
-        vault.cancelPourPoolProposal();
-        assertEq(vault.pendingPourToken(), address(0));
-
-        uint256 t3 = t2 + delay;
-        vm.warp(t3);
-        vm.prank(governance);
-        vault.proposePourPool(address(pourToken), pourPoolId);
-
-        vm.warp(t3 + delay);
+        // Valid governance call locks permanently in a single transaction and emits PourPoolLocked.
         vm.prank(governance);
         vm.expectEmit(true, true, false, false);
         emit PourBuybackVault.PourPoolLocked(address(pourToken), pourPoolId);
-        vault.executePourPool();
+        vault.setPourPoolOnce(address(pourToken), pourPoolId);
+
         assertTrue(vault.configLocked());
         assertEq(vault.pourToken(), address(pourToken));
         assertEq(vault.pourPoolId(), pourPoolId);
+        assertEq(vault.pourQuoteAsset(), address(0));
 
-        // Post-lock proposals revert ConfigLocked.
+        // Second call MUST revert ConfigLocked permanently.
         vm.prank(governance);
         vm.expectRevert(PourErrors.ConfigLocked.selector);
-        vault.proposePourPool(address(pourToken), pourPoolId);
+        vault.setPourPoolOnce(address(pourToken), pourPoolId);
+
+        // Pre-accrued fees burn on the very next executeBuybackBurn with ZERO waiting (same timestamp).
+        uint256 deadBefore = pourToken.balanceOf(vault.DEAD_ADDRESS());
+        vm.prank(keeper);
+        vault.executeBuybackBurn(5 ether, 1000 ether, START_TS + 60);
+        assertEq(pourToken.balanceOf(vault.DEAD_ADDRESS()) - deadBefore, 1000 ether);
+        assertEq(vault.pendingHype(), 7 ether);
+        assertEq(vault.totalPourBurned(), 1000 ether);
+
+        // Second burn inside 15s cooldown reverts CooldownActive, succeeds at exactly +15s.
+        vm.warp(START_TS + 14);
+        vm.prank(keeper);
+        vm.expectRevert(PourErrors.CooldownActive.selector);
+        vault.executeBuybackBurn(5 ether, 1000 ether, START_TS + 60);
+
+        vm.warp(START_TS + 15);
+        vm.prank(keeper);
+        vault.executeBuybackBurn(5 ether, 1000 ether, START_TS + 60);
+        assertEq(pourToken.balanceOf(vault.DEAD_ADDRESS()) - deadBefore, 2000 ether);
+        assertEq(vault.pendingHype(), 2 ether);
     }
 }

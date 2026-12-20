@@ -452,17 +452,9 @@ contract PourKntqAndMultiPairArenaTest is Test {
     function test_pourBuybackVault_locksKntqPool_convertsHypeToKntq_andBurnsDirectlyInKntq() public {
         (address pourToken, bytes32 pourPoolId) = _launchPourKntq();
 
-        // Propose KNTQ-quoted $POUR pool and verify 48h timelock.
+        // Lock KNTQ-quoted $POUR pool immediately in one governance call (no 48h timelock).
         vm.prank(governance);
-        pourBuybackVault.proposePourPool(pourToken, pourPoolId);
-
-        vm.prank(governance);
-        vm.expectRevert(PourErrors.CooldownActive.selector);
-        pourBuybackVault.executePourPool();
-
-        vm.warp(block.timestamp + pourBuybackVault.CONFIG_TIMELOCK());
-        vm.prank(governance);
-        pourBuybackVault.executePourPool();
+        pourBuybackVault.setPourPoolOnce(pourToken, pourPoolId);
 
         assertTrue(pourBuybackVault.configLocked());
         assertEq(pourBuybackVault.pourToken(), pourToken);

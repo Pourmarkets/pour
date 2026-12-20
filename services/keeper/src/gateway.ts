@@ -51,6 +51,8 @@ import type {
   HookLoopGateway,
   PoolCreatorTarget,
   ReferralBucketTarget,
+  SplitPoolTarget,
+  TeamFeePushTarget,
   TokenBuybackCandidate,
 } from './hookLoop.js';
 import { createOnChainQuoteProvider } from './quoter.js';
@@ -545,6 +547,105 @@ export function createViemKeeperGateway(
         },
         'routine',
         'executeTokenBuybackBurn',
+      ),
+    async getTeamFeePushTargets(splitPools, quoteAssets) {
+      if (contracts.launchHook === zeroAddress) return [];
+      const targets: TeamFeePushTarget[] = [];
+      const protocolTreasury = await boundedRead(() =>
+        publicClient.readContract({
+          address: contracts.launchHook,
+          abi: LAUNCH_HOOK_ABI,
+          functionName: 'treasury',
+        }),
+      );
+      if (protocolTreasury !== zeroAddress) {
+        const treasuryAddr = getAddress(protocolTreasury);
+        for (const asset of quoteAssets) {
+          targets.push({ account: treasuryAddr, asset: getAddress(asset) });
+        }
+      }
+      for (const pool of splitPools) {
+        try {
+          const recipients = await boundedRead(() =>
+            publicClient.readContract({
+              address: contracts.launchHook,
+              abi: LAUNCH_HOOK_ABI,
+              functionName: 'getTeamSplits',
+              args: [pool.poolId],
+            }),
+          );
+          const quoteAddr = getAddress(pool.quoteAsset);
+          for (const recipient of recipients) {
+            const addr = getAddress(recipient.account);
+            if (addr !== zeroAddress) {
+              targets.push({ account: addr, asset: quoteAddr });
+            }
+          }
+        } catch {
+          // Ignore single pool split read error so other targets still process
+        }
+      }
+      return targets;
+    },
+    getTeamClaimable: (accountAddr, asset) =>
+      contracts.launchHook !== zeroAddress
+        ? boundedRead(() =>
+            publicClient.readContract({
+              address: contracts.launchHook,
+              abi: LAUNCH_HOOK_ABI,
+              functionName: 'teamClaimable',
+              args: [getAddress(accountAddr), getAddress(asset)],
+            }),
+          )
+        : Promise.resolve(0n),
+    async quoteSafeAssetValueHype(asset, amount) {
+      if (amount <= 0n) return 0n;
+      const addr = getAddress(asset);
+      if (addr === zeroAddress || addr === getAddress(ELYSIUM_ADDRESSES.WHYPE)) {
+        return amount;
+      }
+      if (contracts.dailyArena === zeroAddress) return 0n;
+      try {
+        const res = await boundedRead(() =>
+          publicClient.readContract({
+            address: contracts.dailyArena,
+            abi: DAILY_ARENA_ABI,
+            functionName: 'quoteSafeAssetToHypeMinOut',
+            args: [addr, amount],
+          }),
+        );
+        return res[0];
+      } catch {
+        return 0n;
+      }
+    },
+    getGasPrice: () => boundedRead(() => publicClient.getGasPrice()),
+    estimatePushTeamFeesGas: (accountAddr, asset) =>
+      boundedRead(() =>
+        publicClient.estimateContractGas({
+          account: account?.address ?? config.keeperAddress ?? undefined,
+          address: contracts.launchHook,
+          abi: LAUNCH_HOOK_ABI,
+          functionName: 'pushTeamFees',
+          args: [getAddress(accountAddr), getAddress(asset)],
+        }),
+      ),
+    sendPushTeamFees: (accountAddr, asset) =>
+      sendTx(
+        async (client, tx) => {
+          const { request } = await publicClient.simulateContract({
+            account: account!,
+            address: contracts.launchHook,
+            abi: LAUNCH_HOOK_ABI,
+            functionName: 'pushTeamFees',
+            args: [getAddress(accountAddr), getAddress(asset)],
+            nonce: tx.nonce,
+            gasPrice: tx.gasPrice,
+          });
+          return client.writeContract(request);
+        },
+        'routine',
+        `pushTeamFees:${getAddress(accountAddr)}:${getAddress(asset)}`,
       ),
   };
 
@@ -1293,14 +1394,19 @@ export class PostgresKeeperTargetsProvider<TQueryResult extends PgQueryResultHKT
       ELYSIUM_ADDRESSES.WQQQX,
     ]);
     const poolIds: PoolCreatorTarget[] = [];
+    const splitPools: SplitPoolTarget[] = [];
     const dividendTokens: Address[] = [];
     const buybackCandidates: TokenBuybackCandidate[] = [];
 
     for (const row of tokenRows) {
       const tokenAddr = getAddress(row.address);
       const quoteAddr = getAddress(row.quoteAsset);
+      const poolIdHex = row.poolId.toLowerCase() as Hex;
       quoteSet.add(quoteAddr);
-      poolIds.push({ poolId: row.poolId.toLowerCase() as Hex, quoteAsset: quoteAddr });
+      poolIds.push({ poolId: poolIdHex, quoteAsset: quoteAddr });
+      if (row.vaultMode === 4 || row.vaultMode === 5) {
+        splitPools.push({ poolId: poolIdHex, quoteAsset: quoteAddr });
+      }
       if (row.vaultMode === 0 || row.vaultMode === 2 || row.vaultMode === 5) {
         dividendTokens.push(tokenAddr);
       }
@@ -1393,6 +1499,7 @@ export class PostgresKeeperTargetsProvider<TQueryResult extends PgQueryResultHKT
       erc20QuoteAssets,
       arenaEpochs,
       poolIds,
+      splitPools,
       referralTargets,
       dividendTokens,
       buybackCandidates,

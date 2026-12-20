@@ -269,4 +269,140 @@ describe('runBuybackLoop & KeeperRunner', () => {
     ]);
     expect(snapshot.referralTargets).toEqual([{ referrer: REF_A, quoteAsset: ELYSIUM_ADDRESSES.USDC }]);
   });
+
+  it('fires $POUR buyback burn at >= 0.075 HYPE, skips below it, respects 15s cooldown, and isolates conversion failures', async () => {
+    const t0 = 1_700_001_000;
+    const minBurn = parseEther('0.075');
+
+    // 1. Native HYPE path: skips at 0.0749 HYPE, fires at exact 0.075 HYPE
+    const belowGw = makeBuybackGateway({
+      getVaultState: vi.fn(() =>
+        Promise.resolve({
+          configLocked: true,
+          pourToken: POUR_TOKEN,
+          pourPoolId: POOL_ID,
+          pendingHype: minBurn - 1n,
+          maxClipHype: parseEther('50'),
+          cooldownSeconds: 15,
+          lastBurnAt: 0,
+          whype: ELYSIUM_ADDRESSES.WHYPE,
+        }),
+      ),
+    });
+    const belowRes = await runBuybackLoop({
+      gateway: belowGw,
+      erc20QuoteAssets: [],
+      minBurnHypeWei: minBurn,
+      slippageBps: 100,
+      txDeadlineSeconds: 120,
+      dryRun: false,
+      now: () => t0,
+    });
+    expect(belowRes).toEqual([
+      { kind: 'burn_pour', asset: POUR_TOKEN, status: 'skipped_below_threshold', clipAmount: minBurn - 1n },
+    ]);
+    expect(belowGw.sendExecuteBuybackBurn).not.toHaveBeenCalled();
+
+    const exactGw = makeBuybackGateway({
+      getVaultState: vi.fn(() =>
+        Promise.resolve({
+          configLocked: true,
+          pourToken: POUR_TOKEN,
+          pourPoolId: POOL_ID,
+          pendingHype: minBurn,
+          maxClipHype: parseEther('50'),
+          cooldownSeconds: 15,
+          lastBurnAt: 0,
+          whype: ELYSIUM_ADDRESSES.WHYPE,
+        }),
+      ),
+    });
+    const exactRes = await runBuybackLoop({
+      gateway: exactGw,
+      erc20QuoteAssets: [],
+      minBurnHypeWei: minBurn,
+      slippageBps: 100,
+      txDeadlineSeconds: 120,
+      dryRun: false,
+      now: () => t0,
+    });
+    expect(exactRes[0]).toMatchObject({ kind: 'burn_pour', status: 'executed', clipAmount: minBurn });
+    expect(exactGw.sendExecuteBuybackBurn).toHaveBeenCalledTimes(1);
+
+    // 2. KNTQ-paired $POUR: skips below 0.075 HYPE value, respects 15s cooldown (+14s skipped, +15s executes),
+    //    and still executes Phase B even if Phase A2 HYPE->KNTQ conversion fails (e.g. collar edge)
+    const kntq = ELYSIUM_ADDRESSES.KNTQ;
+    const mkKntqGw = (lastBurnAt: number, hypeVal: bigint) =>
+      makeBuybackGateway({
+        getVaultState: vi.fn(() =>
+          Promise.resolve({
+            configLocked: true,
+            pourToken: POUR_TOKEN,
+            pourPoolId: POOL_ID,
+            pourQuoteAsset: kntq,
+            pendingHype: parseEther('0.2'),
+            maxClipHype: parseEther('50'),
+            cooldownSeconds: 15,
+            lastBurnAt,
+            whype: ELYSIUM_ADDRESSES.WHYPE,
+          }),
+        ),
+        getPendingErc20State: vi.fn(() => Promise.resolve({ pending: parseEther('25'), lastConvertAt: 0 })),
+        getQuoteAssetConfig: vi.fn(() =>
+          Promise.resolve({
+            minConvertAmount: parseEther('5'),
+            maxClipQuote: parseEther('10000'),
+            cooldownSeconds: 15,
+            maxImpactBps: 100,
+          }),
+        ),
+        quoteErc20ToHypeOut: vi.fn(() => Promise.resolve(hypeVal)),
+        quoteHypeToErc20Out: vi.fn(() => Promise.reject(new Error('collar edge'))),
+        sendConvertHypeToPourQuote: vi.fn(() => Promise.resolve(TX_HASH)),
+        quoteQuoteToPourOut: vi.fn(() => Promise.resolve(parseEther('1000'))),
+      });
+
+    const kntqBelow = mkKntqGw(0, minBurn - 1n);
+    const kntqBelowRes = await runBuybackLoop({
+      gateway: kntqBelow,
+      erc20QuoteAssets: [kntq],
+      minBurnHypeWei: minBurn,
+      slippageBps: 100,
+      txDeadlineSeconds: 120,
+      dryRun: false,
+      now: () => t0,
+    });
+    expect(kntqBelowRes.find((r) => r.kind === 'convert_hype_to_pour_quote')?.status).toBe('failed');
+    expect(kntqBelowRes.find((r) => r.kind === 'burn_pour')?.status).toBe('skipped_below_threshold');
+
+    const kntqCool = mkKntqGw(t0 - 14, minBurn);
+    const kntqCoolRes = await runBuybackLoop({
+      gateway: kntqCool,
+      erc20QuoteAssets: [kntq],
+      minBurnHypeWei: minBurn,
+      slippageBps: 100,
+      txDeadlineSeconds: 120,
+      dryRun: false,
+      now: () => t0,
+    });
+    expect(kntqCoolRes.find((r) => r.kind === 'burn_pour')?.status).toBe('skipped_cooldown');
+
+    const kntqReady = mkKntqGw(t0 - 15, minBurn);
+    const kntqReadyRes = await runBuybackLoop({
+      gateway: kntqReady,
+      erc20QuoteAssets: [kntq],
+      minBurnHypeWei: minBurn,
+      slippageBps: 100,
+      txDeadlineSeconds: 120,
+      dryRun: false,
+      now: () => t0,
+    });
+    expect(kntqReadyRes.find((r) => r.kind === 'convert_hype_to_pour_quote')?.status).toBe('failed');
+    expect(kntqReadyRes.find((r) => r.kind === 'burn_pour')).toMatchObject({
+      status: 'executed',
+      clipAmount: parseEther('25'),
+      minOut: parseEther('990'),
+    });
+    expect(kntqReady.sendExecuteBuybackBurn).toHaveBeenCalledTimes(1);
+  });
 });

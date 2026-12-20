@@ -430,19 +430,37 @@ library LaunchHookFeeRouter {
     function claimTeamFees(address asset, mapping(address => mapping(address => uint256)) storage teamClaimable)
         external
     {
-        uint256 amount = teamClaimable[msg.sender][asset];
+        _disburseTeamFees(msg.sender, asset, teamClaimable);
+    }
+
+    /// @notice Permissionlessly pushes `account`'s accrued team/CTO split or protocol treasury fees in `asset`.
+    function pushTeamFees(
+        address account,
+        address asset,
+        mapping(address => mapping(address => uint256)) storage teamClaimable
+    ) external {
+        if (account == address(0)) revert PourErrors.ZeroAddress();
+        _disburseTeamFees(account, asset, teamClaimable);
+    }
+
+    function _disburseTeamFees(
+        address account,
+        address asset,
+        mapping(address => mapping(address => uint256)) storage teamClaimable
+    ) internal {
+        uint256 amount = teamClaimable[account][asset];
         if (amount == 0) revert PourErrors.NothingToClaim();
 
-        teamClaimable[msg.sender][asset] = 0;
-        // Called under `LaunchHook.claimTeamFees` `nonReentrant`; state zeroed before transfer (CEI).
+        teamClaimable[account][asset] = 0;
+        // Called under `LaunchHook.claimTeamFees` / `pushTeamFees` `nonReentrant`; state zeroed before transfer (CEI).
         // forge-lint: disable-next-line(reentrancy-events)
-        emit TeamFeesClaimed(msg.sender, asset, amount);
+        emit TeamFeesClaimed(account, asset, amount);
 
         if (asset == address(0)) {
-            (bool ok,) = msg.sender.call{value: amount}("");
+            (bool ok,) = account.call{value: amount}("");
             if (!ok) revert PourErrors.NativeTransferFailed();
         } else {
-            IERC20(asset).safeTransfer(msg.sender, amount);
+            IERC20(asset).safeTransfer(account, amount);
         }
     }
 

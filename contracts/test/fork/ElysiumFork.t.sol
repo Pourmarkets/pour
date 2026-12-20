@@ -145,7 +145,7 @@ contract ElysiumForkTest is Test {
     using StateLibrary for IPoolManager;
 
     uint256 internal constant ELYSIUM_MAINNET_CHAIN_ID = 99_901;
-    uint256 internal constant PINNED_FORK_BLOCK = 28_327_506;
+    uint256 internal constant PINNED_FORK_BLOCK = 28_580_439;
 
     uint160 internal constant HOOK_FLAGS = Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.AFTER_SWAP_FLAG
         | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG | Hooks.AFTER_SWAP_RETURNS_DELTA_FLAG;
@@ -1946,12 +1946,9 @@ contract ElysiumForkTest is Test {
         (Currency dc0, Currency dc1, uint24 dfee, int24 dts, IHooks dhooks) = s.hook.poolKeys(divPoolId);
         PoolKey memory divKey = PoolKey({currency0: dc0, currency1: dc1, fee: dfee, tickSpacing: dts, hooks: dhooks});
 
-        // 2. Lock $POUR/KNTQ in PourBuybackVault and accrue HYPE in PourBuybackVault & HardAssetDividendVault.
+        // 2. Lock $POUR/KNTQ in PourBuybackVault immediately and accrue HYPE in PourBuybackVault & HardAssetDividendVault.
         vm.prank(governance);
-        s.pourBuybackVault.proposePourPool(pourPool.token, PoolId.unwrap(pourPool.poolId));
-        vm.warp(vm.getBlockTimestamp() + s.pourBuybackVault.CONFIG_TIMELOCK() + 1);
-        vm.prank(governance);
-        s.pourBuybackVault.executePourPool();
+        s.pourBuybackVault.setPourPoolOnce(pourPool.token, PoolId.unwrap(pourPool.poolId));
 
         vm.deal(trader, 100 ether);
         vm.prank(trader, trader);

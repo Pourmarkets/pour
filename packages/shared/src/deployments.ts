@@ -53,6 +53,7 @@ const RawPourDeploymentSchema = z.object({
   isDefault: z.boolean().optional(),
   supportsCto: z.boolean().default(false),
   supportsMultiAssetArena: z.boolean().default(false),
+  supportsAutoPushTeamFees: z.boolean().default(false),
   contracts: RawDeploymentContractsSchema,
 });
 
@@ -80,6 +81,7 @@ export interface PourDeploymentConfig {
   readonly isDefault: boolean;
   readonly supportsCto: boolean;
   readonly supportsMultiAssetArena: boolean;
+  readonly supportsAutoPushTeamFees: boolean;
   readonly contracts: PourDeploymentContracts;
 }
 
@@ -129,6 +131,7 @@ export function parsePourDeploymentsJson(
       isDefault: entry.isDefault ?? (parsedList.length === 1),
       supportsCto: entry.supportsCto,
       supportsMultiAssetArena: entry.supportsMultiAssetArena,
+      supportsAutoPushTeamFees: entry.supportsAutoPushTeamFees,
       contracts: entry.contracts,
     };
   });

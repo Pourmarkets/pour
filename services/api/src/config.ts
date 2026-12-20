@@ -340,6 +340,7 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
         isDefault: true,
         supportsCto: true,
         supportsMultiAssetArena: true,
+        supportsAutoPushTeamFees: true,
         contracts: {
           launchFactory,
           launchHook,

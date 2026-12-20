@@ -693,15 +693,10 @@ contract ZapRouterTest is Test {
         (bytes32 salt,) = _mineClientSalt(creator, 100);
         (address pourToken, PoolKey memory pourKey, PoolId pourPoolId) = _launchPool(address(0), "POUR", "POUR", salt);
 
-        // Propose and lock the $POUR pool on PourBuybackVault after the 48-hour timelock.
-        uint256 tStart = block.timestamp;
+        // Lock the $POUR pool on PourBuybackVault immediately in one governance call.
+        uint256 tLocked = block.timestamp;
         vm.prank(governance);
-        pourBuybackVault.proposePourPool(pourToken, PoolId.unwrap(pourPoolId));
-
-        uint256 tLocked = tStart + pourBuybackVault.CONFIG_TIMELOCK();
-        vm.warp(tLocked);
-        vm.prank(governance);
-        pourBuybackVault.executePourPool();
+        pourBuybackVault.setPourPoolOnce(pourToken, PoolId.unwrap(pourPoolId));
 
         // Execute a real swap first so PoolManager holds native HYPE and fees flow into PourBuybackVault.
         vm.prank(trader, trader);

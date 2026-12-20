@@ -35,6 +35,7 @@ import {
   type HookLoopGateway,
   type PoolCreatorTarget,
   type ReferralBucketTarget,
+  type SplitPoolTarget,
   type TokenBuybackCandidate,
   runHookLoop,
 } from './hookLoop.js';
@@ -44,6 +45,7 @@ export interface KeeperTargetsSnapshot {
   readonly erc20QuoteAssets: readonly Address[];
   readonly arenaEpochs: readonly bigint[];
   readonly poolIds: readonly PoolCreatorTarget[];
+  readonly splitPools?: readonly SplitPoolTarget[];
   readonly referralTargets: readonly ReferralBucketTarget[];
   readonly dividendTokens: readonly Address[];
   readonly buybackCandidates: readonly TokenBuybackCandidate[];
@@ -89,6 +91,8 @@ export interface KeeperRunnerOptions {
   readonly loopIntervalMs: number;
   readonly minFlushWei: bigint;
   readonly minBurnHypeWei: bigint;
+  readonly minPushHypeWei?: bigint;
+  readonly supportsAutoPushTeamFees?: boolean;
   readonly slippageBps: number;
   readonly txDeadlineSeconds: number;
   readonly dryRun: boolean;
@@ -308,6 +312,9 @@ export class KeeperRunner {
           quoteAssets: targets.quoteAssets,
           arenaEpochs: targets.arenaEpochs,
           poolIds: targets.poolIds,
+          splitPools: targets.splitPools,
+          supportsAutoPushTeamFees: this.options.supportsAutoPushTeamFees,
+          minPushHypeWei: this.options.minPushHypeWei,
           referralTargets: targets.referralTargets,
           buybackCandidates: targets.buybackCandidates,
           minFlushWei: this.options.minFlushWei,

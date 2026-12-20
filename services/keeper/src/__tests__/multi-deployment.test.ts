@@ -71,6 +71,7 @@ const MULTI_DEPLOYMENTS_JSON = JSON.stringify([
     isDefault: true,
     supportsCto: true,
     supportsMultiAssetArena: true,
+    supportsAutoPushTeamFees: true,
     contracts: V4_CONTRACTS,
   },
 ]);
@@ -161,6 +162,7 @@ describe('multi-deployment keeper', () => {
       isDefault: false,
       supportsCto: false,
       supportsMultiAssetArena: false,
+      supportsAutoPushTeamFees: false,
       contracts: {
         launchHook: GEN_A_CONTRACTS.launchHook,
         dailyArena: GEN_A_CONTRACTS.dailyArena,
@@ -172,6 +174,7 @@ describe('multi-deployment keeper', () => {
       startBlock: 2000n,
       isDefault: false,
       supportsMultiAssetArena: false,
+      supportsAutoPushTeamFees: false,
     });
     expect(multiCfg.deployments[2]).toMatchObject({
       id: 'v4',
@@ -179,6 +182,7 @@ describe('multi-deployment keeper', () => {
       isDefault: true,
       supportsCto: true,
       supportsMultiAssetArena: true,
+      supportsAutoPushTeamFees: true,
     });
     // Default contracts mirror v4
     expect(multiCfg.contracts.launchHook).toBe(V4_CONTRACTS.launchHook);
@@ -727,7 +731,7 @@ describe('multi-deployment keeper', () => {
         `[keeper][startup] deployment=v4 address=${KEEPER_ADDR} balance=5 HYPE lastProcessedBlock=30003 pendingConversions=0 pendingArenaEpochs=0 pendingArenaAssets=none dryRun=true`,
       );
 
-      // Verify gen-a and gen-b NEVER called v4-only multi-asset DailyArena functions
+      // Verify gen-a and gen-b NEVER called v4/v5-only DailyArena or auto-push LaunchHook functions
       const v4OnlyFns = new Set([
         'pendingAssetPot',
         'pendingArenaAssetPot',
@@ -735,6 +739,9 @@ describe('multi-deployment keeper', () => {
         'pendingWinnerBuybackHype',
         'convertAssetToHype',
         'dispatchWinnerBuyback',
+        'pushTeamFees',
+        'teamClaimable',
+        'getTeamSplits',
       ]);
       const forbiddenCalls = readFunctionsByAddress.filter(
         (call) =>

@@ -830,6 +830,11 @@ contract LaunchHook is IHooks, ILaunchHook, IUnlockCallback, ReentrancyGuard {
         LaunchHookFeeRouter.claimTeamFees(asset, teamClaimable);
     }
 
+    /// @inheritdoc ILaunchHook
+    function pushTeamFees(address account, address asset) external override nonReentrant {
+        LaunchHookFeeRouter.pushTeamFees(account, asset, teamClaimable);
+    }
+
     /*//////////////////////////////////////////////////////////////
                        UNISWAP V4 HOOK CALLBACKS
     //////////////////////////////////////////////////////////////*/

@@ -1,7 +1,12 @@
-import { HARD_ASSET_CATALOG } from '@pour/shared';
+import { ELYSIUM_ADDRESSES, HARD_ASSET_CATALOG } from '@pour/shared';
 import { type Address, type Hex, getAddress, zeroAddress } from 'viem';
 import { type QuoteAssetClipConfig, applySlippageBps } from './dividendLoop.js';
 import { formatKeeperError } from './errors.js';
+
+export const DEFAULT_MIN_PUSH_HYPE_WEI = 50_000_000_000_000_000n; // 0.05 HYPE
+export const DEFAULT_PUSH_MAX_GAS_SHARE_BPS = 500; // 5%
+export const DEFAULT_ESTIMATED_PUSH_TEAM_FEES_GAS = 90_000n;
+const BPS_DENOMINATOR = 10_000n;
 
 const ASSET_DECIMALS_BY_ADDRESS: ReadonlyMap<Address, number> = new Map(
   HARD_ASSET_CATALOG.map((asset) => [getAddress(asset.address), asset.decimals]),
@@ -26,6 +31,16 @@ export interface ReferralBucketTarget {
 export interface TokenBuybackCandidate {
   readonly token: Address;
   readonly quoteAsset: Address;
+}
+
+export interface SplitPoolTarget {
+  readonly poolId: Hex;
+  readonly quoteAsset: Address;
+}
+
+export interface TeamFeePushTarget {
+  readonly account: Address;
+  readonly asset: Address;
 }
 
 export interface HookLoopGateway {
@@ -53,6 +68,15 @@ export interface HookLoopGateway {
     readonly minTokenOut: bigint;
     readonly deadline: bigint;
   }): Promise<Hex>;
+  getTeamFeePushTargets?(
+    splitPools: readonly SplitPoolTarget[],
+    quoteAssets: readonly Address[],
+  ): Promise<readonly TeamFeePushTarget[]>;
+  getTeamClaimable?(account: Address, asset: Address): Promise<bigint>;
+  quoteSafeAssetValueHype?(asset: Address, amount: bigint): Promise<bigint>;
+  getGasPrice?(): Promise<bigint>;
+  estimatePushTeamFeesGas?(account: Address, asset: Address): Promise<bigint>;
+  sendPushTeamFees?(account: Address, asset: Address): Promise<Hex>;
 }
 
 export interface HookLoopOptions {
@@ -62,6 +86,10 @@ export interface HookLoopOptions {
   readonly poolIds: readonly PoolCreatorTarget[];
   readonly referralTargets: readonly ReferralBucketTarget[];
   readonly buybackCandidates: readonly TokenBuybackCandidate[];
+  readonly splitPools?: readonly SplitPoolTarget[];
+  readonly teamFeePushTargets?: readonly TeamFeePushTarget[];
+  readonly supportsAutoPushTeamFees?: boolean;
+  readonly minPushHypeWei?: bigint;
   readonly minFlushWei: bigint;
   readonly slippageBps: number;
   readonly txDeadlineSeconds: number;
@@ -70,7 +98,13 @@ export interface HookLoopOptions {
 }
 
 export interface HookActionReport {
-  readonly kind: 'flush_protocol' | 'flush_arena' | 'flush_creator' | 'flush_referral' | 'token_buyback';
+  readonly kind:
+    | 'flush_protocol'
+    | 'flush_arena'
+    | 'flush_creator'
+    | 'flush_referral'
+    | 'token_buyback'
+    | 'push_team_fees';
   readonly target: string;
   readonly status: 'executed' | 'dry_run' | 'skipped' | 'failed';
   readonly amount?: bigint;
@@ -253,6 +287,145 @@ export async function runHookLoop(options: HookLoopOptions): Promise<readonly Ho
         status: 'failed',
         reason: formatKeeperError(error),
       });
+    }
+  }
+
+  // 6. Auto-push accrued team & protocol treasury fees (v5+ only; older deployments keep manual Portfolio claim)
+  if (
+    options.supportsAutoPushTeamFees === true &&
+    options.gateway.getTeamClaimable &&
+    options.gateway.sendPushTeamFees
+  ) {
+    const minPushHypeWei = options.minPushHypeWei ?? DEFAULT_MIN_PUSH_HYPE_WEI;
+    const whypeAddr = getAddress(ELYSIUM_ADDRESSES.WHYPE);
+    const dedupedTargets = new Map<string, TeamFeePushTarget>();
+
+    const addTarget = (entry: TeamFeePushTarget): void => {
+      const account = getAddress(entry.account);
+      if (account === zeroAddress) return;
+      const asset = getAddress(entry.asset);
+      const key = `${account}:${asset}`;
+      if (!dedupedTargets.has(key)) {
+        dedupedTargets.set(key, { account, asset });
+      }
+    };
+
+    for (const entry of options.teamFeePushTargets ?? []) {
+      addTarget(entry);
+    }
+
+    if (options.gateway.getTeamFeePushTargets) {
+      try {
+        const discovered = await options.gateway.getTeamFeePushTargets(
+          options.splitPools ?? [],
+          options.quoteAssets,
+        );
+        for (const entry of discovered) {
+          addTarget(entry);
+        }
+      } catch (error: unknown) {
+        reports.push({
+          kind: 'push_team_fees',
+          target: 'discover',
+          status: 'failed',
+          reason: formatKeeperError(error),
+        });
+      }
+    }
+
+    let cachedGasPrice: bigint | null = null;
+    for (const [targetKey, { account, asset }] of dedupedTargets) {
+      try {
+        const pending = await options.gateway.getTeamClaimable(account, asset);
+        if (pending <= 0n) {
+          reports.push({
+            kind: 'push_team_fees',
+            target: targetKey,
+            status: 'skipped',
+            amount: 0n,
+            reason: 'zero_balance',
+          });
+          continue;
+        }
+
+        let hypeValue: bigint;
+        if (asset === zeroAddress || asset === whypeAddr) {
+          hypeValue = pending;
+        } else if (options.gateway.quoteSafeAssetValueHype) {
+          hypeValue = await options.gateway.quoteSafeAssetValueHype(asset, pending);
+        } else {
+          hypeValue = 0n;
+        }
+
+        if (hypeValue <= 0n) {
+          reports.push({
+            kind: 'push_team_fees',
+            target: targetKey,
+            status: 'skipped',
+            amount: pending,
+            reason: 'no_safe_price',
+          });
+          continue;
+        }
+
+        if (hypeValue < minPushHypeWei) {
+          reports.push({
+            kind: 'push_team_fees',
+            target: targetKey,
+            status: 'skipped',
+            amount: pending,
+            reason: 'below_threshold',
+          });
+          continue;
+        }
+
+        if (cachedGasPrice === null) {
+          cachedGasPrice = options.gateway.getGasPrice ? await options.gateway.getGasPrice() : 0n;
+        }
+        const estimatedGas = options.gateway.estimatePushTeamFeesGas
+          ? await options.gateway.estimatePushTeamFeesGas(account, asset)
+          : DEFAULT_ESTIMATED_PUSH_TEAM_FEES_GAS;
+        const estimatedGasCostWei = cachedGasPrice * estimatedGas;
+        if (
+          estimatedGasCostWei > 0n &&
+          estimatedGasCostWei * BPS_DENOMINATOR > hypeValue * BigInt(DEFAULT_PUSH_MAX_GAS_SHARE_BPS)
+        ) {
+          reports.push({
+            kind: 'push_team_fees',
+            target: targetKey,
+            status: 'skipped',
+            amount: pending,
+            reason: 'gas_too_high',
+          });
+          continue;
+        }
+
+        if (options.dryRun) {
+          reports.push({
+            kind: 'push_team_fees',
+            target: targetKey,
+            status: 'dry_run',
+            amount: pending,
+          });
+          continue;
+        }
+
+        const txHash = await options.gateway.sendPushTeamFees(account, asset);
+        reports.push({
+          kind: 'push_team_fees',
+          target: targetKey,
+          status: 'executed',
+          amount: pending,
+          txHash,
+        });
+      } catch (error: unknown) {
+        reports.push({
+          kind: 'push_team_fees',
+          target: targetKey,
+          status: 'failed',
+          reason: formatKeeperError(error),
+        });
+      }
     }
   }
 

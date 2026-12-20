@@ -171,4 +171,124 @@ describe('runHookLoop', () => {
     expect(gw.sendFlushReferralFees).toHaveBeenCalledWith(REF_A, ELYSIUM_ADDRESSES.USDC);
     expect(gw.sendFlushReferralFees).not.toHaveBeenCalledWith(REF_A, ELYSIUM_ADDRESSES.UBTC);
   });
+
+  it('auto-pushes team fees on v5 above 0.05 HYPE with gas <= 5%, isolates reverts, and skips when unsupported', async () => {
+    const TREASURY = getAddress('0x2222222222222222222222222222222222222222');
+    const MARKETING = getAddress('0x3333333333333333333333333333333333333333');
+    const REJECTING = getAddress('0x4444444444444444444444444444444444444444');
+    const BELOW_MIN = getAddress('0x5555555555555555555555555555555555555555');
+    const KNTQ = ELYSIUM_ADDRESSES.KNTQ;
+    const minPush = parseEther('0.05');
+
+    const getTeamClaimable = vi.fn((account: string, asset: string) => {
+      if (account === TREASURY && asset === zeroAddress) return Promise.resolve(parseEther('0.05')); // exact min HYPE -> push
+      if (account === MARKETING && asset === KNTQ) return Promise.resolve(parseEther('20')); // worth 0.08 HYPE -> push
+      if (account === REJECTING && asset === zeroAddress) return Promise.resolve(parseEther('1')); // reverts -> isolated
+      if (account === BELOW_MIN && asset === zeroAddress) return Promise.resolve(parseEther('0.049')); // below 0.05 -> skip
+      return Promise.resolve(0n);
+    });
+    const sendPushTeamFees = vi.fn((account: string) => {
+      if (account === REJECTING) return Promise.reject(new Error('NativeTransferFailed'));
+      return Promise.resolve(TX_HASH);
+    });
+
+    const gw = makeHookGateway({
+      getTeamClaimable,
+      quoteSafeAssetValueHype: vi.fn((asset: string) =>
+        Promise.resolve(asset === KNTQ ? parseEther('0.08') : 0n),
+      ),
+      getGasPrice: vi.fn(() => Promise.resolve(1_000_000_000n)), // 1 gwei -> 90k gas = 0.00009 HYPE << 5%
+      estimatePushTeamFeesGas: vi.fn(() => Promise.resolve(90_000n)),
+      sendPushTeamFees,
+    });
+
+    // 1. Unsupported deployment (gen-a / gen-b): zero calls to teamClaimable or pushTeamFees
+    const legacyReports = await runHookLoop({
+      gateway: gw,
+      quoteAssets: [],
+      arenaEpochs: [],
+      poolIds: [],
+      referralTargets: [],
+      buybackCandidates: [],
+      teamFeePushTargets: [
+        { account: TREASURY, asset: zeroAddress },
+        { account: MARKETING, asset: KNTQ },
+      ],
+      supportsAutoPushTeamFees: false,
+      minPushHypeWei: minPush,
+      minFlushWei: parseEther('0.001'),
+      slippageBps: 100,
+      txDeadlineSeconds: 120,
+      dryRun: false,
+    });
+    expect(legacyReports).toEqual([]);
+    expect(getTeamClaimable).not.toHaveBeenCalled();
+    expect(sendPushTeamFees).not.toHaveBeenCalled();
+
+    // 2. v5 deployment: pushes eligible HYPE + KNTQ, skips below threshold, isolates rejecting recipient
+    const v5Reports = await runHookLoop({
+      gateway: gw,
+      quoteAssets: [],
+      arenaEpochs: [],
+      poolIds: [],
+      referralTargets: [],
+      buybackCandidates: [],
+      teamFeePushTargets: [
+        { account: REJECTING, asset: zeroAddress },
+        { account: BELOW_MIN, asset: zeroAddress },
+        { account: TREASURY, asset: zeroAddress },
+        { account: MARKETING, asset: KNTQ },
+      ],
+      supportsAutoPushTeamFees: true,
+      minPushHypeWei: minPush,
+      minFlushWei: parseEther('0.001'),
+      slippageBps: 100,
+      txDeadlineSeconds: 120,
+      dryRun: false,
+    });
+    const pushReports = v5Reports.filter((r) => r.kind === 'push_team_fees');
+    expect(pushReports.map((r) => `${r.target}:${r.status}:${r.reason ?? ''}`)).toEqual([
+      `${REJECTING}:${zeroAddress}:failed:NativeTransferFailed`,
+      `${BELOW_MIN}:${zeroAddress}:skipped:below_threshold`,
+      `${TREASURY}:${zeroAddress}:executed:`,
+      `${MARKETING}:${KNTQ}:executed:`,
+    ]);
+    expect(sendPushTeamFees).toHaveBeenCalledWith(TREASURY, zeroAddress);
+    expect(sendPushTeamFees).toHaveBeenCalledWith(MARKETING, KNTQ);
+    expect(sendPushTeamFees).not.toHaveBeenCalledWith(BELOW_MIN, zeroAddress);
+
+    // 3. Skips when estimated gas exceeds 5% of balance value
+    const highGasGw = makeHookGateway({
+      getTeamClaimable: vi.fn(() => Promise.resolve(parseEther('0.05'))),
+      // 0.05 HYPE * 5% = 0.0025 HYPE; 100_000 gas * 30_000 gwei = 0.003 HYPE > 5%
+      getGasPrice: vi.fn(() => Promise.resolve(30_000_000_000n)),
+      estimatePushTeamFeesGas: vi.fn(() => Promise.resolve(100_000n)),
+      sendPushTeamFees: vi.fn(() => Promise.resolve(TX_HASH)),
+    });
+    const highGasReports = await runHookLoop({
+      gateway: highGasGw,
+      quoteAssets: [],
+      arenaEpochs: [],
+      poolIds: [],
+      referralTargets: [],
+      buybackCandidates: [],
+      teamFeePushTargets: [{ account: TREASURY, asset: zeroAddress }],
+      supportsAutoPushTeamFees: true,
+      minPushHypeWei: minPush,
+      minFlushWei: parseEther('0.001'),
+      slippageBps: 100,
+      txDeadlineSeconds: 120,
+      dryRun: false,
+    });
+    expect(highGasReports).toEqual([
+      {
+        kind: 'push_team_fees',
+        target: `${TREASURY}:${zeroAddress}`,
+        status: 'skipped',
+        amount: parseEther('0.05'),
+        reason: 'gas_too_high',
+      },
+    ]);
+    expect(highGasGw.sendPushTeamFees).not.toHaveBeenCalled();
+  });
 });

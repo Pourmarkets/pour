@@ -44,6 +44,7 @@ describe('parsePourDeploymentsJson', () => {
         isDefault: true,
         supportsCto: true,
         supportsMultiAssetArena: true,
+        supportsAutoPushTeamFees: true,
         contracts: makeContracts('33'),
       },
     ]);
@@ -51,8 +52,10 @@ describe('parsePourDeploymentsJson', () => {
     const deployments = parsePourDeploymentsJson(raw);
     expect(deployments).toHaveLength(3);
     expect(deployments[0]!.startBlock).toBe(27431170n);
+    expect(deployments[0]!.supportsAutoPushTeamFees).toBe(false);
     expect(deployments[1]!.startBlock).toBe(27746046n);
     expect(getDefaultDeployment(deployments).id).toBe('v4');
+    expect(getDefaultDeployment(deployments).supportsAutoPushTeamFees).toBe(true);
     expect(getDeploymentById(deployments, 'gen-a')?.supportsCto).toBe(false);
     expect(getDeploymentById(deployments, 'unknown')).toBeNull();
     expect(resolveDeployment(deployments, 'gen-b').id).toBe('gen-b');

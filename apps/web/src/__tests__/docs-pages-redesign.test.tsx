@@ -129,6 +129,18 @@ describe('DocsView (/docs) — 22 section routes in 7 groups, search, links, and
       screen.getByText(/After a sweep, the 60-day timer resets so any new fees start their own 60-day claim window/i),
     ).toBeInTheDocument();
 
+    // v5 $POUR buyback and team fee delivery copy (while CTO keeps its 48-hour timelock)
+    rerender(<DocsView activeSlug="burn" />);
+    expect(screen.getByText(/setPourPoolOnce/i)).toBeInTheDocument();
+    expect(screen.getByText(/15-second cooldown/i)).toBeInTheDocument();
+    expect(screen.queryByText(/48-hour/i)).not.toBeInTheDocument();
+
+    rerender(<DocsView activeSlug="control" />);
+    expect(screen.getByText(/setPourPoolOnce/i)).toBeInTheDocument();
+    expect(screen.getByText(/pushTeamFees/i)).toBeInTheDocument();
+    expect(screen.getByText(/claimTeamFees/i)).toBeInTheDocument();
+    expect(screen.getByText(/after a 48-hour timelock/i)).toBeInTheDocument();
+
     // Reference fallback copy when deployed addresses aren't configured
     rerender(<DocsView activeSlug="contracts" />);
     expect(

@@ -175,9 +175,9 @@ export const DOC_GROUPS: readonly DocNavGroup[] = [
         id: 'd-burn',
         slug: 'burn',
         label: '$POUR buyback and burn',
-        summary: 'Permanent $POUR buyback vault with no withdraw path and a 48-hour lock timelock.',
+        summary: 'Permanent $POUR buyback vault with no withdraw path, one-time instant pool lock, and 15s cooldown.',
         keywords:
-          'pour buyback burn 0.14% dead address no withdraw 48-hour waiting period timelock factory authorized hype pool on-chain totals',
+          'pour buyback burn 0.14% dead address no withdraw setpourpoolonce permanent lock 15s cooldown factory authorized kntq pool on-chain totals',
       },
     ],
   },

@@ -2285,6 +2285,146 @@ contract LaunchHookTest is Test {
         factory.registerOnly(key, cfg, attackerSplits);
     }
 
+    function test_pushTeamFees_permissionless_hype_and_erc20_and_isolates_reverting_recipient() public {
+        address pusher = makeAddr("permissionlessPusher");
+        address goodRecipient = makeAddr("pushGood");
+        RevertingReceiver badRecipient = new RevertingReceiver();
+        ReentrantTeamClaimer reentrantRecipient = new ReentrantTeamClaimer(hook);
+
+        SplitRecipient[] memory hypeSplits = new SplitRecipient[](3);
+        hypeSplits[0] = SplitRecipient({account: goodRecipient, bps: 5000});
+        hypeSplits[1] = SplitRecipient({account: address(reentrantRecipient), bps: 3000});
+        hypeSplits[2] = SplitRecipient({account: address(badRecipient), bps: 2000});
+
+        (, PoolKey memory keyHype) =
+            _launchNativePool(bytes32("push-hype"), 200, false, VaultMode.TEAM_CTO_SPLIT, bytes32(0), hypeSplits);
+
+        // Execute native HYPE swap and flush deferred creator fees so all three recipients accrue claimable HYPE.
+        vm.prank(trader, trader);
+        swapRouter.swap{value: 10 ether}(
+            keyHype,
+            IPoolManager.SwapParams({
+                zeroForOne: true, amountSpecified: -10 ether, sqrtPriceLimitX96: TickMath.MIN_SQRT_PRICE + 1
+            }),
+            ""
+        );
+        _flushAllPending(keyHype.toId(), address(0), address(0), dailyArena.currentEpoch());
+
+        assertEq(hook.teamClaimable(goodRecipient, address(0)), 0.08 ether);
+        assertEq(hook.teamClaimable(address(reentrantRecipient), address(0)), 0.048 ether);
+        assertEq(hook.teamClaimable(address(badRecipient), address(0)), 0.032 ether);
+
+        // Zero account and zero balance revert cleanly.
+        vm.prank(pusher);
+        vm.expectRevert(PourErrors.ZeroAddress.selector);
+        hook.pushTeamFees(address(0), address(0));
+
+        vm.prank(pusher);
+        vm.expectRevert(PourErrors.NothingToClaim.selector);
+        hook.pushTeamFees(makeAddr("nobody"), address(0));
+
+        // Permissionless third party pushes HYPE strictly to `goodRecipient` (not `pusher`).
+        uint256 pusherHypeBefore = pusher.balance;
+        uint256 goodHypeBefore = goodRecipient.balance;
+        vm.prank(pusher);
+        vm.expectEmit(true, true, false, true);
+        emit LaunchHook.TeamFeesClaimed(goodRecipient, address(0), 0.08 ether);
+        hook.pushTeamFees(goodRecipient, address(0));
+
+        assertEq(goodRecipient.balance - goodHypeBefore, 0.08 ether);
+        assertEq(pusher.balance, pusherHypeBefore);
+        assertEq(hook.teamClaimable(goodRecipient, address(0)), 0);
+
+        // Second push after zeroing reverts NothingToClaim.
+        vm.prank(pusher);
+        vm.expectRevert(PourErrors.NothingToClaim.selector);
+        hook.pushTeamFees(goodRecipient, address(0));
+
+        // Pushing to a rejecting HYPE recipient reverts ONLY that call; its balance and others stay intact.
+        uint256 reentrantClaimableBefore = hook.teamClaimable(address(reentrantRecipient), address(0));
+        vm.prank(pusher);
+        vm.expectRevert(PourErrors.NativeTransferFailed.selector);
+        hook.pushTeamFees(address(badRecipient), address(0));
+        assertEq(hook.teamClaimable(address(badRecipient), address(0)), 0.032 ether);
+        assertEq(hook.teamClaimable(address(reentrantRecipient), address(0)), reentrantClaimableBefore);
+
+        // Reentrant recipient pushed by third party cannot reenter and receives exact balance once.
+        vm.prank(pusher);
+        hook.pushTeamFees(address(reentrantRecipient), address(0));
+        assertTrue(reentrantRecipient.attempted());
+        assertTrue(reentrantRecipient.blocked());
+        assertEq(address(reentrantRecipient).balance, 0.048 ether);
+        assertEq(hook.teamClaimable(address(reentrantRecipient), address(0)), 0);
+        assertEq(hook.teamClaimable(address(badRecipient), address(0)), 0.032 ether);
+
+        // Permissionless ERC-20 (KNTQ) push strictly credits marketing & treasury wallets (never caller).
+        address marketing = makeAddr("pushMarketing");
+        address pourTreasury = makeAddr("pushPourTreasury");
+        SplitRecipient[] memory pourSplits = new SplitRecipient[](2);
+        pourSplits[0] = SplitRecipient({account: marketing, bps: hook.POUR_SPLIT_MARKETING_BPS()});
+        pourSplits[1] = SplitRecipient({account: pourTreasury, bps: hook.POUR_SPLIT_TREASURY_BPS()});
+
+        MockQuoteERC20 kntq = new MockQuoteERC20("KNTQ", "KNTQ", 18);
+        kntq.mint(trader, 100 ether);
+        vm.prank(trader);
+        kntq.approve(address(swapRouter), type(uint256).max);
+
+        address pourToken = factory.deployCloneWithOrder(bytes32("push-kntq"), address(kntq), false);
+        PoolKey memory keyKntq = PoolKey({
+            currency0: Currency.wrap(address(kntq)),
+            currency1: Currency.wrap(pourToken),
+            fee: 0,
+            tickSpacing: 60,
+            hooks: IHooks(address(hook))
+        });
+        PoolConfig memory cfgKntq = PoolConfig({
+            token: pourToken,
+            quoteAsset: address(kntq),
+            creator: creator,
+            launchedAt: uint40(block.timestamp),
+            totalFeeBps: 200,
+            feeLocked: false,
+            antiSniperEnabled: false,
+            isCto: false,
+            tokenIsCurrency0: false,
+            vaultMode: VaultMode.POUR_SPLIT,
+            dividendRewardAsset: address(kntq),
+            xHandleHash: bytes32(0)
+        });
+        factory.launchPool(
+            pourToken, keyKntq, cfgKntq, pourSplits, TickMath.getSqrtPriceAtTick(60_000), 0, 60_000, 10_000_000e18, true
+        );
+
+        vm.prank(trader, trader);
+        swapRouter.swap(
+            keyKntq,
+            IPoolManager.SwapParams({
+                zeroForOne: true, amountSpecified: -10 ether, sqrtPriceLimitX96: TickMath.MIN_SQRT_PRICE + 1
+            }),
+            ""
+        );
+        _flushAllPending(keyKntq.toId(), address(kntq), address(0), dailyArena.currentEpoch());
+
+        assertEq(hook.teamClaimable(marketing, address(kntq)), 0.024 ether);
+        assertEq(hook.teamClaimable(pourTreasury, address(kntq)), 0.024 ether);
+
+        vm.prank(pusher);
+        vm.expectEmit(true, true, false, true);
+        emit LaunchHook.TeamFeesClaimed(marketing, address(kntq), 0.024 ether);
+        hook.pushTeamFees(marketing, address(kntq));
+
+        vm.prank(pusher);
+        vm.expectEmit(true, true, false, true);
+        emit LaunchHook.TeamFeesClaimed(pourTreasury, address(kntq), 0.024 ether);
+        hook.pushTeamFees(pourTreasury, address(kntq));
+
+        assertEq(kntq.balanceOf(marketing), 0.024 ether);
+        assertEq(kntq.balanceOf(pourTreasury), 0.024 ether);
+        assertEq(kntq.balanceOf(pusher), 0);
+        assertEq(hook.teamClaimable(marketing, address(kntq)), 0);
+        assertEq(hook.teamClaimable(pourTreasury, address(kntq)), 0);
+    }
+
     function test_routeCreatorFee_revertsInvalidVaultMode() public {
         bytes memory creationCode = abi.encodePacked(
             type(LaunchHookRouteHarness).creationCode,

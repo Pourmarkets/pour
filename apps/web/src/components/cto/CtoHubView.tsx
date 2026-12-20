@@ -1,6 +1,6 @@
 'use client';
 
-import { useSearchParams } from 'next/navigation';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { SegmentedPill } from '@/components/motion/MotionPrimitives';
 import { CtoVerifyFlow } from './CtoVerifyFlow';
@@ -14,14 +14,15 @@ const CTO_HUB_TABS: readonly { readonly value: CtoHubTab; readonly label: string
 ];
 
 function resolveInitialTab(searchParams: URLSearchParams): CtoHubTab {
-  const tokenParam = searchParams.get('token')?.trim() ?? '';
-  if (tokenParam.length > 0) return 'native';
   const tabParam = searchParams.get('tab')?.trim().toLowerCase() ?? '';
-  return tabParam === 'montra' ? 'montra' : 'native';
+  if (tabParam === 'migrate' || tabParam === 'montra') return 'montra';
+  return 'native';
 }
 
 /** Two-tab CTO hub combining Native POUR CTO applications with the Montra migration verifier. */
 export function CtoHubView() {
+  const pathname = usePathname() || '/cto';
+  const router = useRouter();
   const searchParams = useSearchParams();
   const searchString = searchParams.toString();
   const tokenParam = searchParams.get('token')?.trim() ?? '';
@@ -30,10 +31,34 @@ export function CtoHubView() {
   const prevSearchRef = useRef(searchString);
 
   useEffect(() => {
-    if (prevSearchRef.current === searchString) return;
-    prevSearchRef.current = searchString;
-    setActiveTab(resolveInitialTab(searchParams));
-  }, [searchParams, searchString]);
+    if (prevSearchRef.current !== searchString) {
+      prevSearchRef.current = searchString;
+      setActiveTab(resolveInitialTab(searchParams));
+    }
+
+    const currentParams = new URLSearchParams(searchString);
+    if ((currentParams.get('tab')?.trim().toLowerCase() ?? '') === 'montra') {
+      currentParams.set('tab', 'migrate');
+      const nextQuery = currentParams.toString();
+      router.replace(nextQuery ? `${pathname}?${nextQuery}` : pathname, { scroll: false });
+    }
+  }, [pathname, router, searchParams, searchString]);
+
+  function handleTabChange(nextTab: CtoHubTab) {
+    setActiveTab(nextTab);
+    const nextParams = new URLSearchParams(searchString);
+    if (nextTab === 'montra') {
+      nextParams.set('tab', 'migrate');
+    } else {
+      nextParams.delete('tab');
+    }
+    const nextQuery = nextParams.toString();
+    const nextUrl = nextQuery ? `${pathname}?${nextQuery}` : pathname;
+    const currentUrl = searchString ? `${pathname}?${searchString}` : pathname;
+    if (nextUrl !== currentUrl) {
+      router.replace(nextUrl, { scroll: false });
+    }
+  }
 
   return (
     <div className="min-w-0 space-y-6">
@@ -43,7 +68,7 @@ export function CtoHubView() {
           role="tablist"
           ariaLabel="Community takeover mode"
           value={activeTab}
-          onChange={setActiveTab}
+          onChange={handleTabChange}
           options={CTO_HUB_TABS}
         />
       </div>

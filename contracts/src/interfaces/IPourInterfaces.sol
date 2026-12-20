@@ -300,14 +300,8 @@ interface IPourBuybackVault {
     /// @notice One-time wiring setter authorizing the canonical `LaunchHook` for fee-exempt protocol buybacks.
     function setHookOnce(address hook) external;
 
-    /// @notice Proposes the protocol token and its authorized Uniswap V4 pool subject to a 48-hour timelock.
-    function proposePourPool(address pourToken, bytes32 poolId) external;
-
-    /// @notice Permanently locks the proposed protocol token and pool once the 48-hour timelock elapses.
-    function executePourPool() external;
-
-    /// @notice Cancels a pending protocol token pool proposal prior to execution.
-    function cancelPourPoolProposal() external;
+    /// @notice Permanently locks the protocol token and its authorized Uniswap V4 pool in a single call.
+    function setPourPoolOnce(address pourToken, bytes32 poolId) external;
 }
 
 /// @title ILaunchHook
@@ -333,6 +327,9 @@ interface ILaunchHook {
         external
         payable
         returns (uint256 pourOut);
+
+    /// @notice Permissionlessly pushes `account`'s accrued team/CTO split or protocol treasury fees in `asset`.
+    function pushTeamFees(address account, address asset) external;
 
     /// @notice One-time wiring setter authorizing the canonical `LaunchFactory`.
     function setLaunchFactoryOnce(address factory) external;

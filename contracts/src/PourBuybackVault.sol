@@ -38,9 +38,6 @@ contract PourBuybackVault is IPourBuybackVault, IUnlockCallback, ReentrancyGuard
     /// @notice Canonical burn address verified on-chain for every protocol token buyback-and-burn.
     address public constant DEAD_ADDRESS = 0x000000000000000000000000000000000000dEaD;
 
-    /// @notice Mandatory timelock delay before a proposed `$POUR` pool or buyback router takes effect.
-    uint256 public constant CONFIG_TIMELOCK = 48 hours;
-
     /// @notice Canonical asset registry supplying clip bounds and Uniswap V4/V3 routes for ERC-20 fees.
     IAssetRegistry public immutable assetRegistry;
 
@@ -71,7 +68,7 @@ contract PourBuybackVault is IPourBuybackVault, IUnlockCallback, ReentrancyGuard
     /// @notice Canonical `LaunchHook` executing fee-exempt native `HYPE -> $POUR` buyback-and-burns.
     address public launchHook;
 
-    /// @notice Permanently true after `executePourPool` locks `pourToken` and `pourPoolId`.
+    /// @notice Permanently true after `setPourPoolOnce` locks `pourToken` and `pourPoolId`.
     bool public configLocked;
 
     /// @notice Protocol token permanently targeted for buyback-and-burn.
@@ -82,15 +79,6 @@ contract PourBuybackVault is IPourBuybackVault, IUnlockCallback, ReentrancyGuard
 
     /// @notice Quote asset of the permanently locked `$POUR` pool (`address(0)` for HYPE, or e.g. `KNTQ`).
     address public pourQuoteAsset;
-
-    /// @notice Proposed protocol token pending completion of the 48-hour timelock.
-    address public pendingPourToken;
-
-    /// @notice Proposed Uniswap V4 pool identifier pending completion of the 48-hour timelock.
-    bytes32 public pendingPourPoolId;
-
-    /// @notice Earliest timestamp when `pendingPourToken` / `pendingPourPoolId` may be locked.
-    uint256 public pourPoolReadyAt;
 
     /// @notice Maximum native `HYPE` spent in a single clipped buyback-and-burn execution.
     uint128 public maxClipHype;
@@ -133,12 +121,6 @@ contract PourBuybackVault is IPourBuybackVault, IUnlockCallback, ReentrancyGuard
 
     /// @notice Emitted once when the canonical `LaunchHook` is permanently bound for fee-exempt buybacks.
     event HookSet(address indexed hook);
-
-    /// @notice Emitted when governance proposes the `$POUR` token and authorized V4 pool subject to the 48-hour timelock.
-    event PourPoolProposed(address indexed pourToken, bytes32 indexed poolId, uint256 readyAt);
-
-    /// @notice Emitted when governance cancels a pending `$POUR` pool proposal.
-    event PourPoolProposalCancelled(address indexed pourToken, bytes32 indexed poolId);
 
     /// @notice Emitted once when the protocol token and V4 pool identifier are permanently locked.
     event PourPoolLocked(address indexed pourToken, bytes32 indexed poolId);
@@ -264,55 +246,16 @@ contract PourBuybackVault is IPourBuybackVault, IUnlockCallback, ReentrancyGuard
     /// @inheritdoc IPourBuybackVault
     // `_validatePourPool` enforces non-zero `pourToken_` and factory/hook authorization.
     // forge-lint: disable-next-line(missing-zero-check)
-    function proposePourPool(address pourToken_, bytes32 poolId_) external override onlyGovernance {
+    function setPourPoolOnce(address pourToken_, bytes32 poolId_) external override onlyGovernance {
         if (configLocked) revert PourErrors.ConfigLocked();
-        // Quote asset is stored only when `executePourPool` permanently locks the pool.
-        // forge-lint: disable-next-line(unused-return)
-        _validatePourPool(pourToken_, poolId_);
+        address quoteAsset = _validatePourPool(pourToken_, poolId_);
 
-        uint256 readyAt = block.timestamp + CONFIG_TIMELOCK;
-        pendingPourToken = pourToken_;
-        pendingPourPoolId = poolId_;
-        pourPoolReadyAt = readyAt;
-
-        emit PourPoolProposed(pourToken_, poolId_, readyAt);
-    }
-
-    /// @inheritdoc IPourBuybackVault
-    function executePourPool() external override onlyGovernance {
-        if (configLocked) revert PourErrors.ConfigLocked();
-        address token = pendingPourToken;
-        bytes32 poolId = pendingPourPoolId;
-        if (token == address(0) || poolId == bytes32(0)) revert PourErrors.ZeroAddress();
-        // 48-hour timelock is unaffected by minor block timestamp drift.
-        // forge-lint: disable-next-line(block-timestamp)
-        if (block.timestamp < pourPoolReadyAt) revert PourErrors.CooldownActive();
-
-        address quoteAsset = _validatePourPool(token, poolId);
-
-        pourToken = token;
-        pourPoolId = poolId;
+        pourToken = pourToken_;
+        pourPoolId = poolId_;
         pourQuoteAsset = quoteAsset;
         configLocked = true;
 
-        delete pendingPourToken;
-        delete pendingPourPoolId;
-        delete pourPoolReadyAt;
-
-        emit PourPoolLocked(token, poolId);
-    }
-
-    /// @inheritdoc IPourBuybackVault
-    function cancelPourPoolProposal() external override onlyGovernance {
-        address token = pendingPourToken;
-        bytes32 poolId = pendingPourPoolId;
-        if (token == address(0)) revert PourErrors.ZeroAddress();
-
-        delete pendingPourToken;
-        delete pendingPourPoolId;
-        delete pourPoolReadyAt;
-
-        emit PourPoolProposalCancelled(token, poolId);
+        emit PourPoolLocked(pourToken_, poolId_);
     }
 
     /// @dev Verifies `pourToken_` was launched through `LaunchFactory` and `poolId_` is an authorized pool on `launchHook`.

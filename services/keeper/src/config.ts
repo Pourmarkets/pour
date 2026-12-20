@@ -85,7 +85,7 @@ const RawKeeperEnvSchema = z.object({
   KEEPER_ADDRESS: AddressSchema.optional(),
   DRY_RUN: z.enum(['true', 'false']).optional(),
   ENABLE_EMERGENCY_FALLBACK: z.enum(['true', 'false']).optional(),
-  KEEPER_LOOP_INTERVAL_MS: z.coerce.number().int().min(1_000).max(3_600_000).default(15_000),
+  KEEPER_LOOP_INTERVAL_MS: z.coerce.number().int().min(1_000).max(3_600_000).default(10_000),
   KEEPER_TX_DEADLINE_SECONDS: z.coerce.number().int().min(30).max(600).default(120),
   KEEPER_SLIPPAGE_BPS: z.coerce.number().int().min(1).max(500).default(100),
   KEEPER_MIN_FLUSH_WEI: z
@@ -95,7 +95,11 @@ const RawKeeperEnvSchema = z.object({
   KEEPER_MIN_BURN_HYPE_WEI: z
     .string()
     .regex(/^\d+$/)
-    .default('100000000000000000'), // 0.1 HYPE
+    .default('75000000000000000'), // 0.075 HYPE
+  KEEPER_MIN_PUSH_HYPE_WEI: z
+    .string()
+    .regex(/^\d+$/)
+    .default('50000000000000000'), // 0.05 HYPE
   KEEPER_MAX_FEE_PER_GAS_GWEI: DecimalStringSchema.default(DEFAULT_MAX_FEE_PER_GAS_GWEI),
   LOW_GAS_THRESHOLD_HYPE: DecimalStringSchema.default(DEFAULT_LOW_GAS_THRESHOLD_HYPE),
   LOW_GAS_ALERT_COOLDOWN_MS: z.coerce
@@ -151,6 +155,7 @@ export interface KeeperDeploymentConfig {
   readonly isDefault: boolean;
   readonly supportsCto: boolean;
   readonly supportsMultiAssetArena: boolean;
+  readonly supportsAutoPushTeamFees: boolean;
   readonly contracts: KeeperContractAddresses;
 }
 
@@ -168,6 +173,7 @@ export interface KeeperConfig {
   readonly slippageBps: number;
   readonly minFlushWei: bigint;
   readonly minBurnHypeWei: bigint;
+  readonly minPushHypeWei: bigint;
   readonly maxFeePerGasWei: bigint;
   readonly lowGasThresholdWei: bigint;
   readonly lowGasAlertCooldownMs: number;
@@ -240,6 +246,7 @@ export function loadKeeperConfig(env: NodeJS.ProcessEnv = process.env): KeeperCo
       isDefault: entry.isDefault,
       supportsCto: entry.supportsCto,
       supportsMultiAssetArena: entry.supportsMultiAssetArena,
+      supportsAutoPushTeamFees: entry.supportsAutoPushTeamFees,
       contracts: {
         launchHook: entry.contracts.launchHook,
         assetRegistry: entry.contracts.assetRegistry ?? zeroAddress,
@@ -285,6 +292,7 @@ export function loadKeeperConfig(env: NodeJS.ProcessEnv = process.env): KeeperCo
         isDefault: true,
         supportsCto: true,
         supportsMultiAssetArena: true,
+        supportsAutoPushTeamFees: true,
         contracts: flatContracts,
       },
     ];
@@ -325,6 +333,7 @@ export function loadKeeperConfig(env: NodeJS.ProcessEnv = process.env): KeeperCo
     slippageBps: parsed.KEEPER_SLIPPAGE_BPS,
     minFlushWei: BigInt(parsed.KEEPER_MIN_FLUSH_WEI),
     minBurnHypeWei: BigInt(parsed.KEEPER_MIN_BURN_HYPE_WEI),
+    minPushHypeWei: BigInt(parsed.KEEPER_MIN_PUSH_HYPE_WEI),
     maxFeePerGasWei,
     lowGasThresholdWei,
     lowGasAlertCooldownMs: parsed.LOW_GAS_ALERT_COOLDOWN_MS,

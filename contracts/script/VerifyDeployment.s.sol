@@ -71,6 +71,13 @@ contract VerifyDeployment is Script {
         _verifyWiring(input);
         _verifyDirectQuoteExitRoutes(AssetRegistry(input.deployed.assetRegistry), IPoolManager(input.poolManager));
         if (input.checkCanonicalMainnetConfig) {
+            PourBuybackVault buyback = PourBuybackVault(payable(input.deployed.pourBuybackVault));
+            require(
+                buyback.cooldownSeconds() == _canonical.DEFAULT_POUR_BUYBACK_COOLDOWN(), "BUYBACK_COOLDOWN_MISMATCH"
+            );
+            require(
+                buyback.maxClipHype() == _canonical.DEFAULT_POUR_BUYBACK_MAX_CLIP_HYPE(), "BUYBACK_MAX_CLIP_MISMATCH"
+            );
             _verifyCanonicalAssets(AssetRegistry(input.deployed.assetRegistry));
             _verifyCanonicalV4Routes(AssetRegistry(input.deployed.assetRegistry), IPoolManager(input.poolManager));
             _verifyCanonicalFillerBounds(

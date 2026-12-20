@@ -295,7 +295,29 @@ export async function runBuybackLoop(options: BuybackLoopOptions): Promise<reado
       }
       availableBalance = pending;
       maxClip = quoteCfg.maxClipQuote;
-      minThreshold = quoteCfg.minConvertAmount;
+      minThreshold = options.minBurnHypeWei > 0n ? 1n : quoteCfg.minConvertAmount;
+
+      if (availableBalance <= 0n || availableBalance < minThreshold) {
+        reports.push({
+          kind: 'burn_pour',
+          asset: pourToken,
+          status: 'skipped_below_threshold',
+          clipAmount: availableBalance,
+        });
+        return reports;
+      }
+      if (options.minBurnHypeWei > 0n) {
+        const hypeValue = await options.gateway.quoteErc20ToHypeOut(pourQuoteAsset, availableBalance);
+        if (hypeValue < options.minBurnHypeWei) {
+          reports.push({
+            kind: 'burn_pour',
+            asset: pourToken,
+            status: 'skipped_below_threshold',
+            clipAmount: availableBalance,
+          });
+          return reports;
+        }
+      }
     } else {
       if (vaultState.maxClipHype <= 0n) {
         reports.push({ kind: 'burn_pour', asset: pourToken, status: 'skipped_invalid_clip_config' });
@@ -304,16 +326,16 @@ export async function runBuybackLoop(options: BuybackLoopOptions): Promise<reado
       availableBalance = vaultState.pendingHype;
       maxClip = vaultState.maxClipHype;
       minThreshold = options.minBurnHypeWei;
-    }
 
-    if (availableBalance <= 0n || availableBalance < minThreshold) {
-      reports.push({
-        kind: 'burn_pour',
-        asset: pourToken,
-        status: 'skipped_below_threshold',
-        clipAmount: availableBalance,
-      });
-      return reports;
+      if (availableBalance <= 0n || availableBalance < minThreshold) {
+        reports.push({
+          kind: 'burn_pour',
+          asset: pourToken,
+          status: 'skipped_below_threshold',
+          clipAmount: availableBalance,
+        });
+        return reports;
+      }
     }
 
     if (
