@@ -34,6 +34,18 @@ export const indexerState = pgTable('indexer_state', {
   updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
 });
 
+/** 1b. Per-deployment indexer cursor and freshness watermark. */
+export const deploymentIndexerState = pgTable('deployment_indexer_state', {
+  deployment: text('deployment').primaryKey(),
+  chainId: integer('chain_id').notNull(),
+  lastIndexedBlock: bigint('last_indexed_block', { mode: 'bigint' }).notNull(),
+  lastIndexedHash: text('last_indexed_hash').notNull(),
+  finalizedBlock: bigint('finalized_block', { mode: 'bigint' }).notNull(),
+  headBlock: bigint('head_block', { mode: 'bigint' }).notNull(),
+  freshnessState: text('freshness_state').$type<FreshnessState>().notNull(),
+  updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
+});
+
 /** 2. Canonical block hashes stored for up to `reorgDepth` ancestor verification and finalization. */
 export const indexedBlocks = pgTable(
   'indexed_blocks',
@@ -52,6 +64,7 @@ export const tokens = pgTable(
   'tokens',
   {
     address: text('address').primaryKey(),
+    deployment: text('deployment').notNull().default('v4'),
     poolId: text('pool_id').notNull().unique(),
     name: text('name').notNull(),
     symbol: text('symbol').notNull(),
@@ -94,6 +107,7 @@ export const tokens = pgTable(
     index('tokens_dividend_reward_idx').on(table.dividendRewardAsset),
     index('tokens_vault_mode_idx').on(table.vaultMode),
     index('tokens_is_cto_idx').on(table.isCto),
+    index('tokens_deployment_idx').on(table.deployment),
   ],
 );
 
@@ -102,6 +116,7 @@ export const swaps = pgTable(
   'swaps',
   {
     id: text('id').primaryKey(),
+    deployment: text('deployment').notNull().default('v4'),
     blockNumber: bigint('block_number', { mode: 'bigint' }).notNull(),
     blockTimestamp: bigint('block_timestamp', { mode: 'number' }).notNull(),
     txHash: text('tx_hash').notNull(),
@@ -127,6 +142,7 @@ export const swaps = pgTable(
     index('swaps_token_time_idx').on(table.tokenAddress, table.blockTimestamp, table.blockNumber, table.logIndex),
     index('swaps_token_block_idx').on(table.tokenAddress, table.blockNumber, table.logIndex),
     index('swaps_pool_idx').on(table.poolId),
+    index('swaps_deployment_block_idx').on(table.deployment, table.blockNumber),
   ],
 );
 
@@ -156,6 +172,7 @@ export const dividendConversions = pgTable(
   'dividend_conversions',
   {
     id: text('id').primaryKey(),
+    deployment: text('deployment').notNull().default('v4'),
     blockNumber: bigint('block_number', { mode: 'bigint' }).notNull(),
     blockTimestamp: bigint('block_timestamp', { mode: 'number' }).notNull(),
     tokenAddress: text('token_address').notNull(),
@@ -171,6 +188,7 @@ export const dividendConversions = pgTable(
   (table) => [
     index('dividend_conversions_block_idx').on(table.blockNumber),
     index('dividend_conversions_token_time_idx').on(table.tokenAddress, table.blockTimestamp),
+    index('dividend_conversions_deployment_block_idx').on(table.deployment, table.blockNumber),
   ],
 );
 
@@ -181,6 +199,7 @@ export const xVaultBalances = pgTable(
     handleHash: text('handle_hash').notNull(),
     tokenAddress: text('token_address').notNull(),
     quoteAsset: text('quote_asset').notNull(),
+    deployment: text('deployment').notNull().default('v4'),
     xHandle: text('x_handle'),
     boundWallet: text('bound_wallet'),
     boundXUserId: numeric('bound_x_user_id', { precision: 78, scale: 0 }),
@@ -196,29 +215,39 @@ export const xVaultBalances = pgTable(
     index('x_vault_balances_unclaimed_idx').on(table.unclaimedAmount),
     index('x_vault_balances_token_idx').on(table.tokenAddress),
     index('x_vault_balances_block_idx').on(table.lastBlockNumber),
+    index('x_vault_balances_deployment_idx').on(table.deployment),
   ],
 );
 
 /** 8. Daily 24h UTC native `HYPE` arena epoch state and settlement results (`uint256` epoch strings). */
-export const dailyArenaEpochs = pgTable('daily_arena_epochs', {
-  epoch: numeric('epoch', { precision: 78, scale: 0 }).primaryKey(),
-  potHype: numeric('pot_hype', { precision: 78, scale: 0 }).notNull().default('0'),
-  finalized: boolean('finalized').notNull().default(false),
-  leadingToken: text('leading_token'),
-  leadingTokenScore: numeric('leading_token_score', { precision: 78, scale: 0 }).notNull().default('0'),
-  winnerToken: text('winner_token'),
-  buybackAmount: numeric('buyback_amount', { precision: 78, scale: 0 }).notNull().default('0'),
-  referrerTotalAwarded: numeric('referrer_total_awarded', { precision: 78, scale: 0 }).notNull().default('0'),
-  rolloverAmount: numeric('rollover_amount', { precision: 78, scale: 0 }).notNull().default('0'),
-  challengeWindowEnd: numeric('challenge_window_end', { precision: 90, scale: 0 }).notNull(),
-  finalizedBlock: bigint('finalized_block', { mode: 'bigint' }),
-  updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
-});
+export const dailyArenaEpochs = pgTable(
+  'daily_arena_epochs',
+  {
+    deployment: text('deployment').notNull().default('v4'),
+    epoch: numeric('epoch', { precision: 78, scale: 0 }).notNull(),
+    potHype: numeric('pot_hype', { precision: 78, scale: 0 }).notNull().default('0'),
+    finalized: boolean('finalized').notNull().default(false),
+    leadingToken: text('leading_token'),
+    leadingTokenScore: numeric('leading_token_score', { precision: 78, scale: 0 }).notNull().default('0'),
+    winnerToken: text('winner_token'),
+    buybackAmount: numeric('buyback_amount', { precision: 78, scale: 0 }).notNull().default('0'),
+    referrerTotalAwarded: numeric('referrer_total_awarded', { precision: 78, scale: 0 }).notNull().default('0'),
+    rolloverAmount: numeric('rollover_amount', { precision: 78, scale: 0 }).notNull().default('0'),
+    challengeWindowEnd: numeric('challenge_window_end', { precision: 90, scale: 0 }).notNull(),
+    finalizedBlock: bigint('finalized_block', { mode: 'bigint' }),
+    updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.deployment, table.epoch] }),
+    index('daily_arena_epochs_epoch_idx').on(table.epoch),
+  ],
+);
 
 /** 9. Daily Arena per-epoch token & referrer leaderboard aggregates (`uint256` epoch strings). */
 export const dailyArenaEntries = pgTable(
   'daily_arena_entries',
   {
+    deployment: text('deployment').notNull().default('v4'),
     epoch: numeric('epoch', { precision: 78, scale: 0 }).notNull(),
     entryType: text('entry_type').$type<'token' | 'referrer'>().notNull(),
     address: text('address').notNull(),
@@ -230,9 +259,10 @@ export const dailyArenaEntries = pgTable(
     lastBlockNumber: bigint('last_block_number', { mode: 'bigint' }).notNull(),
   },
   (table) => [
-    primaryKey({ columns: [table.epoch, table.entryType, table.address] }),
+    primaryKey({ columns: [table.deployment, table.epoch, table.entryType, table.address] }),
     index('daily_arena_entries_score_idx').on(table.epoch, table.entryType, table.score),
     index('daily_arena_entries_block_idx').on(table.lastBlockNumber),
+    index('daily_arena_entries_deployment_epoch_idx').on(table.deployment, table.epoch),
   ],
 );
 
@@ -276,6 +306,7 @@ export const fillerFills = pgTable(
   'filler_fills',
   {
     id: text('id').primaryKey(),
+    deployment: text('deployment').notNull().default('v4'),
     blockNumber: bigint('block_number', { mode: 'bigint' }).notNull(),
     blockTimestamp: bigint('block_timestamp', { mode: 'number' }).notNull(),
     txHash: text('tx_hash').notNull(),
@@ -288,6 +319,7 @@ export const fillerFills = pgTable(
   (table) => [
     index('filler_fills_block_idx').on(table.blockNumber),
     index('filler_fills_reward_time_idx').on(table.rewardAsset, table.blockTimestamp),
+    index('filler_fills_deployment_block_idx').on(table.deployment, table.blockNumber),
   ],
 );
 
@@ -296,6 +328,7 @@ export const indexedEvents = pgTable(
   'indexed_events',
   {
     id: text('id').primaryKey(),
+    deployment: text('deployment').notNull().default('v4'),
     blockNumber: bigint('block_number', { mode: 'bigint' }).notNull(),
     blockTimestamp: bigint('block_timestamp', { mode: 'number' }).notNull(),
     txHash: text('tx_hash').notNull(),
@@ -314,6 +347,7 @@ export const indexedEvents = pgTable(
     index('indexed_events_handle_idx').on(table.handleHash, table.blockNumber, table.logIndex),
     index('indexed_events_epoch_idx').on(table.epoch, table.blockNumber, table.logIndex),
     index('indexed_events_rollover_epoch_idx').on(table.rolloverEpoch, table.blockNumber, table.logIndex),
+    index('indexed_events_deployment_block_idx').on(table.deployment, table.blockNumber, table.logIndex),
   ],
 );
 
@@ -349,6 +383,8 @@ export const ctoApplications = pgTable(
 
 export type IndexerStateRow = typeof indexerState.$inferSelect;
 export type NewIndexerStateRow = typeof indexerState.$inferInsert;
+export type DeploymentIndexerStateRow = typeof deploymentIndexerState.$inferSelect;
+export type NewDeploymentIndexerStateRow = typeof deploymentIndexerState.$inferInsert;
 export type IndexedBlockRow = typeof indexedBlocks.$inferSelect;
 export type NewIndexedBlockRow = typeof indexedBlocks.$inferInsert;
 export type TokenRow = typeof tokens.$inferSelect;

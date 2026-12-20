@@ -5,7 +5,7 @@ import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-qu
 import { Clock, Search, ShieldCheck, Sparkles, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { type Hex, getAddress, zeroAddress } from 'viem';
-import { useReadContract } from 'wagmi';
+import { useReadContract, useReadContracts } from 'wagmi';
 import { PourMark } from '@/components/brand/PourMark';
 import { UnclaimedVaultCard } from '@/components/claim/UnclaimedVaultCard';
 import {
@@ -18,7 +18,7 @@ import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { useOnChainHypeUsdSlot0 } from '@/hooks/usePourLens';
 import { fetchStats, fetchUnclaimedXVaults } from '@/lib/api';
-import { getWebConfig } from '@/lib/config';
+import { getWebConfig, resolveWebDeployment } from '@/lib/config';
 import { formatUsd } from '@/lib/format';
 import {
   type PourLensXVaultOverview,
@@ -179,6 +179,7 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
   );
 
   const webConfig = getWebConfig();
+  const isMultiDeployment = webConfig.deployments.length > 1;
   const pourLensAddress = webConfig.contracts.pourLens;
   const lensReady = pourLensAddress !== zeroAddress;
   const lensVaultQueries = useMemo(
@@ -191,23 +192,85 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
     [rawVaults],
   );
 
-  const { data: lensVaultsData } = useReadContract({
+  const { data: singleLensVaultsData } = useReadContract({
     address: pourLensAddress,
     abi: POUR_LENS_ABI,
     functionName: 'getXVaultsOverview',
     args: [lensVaultQueries],
     chainId: webConfig.chainId,
     query: {
-      enabled: mounted && lensReady && lensVaultQueries.length > 0,
+      enabled: !isMultiDeployment && mounted && lensReady && lensVaultQueries.length > 0,
       placeholderData: keepPreviousData,
     },
   });
+
+  const multiVaultContracts = useMemo(() => {
+    if (!isMultiDeployment || rawVaults.length === 0) return [];
+    const grouped = new Map<
+      string,
+      {
+        readonly pourLens: `0x${string}`;
+        readonly queries: Array<{
+          readonly token: `0x${string}`;
+          readonly handleHash: Hex;
+          readonly quoteAsset: `0x${string}`;
+        }>;
+      }
+    >();
+    for (const v of rawVaults) {
+      const dep = resolveWebDeployment(webConfig, v.deployment);
+      if (dep.contracts.pourLens === zeroAddress) continue;
+      const existing = grouped.get(dep.id);
+      const item = {
+        token: getAddress(v.token),
+        handleHash: v.handleHash as Hex,
+        quoteAsset: getAddress(v.quoteAsset),
+      };
+      if (existing) {
+        existing.queries.push(item);
+      } else {
+        grouped.set(dep.id, { pourLens: dep.contracts.pourLens, queries: [item] });
+      }
+    }
+    return [...grouped.values()].map((entry) => ({
+      address: entry.pourLens,
+      abi: POUR_LENS_ABI,
+      functionName: 'getXVaultsOverview' as const,
+      args: [entry.queries] as const,
+      chainId: webConfig.chainId,
+    }));
+  }, [isMultiDeployment, rawVaults, webConfig]);
+
+  const { data: multiLensVaultsRaw } = useReadContracts({
+    contracts: multiVaultContracts as never,
+    query: {
+      enabled: isMultiDeployment && mounted && multiVaultContracts.length > 0,
+      placeholderData: keepPreviousData,
+    },
+  });
+
+  const lensVaultsData = useMemo(() => {
+    if (!isMultiDeployment) {
+      return singleLensVaultsData as readonly PourLensXVaultOverview[] | undefined;
+    }
+    const batch = multiLensVaultsRaw as
+      | readonly { readonly status?: string; readonly result?: unknown }[]
+      | undefined;
+    if (!batch || batch.length === 0) return undefined;
+    const merged: PourLensXVaultOverview[] = [];
+    for (const entry of batch) {
+      if (entry?.status === 'success' && Array.isArray(entry.result)) {
+        merged.push(...(entry.result as readonly PourLensXVaultOverview[]));
+      }
+    }
+    return merged;
+  }, [isMultiDeployment, multiLensVaultsRaw, singleLensVaultsData]);
 
   const vaults = useMemo(
     () =>
       mergeXVaultsWithLens({
         indexerVaults: rawVaults,
-        lensOverviews: lensVaultsData as readonly PourLensXVaultOverview[] | undefined,
+        lensOverviews: lensVaultsData,
         livePrice,
       }),
     [lensVaultsData, livePrice, rawVaults],

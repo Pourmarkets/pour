@@ -146,7 +146,7 @@ describe('AssetBadge and resolveAssetMeta', () => {
   it('resolves all special protocol and filter tags', () => {
     const expectedTags = [
       ['x-claimable', 'X-Claimable', 'x-claim'],
-      ['cto', 'Montra CTO', 'cto'],
+      ['cto', 'Migrated', 'cto'],
       ['gold', 'Gold', 'gold'],
       ['silver', 'Silver', 'silver'],
       ['spacex', 'SpaceX', 'spacex'],
@@ -176,7 +176,7 @@ describe('AssetBadge and resolveAssetMeta', () => {
     const spacexBadge = screen.getByText('SpaceX').closest('span');
     expect(spacexBadge).toHaveClass('badge-asset', 'badge-spacex');
 
-    const ctoBadge = screen.getByText('Montra CTO').closest('span');
+    const ctoBadge = screen.getByText('Migrated').closest('span');
     expect(ctoBadge).toHaveClass('badge-asset', 'badge-cto');
 
     const unknownBadge = screen.getByText('0x1234...5678').closest('span');

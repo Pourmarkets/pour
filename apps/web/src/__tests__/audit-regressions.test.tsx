@@ -1331,12 +1331,12 @@ describe('Whole-branch audit regressions', () => {
             </Providers>,
           );
 
-          fireEvent.change(screen.getByLabelText(/Montra Origin Token Address/i), {
+          fireEvent.change(screen.getByLabelText(/Original Token Address/i), {
             target: { value: origin },
           });
 
-          expect(screen.queryByText(/Eligible for Verified Montra CTO/i)).not.toBeInTheDocument();
-          expect(screen.getByText(/Checking Montra registry status/i)).toBeInTheDocument();
+          expect(screen.queryByText(/Eligible for Verified Migration/i)).not.toBeInTheDocument();
+          expect(screen.getByText(/Checking migration registry status/i)).toBeInTheDocument();
 
           // 2. When montraRegistry call fails -> unverified (never eligible!)
           wagmiMock.readContractHandler = ({ functionName }) => {
@@ -1352,7 +1352,7 @@ describe('Whole-branch audit regressions', () => {
             </Providers>,
           );
 
-          expect(screen.queryByText(/Eligible for Verified Montra CTO/i)).not.toBeInTheDocument();
+          expect(screen.queryByText(/Eligible for Verified Migration/i)).not.toBeInTheDocument();
           expect(screen.getByText(/Registry Check Unavailable/i)).toBeInTheDocument();
 
           // 3. Once montraRegistry resolves and isRegistered returns true -> eligible
@@ -1369,7 +1369,7 @@ describe('Whole-branch audit regressions', () => {
           );
 
           expect(
-            screen.getByText(/Eligible for Verified Montra CTO · 1\.2x Day-1 Arena Ranking Boost/i),
+            screen.getByText(/Eligible for Verified Migration · 1\.2x Day-1 Arena Ranking Boost/i),
           ).toBeInTheDocument();
         })()); }); },
         { NEXT_PUBLIC_MONTRA_REGISTRY_ADDRESS: undefined },

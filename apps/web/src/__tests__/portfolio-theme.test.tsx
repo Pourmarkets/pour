@@ -285,7 +285,7 @@ describe('Docs Page (/docs)', () => {
     expect(screen.getByRole('heading', { name: /What Pour is/i })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /The six fee modes/i })).toHaveAttribute('href', '/docs/modes');
     expect(screen.getByRole('link', { name: /Daily Arena/i })).toHaveAttribute('href', '/docs/arena');
-    expect(screen.getByRole('link', { name: /Community takeover from Montra/i })).toHaveAttribute('href', '/docs/cto');
+    expect(screen.getByRole('link', { name: /^Community takeover$/i })).toHaveAttribute('href', '/docs/cto');
     expect(screen.getByRole('link', { name: /Launch a token/i })).toHaveAttribute('href', '/launch');
   });
 });

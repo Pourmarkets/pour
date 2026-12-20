@@ -1,23 +1,35 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { IndexerDbHandle } from '@pour/indexer/db';
-import { indexerState } from '@pour/indexer/schema';
+import { deploymentIndexerState, indexerState } from '@pour/indexer/schema';
 import {
+  DEFAULT_DEPLOYMENT_ID,
   ELYSIUM_ADDRESSES,
   ELYSIUM_MAINNET,
   ELYSIUM_TESTNET,
   EPOCH_DURATION,
   assertRpcChainId,
+  getDefaultDeployment,
   sanitizeErrorMessage,
 } from '@pour/shared';
 import { eq } from 'drizzle-orm';
-import { type Address, type PublicClient, createPublicClient, formatEther, http, zeroAddress } from 'viem';
+import {
+  type Address,
+  type PublicClient,
+  createPublicClient,
+  createWalletClient,
+  formatEther,
+  http,
+  zeroAddress,
+} from 'viem';
+import { privateKeyToAccount } from 'viem/accounts';
 import { LowGasAlerter } from './alerts.js';
 import { loadKeeperConfig } from './config.js';
 import {
   PostgresKeeperTargetsProvider,
   createKeeperDbHandle,
   createViemKeeperGateway,
+  createViemKeeperTxManager,
   queryRecentFillerFillsSummary,
 } from './gateway.js';
 import { KeeperRunner, type KeeperTargetsProvider } from './runner.js';
@@ -38,6 +50,7 @@ export * from './gateway.js';
 
 export interface KeeperServiceHandle {
   readonly runner: KeeperRunner;
+  readonly runners: ReadonlyMap<string, KeeperRunner>;
   readonly dbHandle: IndexerDbHandle | null;
   shutdown(): Promise<void>;
 }
@@ -49,31 +62,37 @@ export interface StartKeeperServiceOptions {
 }
 
 export interface KeeperStartupSelfCheckOptions {
+  readonly deploymentId?: string;
   readonly keeperAddress: Address | null;
   readonly dryRun: boolean;
   readonly getKeeperBalance: (address: Address) => Promise<bigint>;
   readonly lowGasAlerter: LowGasAlerter;
   readonly getLastProcessedBlock?: () => Promise<bigint | null>;
   readonly getPendingConversionsCount?: () => Promise<number>;
+  readonly getPendingArenaEpochsCount?: () => Promise<number>;
   readonly getPendingArenaAssets?: () => Promise<ReadonlyArray<{ readonly asset: Address; readonly pending: bigint }>>;
   readonly logger?: { info(message: string): void; warn(message: string): void };
 }
 
 export interface KeeperStartupSelfCheckResult {
+  readonly deploymentId: string;
   readonly balanceWei: bigint | null;
   readonly lastProcessedBlock: bigint | null;
   readonly pendingConversions: number;
+  readonly pendingArenaEpochs: number;
   readonly pendingArenaAssets: ReadonlyArray<{ readonly asset: Address; readonly pending: bigint }>;
 }
 
-/** Logs keeper wallet balance, last processed block, pending dividend conversions, and pending non-HYPE Arena balances. */
+/** Logs keeper wallet balance, last processed block, pending conversions, unfinalized arena epochs, and non-HYPE Arena balances for a deployment. */
 export async function runKeeperStartupSelfCheck(
   options: KeeperStartupSelfCheckOptions,
 ): Promise<KeeperStartupSelfCheckResult> {
+  const deploymentId = options.deploymentId ?? DEFAULT_DEPLOYMENT_ID;
   const logger = options.logger ?? console;
   let balanceWei: bigint | null = null;
   let lastProcessedBlock: bigint | null = null;
   let pendingConversions = 0;
+  let pendingArenaEpochs = 0;
   let pendingArenaAssets: ReadonlyArray<{ readonly asset: Address; readonly pending: bigint }> = [];
 
   if (options.keeperAddress) {
@@ -81,7 +100,7 @@ export async function runKeeperStartupSelfCheck(
       balanceWei = await options.getKeeperBalance(options.keeperAddress);
       await options.lowGasAlerter.checkBalance(options.keeperAddress, balanceWei);
     } catch (error: unknown) {
-      logger.warn(`[keeper][startup] balance check failed: ${sanitizeErrorMessage(error)}`);
+      logger.warn(`[keeper][startup] deployment=${deploymentId} balance check failed: ${sanitizeErrorMessage(error)}`);
     }
   }
 
@@ -89,7 +108,9 @@ export async function runKeeperStartupSelfCheck(
     try {
       lastProcessedBlock = await options.getLastProcessedBlock();
     } catch (error: unknown) {
-      logger.warn(`[keeper][startup] lastProcessedBlock check failed: ${sanitizeErrorMessage(error)}`);
+      logger.warn(
+        `[keeper][startup] deployment=${deploymentId} lastProcessedBlock check failed: ${sanitizeErrorMessage(error)}`,
+      );
     }
   }
 
@@ -97,7 +118,19 @@ export async function runKeeperStartupSelfCheck(
     try {
       pendingConversions = await options.getPendingConversionsCount();
     } catch (error: unknown) {
-      logger.warn(`[keeper][startup] pendingConversions check failed: ${sanitizeErrorMessage(error)}`);
+      logger.warn(
+        `[keeper][startup] deployment=${deploymentId} pendingConversions check failed: ${sanitizeErrorMessage(error)}`,
+      );
+    }
+  }
+
+  if (options.getPendingArenaEpochsCount) {
+    try {
+      pendingArenaEpochs = await options.getPendingArenaEpochsCount();
+    } catch (error: unknown) {
+      logger.warn(
+        `[keeper][startup] deployment=${deploymentId} pendingArenaEpochs check failed: ${sanitizeErrorMessage(error)}`,
+      );
     }
   }
 
@@ -105,7 +138,9 @@ export async function runKeeperStartupSelfCheck(
     try {
       pendingArenaAssets = await options.getPendingArenaAssets();
     } catch (error: unknown) {
-      logger.warn(`[keeper][startup] pendingArenaAssets check failed: ${sanitizeErrorMessage(error)}`);
+      logger.warn(
+        `[keeper][startup] deployment=${deploymentId} pendingArenaAssets check failed: ${sanitizeErrorMessage(error)}`,
+      );
     }
   }
 
@@ -117,13 +152,55 @@ export async function runKeeperStartupSelfCheck(
       ? pendingArenaAssets.map((entry) => `${entry.asset}:${entry.pending.toString()}`).join(',')
       : 'none';
   logger.info(
-    `[keeper][startup] address=${addrLabel} balance=${balanceLabel} HYPE lastProcessedBlock=${blockLabel} pendingConversions=${pendingConversions} pendingArenaAssets=${arenaLabel} dryRun=${options.dryRun}`,
+    `[keeper][startup] deployment=${deploymentId} address=${addrLabel} balance=${balanceLabel} HYPE lastProcessedBlock=${blockLabel} pendingConversions=${pendingConversions} pendingArenaEpochs=${pendingArenaEpochs} pendingArenaAssets=${arenaLabel} dryRun=${options.dryRun}`,
   );
 
-  return { balanceWei, lastProcessedBlock, pendingConversions, pendingArenaAssets };
+  return { deploymentId, balanceWei, lastProcessedBlock, pendingConversions, pendingArenaEpochs, pendingArenaAssets };
 }
 
-/** Boots the POUR keeper service with bounded-concurrency RPC, serialized tx queue, and low-gas ops alerts. */
+function createStaticTargetsProvider(): KeeperTargetsProvider {
+  return {
+    getTargets(nowSeconds: number) {
+      const currentEpoch = BigInt(Math.floor(nowSeconds / Number(EPOCH_DURATION)));
+      return Promise.resolve({
+        quoteAssets: [
+          zeroAddress,
+          ELYSIUM_ADDRESSES.WHYPE,
+          ELYSIUM_ADDRESSES.USDC,
+          ELYSIUM_ADDRESSES.KHYPE,
+          ELYSIUM_ADDRESSES.KNTQ,
+          ELYSIUM_ADDRESSES.UBTC,
+          ELYSIUM_ADDRESSES.WNVDAX,
+          ELYSIUM_ADDRESSES.EQSPCX,
+          ELYSIUM_ADDRESSES.WSPYX,
+          ELYSIUM_ADDRESSES.EQTSLA,
+          ELYSIUM_ADDRESSES.WQQQX,
+        ],
+        erc20QuoteAssets: [
+          ELYSIUM_ADDRESSES.WHYPE,
+          ELYSIUM_ADDRESSES.USDC,
+          ELYSIUM_ADDRESSES.KHYPE,
+          ELYSIUM_ADDRESSES.KNTQ,
+          ELYSIUM_ADDRESSES.UBTC,
+          ELYSIUM_ADDRESSES.WNVDAX,
+          ELYSIUM_ADDRESSES.EQSPCX,
+          ELYSIUM_ADDRESSES.WSPYX,
+          ELYSIUM_ADDRESSES.EQTSLA,
+          ELYSIUM_ADDRESSES.WQQQX,
+        ],
+        arenaEpochs: currentEpoch > 0n ? [currentEpoch - 1n, currentEpoch] : [currentEpoch],
+        poolIds: [],
+        referralTargets: [],
+        dividendTokens: [],
+        buybackCandidates: [],
+        arenaCandidateTokens: [],
+        arenaCandidateReferrers: [],
+      });
+    },
+  };
+}
+
+/** Boots the multi-deployment POUR keeper service with one shared single-key tx manager, bounded RPC reads, and per-deployment runners. */
 export async function startKeeperService(
   env: NodeJS.ProcessEnv = process.env,
   options: StartKeeperServiceOptions = {},
@@ -149,48 +226,6 @@ export async function startKeeperService(
     }
   }
 
-  const targetsProvider: KeeperTargetsProvider = dbHandle
-    ? new PostgresKeeperTargetsProvider(dbHandle.db)
-    : {
-        getTargets(nowSeconds: number) {
-          const currentEpoch = BigInt(Math.floor(nowSeconds / Number(EPOCH_DURATION)));
-          return Promise.resolve({
-            quoteAssets: [
-              zeroAddress,
-              ELYSIUM_ADDRESSES.WHYPE,
-              ELYSIUM_ADDRESSES.USDC,
-              ELYSIUM_ADDRESSES.KHYPE,
-              ELYSIUM_ADDRESSES.KNTQ,
-              ELYSIUM_ADDRESSES.UBTC,
-              ELYSIUM_ADDRESSES.WNVDAX,
-              ELYSIUM_ADDRESSES.EQSPCX,
-              ELYSIUM_ADDRESSES.WSPYX,
-              ELYSIUM_ADDRESSES.EQTSLA,
-              ELYSIUM_ADDRESSES.WQQQX,
-            ],
-            erc20QuoteAssets: [
-              ELYSIUM_ADDRESSES.WHYPE,
-              ELYSIUM_ADDRESSES.USDC,
-              ELYSIUM_ADDRESSES.KHYPE,
-              ELYSIUM_ADDRESSES.KNTQ,
-              ELYSIUM_ADDRESSES.UBTC,
-              ELYSIUM_ADDRESSES.WNVDAX,
-              ELYSIUM_ADDRESSES.EQSPCX,
-              ELYSIUM_ADDRESSES.WSPYX,
-              ELYSIUM_ADDRESSES.EQTSLA,
-              ELYSIUM_ADDRESSES.WQQQX,
-            ],
-            arenaEpochs: currentEpoch > 0n ? [currentEpoch - 1n, currentEpoch] : [currentEpoch],
-            poolIds: [],
-            referralTargets: [],
-            dividendTokens: [],
-            buybackCandidates: [],
-            arenaCandidateTokens: [],
-            arenaCandidateReferrers: [],
-          });
-        },
-      };
-
   const lowGasAlerter = new LowGasAlerter({
     chainId: config.chainId,
     thresholdWei: config.lowGasThresholdWei,
@@ -200,108 +235,191 @@ export async function startKeeperService(
     dryRun: config.dryRun,
   });
 
-  const gateways = createViemKeeperGateway(
-    config,
-    undefined,
-    dbHandle ? (windowStart) => queryRecentFillerFillsSummary(dbHandle.db, windowStart) : undefined,
-    publicClient,
-    lowGasAlerter,
-  );
+  const sharedAccount = config.privateKey ? privateKeyToAccount(config.privateKey) : null;
+  const sharedWalletClient = sharedAccount
+    ? createWalletClient({
+        account: sharedAccount,
+        chain,
+        transport: http(config.rpcUrl, { timeout: 15_000 }),
+      })
+    : null;
+  const sharedTxManager = sharedAccount
+    ? createViemKeeperTxManager({
+        accountAddress: sharedAccount.address,
+        maxFeePerGasWei: config.maxFeePerGasWei,
+        publicClient,
+        alerter: lowGasAlerter,
+      })
+    : null;
 
-  const runner = new KeeperRunner({
-    keeperAddress: config.keeperAddress,
-    getKeeperBalance: gateways.getKeeperBalance,
-    getChainTimestamp: gateways.getChainTimestamp,
-    lowGasAlerter,
-    targetsProvider,
-    hookGateway: gateways.hookGateway,
-    dividendGateway: gateways.dividendGateway,
-    arenaGateway: gateways.arenaGateway,
-    arenaAssetGateway: config.contracts.dailyArena !== zeroAddress ? gateways.arenaAssetGateway : null,
-    arenaAssetStallAlertSeconds: config.arenaAssetStallAlertSeconds,
-    buybackGateway: gateways.buybackGateway,
-    fillerGateway: config.contracts.hardAssetFiller !== zeroAddress ? gateways.fillerGateway : null,
-    fillerRateMaxAge: config.fillerRateMaxAge,
-    fillerSpreadBps: config.fillerSpreadBps,
-    fillerRateMoveBps: config.fillerRateMoveBps,
-    fillerLowStockDays: config.fillerLowStockDays,
-    loopIntervalMs: config.loopIntervalMs,
-    minFlushWei: config.minFlushWei,
-    minBurnHypeWei: config.minBurnHypeWei,
-    slippageBps: config.slippageBps,
-    txDeadlineSeconds: config.txDeadlineSeconds,
-    dryRun: config.dryRun,
-    enableEmergencyFallback: config.enableEmergencyFallback,
-    stallAlertSeconds: config.stallAlertSeconds,
+  const runners = new Map<string, KeeperRunner>();
+  const deploymentContexts = config.deployments.map((deployment) => {
+    const targetsProvider: KeeperTargetsProvider = dbHandle
+      ? new PostgresKeeperTargetsProvider(dbHandle.db, deployment.id)
+      : createStaticTargetsProvider();
+
+    const gateways = createViemKeeperGateway(
+      config,
+      undefined,
+      dbHandle
+        ? (windowStart) => queryRecentFillerFillsSummary(dbHandle.db, windowStart, deployment.id)
+        : undefined,
+      publicClient,
+      lowGasAlerter,
+      {
+        txManager: sharedTxManager,
+        walletClient: sharedWalletClient,
+        contracts: deployment.contracts,
+        deploymentId: deployment.id,
+      },
+    );
+
+    const runner = new KeeperRunner({
+      deploymentId: deployment.id,
+      keeperAddress: config.keeperAddress,
+      getKeeperBalance: gateways.getKeeperBalance,
+      getChainTimestamp: gateways.getChainTimestamp,
+      lowGasAlerter,
+      targetsProvider,
+      hookGateway: gateways.hookGateway,
+      dividendGateway: gateways.dividendGateway,
+      arenaGateway: gateways.arenaGateway,
+      arenaAssetGateway:
+        deployment.supportsMultiAssetArena && deployment.contracts.dailyArena !== zeroAddress
+          ? gateways.arenaAssetGateway
+          : null,
+      arenaAssetStallAlertSeconds: config.arenaAssetStallAlertSeconds,
+      buybackGateway: gateways.buybackGateway,
+      fillerGateway: deployment.contracts.hardAssetFiller !== zeroAddress ? gateways.fillerGateway : null,
+      fillerRateMaxAge: config.fillerRateMaxAge,
+      fillerSpreadBps: config.fillerSpreadBps,
+      fillerRateMoveBps: config.fillerRateMoveBps,
+      fillerLowStockDays: config.fillerLowStockDays,
+      loopIntervalMs: config.loopIntervalMs,
+      minFlushWei: config.minFlushWei,
+      minBurnHypeWei: config.minBurnHypeWei,
+      slippageBps: config.slippageBps,
+      txDeadlineSeconds: config.txDeadlineSeconds,
+      dryRun: config.dryRun,
+      enableEmergencyFallback: config.enableEmergencyFallback,
+      stallAlertSeconds: config.stallAlertSeconds,
+    });
+
+    runners.set(deployment.id, runner);
+    return { deployment, targetsProvider, gateways, runner };
   });
 
-  await runKeeperStartupSelfCheck({
-    keeperAddress: config.keeperAddress,
-    dryRun: config.dryRun,
-    getKeeperBalance: gateways.getKeeperBalance,
-    lowGasAlerter,
-    getLastProcessedBlock: async () => {
-      if (dbHandle) {
-        const rows = await dbHandle.db
-          .select({ lastIndexedBlock: indexerState.lastIndexedBlock })
-          .from(indexerState)
-          .where(eq(indexerState.id, 1))
-          .limit(1);
-        if (rows[0]?.lastIndexedBlock !== undefined) {
-          return rows[0].lastIndexedBlock;
-        }
-      }
-      return publicClient.getBlockNumber();
-    },
-    getPendingConversionsCount: async () => {
-      const targets = await targetsProvider.getTargets(Math.floor(Date.now() / 1000));
-      const cfgCache = new Map<
-        Address,
-        Awaited<ReturnType<typeof gateways.dividendGateway.getQuoteAssetConfig>>
-      >();
-      let pending = 0;
-      for (const token of targets.dividendTokens) {
-        const state = await gateways.dividendGateway.getTokenState(token);
-        if (!state || !state.registered || state.pendingQuote <= 0n) continue;
-        let cfg = cfgCache.get(state.quoteAsset);
-        if (cfg === undefined) {
-          cfg = await gateways.dividendGateway.getQuoteAssetConfig(state.quoteAsset);
-          cfgCache.set(state.quoteAsset, cfg);
-        }
-        if (cfg && cfg.minConvertAmount > 0n && state.pendingQuote >= cfg.minConvertAmount) {
-          pending += 1;
-        }
-      }
-      return pending;
-    },
-    getPendingArenaAssets: async () => {
-      if (config.contracts.dailyArena === zeroAddress) return [];
-      const targets = await targetsProvider.getTargets(Math.floor(Date.now() / 1000));
-      const items: Array<{ readonly asset: Address; readonly pending: bigint }> = [];
-      for (const asset of targets.erc20QuoteAssets) {
-        const [hookPending, arenaPending] = await Promise.all([
-          gateways.arenaAssetGateway.getPendingHookArenaAssetPot(asset),
-          gateways.arenaAssetGateway.getPendingArenaAssetPot(asset),
-        ]);
-        const total = hookPending + arenaPending;
-        if (total > 0n) {
-          items.push({ asset, pending: total });
-        }
-      }
-      return items;
-    },
-  });
+  for (const { deployment, targetsProvider, gateways } of deploymentContexts) {
+    try {
+      await runKeeperStartupSelfCheck({
+        deploymentId: deployment.id,
+        keeperAddress: config.keeperAddress,
+        dryRun: config.dryRun,
+        getKeeperBalance: gateways.getKeeperBalance,
+        lowGasAlerter,
+        getLastProcessedBlock: async () => {
+          if (dbHandle) {
+            const depRows = await dbHandle.db
+              .select({ lastIndexedBlock: deploymentIndexerState.lastIndexedBlock })
+              .from(deploymentIndexerState)
+              .where(eq(deploymentIndexerState.deployment, deployment.id))
+              .limit(1);
+            if (depRows[0]?.lastIndexedBlock !== undefined) {
+              return depRows[0].lastIndexedBlock;
+            }
+            if (deployment.isDefault) {
+              const rows = await dbHandle.db
+                .select({ lastIndexedBlock: indexerState.lastIndexedBlock })
+                .from(indexerState)
+                .where(eq(indexerState.id, 1))
+                .limit(1);
+              if (rows[0]?.lastIndexedBlock !== undefined) {
+                return rows[0].lastIndexedBlock;
+              }
+              return publicClient.getBlockNumber();
+            }
+            return null;
+          }
+          return publicClient.getBlockNumber();
+        },
+        getPendingConversionsCount: async () => {
+          const targets = await targetsProvider.getTargets(Math.floor(Date.now() / 1000));
+          const cfgCache = new Map<
+            Address,
+            Awaited<ReturnType<typeof gateways.dividendGateway.getQuoteAssetConfig>>
+          >();
+          let pending = 0;
+          for (const token of targets.dividendTokens) {
+            const state = await gateways.dividendGateway.getTokenState(token);
+            if (!state || !state.registered || state.pendingQuote <= 0n) continue;
+            let cfg = cfgCache.get(state.quoteAsset);
+            if (cfg === undefined) {
+              cfg = await gateways.dividendGateway.getQuoteAssetConfig(state.quoteAsset);
+              cfgCache.set(state.quoteAsset, cfg);
+            }
+            if (cfg && cfg.minConvertAmount > 0n && state.pendingQuote >= cfg.minConvertAmount) {
+              pending += 1;
+            }
+          }
+          return pending;
+        },
+        getPendingArenaEpochsCount: async () => {
+          if (deployment.contracts.dailyArena === zeroAddress) return 0;
+          const nowSeconds = Math.floor(Date.now() / 1000);
+          const nowBig = BigInt(nowSeconds);
+          const targets = await targetsProvider.getTargets(nowSeconds);
+          let pendingEpochs = 0;
+          for (const epoch of targets.arenaEpochs) {
+            if (nowBig < (epoch + 1n) * EPOCH_DURATION) continue;
+            const state = await gateways.arenaGateway.getEpochState(epoch);
+            if (!state.finalized && state.potHype + state.pendingHookArenaPot > 0n) {
+              pendingEpochs += 1;
+            }
+          }
+          return pendingEpochs;
+        },
+        getPendingArenaAssets:
+          deployment.supportsMultiAssetArena && deployment.contracts.dailyArena !== zeroAddress
+            ? async () => {
+                const targets = await targetsProvider.getTargets(Math.floor(Date.now() / 1000));
+                const items: Array<{ readonly asset: Address; readonly pending: bigint }> = [];
+                for (const asset of targets.erc20QuoteAssets) {
+                  const [hookPending, arenaPending] = await Promise.all([
+                    gateways.arenaAssetGateway.getPendingHookArenaAssetPot(asset),
+                    gateways.arenaAssetGateway.getPendingArenaAssetPot(asset),
+                  ]);
+                  const total = hookPending + arenaPending;
+                  if (total > 0n) {
+                    items.push({ asset, pending: total });
+                  }
+                }
+                return items;
+              }
+            : undefined,
+      });
+    } catch (error: unknown) {
+      console.warn(
+        `[keeper][startup] deployment=${deployment.id} self-check failed: ${sanitizeErrorMessage(error)}`,
+      );
+    }
+  }
 
-  runner.start();
+  for (const { runner } of deploymentContexts) {
+    runner.start();
+  }
+
+  const defaultDeployment = getDefaultDeployment(config.deployments);
+  const defaultRunner = runners.get(defaultDeployment.id)!;
 
   let shutdownPromise: Promise<void> | null = null;
   return {
-    runner,
+    runner: defaultRunner,
+    runners,
     dbHandle,
     shutdown(): Promise<void> {
       if (!shutdownPromise) {
         shutdownPromise = (async () => {
-          await runner.stop();
+          await Promise.allSettled([...runners.values()].map((runner) => runner.stop()));
           if (ownsDb && dbHandle) {
             await dbHandle.close();
           }

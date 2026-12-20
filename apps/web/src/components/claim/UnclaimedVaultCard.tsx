@@ -16,7 +16,7 @@ import { resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { CopyAddress } from '@/components/ui/CopyAddress';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
-import { getWebConfig } from '@/lib/config';
+import { getWebConfig, hasCoreContracts, resolveWebDeployment } from '@/lib/config';
 import {
   formatTokenAmount,
   formatUsd,
@@ -157,8 +157,10 @@ export function UnclaimedVaultCard({
   const formattedQuote = formatTokenAmount(vault.unclaimedAmount, quoteDecimals, 4);
 
   const webConfig = getWebConfig();
-  const vaultContract = webConfig.contracts.socialFeeVault;
-  const contractsReady = webConfig.contractsConfigured && vaultContract !== zeroAddress;
+  const vaultDeployment = resolveWebDeployment(webConfig, vault.deployment);
+  const vaultContract = vaultDeployment.contracts.socialFeeVault;
+  const contractsReady =
+    hasCoreContracts(vaultDeployment.contracts) && vaultContract !== zeroAddress;
   const onConfiguredChain = chainId === webConfig.chainId;
   const isBound = vault.boundWallet !== null;
   const isBoundToConnected =

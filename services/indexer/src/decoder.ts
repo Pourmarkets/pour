@@ -19,7 +19,7 @@ export interface DecoderContracts {
   readonly socialFeeVault: Address;
   readonly referralVault: Address;
   readonly dailyArena: Address;
-  readonly pourBuybackVault: Address;
+  readonly pourBuybackVault?: Address | null;
   readonly poolManager: Address;
   readonly zapRouter?: Address | null;
   readonly hardAssetFiller?: Address | null;
@@ -454,7 +454,7 @@ function resolveRole(address: Address, contracts: DecoderContracts): ContractRol
   if (normalized === getAddress(contracts.socialFeeVault)) return 'socialFeeVault';
   if (normalized === getAddress(contracts.referralVault)) return 'referralVault';
   if (normalized === getAddress(contracts.dailyArena)) return 'dailyArena';
-  if (normalized === getAddress(contracts.pourBuybackVault)) return 'pourBuybackVault';
+  if (contracts.pourBuybackVault && normalized === getAddress(contracts.pourBuybackVault)) return 'pourBuybackVault';
   if (contracts.hardAssetFiller && normalized === getAddress(contracts.hardAssetFiller)) return 'hardAssetFiller';
   return null;
 }
@@ -469,8 +469,10 @@ export function getWatchedAddresses(contracts: DecoderContracts): Address[] {
     getAddress(contracts.socialFeeVault),
     getAddress(contracts.referralVault),
     getAddress(contracts.dailyArena),
-    getAddress(contracts.pourBuybackVault),
   ]);
+  if (contracts.pourBuybackVault) {
+    unique.add(getAddress(contracts.pourBuybackVault));
+  }
   if (contracts.zapRouter) {
     unique.add(getAddress(contracts.zapRouter));
   }

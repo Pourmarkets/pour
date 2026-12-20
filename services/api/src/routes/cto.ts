@@ -15,6 +15,7 @@ import {
   computeCtoApplicationHash,
   computeCtoNoteHash,
   formatSupplySharePct,
+  getDeploymentById,
   normalizeCtoApplicationInput,
   withRetry,
 } from '@pour/shared';
@@ -261,6 +262,14 @@ export function registerCtoRoutes(app: FastifyInstance, deps: CtoRouteDeps): voi
       if (!token) {
         throw new ApiError(404, 'TOKEN_NOT_FOUND', `Token ${tokenAddress} was not found`);
       }
+      const tokenDeployment = getDeploymentById(deps.config.deployments, token.deployment);
+      if (!tokenDeployment || !tokenDeployment.supportsCto) {
+        throw new ApiError(
+          400,
+          'CTO_NOT_SUPPORTED',
+          'Community takeovers are not supported for this token deployment',
+        );
+      }
       if (token.vaultMode === 5) {
         throw new ApiError(400, 'INVALID_VAULT_MODE', 'POUR_SPLIT pools do not support CTO takeovers');
       }
@@ -370,12 +379,14 @@ export function registerCtoRoutes(app: FastifyInstance, deps: CtoRouteDeps): voi
 
   app.get('/v1/cto/applications', async (request, reply) => {
     const query = ListCtoApplicationsQuerySchema.parse(request.query);
+    const allowedDeployments = deps.config.deployments.filter((d) => d.supportsCto).map((d) => d.id);
     const page = await deps.repo.listCtoApplications({
       token: query.token ? getAddress(query.token) : undefined,
       status: query.status,
       applicant: query.applicant ? getAddress(query.applicant) : undefined,
       cursor: query.cursor,
       limit: query.limit,
+      allowedDeployments,
     });
 
     return reply.code(200).send(

@@ -25,7 +25,7 @@ import {
   requestClaimAttestation,
   startSocialOAuth,
 } from '@/lib/api';
-import { getWebConfig } from '@/lib/config';
+import { getWebConfig, hasCoreContracts, resolveWebDeployment } from '@/lib/config';
 import { formatTokenAmount, formatUsd, shortenAddress } from '@/lib/format';
 import { type LiveHypeUsdStatus, formatUsdForAsset } from '@/lib/pool';
 import type { ClaimAttestationResponse } from '@/lib/schemas';
@@ -178,8 +178,10 @@ export function XClaimModal({
 
   const modalOpen = open && vault !== null;
   const webConfig = getWebConfig();
-  const vaultContract = webConfig.contracts.socialFeeVault;
-  const contractsReady = webConfig.contractsConfigured && vaultContract !== zeroAddress;
+  const vaultDeployment = resolveWebDeployment(webConfig, vault?.deployment);
+  const vaultContract = vaultDeployment.contracts.socialFeeVault;
+  const contractsReady =
+    hasCoreContracts(vaultDeployment.contracts) && vaultContract !== zeroAddress;
   const onConfiguredChain = chainId === webConfig.chainId;
   const walletConnected = mounted && isConnected && Boolean(address);
   const quoteMeta = resolveAssetMeta(vault?.quoteAsset ?? zeroAddress);

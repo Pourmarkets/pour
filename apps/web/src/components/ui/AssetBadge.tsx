@@ -21,7 +21,7 @@ const TONE_CLASS_MAP: Record<AssetTone, string> = {
 
 const SPECIAL_TAG_MAP: Record<string, AssetMeta> = {
   'x-claimable': { symbol: 'X', label: 'X-Claimable', tone: 'x-claim' },
-  cto: { symbol: 'CTO', label: 'Montra CTO', tone: 'cto' },
+  cto: { symbol: 'CTO', label: 'Migrated', tone: 'cto' },
   'community-cto': { symbol: 'CTO', label: 'Community CTO', tone: 'cto' },
   gold: { symbol: 'GOLD', label: 'Gold', tone: 'gold' },
   silver: { symbol: 'SILVER', label: 'Silver', tone: 'silver' },

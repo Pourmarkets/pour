@@ -14,6 +14,7 @@ import { AssetBadge, getCtoBadgeTag } from '@/components/ui/AssetBadge';
 import { TokenAvatar } from '@/components/ui/TokenAvatar';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { fetchStats, fetchTokens } from '@/lib/api';
+import { getWebConfig, isDeploymentCtoSupported } from '@/lib/config';
 import { formatBps, formatCompactUsd, formatUsd } from '@/lib/format';
 import type { TokenFilter, TokenSort, TokenSummary } from '@/lib/schemas';
 
@@ -39,7 +40,7 @@ const FILTER_PILLS: readonly FilterPill[] = [
   { id: 'khype', label: 'kHYPE' },
   { id: 'kntq', label: 'KNTQ' },
   { id: 'x-claimable', label: 'X Vaults' },
-  { id: 'cto', label: 'Montra CTO' },
+  { id: 'cto', label: 'Migrated' },
 ];
 
 interface SortOption {
@@ -143,8 +144,13 @@ export function TokenDirectory({ className = '' }: TokenDirectoryProps) {
       lastPage.data.hasMore ? (lastPage.data.nextCursor ?? undefined) : undefined,
   });
 
+  const webConfig = getWebConfig();
   const trendingTokens = trendingResult?.data.items.slice(0, 5) ?? [];
-  const tokens = data?.pages.flatMap((page) => page.data.items) ?? [];
+  const rawTokens = data?.pages.flatMap((page) => page.data.items) ?? [];
+  const tokens =
+    filter === 'cto'
+      ? rawTokens.filter((token) => isDeploymentCtoSupported(webConfig, token.deployment))
+      : rawTokens;
   const isFiltered = filter !== 'all' || debouncedQ.length > 0;
   const totalListed = statsResult?.data.totalLaunches ?? tokens.length;
   const countLabel = isFiltered

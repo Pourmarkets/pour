@@ -14,7 +14,7 @@ import {
 } from 'wagmi';
 import { resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { useMounted } from '@/hooks/useMounted';
-import { getWebConfig } from '@/lib/config';
+import { getWebConfig, hasCoreContracts, resolveWebDeployment } from '@/lib/config';
 import { formatHypeFromWei, formatTokenAmount } from '@/lib/format';
 import { getAssetDecimals } from '@/lib/pool';
 import { buildReferralUrl } from '@/lib/referral';
@@ -23,6 +23,7 @@ import { formatWalletError } from '@/lib/walletError';
 export interface ReferralShareBoxProps {
   readonly tokenAddress: string;
   readonly quoteAsset?: Address | string;
+  readonly deployment?: string;
   readonly lensNativeClaimable?: bigint;
   readonly lensQuoteClaimable?: bigint;
   readonly onRefetchLens?: () => void;
@@ -33,6 +34,7 @@ export interface ReferralShareBoxProps {
 export function ReferralShareBox({
   tokenAddress,
   quoteAsset = zeroAddress,
+  deployment,
   lensNativeClaimable,
   lensQuoteClaimable,
   onRefetchLens,
@@ -55,8 +57,10 @@ export function ReferralShareBox({
   }, []);
 
   const webConfig = getWebConfig();
-  const referralVaultAddress = webConfig.contracts.referralVault;
-  const contractsReady = webConfig.contractsConfigured && referralVaultAddress !== zeroAddress;
+  const tokenDeployment = resolveWebDeployment(webConfig, deployment);
+  const referralVaultAddress = tokenDeployment.contracts.referralVault;
+  const contractsReady =
+    hasCoreContracts(tokenDeployment.contracts) && referralVaultAddress !== zeroAddress;
   const onConfiguredChain = chainId === webConfig.chainId;
   const walletReady = mounted && isConnected && Boolean(address);
   const normalizedQuoteAsset = isAddress(quoteAsset) ? getAddress(quoteAsset) : zeroAddress;

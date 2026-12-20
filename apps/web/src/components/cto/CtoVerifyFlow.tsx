@@ -174,22 +174,22 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
       <header className="pour-ph">
         <div>
           <div className="mb-3 flex flex-wrap items-center gap-2">
-            <AssetBadge tag="cto" label="Verified Montra CTO" />
+            <AssetBadge tag="cto" label="Verified migration" />
             <span className="rounded-full border-[1.5px] border-[var(--line)] bg-[var(--raise)] px-3 py-1 font-mono text-xs font-semibold text-[var(--ink2)]">
               1.2x Day-1 Arena Boost · 0 HYPE
             </span>
           </div>
-          <h1>Migrate a Token from Montra</h1>
+          <h1>Migrate a token</h1>
         </div>
         <p>
-          Taking over a community token originally launched on Montra? Paste its contract address
-          below to verify it on-chain and relaunch on Pour for gas only.
+          Taking over an abandoned community token? Paste its contract address below to verify it
+          on-chain and relaunch on Pour for gas only.
         </p>
       </header>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <section
-          aria-label="Montra CTO origin verification"
+          aria-label="Token migration origin verification"
           className="pour-card-lg min-w-0 space-y-5 p-5 sm:p-6 lg:col-span-7"
         >
           <div>
@@ -197,11 +197,14 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
               htmlFor="cto-origin-input"
               className="block font-display text-base font-extrabold text-ink"
             >
-              Montra Origin Token Address
+              Original Token Address
             </label>
             <p className="mt-0.5 text-xs text-ink-secondary">
-              Paste the original Montra token address (<code className="font-mono text-ink">0x...</code>) to check registry status and
+              Paste the original token address (<code className="font-mono text-ink">0x...</code>) to check registry status and
               one-time migration availability.
+            </p>
+            <p className="mt-1 text-xs text-ink-muted">
+              Works with tokens launched on Montra.
             </p>
 
             <div className="relative mt-3">
@@ -234,7 +237,7 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
 
           {status === 'checking' && (
             <div className="rounded-2xl border border-hairline bg-[var(--pour-surface-secondary)]/65 p-5 text-xs font-semibold text-ink-secondary">
-              Checking Montra registry status on Elysium...
+              Checking migration registry status on Elysium...
             </div>
           )}
 
@@ -269,10 +272,10 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
                   />
                   <div>
                     <h2 className="font-display text-base font-extrabold text-ink">
-                      Eligible for Verified Montra CTO · 1.2x Day-1 Arena Ranking Boost
+                      Eligible for Verified Migration · 1.2x Day-1 Arena Ranking Boost
                     </h2>
                     <p className="mt-1 text-xs text-[var(--pour-positive)]">
-                      Verified as a Montra token and available for a one-time migration.
+                      Verified in the migration registry and available for a one-time migration.
                     </p>
                   </div>
                 </div>
@@ -301,7 +304,7 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
                 <CopyAddress address={validOrigin} />
               </div>
               <p className="text-xs leading-relaxed text-ink-secondary">
-                This Montra token has already been migrated. Each original token may only mint one
+                This token has already been migrated. Each original token may only mint one
                 Verified migration on POUR.
               </p>
             </div>
@@ -313,14 +316,14 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
                 <div className="flex items-center gap-2">
                   <XCircle className="h-5 w-5 shrink-0 text-[var(--pour-negative)]" aria-hidden="true" />
                   <h2 className="font-display text-base font-extrabold text-ink">
-                    Not Registered on Montra
+                    Not eligible for migration
                   </h2>
                 </div>
                 <CopyAddress address={validOrigin} />
               </div>
               <p className="text-xs leading-relaxed text-ink-secondary">
-                This address isn&apos;t listed as a Montra token. Only verified Montra tokens
-                qualify for the Verified badge and Day-1 Arena boost.
+                This address isn&apos;t listed in the migration registry. Only verified origin
+                tokens qualify for the Migrated badge and Day-1 Arena boost.
               </p>
             </div>
           )}
@@ -362,7 +365,7 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
               <p className="mt-1 flex items-center gap-1.5">
                 <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--up)]" aria-hidden="true" />
                 <span>
-                  The original Montra token address is linked permanently on-chain with 0 HYPE
+                  The original token address is linked permanently on-chain with 0 HYPE
                   launch fee.
                 </span>
               </p>

@@ -1,4 +1,5 @@
 import {
+  DEFAULT_DEPLOYMENT_ID,
   ELYSIUM_INDEXER_DEFAULTS,
   ELYSIUM_ADDRESSES,
   type FreshnessState,
@@ -6,10 +7,11 @@ import {
   type RetryOptions,
   createConcurrencyLimiter,
   defaultShouldRetry,
+  getDefaultDeployment,
   withRetry,
 } from '@pour/shared';
 import { type Address, type Hex, type PublicClient, getAddress, zeroAddress, zeroHash } from 'viem';
-import type { IndexerConfig } from './config.js';
+import type { IndexerConfig, IndexerContractsConfig, IndexerDeploymentConfig } from './config.js';
 import {
   type DecodedCtoSplit,
   type DecodedPourEvent,
@@ -140,6 +142,7 @@ function toCtoSecurityEvent(event: DecodedPourEvent): CtoSecurityEvent | null {
 
 export interface ElysiumIndexerOptions {
   readonly config: IndexerConfig;
+  readonly deployment?: IndexerDeploymentConfig;
   readonly rpc: IndexerRpcClient;
   readonly store: IndexerStore;
   readonly retryOptions?: RetryOptions;
@@ -268,6 +271,10 @@ export function createViemIndexerRpcClient(client: PublicClient): IndexerRpcClie
  */
 export class ElysiumIndexer {
   private readonly config: IndexerConfig;
+  readonly deploymentId: string;
+  private readonly startBlock: bigint;
+  private readonly supportsCto: boolean;
+  private readonly contracts: IndexerContractsConfig;
   private readonly rpc: IndexerRpcClient;
   private readonly store: IndexerStore;
   private readonly retryOptions: RetryOptions;
@@ -290,10 +297,17 @@ export class ElysiumIndexer {
 
   constructor(options: ElysiumIndexerOptions) {
     this.config = options.config;
+    const resolvedDeployment =
+      options.deployment ??
+      (options.config.deployments.length > 0 ? getDefaultDeployment(options.config.deployments) : undefined);
+    this.deploymentId = resolvedDeployment?.id ?? DEFAULT_DEPLOYMENT_ID;
+    this.startBlock = resolvedDeployment?.startBlock ?? options.config.startBlock;
+    this.supportsCto = resolvedDeployment?.supportsCto ?? true;
+    this.contracts = resolvedDeployment?.contracts ?? options.config.contracts;
     this.rpc = options.rpc;
     this.store = options.store;
     this.retryOptions = options.retryOptions ?? {};
-    this.watchedAddresses = getWatchedAddresses(options.config.contracts);
+    this.watchedAddresses = getWatchedAddresses(this.contracts);
     this.nowMs = options.nowMs ?? (() => Date.now());
     this.onError = options.onError;
     this.onCtoSecurityEvent = options.onCtoSecurityEvent;
@@ -402,14 +416,15 @@ export class ElysiumIndexer {
   async handleReorg(divergedBlock: bigint): Promise<bigint> {
     const earliest = await this.store.getEarliestBlockNumber();
     if (earliest === null) {
-      await this.store.rollbackFromBlock(this.config.startBlock);
-      return this.config.startBlock;
+      await this.store.rollbackFromBlock(this.startBlock, this.deploymentId);
+      return this.startBlock;
     }
 
+    const minFloor = earliest > this.startBlock ? earliest : this.startBlock;
     let cursor = divergedBlock;
     let checked = 0;
 
-    while (cursor >= earliest && checked < this.config.reorgDepth) {
+    while (cursor >= minFloor && checked < this.config.reorgDepth) {
       checked += 1;
       const stored = await this.store.getBlock(cursor);
       if (!stored) {
@@ -423,15 +438,15 @@ export class ElysiumIndexer {
       );
       if (canonical.hash.toLowerCase() === stored.blockHash.toLowerCase()) {
         const resumeFrom = cursor + 1n;
-        await this.store.rollbackFromBlock(resumeFrom);
+        await this.store.rollbackFromBlock(resumeFrom, this.deploymentId);
         return resumeFrom;
       }
       cursor -= 1n;
     }
 
-    if (cursor < earliest) {
-      await this.store.rollbackFromBlock(earliest);
-      return earliest;
+    if (cursor < minFloor) {
+      await this.store.rollbackFromBlock(minFloor, this.deploymentId);
+      return minFloor;
     }
 
     throw new Error(
@@ -443,28 +458,29 @@ export class ElysiumIndexer {
   async syncOnce(): Promise<SyncCycleResult> {
     let headBlock = await withRetry(() => this.rpc.getBlockNumber(), this.retryOptions);
     await this.refreshLiveHypeUsd();
-    let state = await this.store.getState();
+    let state = await this.store.getCursor(this.deploymentId);
 
     let reorgedFromBlock: bigint | undefined;
 
     if (state && headBlock < state.lastIndexedBlock) {
       const resumeFrom = await this.handleReorg(headBlock);
       reorgedFromBlock = resumeFrom;
-      state = await this.store.getState();
+      state = await this.store.getCursor(this.deploymentId);
     } else if (state && headBlock === state.lastIndexedBlock) {
       const tipBlock = await withRetry(() => this.rpc.getBlock({ blockNumber: headBlock }), this.retryOptions);
       if (tipBlock.hash.toLowerCase() !== state.lastIndexedHash.toLowerCase()) {
         const resumeFrom = await this.handleReorg(headBlock);
         reorgedFromBlock = resumeFrom;
-        state = await this.store.getState();
+        state = await this.store.getCursor(this.deploymentId);
       }
     }
 
-    let fromBlock = state ? state.lastIndexedBlock + 1n : this.config.startBlock;
+    let fromBlock = state ? state.lastIndexedBlock + 1n : this.startBlock;
 
     if (fromBlock > headBlock) {
       const finalizedBlock = this.computeFinalizedBlock(headBlock, state?.lastIndexedBlock ?? headBlock);
       await this.store.updateSyncStatus({
+        deployment: this.deploymentId,
         chainId: this.config.chainId,
         headBlock,
         finalizedBlock,
@@ -489,11 +505,12 @@ export class ElysiumIndexer {
       const { toBlock, logs } = await this.fetchLogsAdaptive(fromBlock, headBlock);
       const headers = await this.hydrateBlockHeaders(fromBlock, toBlock, logs);
 
-      // Verify parentHash continuity against stored previous block (or state.lastIndexedHash fallback)
+      // Verify parentHash continuity against deployment_indexer_state.lastIndexedHash (fallback to stored block)
       if (state && fromBlock === state.lastIndexedBlock + 1n) {
-        const storedPrev = await this.store.getBlock(state.lastIndexedBlock);
         const expectedPrevHash =
-          storedPrev?.blockHash ?? (state.lastIndexedHash !== zeroHash ? state.lastIndexedHash : null);
+          state.lastIndexedHash !== zeroHash
+            ? state.lastIndexedHash
+            : ((await this.store.getBlock(state.lastIndexedBlock))?.blockHash ?? null);
         const firstHeader = headers.get(fromBlock);
         if (
           expectedPrevHash &&
@@ -502,7 +519,7 @@ export class ElysiumIndexer {
         ) {
           const resumeFrom = await this.handleReorg(state.lastIndexedBlock);
           reorgedFromBlock = reorgedFromBlock ?? resumeFrom;
-          state = await this.store.getState();
+          state = await this.store.getCursor(this.deploymentId);
           headBlock = await withRetry(() => this.rpc.getBlockNumber(), this.retryOptions);
           fromBlock = resumeFrom;
           continue;
@@ -541,7 +558,7 @@ export class ElysiumIndexer {
           logBlockHashMismatch = true;
           break;
         }
-        const decoded = decodePourLog(log, this.config.contracts, header.timestamp);
+        const decoded = decodePourLog(log, this.contracts, header.timestamp);
         if (decoded) {
           decodedEvents.push(decoded);
         }
@@ -557,6 +574,7 @@ export class ElysiumIndexer {
       const freshnessState = classifyFreshness(headBlock - toBlock, this.config.freshness);
 
       await this.store.applyBatch({
+        deployment: this.deploymentId,
         chainId: this.config.chainId,
         headBlock,
         finalizedBlock,
@@ -569,7 +587,9 @@ export class ElysiumIndexer {
         hypeUsdAsOf: this.liveHypeUsd?.asOf,
         quoteUsdPricesJson: this.getSerializedLiveQuoteUsdPrices(),
       });
-      await this.emitCtoSecurityAlerts(decodedEvents);
+      if (this.supportsCto) {
+        await this.emitCtoSecurityAlerts(decodedEvents);
+      }
 
       this.consecutiveSuccesses += 1;
       if (
@@ -777,7 +797,7 @@ export class ElysiumIndexer {
     const tokenAddresses = [...new Set(poolToToken.values())];
 
     const [poolStates, tokenMeta] = await Promise.all([
-      batchReadPoolStates(multicallClient, this.config.contracts.launchHook, poolIds, {
+      batchReadPoolStates(multicallClient, this.contracts.launchHook, poolIds, {
         retryOptions: this.retryOptions,
       }),
       batchReadTokenMetadata(multicallClient, tokenAddresses, {

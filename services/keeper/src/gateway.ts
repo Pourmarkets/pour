@@ -4,6 +4,7 @@ import { dailyArenaEntries, dailyArenaEpochs, fillerFills, swaps, tokens } from 
 import {
   ASSET_REGISTRY_ABI,
   DAILY_ARENA_ABI,
+  DEFAULT_DEPLOYMENT_ID,
   ELYSIUM_ADDRESSES,
   ELYSIUM_MAINNET,
   ELYSIUM_TESTNET,
@@ -19,7 +20,7 @@ import {
   decodeV4SqrtPriceX96,
   withRetry,
 } from '@pour/shared';
-import { and, desc, eq, gt, gte, isNotNull } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, isNotNull, lt } from 'drizzle-orm';
 import type { PgDatabase, PgQueryResultHKT } from 'drizzle-orm/pg-core';
 import type { PostgresJsQueryResultHKT } from 'drizzle-orm/postgres-js';
 import {
@@ -32,12 +33,13 @@ import {
   getAddress,
   http,
   zeroAddress,
+  zeroHash,
 } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import type { ArenaEpochOnChainState, ArenaLoopGateway } from './arenaLoop.js';
 import type { ArenaAssetLoopGateway } from './arenaAssetLoop.js';
 import type { BuybackLoopGateway, PourBuybackOnChainState } from './buybackLoop.js';
-import type { KeeperConfig } from './config.js';
+import type { KeeperConfig, KeeperContractAddresses } from './config.js';
 import type {
   DividendLoopGateway,
   DividendTokenOnChainState,
@@ -130,6 +132,50 @@ export interface KeeperGatewayAlerter {
   resolveOpsAlert(key: string, message?: string): Promise<boolean>;
 }
 
+export interface CreateViemKeeperGatewayOptions {
+  /** Shared single-key tx manager so multiple deployments serialize nonces without contention. */
+  readonly txManager?: KeeperTxManager | null;
+  readonly walletClient?: WalletClient | null;
+  readonly contracts?: KeeperContractAddresses;
+  readonly deploymentId?: string;
+}
+
+/** Creates a viem-backed single-key `KeeperTxManager` that can be shared across all deployment gateways. */
+export function createViemKeeperTxManager(options: {
+  readonly accountAddress: Address;
+  readonly maxFeePerGasWei: bigint;
+  readonly publicClient: PublicClient;
+  readonly alerter?: KeeperGatewayAlerter;
+}): KeeperTxManager {
+  const readLimiter = createConcurrencyLimiter(3);
+  const boundedRead = <T>(fn: () => Promise<T>): Promise<T> => readLimiter(() => withRetry(fn));
+  return new KeeperTxManager({
+    accountAddress: options.accountAddress,
+    maxFeePerGasWei: options.maxFeePerGasWei,
+    getPendingNonce: (address) =>
+      boundedRead(() => options.publicClient.getTransactionCount({ address, blockTag: 'pending' })),
+    getGasPrice: () => boundedRead(() => options.publicClient.getGasPrice()),
+    getTransactionReceipt: async (hash) => {
+      try {
+        const receipt = await options.publicClient.getTransactionReceipt({ hash });
+        return { transactionHash: receipt.transactionHash, status: receipt.status };
+      } catch {
+        return null;
+      }
+    },
+    onAlert: options.alerter
+      ? async (msg, key) => {
+          await options.alerter!.sendOpsAlert(msg, key);
+        }
+      : undefined,
+    onResolveAlert: options.alerter
+      ? async (key, msg) => {
+          await options.alerter!.resolveOpsAlert(key, msg);
+        }
+      : undefined,
+  });
+}
+
 /** Creates bounded-concurrency (`<= 3` reads) and priority single-key tx manager gateways for all keeper loops. */
 export function createViemKeeperGateway(
   config: KeeperConfig,
@@ -137,7 +183,10 @@ export function createViemKeeperGateway(
   getRecentFillsSummary?: (windowStartTimestamp: number) => Promise<ReadonlyMap<Address, FillerRecentFillsStats>>,
   sharedPublicClient?: PublicClient,
   alerter?: KeeperGatewayAlerter,
+  options?: CreateViemKeeperGatewayOptions,
 ): ViemKeeperGatewayBundle {
+  const contracts = options?.contracts ?? config.contracts;
+  const labelPrefix = options?.deploymentId ? `${options.deploymentId}:` : '';
   const chain = config.chainId === 99801 ? ELYSIUM_TESTNET : ELYSIUM_MAINNET;
   const publicClient: PublicClient =
     sharedPublicClient ??
@@ -147,24 +196,27 @@ export function createViemKeeperGateway(
     });
 
   const account = config.privateKey ? privateKeyToAccount(config.privateKey) : null;
-  const walletClient: WalletClient | null = account
-    ? createWalletClient({
-        account,
-        chain,
-        transport: http(config.rpcUrl, { timeout: 15_000 }),
-      })
-    : null;
+  const walletClient: WalletClient | null =
+    options?.walletClient !== undefined
+      ? options.walletClient
+      : account
+        ? createWalletClient({
+            account,
+            chain,
+            transport: http(config.rpcUrl, { timeout: 15_000 }),
+          })
+        : null;
 
   const resolvedQuoteProvider =
     quoteProvider ??
     createOnChainQuoteProvider({
       publicClient,
-      assetRegistry: config.contracts.assetRegistry,
-      launchHook: config.contracts.launchHook,
+      assetRegistry: contracts.assetRegistry,
+      launchHook: contracts.launchHook,
       poolManager: ELYSIUM_ADDRESSES.PoolManager,
       swapRouter: ELYSIUM_ADDRESSES.SwapRouter02,
-      zapRouter: config.contracts.zapRouter,
-      pourBuybackVault: config.contracts.pourBuybackVault,
+      zapRouter: contracts.zapRouter,
+      pourBuybackVault: contracts.pourBuybackVault,
       keeperAddress: account?.address ?? config.keeperAddress ?? undefined,
       whype: ELYSIUM_ADDRESSES.WHYPE,
     });
@@ -173,33 +225,17 @@ export function createViemKeeperGateway(
 
   const boundedRead = <T>(fn: () => Promise<T>): Promise<T> => readLimiter(() => withRetry(fn));
 
-  const txManager = account
-    ? new KeeperTxManager({
-        accountAddress: account.address,
-        maxFeePerGasWei: config.maxFeePerGasWei,
-        getPendingNonce: (address) =>
-          boundedRead(() => publicClient.getTransactionCount({ address, blockTag: 'pending' })),
-        getGasPrice: () => boundedRead(() => publicClient.getGasPrice()),
-        getTransactionReceipt: async (hash) => {
-          try {
-            const receipt = await publicClient.getTransactionReceipt({ hash });
-            return { transactionHash: receipt.transactionHash, status: receipt.status };
-          } catch {
-            return null;
-          }
-        },
-        onAlert: alerter
-          ? async (msg, key) => {
-              await alerter.sendOpsAlert(msg, key);
-            }
-          : undefined,
-        onResolveAlert: alerter
-          ? async (key, msg) => {
-              await alerter.resolveOpsAlert(key, msg);
-            }
-          : undefined,
-      })
-    : null;
+  const txManager =
+    options?.txManager !== undefined
+      ? options.txManager
+      : account
+        ? createViemKeeperTxManager({
+            accountAddress: account.address,
+            maxFeePerGasWei: config.maxFeePerGasWei,
+            publicClient,
+            alerter,
+          })
+        : null;
 
   const sendTx = async (
     writeFn: (client: WalletClient, tx: KeeperTxSubmitParams) => Promise<Hex>,
@@ -209,14 +245,14 @@ export function createViemKeeperGateway(
     if (!walletClient || !account || !txManager) {
       throw new Error('Keeper wallet client is not initialized (missing KEEPER_PRIVATE_KEY)');
     }
-    return txManager.enqueue(priority, label, (tx) => writeFn(walletClient, tx));
+    return txManager.enqueue(priority, `${labelPrefix}${label}`, (tx) => writeFn(walletClient, tx));
   };
 
   const getQuoteAssetConfig = async (quoteAsset: Address): Promise<QuoteAssetClipConfig | null> => {
-    if (config.contracts.assetRegistry === zeroAddress) return null;
+    if (contracts.assetRegistry === zeroAddress) return null;
     const cfg = await boundedRead(() =>
       publicClient.readContract({
-        address: config.contracts.assetRegistry,
+        address: contracts.assetRegistry,
         abi: ASSET_REGISTRY_ABI,
         functionName: 'getAssetConfig',
         args: [getAddress(quoteAsset)],
@@ -231,10 +267,10 @@ export function createViemKeeperGateway(
   };
 
   const getPairRoute = async (quoteAsset: Address, rewardAsset: Address) => {
-    if (config.contracts.assetRegistry === zeroAddress) return null;
+    if (contracts.assetRegistry === zeroAddress) return null;
     const route = await boundedRead(() =>
       publicClient.readContract({
-        address: config.contracts.assetRegistry,
+        address: contracts.assetRegistry,
         abi: ASSET_REGISTRY_ABI,
         functionName: 'getPairRoute',
         args: [getAddress(quoteAsset), getAddress(rewardAsset)],
@@ -248,10 +284,10 @@ export function createViemKeeperGateway(
 
   const dividendGateway: DividendLoopGateway = {
     async getTokenState(token: Address): Promise<DividendTokenOnChainState | null> {
-      if (config.contracts.dividendVault === zeroAddress) return null;
+      if (contracts.dividendVault === zeroAddress) return null;
       const res = await boundedRead(() =>
         publicClient.readContract({
-          address: config.contracts.dividendVault,
+          address: contracts.dividendVault,
           abi: HARD_ASSET_DIVIDEND_VAULT_ABI,
           functionName: 'tokenStates',
           args: [getAddress(token)],
@@ -271,11 +307,11 @@ export function createViemKeeperGateway(
     getQuoteAssetConfig,
     getPairRoute,
     async getFillerQuoteState(quoteAsset: Address, rewardAsset: Address): Promise<FillerPairQuoteState | null> {
-      if (config.contracts.hardAssetFiller === zeroAddress || rewardAsset === zeroAddress) return null;
+      if (contracts.hardAssetFiller === zeroAddress || rewardAsset === zeroAddress) return null;
       const [rate, bounds, inventoryBalance] = await Promise.all([
         boundedRead(() =>
           publicClient.readContract({
-            address: config.contracts.hardAssetFiller,
+            address: contracts.hardAssetFiller,
             abi: HARD_ASSET_FILLER_ABI,
             functionName: 'rates',
             args: [getAddress(quoteAsset), getAddress(rewardAsset)],
@@ -283,7 +319,7 @@ export function createViemKeeperGateway(
         ),
         boundedRead(() =>
           publicClient.readContract({
-            address: config.contracts.hardAssetFiller,
+            address: contracts.hardAssetFiller,
             abi: HARD_ASSET_FILLER_ABI,
             functionName: 'effectiveRateBounds',
             args: [getAddress(quoteAsset), getAddress(rewardAsset)],
@@ -294,7 +330,7 @@ export function createViemKeeperGateway(
             address: getAddress(rewardAsset),
             abi: ERC20_ABI,
             functionName: 'balanceOf',
-            args: [config.contracts.hardAssetFiller],
+            args: [contracts.hardAssetFiller],
           }),
         ),
       ]);
@@ -314,7 +350,7 @@ export function createViemKeeperGateway(
         async (client, tx) => {
           const { request } = await publicClient.simulateContract({
             account: account!,
-            address: config.contracts.dividendVault,
+            address: contracts.dividendVault,
             abi: HARD_ASSET_DIVIDEND_VAULT_ABI,
             functionName: 'convertAndDistribute',
             args: [
@@ -336,7 +372,7 @@ export function createViemKeeperGateway(
         async (client, tx) => {
           const { request } = await publicClient.simulateContract({
             account: account!,
-            address: config.contracts.dividendVault,
+            address: contracts.dividendVault,
             abi: HARD_ASSET_DIVIDEND_VAULT_ABI,
             functionName: 'emergencyConvertWithTwap',
             args: [getAddress(token)],
@@ -355,7 +391,7 @@ export function createViemKeeperGateway(
       async (client, tx) => {
         const { request } = await publicClient.simulateContract({
           account: account!,
-          address: config.contracts.launchHook,
+          address: contracts.launchHook,
           abi: LAUNCH_HOOK_ABI,
           functionName: 'flushArenaPot',
           args: [epoch],
@@ -374,7 +410,7 @@ export function createViemKeeperGateway(
       const [pour, treasury] = await Promise.all([
         boundedRead(() =>
           publicClient.readContract({
-            address: config.contracts.launchHook,
+            address: contracts.launchHook,
             abi: LAUNCH_HOOK_ABI,
             functionName: 'pendingPourFees',
             args: [addr],
@@ -382,7 +418,7 @@ export function createViemKeeperGateway(
         ),
         boundedRead(() =>
           publicClient.readContract({
-            address: config.contracts.launchHook,
+            address: contracts.launchHook,
             abi: LAUNCH_HOOK_ABI,
             functionName: 'pendingTreasuryFees',
             args: [addr],
@@ -394,7 +430,7 @@ export function createViemKeeperGateway(
     getPendingArenaPot: (epoch) =>
       boundedRead(() =>
         publicClient.readContract({
-          address: config.contracts.launchHook,
+          address: contracts.launchHook,
           abi: LAUNCH_HOOK_ABI,
           functionName: 'pendingArenaPot',
           args: [epoch],
@@ -403,7 +439,7 @@ export function createViemKeeperGateway(
     getPendingPoolCreatorFees: (poolId) =>
       boundedRead(() =>
         publicClient.readContract({
-          address: config.contracts.launchHook,
+          address: contracts.launchHook,
           abi: LAUNCH_HOOK_ABI,
           functionName: 'pendingPoolCreatorFees',
           args: [poolId],
@@ -412,7 +448,7 @@ export function createViemKeeperGateway(
     getPendingReferralFees: (referrer, quoteAsset) =>
       boundedRead(() =>
         publicClient.readContract({
-          address: config.contracts.launchHook,
+          address: contracts.launchHook,
           abi: LAUNCH_HOOK_ABI,
           functionName: 'pendingReferralFees',
           args: [getAddress(referrer), getAddress(quoteAsset)],
@@ -422,7 +458,7 @@ export function createViemKeeperGateway(
       const [pending, lastBuybackAt] = await Promise.all([
         boundedRead(() =>
           publicClient.readContract({
-            address: config.contracts.launchHook,
+            address: contracts.launchHook,
             abi: LAUNCH_HOOK_ABI,
             functionName: 'tokenBuybackPending',
             args: [getAddress(token), getAddress(quoteAsset)],
@@ -430,7 +466,7 @@ export function createViemKeeperGateway(
         ),
         boundedRead(() =>
           publicClient.readContract({
-            address: config.contracts.launchHook,
+            address: contracts.launchHook,
             abi: LAUNCH_HOOK_ABI,
             functionName: 'lastTokenBuybackAt',
             args: [getAddress(token)],
@@ -446,7 +482,7 @@ export function createViemKeeperGateway(
         async (client, tx) => {
           const { request } = await publicClient.simulateContract({
             account: account!,
-            address: config.contracts.launchHook,
+            address: contracts.launchHook,
             abi: LAUNCH_HOOK_ABI,
             functionName: 'flushProtocolFees',
             args: [getAddress(quoteAsset)],
@@ -464,7 +500,7 @@ export function createViemKeeperGateway(
         async (client, tx) => {
           const { request } = await publicClient.simulateContract({
             account: account!,
-            address: config.contracts.launchHook,
+            address: contracts.launchHook,
             abi: LAUNCH_HOOK_ABI,
             functionName: 'flushPoolCreatorFees',
             args: [poolId],
@@ -481,7 +517,7 @@ export function createViemKeeperGateway(
         async (client, tx) => {
           const { request } = await publicClient.simulateContract({
             account: account!,
-            address: config.contracts.launchHook,
+            address: contracts.launchHook,
             abi: LAUNCH_HOOK_ABI,
             functionName: 'flushReferralFees',
             args: [getAddress(referrer), getAddress(quoteAsset)],
@@ -498,7 +534,7 @@ export function createViemKeeperGateway(
         async (client, tx) => {
           const { request } = await publicClient.simulateContract({
             account: account!,
-            address: config.contracts.launchHook,
+            address: contracts.launchHook,
             abi: LAUNCH_HOOK_ABI,
             functionName: 'executeTokenBuybackBurn',
             args: [getAddress(params.token), params.clipAmount, params.minTokenOut, params.deadline],
@@ -518,7 +554,7 @@ export function createViemKeeperGateway(
         await Promise.all([
           boundedRead(() =>
             publicClient.readContract({
-              address: config.contracts.dailyArena,
+              address: contracts.dailyArena,
               abi: DAILY_ARENA_ABI,
               functionName: 'epochFinalized',
               args: [epoch],
@@ -526,7 +562,7 @@ export function createViemKeeperGateway(
           ),
           boundedRead(() =>
             publicClient.readContract({
-              address: config.contracts.dailyArena,
+              address: contracts.dailyArena,
               abi: DAILY_ARENA_ABI,
               functionName: 'epochPot',
               args: [epoch],
@@ -534,7 +570,7 @@ export function createViemKeeperGateway(
           ),
           boundedRead(() =>
             publicClient.readContract({
-              address: config.contracts.dailyArena,
+              address: contracts.dailyArena,
               abi: DAILY_ARENA_ABI,
               functionName: 'leadingToken',
               args: [epoch],
@@ -542,7 +578,7 @@ export function createViemKeeperGateway(
           ),
           boundedRead(() =>
             publicClient.readContract({
-              address: config.contracts.dailyArena,
+              address: contracts.dailyArena,
               abi: DAILY_ARENA_ABI,
               functionName: 'leadingTokenScore',
               args: [epoch],
@@ -550,16 +586,16 @@ export function createViemKeeperGateway(
           ),
           boundedRead(() =>
             publicClient.readContract({
-              address: config.contracts.dailyArena,
+              address: contracts.dailyArena,
               abi: DAILY_ARENA_ABI,
               functionName: 'getTopReferrers',
               args: [epoch],
             }),
           ),
-          config.contracts.launchHook !== zeroAddress
+          contracts.launchHook !== zeroAddress
             ? boundedRead(() =>
                 publicClient.readContract({
-                  address: config.contracts.launchHook,
+                  address: contracts.launchHook,
                   abi: LAUNCH_HOOK_ABI,
                   functionName: 'pendingArenaPot',
                   args: [epoch],
@@ -580,7 +616,7 @@ export function createViemKeeperGateway(
     getTokenScore: (epoch, token) =>
       boundedRead(() =>
         publicClient.readContract({
-          address: config.contracts.dailyArena,
+          address: contracts.dailyArena,
           abi: DAILY_ARENA_ABI,
           functionName: 'tokenScore',
           args: [epoch, getAddress(token)],
@@ -589,7 +625,7 @@ export function createViemKeeperGateway(
     getReferrerScore: (epoch, referrer) =>
       boundedRead(() =>
         publicClient.readContract({
-          address: config.contracts.dailyArena,
+          address: contracts.dailyArena,
           abi: DAILY_ARENA_ABI,
           functionName: 'referrerScore',
           args: [epoch, getAddress(referrer)],
@@ -601,7 +637,7 @@ export function createViemKeeperGateway(
         async (client, tx) => {
           const { request } = await publicClient.simulateContract({
             account: account!,
-            address: config.contracts.dailyArena,
+            address: contracts.dailyArena,
             abi: DAILY_ARENA_ABI,
             functionName: 'proposeTokenWinner',
             args: [epoch, getAddress(token)],
@@ -618,7 +654,7 @@ export function createViemKeeperGateway(
         async (client, tx) => {
           const { request } = await publicClient.simulateContract({
             account: account!,
-            address: config.contracts.dailyArena,
+            address: contracts.dailyArena,
             abi: DAILY_ARENA_ABI,
             functionName: 'proposeTopReferrer',
             args: [epoch, getAddress(referrer)],
@@ -635,7 +671,7 @@ export function createViemKeeperGateway(
         async (client, tx) => {
           const { request } = await publicClient.simulateContract({
             account: account!,
-            address: config.contracts.dailyArena,
+            address: contracts.dailyArena,
             abi: DAILY_ARENA_ABI,
             functionName: 'finalizeEpoch',
             args: [epoch],
@@ -651,10 +687,10 @@ export function createViemKeeperGateway(
 
   const arenaAssetGateway: ArenaAssetLoopGateway = {
     getPendingHookArenaAssetPot: (asset) =>
-      config.contracts.launchHook !== zeroAddress
+      contracts.launchHook !== zeroAddress
         ? boundedRead(() =>
             publicClient.readContract({
-              address: config.contracts.launchHook,
+              address: contracts.launchHook,
               abi: LAUNCH_HOOK_ABI,
               functionName: 'pendingArenaAssetPot',
               args: [getAddress(asset)],
@@ -662,10 +698,10 @@ export function createViemKeeperGateway(
           )
         : Promise.resolve(0n),
     getPendingArenaAssetPot: (asset) =>
-      config.contracts.dailyArena !== zeroAddress
+      contracts.dailyArena !== zeroAddress
         ? boundedRead(() =>
             publicClient.readContract({
-              address: config.contracts.dailyArena,
+              address: contracts.dailyArena,
               abi: DAILY_ARENA_ABI,
               functionName: 'pendingAssetPot',
               args: [getAddress(asset)],
@@ -675,7 +711,7 @@ export function createViemKeeperGateway(
     async getArenaAssetConfig(asset) {
       const cfg = await boundedRead(() =>
         publicClient.readContract({
-          address: config.contracts.dailyArena,
+          address: contracts.dailyArena,
           abi: DAILY_ARENA_ABI,
           functionName: 'getArenaAssetConfig',
           args: [getAddress(asset)],
@@ -692,7 +728,7 @@ export function createViemKeeperGateway(
     async quoteSafeAssetToHypeMinOut(asset, clipAmount) {
       const res = await boundedRead(() =>
         publicClient.readContract({
-          address: config.contracts.dailyArena,
+          address: contracts.dailyArena,
           abi: DAILY_ARENA_ABI,
           functionName: 'quoteSafeAssetToHypeMinOut',
           args: [getAddress(asset), clipAmount],
@@ -703,7 +739,7 @@ export function createViemKeeperGateway(
     async quoteSafeHypeToAssetMinOut(asset, clipAmount) {
       const res = await boundedRead(() =>
         publicClient.readContract({
-          address: config.contracts.dailyArena,
+          address: contracts.dailyArena,
           abi: DAILY_ARENA_ABI,
           functionName: 'quoteSafeHypeToAssetMinOut',
           args: [getAddress(asset), clipAmount],
@@ -712,10 +748,10 @@ export function createViemKeeperGateway(
       return { safeMinAssetOut: res[0], spotAssetOut: res[1] };
     },
     async getCollarBounds(asset) {
-      if (config.contracts.assetRegistry === zeroAddress) return null;
+      if (contracts.assetRegistry === zeroAddress) return null;
       const res = await boundedRead(() =>
         publicClient.readContract({
-          address: config.contracts.assetRegistry,
+          address: contracts.assetRegistry,
           abi: ASSET_REGISTRY_ABI,
           functionName: 'getCollarBounds',
           args: [zeroAddress, getAddress(asset)],
@@ -730,7 +766,7 @@ export function createViemKeeperGateway(
       boundedRead(() =>
         publicClient.estimateContractGas({
           account: account?.address ?? config.keeperAddress ?? undefined,
-          address: config.contracts.dailyArena,
+          address: contracts.dailyArena,
           abi: DAILY_ARENA_ABI,
           functionName: 'convertAssetToHype',
           args: [getAddress(params.asset), params.clipAmount, params.minHypeOut, params.deadline],
@@ -740,7 +776,7 @@ export function createViemKeeperGateway(
       await boundedRead(() =>
         publicClient.simulateContract({
           account: account ?? config.keeperAddress ?? undefined,
-          address: config.contracts.dailyArena,
+          address: contracts.dailyArena,
           abi: DAILY_ARENA_ABI,
           functionName: 'convertAssetToHype',
           args: [getAddress(params.asset), params.clipAmount, params.minHypeOut, params.deadline],
@@ -752,7 +788,7 @@ export function createViemKeeperGateway(
         async (client, tx) => {
           const { request } = await publicClient.simulateContract({
             account: account!,
-            address: config.contracts.launchHook,
+            address: contracts.launchHook,
             abi: LAUNCH_HOOK_ABI,
             functionName: 'flushArenaAssetPot',
             args: [getAddress(asset)],
@@ -767,14 +803,14 @@ export function createViemKeeperGateway(
     async sendConvertAssetToHype(params) {
       const potBefore = await boundedRead(() =>
         publicClient.readContract({
-          address: config.contracts.dailyArena,
+          address: contracts.dailyArena,
           abi: DAILY_ARENA_ABI,
           functionName: 'currentEpoch',
         }),
       ).then((epoch) =>
         boundedRead(() =>
           publicClient.readContract({
-            address: config.contracts.dailyArena,
+            address: contracts.dailyArena,
             abi: DAILY_ARENA_ABI,
             functionName: 'epochPot',
             args: [epoch],
@@ -785,7 +821,7 @@ export function createViemKeeperGateway(
         async (client, tx) => {
           const { request } = await publicClient.simulateContract({
             account: account!,
-            address: config.contracts.dailyArena,
+            address: contracts.dailyArena,
             abi: DAILY_ARENA_ABI,
             functionName: 'convertAssetToHype',
             args: [getAddress(params.asset), params.clipAmount, params.minHypeOut, params.deadline],
@@ -804,14 +840,14 @@ export function createViemKeeperGateway(
         gasUsed = receipt.gasUsed;
         const epochNow = await boundedRead(() =>
           publicClient.readContract({
-            address: config.contracts.dailyArena,
+            address: contracts.dailyArena,
             abi: DAILY_ARENA_ABI,
             functionName: 'currentEpoch',
           }),
         );
         const potAfter = await boundedRead(() =>
           publicClient.readContract({
-            address: config.contracts.dailyArena,
+            address: contracts.dailyArena,
             abi: DAILY_ARENA_ABI,
             functionName: 'epochPot',
             args: [epochNow],
@@ -828,7 +864,7 @@ export function createViemKeeperGateway(
     getPendingWinnerBuybackHype: (winner) =>
       boundedRead(() =>
         publicClient.readContract({
-          address: config.contracts.dailyArena,
+          address: contracts.dailyArena,
           abi: DAILY_ARENA_ABI,
           functionName: 'pendingWinnerBuybackHype',
           args: [getAddress(winner)],
@@ -837,7 +873,7 @@ export function createViemKeeperGateway(
     getTokenQuoteAsset: (winner) =>
       boundedRead(() =>
         publicClient.readContract({
-          address: config.contracts.dailyArena,
+          address: contracts.dailyArena,
           abi: DAILY_ARENA_ABI,
           functionName: 'tokenQuoteAsset',
           args: [getAddress(winner)],
@@ -851,7 +887,7 @@ export function createViemKeeperGateway(
       await boundedRead(() =>
         publicClient.simulateContract({
           account: account ?? config.keeperAddress ?? undefined,
-          address: config.contracts.dailyArena,
+          address: contracts.dailyArena,
           abi: DAILY_ARENA_ABI,
           functionName: 'dispatchWinnerBuyback',
           args: [getAddress(params.winner), params.clipAmount, params.minQuoteOut, params.deadline],
@@ -863,7 +899,7 @@ export function createViemKeeperGateway(
         async (client, tx) => {
           const { request } = await publicClient.simulateContract({
             account: account!,
-            address: config.contracts.dailyArena,
+            address: contracts.dailyArena,
             abi: DAILY_ARENA_ABI,
             functionName: 'dispatchWinnerBuyback',
             args: [getAddress(params.winner), params.clipAmount, params.minQuoteOut, params.deadline],
@@ -879,6 +915,19 @@ export function createViemKeeperGateway(
 
   const buybackGateway: BuybackLoopGateway = {
     async getVaultState(): Promise<PourBuybackOnChainState> {
+      if (contracts.pourBuybackVault === zeroAddress) {
+        return {
+          configLocked: false,
+          pourToken: zeroAddress,
+          pourPoolId: zeroHash,
+          pourQuoteAsset: zeroAddress,
+          pendingHype: 0n,
+          maxClipHype: 0n,
+          cooldownSeconds: 0,
+          lastBurnAt: 0,
+          whype: zeroAddress,
+        };
+      }
       const [
         configLocked,
         pourToken,
@@ -892,63 +941,63 @@ export function createViemKeeperGateway(
       ] = await Promise.all([
           boundedRead(() =>
             publicClient.readContract({
-              address: config.contracts.pourBuybackVault,
+              address: contracts.pourBuybackVault,
               abi: POUR_BUYBACK_VAULT_ABI,
               functionName: 'configLocked',
             }),
           ),
           boundedRead(() =>
             publicClient.readContract({
-              address: config.contracts.pourBuybackVault,
+              address: contracts.pourBuybackVault,
               abi: POUR_BUYBACK_VAULT_ABI,
               functionName: 'pourToken',
             }),
           ),
           boundedRead(() =>
             publicClient.readContract({
-              address: config.contracts.pourBuybackVault,
+              address: contracts.pourBuybackVault,
               abi: POUR_BUYBACK_VAULT_ABI,
               functionName: 'pourPoolId',
             }),
           ),
           boundedRead(() =>
             publicClient.readContract({
-              address: config.contracts.pourBuybackVault,
+              address: contracts.pourBuybackVault,
               abi: POUR_BUYBACK_VAULT_ABI,
               functionName: 'pourQuoteAsset',
             }),
           ),
           boundedRead(() =>
             publicClient.readContract({
-              address: config.contracts.pourBuybackVault,
+              address: contracts.pourBuybackVault,
               abi: POUR_BUYBACK_VAULT_ABI,
               functionName: 'pendingHype',
             }),
           ),
           boundedRead(() =>
             publicClient.readContract({
-              address: config.contracts.pourBuybackVault,
+              address: contracts.pourBuybackVault,
               abi: POUR_BUYBACK_VAULT_ABI,
               functionName: 'maxClipHype',
             }),
           ),
           boundedRead(() =>
             publicClient.readContract({
-              address: config.contracts.pourBuybackVault,
+              address: contracts.pourBuybackVault,
               abi: POUR_BUYBACK_VAULT_ABI,
               functionName: 'cooldownSeconds',
             }),
           ),
           boundedRead(() =>
             publicClient.readContract({
-              address: config.contracts.pourBuybackVault,
+              address: contracts.pourBuybackVault,
               abi: POUR_BUYBACK_VAULT_ABI,
               functionName: 'lastBurnAt',
             }),
           ),
           boundedRead(() =>
             publicClient.readContract({
-              address: config.contracts.pourBuybackVault,
+              address: contracts.pourBuybackVault,
               abi: POUR_BUYBACK_VAULT_ABI,
               functionName: 'whype',
             }),
@@ -967,11 +1016,14 @@ export function createViemKeeperGateway(
       };
     },
     async getPendingErc20State(asset: Address) {
+      if (contracts.pourBuybackVault === zeroAddress) {
+        return { pending: 0n, lastConvertAt: 0 };
+      }
       const addr = getAddress(asset);
       const [pending, lastConvertAt] = await Promise.all([
         boundedRead(() =>
           publicClient.readContract({
-            address: config.contracts.pourBuybackVault,
+            address: contracts.pourBuybackVault,
             abi: POUR_BUYBACK_VAULT_ABI,
             functionName: 'pendingErc20',
             args: [addr],
@@ -979,7 +1031,7 @@ export function createViemKeeperGateway(
         ),
         boundedRead(() =>
           publicClient.readContract({
-            address: config.contracts.pourBuybackVault,
+            address: contracts.pourBuybackVault,
             abi: POUR_BUYBACK_VAULT_ABI,
             functionName: 'lastConvertAt',
             args: [addr],
@@ -1006,7 +1058,7 @@ export function createViemKeeperGateway(
         async (client, tx) => {
           const { request } = await publicClient.simulateContract({
             account: account!,
-            address: config.contracts.pourBuybackVault,
+            address: contracts.pourBuybackVault,
             abi: POUR_BUYBACK_VAULT_ABI,
             functionName: 'convertErc20ToHype',
             args: [getAddress(params.asset), params.clipAmount, params.minHypeOut, params.deadline],
@@ -1023,7 +1075,7 @@ export function createViemKeeperGateway(
         async (client, tx) => {
           const { request } = await publicClient.simulateContract({
             account: account!,
-            address: config.contracts.pourBuybackVault,
+            address: contracts.pourBuybackVault,
             abi: POUR_BUYBACK_VAULT_ABI,
             functionName: 'convertHypeToPourQuote',
             args: [params.clipAmount, params.minQuoteOut, params.deadline],
@@ -1040,7 +1092,7 @@ export function createViemKeeperGateway(
         async (client, tx) => {
           const { request } = await publicClient.simulateContract({
             account: account!,
-            address: config.contracts.pourBuybackVault,
+            address: contracts.pourBuybackVault,
             abi: POUR_BUYBACK_VAULT_ABI,
             functionName: 'executeBuybackBurn',
             args: [params.clipAmount, params.minPourOut, params.deadline],
@@ -1067,23 +1119,23 @@ export function createViemKeeperGateway(
       return decodeV4SqrtPriceX96(slot0Word);
     },
     async getInventoryBalance(rewardAsset: Address): Promise<bigint> {
-      if (config.contracts.hardAssetFiller === zeroAddress || rewardAsset === zeroAddress) return 0n;
+      if (contracts.hardAssetFiller === zeroAddress || rewardAsset === zeroAddress) return 0n;
       return boundedRead(() =>
         publicClient.readContract({
           address: getAddress(rewardAsset),
           abi: ERC20_ABI,
           functionName: 'balanceOf',
-          args: [config.contracts.hardAssetFiller],
+          args: [contracts.hardAssetFiller],
         }),
       );
     },
     async getRateBounds(quoteAsset: Address, rewardAsset: Address) {
-      if (config.contracts.hardAssetFiller === zeroAddress) {
+      if (contracts.hardAssetFiller === zeroAddress) {
         return { minRateE18: 0n, maxRateE18: 0n };
       }
       const res = await boundedRead(() =>
         publicClient.readContract({
-          address: config.contracts.hardAssetFiller,
+          address: contracts.hardAssetFiller,
           abi: HARD_ASSET_FILLER_ABI,
           functionName: 'effectiveRateBounds',
           args: [getAddress(quoteAsset), getAddress(rewardAsset)],
@@ -1092,12 +1144,12 @@ export function createViemKeeperGateway(
       return { minRateE18: res[0], maxRateE18: res[1] };
     },
     async getRate(quoteAsset: Address, rewardAsset: Address) {
-      if (config.contracts.hardAssetFiller === zeroAddress) {
+      if (contracts.hardAssetFiller === zeroAddress) {
         return { rewardPerQuoteE18: 0n, updatedAt: 0, maxAge: 0, spreadBps: 0 };
       }
       const res = await boundedRead(() =>
         publicClient.readContract({
-          address: config.contracts.hardAssetFiller,
+          address: contracts.hardAssetFiller,
           abi: HARD_ASSET_FILLER_ABI,
           functionName: 'rates',
           args: [getAddress(quoteAsset), getAddress(rewardAsset)],
@@ -1111,10 +1163,10 @@ export function createViemKeeperGateway(
       };
     },
     async getPairRoute(quoteAsset: Address, rewardAsset: Address) {
-      if (config.contracts.assetRegistry === zeroAddress) return null;
+      if (contracts.assetRegistry === zeroAddress) return null;
       const route = await boundedRead(() =>
         publicClient.readContract({
-          address: config.contracts.assetRegistry,
+          address: contracts.assetRegistry,
           abi: ASSET_REGISTRY_ABI,
           functionName: 'getPairRoute',
           args: [getAddress(quoteAsset), getAddress(rewardAsset)],
@@ -1131,7 +1183,7 @@ export function createViemKeeperGateway(
         async (client, tx) => {
           const { request } = await publicClient.simulateContract({
             account: account!,
-            address: config.contracts.hardAssetFiller,
+            address: contracts.hardAssetFiller,
             abi: HARD_ASSET_FILLER_ABI,
             functionName: 'setRate',
             args: [
@@ -1167,12 +1219,13 @@ export function createViemKeeperGateway(
   };
 }
 
-/** Aggregates recent indexed `HardAssetFiller.Filled` rows per reward asset from Postgres. */
+/** Aggregates recent indexed `HardAssetFiller.Filled` rows per reward asset for a deployment from Postgres. */
 export async function queryRecentFillerFillsSummary<
   TQueryResult extends PgQueryResultHKT = PostgresJsQueryResultHKT,
 >(
   db: PgDatabase<TQueryResult, typeof schema>,
   windowStartTimestamp: number,
+  deploymentId: string = DEFAULT_DEPLOYMENT_ID,
 ): Promise<Map<Address, FillerRecentFillsStats>> {
   const rows = await db
     .select({
@@ -1180,7 +1233,12 @@ export async function queryRecentFillerFillsSummary<
       rewardOut: fillerFills.rewardOut,
     })
     .from(fillerFills)
-    .where(gte(fillerFills.blockTimestamp, windowStartTimestamp));
+    .where(
+      and(
+        eq(fillerFills.deployment, deploymentId),
+        gte(fillerFills.blockTimestamp, windowStartTimestamp),
+      ),
+    );
 
   const summary = new Map<Address, { count: number; totalRewardOut: bigint }>();
   for (const row of rows) {
@@ -1196,12 +1254,16 @@ export async function queryRecentFillerFillsSummary<
 
 export const MAX_KEEPER_TARGET_TOKENS = 5_000;
 export const MAX_KEEPER_REFERRAL_TARGETS = 1_000;
+export const MAX_KEEPER_MISSED_ARENA_EPOCHS = 365;
 
-/** Reads active pools, tokens, referrers, and unfinalized arena epochs from the indexed PostgreSQL database. */
+/** Reads active pools, tokens, referrers, and unfinalized arena epochs for a deployment from PostgreSQL. */
 export class PostgresKeeperTargetsProvider<TQueryResult extends PgQueryResultHKT = PostgresJsQueryResultHKT>
   implements KeeperTargetsProvider
 {
-  constructor(private readonly db: PgDatabase<TQueryResult, typeof schema>) {}
+  constructor(
+    private readonly db: PgDatabase<TQueryResult, typeof schema>,
+    private readonly deploymentId: string = DEFAULT_DEPLOYMENT_ID,
+  ) {}
 
   async getTargets(nowSeconds: number): Promise<KeeperTargetsSnapshot> {
     // shortcut: capped at 5,000 tokens per tick, switch to event-driven dirty tracking if total launches exceed 5,000
@@ -1213,6 +1275,7 @@ export class PostgresKeeperTargetsProvider<TQueryResult extends PgQueryResultHKT
         vaultMode: tokens.vaultMode,
       })
       .from(tokens)
+      .where(eq(tokens.deployment, this.deploymentId))
       .orderBy(desc(tokens.volume24hUsd), desc(tokens.launchedAt))
       .limit(MAX_KEEPER_TARGET_TOKENS);
 
@@ -1251,7 +1314,7 @@ export class PostgresKeeperTargetsProvider<TQueryResult extends PgQueryResultHKT
         quoteAsset: swaps.quoteAsset,
       })
       .from(swaps)
-      .where(isNotNull(swaps.referrer))
+      .where(and(eq(swaps.deployment, this.deploymentId), isNotNull(swaps.referrer)))
       .limit(MAX_KEEPER_REFERRAL_TARGETS);
 
     const refKeys = new Set<string>();
@@ -1273,22 +1336,32 @@ export class PostgresKeeperTargetsProvider<TQueryResult extends PgQueryResultHKT
       epochSet.add(currentEpoch - 1n);
     }
 
+    // Catch up every missed unfinalized past Arena epoch with a non-zero pot in ascending order
     const unfinalizedEpochs = await this.db
       .select({ epoch: dailyArenaEpochs.epoch })
       .from(dailyArenaEpochs)
-      .where(and(eq(dailyArenaEpochs.finalized, false), gt(dailyArenaEpochs.potHype, '0')))
-      .orderBy(desc(dailyArenaEpochs.epoch))
-      .limit(10);
+      .where(
+        and(
+          eq(dailyArenaEpochs.deployment, this.deploymentId),
+          eq(dailyArenaEpochs.finalized, false),
+          lt(dailyArenaEpochs.epoch, currentEpoch.toString()),
+          gt(dailyArenaEpochs.potHype, '0'),
+        ),
+      )
+      .orderBy(asc(dailyArenaEpochs.epoch))
+      .limit(MAX_KEEPER_MISSED_ARENA_EPOCHS);
     for (const row of unfinalizedEpochs) {
       try {
         const ep = BigInt(row.epoch);
-        if (ep <= currentEpoch) {
+        if (ep < currentEpoch) {
           epochSet.add(ep);
         }
       } catch {
         // Ignore malformed epoch rows
       }
     }
+
+    const arenaEpochs = [...epochSet].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
     const prevEpochStr = (currentEpoch > 0n ? currentEpoch - 1n : 0n).toString();
     const arenaEntries = await this.db
@@ -1297,7 +1370,7 @@ export class PostgresKeeperTargetsProvider<TQueryResult extends PgQueryResultHKT
         address: dailyArenaEntries.address,
       })
       .from(dailyArenaEntries)
-      .where(eq(dailyArenaEntries.epoch, prevEpochStr))
+      .where(and(eq(dailyArenaEntries.deployment, this.deploymentId), eq(dailyArenaEntries.epoch, prevEpochStr)))
       .orderBy(desc(dailyArenaEntries.score))
       .limit(50);
 
@@ -1318,7 +1391,7 @@ export class PostgresKeeperTargetsProvider<TQueryResult extends PgQueryResultHKT
     return {
       quoteAssets,
       erc20QuoteAssets,
-      arenaEpochs: [...epochSet],
+      arenaEpochs,
       poolIds,
       referralTargets,
       dividendTokens,

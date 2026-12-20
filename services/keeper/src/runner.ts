@@ -1,10 +1,17 @@
-import { CHALLENGE_WINDOW, EPOCH_DURATION } from '@pour/shared';
+import { CHALLENGE_WINDOW, DEFAULT_DEPLOYMENT_ID, EPOCH_DURATION } from '@pour/shared';
 import { type Address } from 'viem';
 import { type GasCheckResult, LowGasAlerter } from './alerts.js';
 import { DEFAULT_KEEPER_STALL_ALERT_SECONDS } from './config.js';
 import { formatKeeperError } from './errors.js';
 
 export const CONVERSION_STALL_ALERT_KEY = 'keeper:conversion_stall';
+const STALL_LOG_COOLDOWN_SECONDS = 900;
+
+/** Returns the deployment-scoped ops alert key for keeper 6-hour liveness stall alerts. */
+export function keeperStallAlertKey(deploymentId: string): string {
+  return `keeper:stall:${deploymentId}`;
+}
+
 /** Run non-HYPE Arena conversion sweep in the final 5 minutes before UTC midnight so fees score in the closing epoch. */
 export const PRE_EPOCH_END_SWEEP_WINDOW_SECONDS = 300;
 import { type ArenaActionReport, type ArenaLoopGateway, runArenaLoop } from './arenaLoop.js';
@@ -63,6 +70,7 @@ export interface KeeperTickReport {
 }
 
 export interface KeeperRunnerOptions {
+  readonly deploymentId?: string;
   readonly keeperAddress: Address | null;
   readonly getKeeperBalance: (address: Address) => Promise<bigint>;
   readonly lowGasAlerter: LowGasAlerter;
@@ -86,6 +94,7 @@ export interface KeeperRunnerOptions {
   readonly dryRun: boolean;
   readonly enableEmergencyFallback?: boolean;
   readonly stallAlertSeconds?: number;
+  readonly logger?: { warn(message: string): void };
   readonly now?: () => number;
   readonly getChainTimestamp?: () => Promise<number>;
   readonly onTickComplete?: (report: KeeperTickReport) => void;
@@ -122,17 +131,28 @@ function hasActiveArenaChallengeWindow(
   return false;
 }
 
-/** Coordinates all 4 keeper settlement loops and low-gas ops alerts with strict non-overlapping execution. */
+/** Coordinates all keeper settlement loops and low-gas/stall ops alerts with strict non-overlapping execution. */
 export class KeeperRunner {
+  readonly deploymentId: string;
+  private readonly logger: { warn(message: string): void };
   private timer: ReturnType<typeof setInterval> | null = null;
   private runningTick = false;
   private activeTickPromise: Promise<KeeperTickReport> | null = null;
   private lastTxSentAtSeconds: number | null = null;
+  private stallAlertActive = false;
+  private lastStallLogAtSeconds: number | null = null;
   private readonly arenaAssetSkipTracker = new Map<Address, ArenaAssetSkipTrackerEntry>();
   private readonly winnerBuybackSkipTracker = new Map<Address, ArenaAssetSkipTrackerEntry>();
   private readonly collarEdgeAlertActive = new Set<Address>();
 
-  constructor(private readonly options: KeeperRunnerOptions) {}
+  constructor(private readonly options: KeeperRunnerOptions) {
+    this.deploymentId = options.deploymentId ?? DEFAULT_DEPLOYMENT_ID;
+    this.logger = options.logger ?? console;
+  }
+
+  private scopeAlertKey(key?: string): string | undefined {
+    return key ? `${this.deploymentId}:${key}` : undefined;
+  }
 
   private nowSeconds(): number {
     return (this.options.now ?? (() => Math.floor(Date.now() / 1000)))();
@@ -197,48 +217,7 @@ export class KeeperRunner {
       targets = await this.options.targetsProvider.getTargets(startedAt);
     } catch (error: unknown) {
       errors.push(`targets: ${formatKeeperError(error)}`);
-      const sentTxThisTick =
-      hookActions.some((a) => Boolean(a.txHash)) ||
-      dividendActions.some((a) => Boolean(a.txHash)) ||
-      arenaActions.some((a) => Boolean(a.txHash)) ||
-      arenaAssetActions.some((a) => Boolean(a.txHash)) ||
-      buybackActions.some((a) => Boolean(a.txHash)) ||
-      fillerActions.some((a) => Boolean(a.txHash));
-    const pendingConversionCount = dividendActions.filter(
-      (a) =>
-        a.action === 'dry_run_convert' ||
-        a.action === 'dry_run_emergency' ||
-        a.action === 'skipped_cooldown' ||
-        a.action === 'skipped_zero_min_out' ||
-        (a.action === 'failed' && a.clipAmount !== undefined && a.clipAmount > 0n),
-    ).length;
-    const stallCheckNow = tickNow();
-    if (sentTxThisTick) {
-      this.lastTxSentAtSeconds = stallCheckNow;
-      try {
-        await this.options.lowGasAlerter.resolveOpsAlert(
-          CONVERSION_STALL_ALERT_KEY,
-          'keeper transaction landed',
-        );
-      } catch {
-        // Ops alerting must never abort keeper tick scheduling
-      }
-    } else if (pendingConversionCount > 0) {
-      const stallAlertSeconds = this.options.stallAlertSeconds ?? DEFAULT_KEEPER_STALL_ALERT_SECONDS;
-      const stalledSeconds = stallCheckNow - this.lastTxSentAtSeconds;
-      if (stalledSeconds >= stallAlertSeconds) {
-        try {
-          await this.options.lowGasAlerter.sendOpsAlert(
-            `[ALERT][keeper] No keeper transaction sent for ${stalledSeconds}s while ${pendingConversionCount} dividend conversion(s) are pending`,
-            CONVERSION_STALL_ALERT_KEY,
-          );
-        } catch {
-          // Ops alerting must never abort keeper tick scheduling
-        }
-      }
-    }
-
-    const finishedAt = this.nowSeconds();
+      const finishedAt = this.nowSeconds();
       const report: KeeperTickReport = {
         startedAt,
         finishedAt,
@@ -273,10 +252,10 @@ export class KeeperRunner {
           collarEdgeAlertActive: this.collarEdgeAlertActive,
           now: tickNow,
           onAlert: async (message, key) => {
-            await this.options.lowGasAlerter.sendOpsAlert(message, key);
+            await this.options.lowGasAlerter.sendOpsAlert(message, this.scopeAlertKey(key));
           },
           onResolveAlert: async (key, message) => {
-            await this.options.lowGasAlerter.resolveOpsAlert(key, message);
+            await this.options.lowGasAlerter.resolveOpsAlert(this.scopeAlertKey(key) ?? key, message);
           },
         });
       } catch (error: unknown) {
@@ -301,10 +280,10 @@ export class KeeperRunner {
         dryRun: this.options.dryRun,
         now: tickNow,
         onAlert: async (message, key) => {
-          await this.options.lowGasAlerter.sendOpsAlert(message, key);
+          await this.options.lowGasAlerter.sendOpsAlert(message, this.scopeAlertKey(key));
         },
         onResolveAlert: async (key, message) => {
-          await this.options.lowGasAlerter.resolveOpsAlert(key, message);
+          await this.options.lowGasAlerter.resolveOpsAlert(this.scopeAlertKey(key) ?? key, message);
         },
       });
     } catch (error: unknown) {
@@ -352,10 +331,10 @@ export class KeeperRunner {
             dryRun: this.options.dryRun,
             now: tickNow,
             onAlert: async (message, key) => {
-              await this.options.lowGasAlerter.sendOpsAlert(message, key);
+              await this.options.lowGasAlerter.sendOpsAlert(message, this.scopeAlertKey(key));
             },
             onResolveAlert: async (key, message) => {
-              await this.options.lowGasAlerter.resolveOpsAlert(key, message);
+              await this.options.lowGasAlerter.resolveOpsAlert(this.scopeAlertKey(key) ?? key, message);
             },
           });
           fillerActions = fillerRes.rateActions;
@@ -394,46 +373,16 @@ export class KeeperRunner {
       }
     }
 
-    const sentTxThisTick =
-      hookActions.some((a) => Boolean(a.txHash)) ||
-      dividendActions.some((a) => Boolean(a.txHash)) ||
-      arenaActions.some((a) => Boolean(a.txHash)) ||
-      arenaAssetActions.some((a) => Boolean(a.txHash)) ||
-      buybackActions.some((a) => Boolean(a.txHash)) ||
-      fillerActions.some((a) => Boolean(a.txHash));
-    const pendingConversionCount = dividendActions.filter(
-      (a) =>
-        a.action === 'dry_run_convert' ||
-        a.action === 'dry_run_emergency' ||
-        a.action === 'skipped_cooldown' ||
-        a.action === 'skipped_zero_min_out' ||
-        (a.action === 'failed' && a.clipAmount !== undefined && a.clipAmount > 0n),
-    ).length;
-    const stallCheckNow = tickNow();
-    if (sentTxThisTick) {
-      this.lastTxSentAtSeconds = stallCheckNow;
-      try {
-        await this.options.lowGasAlerter.resolveOpsAlert(
-          CONVERSION_STALL_ALERT_KEY,
-          'keeper transaction landed',
-        );
-      } catch {
-        // Ops alerting must never abort keeper tick scheduling
-      }
-    } else if (pendingConversionCount > 0) {
-      const stallAlertSeconds = this.options.stallAlertSeconds ?? DEFAULT_KEEPER_STALL_ALERT_SECONDS;
-      const stalledSeconds = stallCheckNow - this.lastTxSentAtSeconds;
-      if (stalledSeconds >= stallAlertSeconds) {
-        try {
-          await this.options.lowGasAlerter.sendOpsAlert(
-            `[ALERT][keeper] No keeper transaction sent for ${stalledSeconds}s while ${pendingConversionCount} dividend conversion(s) are pending`,
-            CONVERSION_STALL_ALERT_KEY,
-          );
-        } catch {
-          // Ops alerting must never abort keeper tick scheduling
-        }
-      }
-    }
+    await this.evaluateStallAlert({
+      stallCheckNow: tickNow(),
+      hookActions,
+      dividendActions,
+      arenaActions,
+      arenaAssetActions,
+      buybackActions,
+      fillerActions,
+      hasLoopErrors: errors.length > 0,
+    });
 
     const finishedAt = this.nowSeconds();
     const report: KeeperTickReport = {
@@ -453,6 +402,136 @@ export class KeeperRunner {
     return report;
   }
 
+  private async evaluateStallAlert(params: {
+    readonly stallCheckNow: number;
+    readonly hookActions: readonly HookActionReport[];
+    readonly dividendActions: readonly DividendActionReport[];
+    readonly arenaActions: readonly ArenaActionReport[];
+    readonly arenaAssetActions: readonly ArenaAssetActionReport[];
+    readonly buybackActions: readonly BuybackActionReport[];
+    readonly fillerActions: readonly FillerRateActionReport[];
+    readonly hasLoopErrors: boolean;
+  }): Promise<void> {
+    const sentTxThisTick =
+      params.hookActions.some((a) => Boolean(a.txHash)) ||
+      params.dividendActions.some((a) => Boolean(a.txHash)) ||
+      params.arenaActions.some((a) => Boolean(a.txHash)) ||
+      params.arenaAssetActions.some((a) => Boolean(a.txHash)) ||
+      params.buybackActions.some((a) => Boolean(a.txHash)) ||
+      params.fillerActions.some((a) => Boolean(a.txHash));
+
+    const stallKey = keeperStallAlertKey(this.deploymentId);
+
+    if (sentTxThisTick) {
+      this.lastTxSentAtSeconds = params.stallCheckNow;
+      this.stallAlertActive = false;
+      this.lastStallLogAtSeconds = null;
+      try {
+        await this.options.lowGasAlerter.resolveOpsAlert(
+          stallKey,
+          `deployment=${this.deploymentId} keeper transaction landed`,
+        );
+      } catch {
+        // Ops alerting must never abort keeper tick scheduling
+      }
+      return;
+    }
+
+    const pendingConversionCount = params.dividendActions.filter(
+      (a) =>
+        a.action === 'dry_run_convert' ||
+        a.action === 'dry_run_emergency' ||
+        a.action === 'skipped_cooldown' ||
+        a.action === 'skipped_zero_min_out' ||
+        (a.action === 'failed' && a.clipAmount !== undefined && a.clipAmount > 0n),
+    ).length;
+
+    const pendingArenaEpochs = new Set<bigint>();
+    for (const a of params.arenaActions) {
+      if (
+        a.action === 'dry_run_flush' ||
+        a.action === 'dry_run_propose_token' ||
+        a.action === 'dry_run_propose_referrer' ||
+        a.action === 'dry_run_finalize' ||
+        a.action === 'missed_window_alert' ||
+        a.action === 'failed'
+      ) {
+        pendingArenaEpochs.add(a.epoch);
+      }
+    }
+    const pendingArenaEpochCount = pendingArenaEpochs.size;
+
+    const pendingHookCount = params.hookActions.filter(
+      (a) =>
+        a.status === 'dry_run' ||
+        a.status === 'failed' ||
+        (a.status === 'skipped' && (a.reason === 'cooldown_active' || a.reason === 'zero_min_out')),
+    ).length;
+
+    const pendingArenaAssetCount = params.arenaAssetActions.filter(
+      (a) =>
+        a.status === 'dry_run' ||
+        a.status === 'skipped_no_safe_price' ||
+        a.status === 'skipped_gas_too_high' ||
+        a.status === 'skipped_impact_too_high' ||
+        a.status === 'skipped_simulation_failed' ||
+        a.status === 'failed',
+    ).length;
+
+    const totalPending =
+      pendingConversionCount + pendingArenaEpochCount + pendingHookCount + pendingArenaAssetCount;
+
+    if (totalPending > 0) {
+      const stallAlertSeconds = this.options.stallAlertSeconds ?? DEFAULT_KEEPER_STALL_ALERT_SECONDS;
+      const lastTxAt = this.lastTxSentAtSeconds ?? params.stallCheckNow;
+      const stalledSeconds = params.stallCheckNow - lastTxAt;
+      if (stalledSeconds >= stallAlertSeconds) {
+        const pendingParts: string[] = [];
+        if (pendingConversionCount > 0) {
+          pendingParts.push(`${pendingConversionCount} dividend conversion(s)`);
+        }
+        if (pendingArenaEpochCount > 0) {
+          pendingParts.push(`${pendingArenaEpochCount} unfinalized arena epoch(s)`);
+        }
+        if (pendingHookCount > 0) {
+          pendingParts.push(`${pendingHookCount} hook flush/buyback(s)`);
+        }
+        if (pendingArenaAssetCount > 0) {
+          pendingParts.push(`${pendingArenaAssetCount} arena asset conversion(s)`);
+        }
+        const alertMessage = `[ALERT][keeper] deployment=${this.deploymentId} No keeper transaction sent for ${stalledSeconds}s while ${pendingParts.join(', ')} are pending`;
+        if (
+          !this.stallAlertActive ||
+          this.lastStallLogAtSeconds === null ||
+          params.stallCheckNow - this.lastStallLogAtSeconds >= STALL_LOG_COOLDOWN_SECONDS
+        ) {
+          this.logger.warn(alertMessage);
+          this.stallAlertActive = true;
+          this.lastStallLogAtSeconds = params.stallCheckNow;
+        }
+        try {
+          await this.options.lowGasAlerter.sendOpsAlert(alertMessage, stallKey);
+        } catch {
+          // Ops alerting must never abort keeper tick scheduling
+        }
+      }
+      return;
+    }
+
+    if (!params.hasLoopErrors) {
+      this.stallAlertActive = false;
+      this.lastStallLogAtSeconds = null;
+      try {
+        await this.options.lowGasAlerter.resolveOpsAlert(
+          stallKey,
+          `deployment=${this.deploymentId} pending work cleared`,
+        );
+      } catch {
+        // Ops alerting must never abort keeper tick scheduling
+      }
+    }
+  }
+
   private notifyTickComplete(report: KeeperTickReport): void {
     try {
       this.options.onTickComplete?.(report);
@@ -463,10 +542,17 @@ export class KeeperRunner {
 
   start(): void {
     if (this.timer !== null) return;
-    void this.runOnce();
+    const runSafely = (): void => {
+      void this.runOnce().catch((error: unknown) => {
+        this.logger.warn(
+          `[keeper][runner] deployment=${this.deploymentId} unhandled tick error: ${formatKeeperError(error)}`,
+        );
+      });
+    };
+    runSafely();
     this.timer = setInterval(() => {
       if (!this.runningTick) {
-        void this.runOnce();
+        runSafely();
       }
     }, this.options.loopIntervalMs);
   }

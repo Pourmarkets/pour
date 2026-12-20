@@ -199,8 +199,8 @@ describe('Home Discovery page (/)', () => {
         expect(within(grid).queryByText('Aurelia Bullion')).not.toBeInTheDocument();
       });
 
-      // Filter by Montra CTO
-      fireEvent.click(screen.getByRole('button', { name: 'Montra CTO' }));
+      // Filter by Migrated
+      fireEvent.click(screen.getByRole('button', { name: 'Migrated' }));
       await waitFor(() => {
         const grid = screen.getByTestId('token-directory-grid');
         expect(within(grid).getByText('Jensen Compute')).toBeInTheDocument();

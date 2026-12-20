@@ -80,7 +80,7 @@ const ECONOMICS_RULES = [
     tone: 'text-[var(--pour-positive)]',
     title: '≥ 15 Unique Buyers',
     cap: '≥ 0.25 HYPE',
-    body: 'Tokens require 15+ qualifying buyers (referrers need 5+). Day-1 Montra migrations receive a 1.2x rank boost.',
+    body: 'Tokens require 15+ qualifying buyers (referrers need 5+). Day-1 migrations receive a 1.2x rank boost.',
   },
   {
     icon: RefreshCw,

@@ -177,7 +177,7 @@ describe('decodePourLog', () => {
       args: { pourToken: TOKEN, poolId: POOL_ID },
     });
     const pourData = encodeAbiParameters(parseAbiParameters('uint256 hypeSpent, uint256 pourBurned'), [1000n, 50000n]);
-    const pour = decodePourLog(makeLog(CONTRACTS.pourBuybackVault, pourTopics, pourData, 8), CONTRACTS, 1_700_000_100);
+    const pour = decodePourLog(makeLog(CONTRACTS.pourBuybackVault!, pourTopics, pourData, 8), CONTRACTS, 1_700_000_100);
     expect(pour?.kind).toBe('PourBuybackBurned');
   });
 

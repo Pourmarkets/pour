@@ -9,8 +9,8 @@ import { NativeCtoFlow } from './NativeCtoFlow';
 type CtoHubTab = 'native' | 'montra';
 
 const CTO_HUB_TABS: readonly { readonly value: CtoHubTab; readonly label: string }[] = [
-  { value: 'native', label: 'Native POUR CTO' },
-  { value: 'montra', label: 'Migrate from Montra' },
+  { value: 'native', label: 'Community takeover' },
+  { value: 'montra', label: 'Migrate a token' },
 ];
 
 function resolveInitialTab(searchParams: URLSearchParams): CtoHubTab {

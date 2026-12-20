@@ -137,6 +137,7 @@ export const TokenSummarySchema = z.object({
     .max(2048)
     .refine((value) => !value.toLowerCase().startsWith('data:'), 'Inline data URIs are forbidden in summary payloads')
     .nullable(),
+  deployment: z.string().min(1).max(32).optional(),
   pendingCto: PendingCtoTakeoverSchema.nullable().optional(),
   ctoVetoCooldownUntil: z.number().int().nonnegative().nullable().optional(),
 });
@@ -185,6 +186,7 @@ export const ArenaLeaderboardSchema = z.object({
 });
 
 export const UnclaimedXVaultSchema = z.object({
+  deployment: z.string().min(1).max(32).optional(),
   handleHash: Bytes32Schema,
   xHandle: z.string().nullable(),
   boundWallet: AddressSchema.nullable(),
@@ -203,6 +205,7 @@ export const ClaimKindSchema = z.enum(['dividend', 'social', 'referral', 'arena'
 
 export const ClaimEventItemSchema = z.object({
   id: z.string().min(1),
+  deployment: z.string().min(1).max(32).optional(),
   kind: ClaimKindSchema,
   account: AddressSchema,
   token: AddressSchema.nullable(),
@@ -230,6 +233,13 @@ export const ClaimsResponseSchema = z.object({
   items: z.array(ClaimEventItemSchema),
 });
 
+export const DeploymentHealthSchema = z.object({
+  ok: z.boolean(),
+  freshnessState: FreshnessStateSchema,
+  indexedBlock: z.number().int().nonnegative(),
+  headBlock: z.number().int().nonnegative(),
+});
+
 export type FreshnessState = z.infer<typeof FreshnessStateSchema>;
 export type CanonicalStats = z.infer<typeof CanonicalStatsSchema>;
 export type CursorPageQuery = z.infer<typeof CursorPageQuerySchema>;
@@ -245,6 +255,7 @@ export type UnclaimedXVault = z.infer<typeof UnclaimedXVaultSchema>;
 export type ClaimKind = z.infer<typeof ClaimKindSchema>;
 export type ClaimEventItem = z.infer<typeof ClaimEventItemSchema>;
 export type ClaimsResponse = z.infer<typeof ClaimsResponseSchema>;
+export type DeploymentHealth = z.infer<typeof DeploymentHealthSchema>;
 export type TokenMetadata = z.infer<typeof TokenMetadataSchema>;
 export type CtoSplitRecipient = z.infer<typeof CtoSplitRecipientSchema>;
 export type PendingCtoTakeover = z.infer<typeof PendingCtoTakeoverSchema>;

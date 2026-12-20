@@ -2,11 +2,15 @@ import { isIP } from 'node:net';
 import { normalizeDecimalString } from '@pour/indexer/candles';
 import {
   AddressSchema,
+  DEFAULT_DEPLOYMENT_ID,
   DEFAULT_FILLER_LOW_STOCK_DAYS,
   DecimalStringSchema,
   ELYSIUM_MAINNET,
   ELYSIUM_TESTNET,
   HARD_ASSET_CATALOG,
+  type PourDeploymentConfig,
+  getDefaultDeployment,
+  parsePourDeploymentsJson,
 } from '@pour/shared';
 import { type Address, type Hex, getAddress, zeroAddress } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
@@ -197,6 +201,7 @@ const RawEnvSchema = z.object({
   ALLOW_UNCONFIGURED_CONTRACTS: z.enum(['true', 'false']).optional(),
   CORS_ORIGINS: z.string().optional(),
   CORS_ORIGIN: z.string().optional(),
+  POUR_DEPLOYMENTS_JSON: z.string().optional(),
   LAUNCH_FACTORY_ADDRESS: OptionalAddressEnvSchema,
   LAUNCH_HOOK_ADDRESS: OptionalAddressEnvSchema,
   SOCIAL_FEE_VAULT_ADDRESS: OptionalAddressEnvSchema,
@@ -246,6 +251,7 @@ export interface ApiConfig {
   readonly rpcUrl: string;
   readonly corsOrigins: readonly string[];
   readonly contracts: ApiContractAddresses;
+  readonly deployments: readonly PourDeploymentConfig[];
   readonly assetFilters: ApiAssetFilterConfig;
   readonly attestorPrivateKey: Hex | null;
   readonly saltSignerPrivateKey: Hex | null;
@@ -301,13 +307,59 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
   const corsRaw = parsed.CORS_ORIGINS ?? parsed.CORS_ORIGIN;
   const corsOrigins = parseCorsOrigins(corsRaw, parsed.NODE_ENV);
 
-  const launchFactory = getAddress(parsed.LAUNCH_FACTORY_ADDRESS);
-  const launchHook = getAddress(parsed.LAUNCH_HOOK_ADDRESS);
-  const socialFeeVault = getAddress(parsed.SOCIAL_FEE_VAULT_ADDRESS);
-  const hardAssetFiller = getAddress(parsed.HARD_ASSET_FILLER_ADDRESS);
-  const memeTokenImplementation = getAddress(
-    parsed.MEME_TOKEN_IMPLEMENTATION_ADDRESS ?? parsed.MEME_TOKEN_IMPL_ADDRESS ?? zeroAddress,
-  );
+  const rawDeploymentsJson = optionalNonEmpty(parsed.POUR_DEPLOYMENTS_JSON);
+  let deployments: readonly PourDeploymentConfig[];
+  let launchFactory: Address;
+  let launchHook: Address;
+  let socialFeeVault: Address;
+  let hardAssetFiller: Address;
+  let memeTokenImplementation: Address;
+
+  if (rawDeploymentsJson) {
+    deployments = parsePourDeploymentsJson(rawDeploymentsJson, 'POUR_DEPLOYMENTS_JSON');
+    const defaultDeployment = getDefaultDeployment(deployments);
+    launchFactory = defaultDeployment.contracts.launchFactory;
+    launchHook = defaultDeployment.contracts.launchHook;
+    socialFeeVault = defaultDeployment.contracts.socialFeeVault;
+    hardAssetFiller = defaultDeployment.contracts.hardAssetFiller ?? getAddress(parsed.HARD_ASSET_FILLER_ADDRESS);
+    memeTokenImplementation =
+      defaultDeployment.contracts.memeTokenImpl ??
+      getAddress(parsed.MEME_TOKEN_IMPLEMENTATION_ADDRESS ?? parsed.MEME_TOKEN_IMPL_ADDRESS ?? zeroAddress);
+  } else {
+    launchFactory = getAddress(parsed.LAUNCH_FACTORY_ADDRESS);
+    launchHook = getAddress(parsed.LAUNCH_HOOK_ADDRESS);
+    socialFeeVault = getAddress(parsed.SOCIAL_FEE_VAULT_ADDRESS);
+    hardAssetFiller = getAddress(parsed.HARD_ASSET_FILLER_ADDRESS);
+    memeTokenImplementation = getAddress(
+      parsed.MEME_TOKEN_IMPLEMENTATION_ADDRESS ?? parsed.MEME_TOKEN_IMPL_ADDRESS ?? zeroAddress,
+    );
+    deployments = [
+      {
+        id: DEFAULT_DEPLOYMENT_ID,
+        startBlock: 0n,
+        isDefault: true,
+        supportsCto: true,
+        supportsMultiAssetArena: true,
+        contracts: {
+          launchFactory,
+          launchHook,
+          zapRouter: zeroAddress,
+          dividendVault: zeroAddress,
+          socialFeeVault,
+          referralVault: zeroAddress,
+          dailyArena: zeroAddress,
+          pourBuybackVault: null,
+          assetRegistry: null,
+          hardAssetFiller: hardAssetFiller === zeroAddress ? null : hardAssetFiller,
+          memeTokenImpl: memeTokenImplementation === zeroAddress ? null : memeTokenImplementation,
+          montraRegistry: null,
+          pourLens: null,
+          poolManager: null,
+          pourToken: null,
+        },
+      },
+    ];
+  }
 
   if (parsed.NODE_ENV === 'production' && parsed.ALLOW_UNCONFIGURED_CONTRACTS !== 'true') {
     const requiredContracts: Array<[string, Address]> = [
@@ -360,6 +412,7 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
       memeTokenImplementation,
       hardAssetFiller,
     },
+    deployments,
     assetFilters: {
       gold: parsedGold.length > 0 ? parsedGold : DEFAULT_GOLD_ASSET_ADDRESSES,
       silver: parsedSilver,

@@ -1,7 +1,7 @@
 import cors from '@fastify/cors';
 import rateLimit from '@fastify/rate-limit';
 import websocket from '@fastify/websocket';
-import { sanitizeErrorMessage } from '@pour/shared';
+import { type DeploymentHealth, sanitizeErrorMessage } from '@pour/shared';
 import Fastify, { type FastifyError, type FastifyInstance, type FastifyServerOptions } from 'fastify';
 import { ZodError } from 'zod';
 import type { ApiConfig } from './config.js';
@@ -263,13 +263,28 @@ export function buildApiApp(deps: BuildApiAppDeps): BuiltApiApp {
     const healthzCacheTtlMs =
       deps.healthzCacheTtlMs ?? (deps.config.nodeEnv === 'test' ? 0 : DEFAULT_HEALTHZ_CACHE_TTL_MS);
     const getHealthzNowMs = getHealthNowMs;
+    const configuredDeploymentIds = deps.config.deployments.map((d) => d.id);
     interface HealthzResponse {
       readonly ok: boolean;
       readonly db: unknown;
       readonly rpc: RpcHealthCheckResult;
+      readonly deployments: Record<string, DeploymentHealth>;
     }
     let healthzCache: { readonly response: HealthzResponse; readonly expiresAtMs: number } | null = null;
     let healthzInFlight: Promise<HealthzResponse> | null = null;
+
+    const buildFallbackUnhealthyDeployments = (): Record<string, DeploymentHealth> => {
+      const out: Record<string, DeploymentHealth> = {};
+      for (const id of configuredDeploymentIds) {
+        out[id] = {
+          ok: false,
+          freshnessState: 'stale',
+          indexedBlock: 0,
+          headBlock: 0,
+        };
+      }
+      return out;
+    };
 
     app.get('/healthz', { config: { rateLimit: false } }, async (_request, reply) => {
       const nowMs = getHealthzNowMs();
@@ -279,16 +294,52 @@ export function buildApiApp(deps: BuildApiAppDeps): BuiltApiApp {
 
       if (!healthzInFlight) {
         const pending = Promise.all([
-          deps.repo.healthCheck().catch(() => ({ ok: false, latestBlock: null, lagSeconds: null })),
+          deps.repo.healthCheck().catch(() => ({
+            ok: false as const,
+            db: 'down' as const,
+            freshnessState: 'stale' as const,
+            indexedBlock: 0,
+          })),
           deps.rpcHealthCheck
             ? deps.rpcHealthCheck().catch((): RpcHealthCheckResult => ({ ok: false }))
             : Promise.resolve<RpcHealthCheckResult>({ ok: true }),
+          deps.repo.getDeploymentHealth
+            ? deps.repo
+                .getDeploymentHealth(configuredDeploymentIds)
+                .catch((): Record<string, DeploymentHealth> => buildFallbackUnhealthyDeployments())
+            : Promise.resolve<Record<string, DeploymentHealth> | null>(null),
         ])
-          .then(([dbStatus, rpcStatus]): HealthzResponse => {
+          .then(([dbStatus, rpcStatus, rawDeployments]): HealthzResponse => {
+            let deploymentsHealth: Record<string, DeploymentHealth>;
+            if (!dbStatus.ok) {
+              deploymentsHealth = buildFallbackUnhealthyDeployments();
+            } else if (rawDeployments !== null) {
+              deploymentsHealth = rawDeployments;
+            } else if (configuredDeploymentIds.length === 1) {
+              deploymentsHealth = {
+                [configuredDeploymentIds[0]!]: {
+                  ok: dbStatus.freshnessState === 'live',
+                  freshnessState: dbStatus.freshnessState,
+                  indexedBlock: dbStatus.indexedBlock,
+                  headBlock: dbStatus.indexedBlock,
+                },
+              };
+            } else {
+              deploymentsHealth = buildFallbackUnhealthyDeployments();
+            }
+
+            const allDeploymentsOk =
+              configuredDeploymentIds.length === 0 ||
+              configuredDeploymentIds.every((id) => {
+                const entry = deploymentsHealth[id];
+                return entry !== undefined && entry.ok && entry.freshnessState === 'live';
+              });
+
             const response: HealthzResponse = {
-              ok: dbStatus.ok && rpcStatus.ok,
+              ok: dbStatus.ok && rpcStatus.ok && allDeploymentsOk,
               db: dbStatus,
               rpc: rpcStatus,
+              deployments: deploymentsHealth,
             };
             if (healthzCacheTtlMs > 0) {
               healthzCache = {

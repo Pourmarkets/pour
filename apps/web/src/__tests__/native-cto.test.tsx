@@ -518,23 +518,23 @@ describe('/cto 2-tab hub and query params', () => {
       });
 
       const { unmount } = renderWithProviders(<CtoPage />);
-      expect(screen.getByRole('tab', { name: 'Native POUR CTO' })).toHaveAttribute('aria-selected', 'true');
-      expect(screen.getByRole('tab', { name: 'Migrate from Montra' })).toHaveAttribute('aria-selected', 'false');
+      expect(screen.getByRole('tab', { name: 'Community takeover' })).toHaveAttribute('aria-selected', 'true');
+      expect(screen.getByRole('tab', { name: 'Migrate a token' })).toHaveAttribute('aria-selected', 'false');
 
-      fireEvent.click(screen.getByRole('tab', { name: 'Migrate from Montra' }));
-      expect(screen.getByRole('heading', { name: /Migrate a Token from Montra/i })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('tab', { name: 'Migrate a token' }));
+      expect(screen.getByRole('heading', { name: /^Migrate a token$/i })).toBeInTheDocument();
       unmount();
 
       navMock.search = `token=${TOKEN_MODE0}`;
       const prefilled = renderWithProviders(<CtoPage />);
-      expect(screen.getByRole('tab', { name: 'Native POUR CTO' })).toHaveAttribute('aria-selected', 'true');
+      expect(screen.getByRole('tab', { name: 'Community takeover' })).toHaveAttribute('aria-selected', 'true');
       expect((screen.getByLabelText(/POUR Token Address/i) as HTMLInputElement).value).toBe(TOKEN_MODE0);
       prefilled.unmount();
 
       navMock.search = 'tab=montra';
       renderWithProviders(<CtoPage />);
-      expect(screen.getByRole('tab', { name: 'Migrate from Montra' })).toHaveAttribute('aria-selected', 'true');
-      expect(screen.getByRole('heading', { name: /Migrate a Token from Montra/i })).toBeInTheDocument();
+      expect(screen.getByRole('tab', { name: 'Migrate a token' })).toHaveAttribute('aria-selected', 'true');
+      expect(screen.getByRole('heading', { name: /^Migrate a token$/i })).toBeInTheDocument();
     });
   });
 });
