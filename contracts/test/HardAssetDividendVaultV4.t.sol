@@ -282,9 +282,6 @@ contract HardAssetDividendVaultV4Test is Test {
         rUsdcWSpyx.hop2 = hypeWSpyxKey;
         rUsdcWSpyx.maxClipQuote = 2000e6;
         registry.setPairRoute(address(usdc), address(wSpyx), rUsdcWSpyx);
-        // Seed collars for USDC and wSPYx in setUp (leave UBTC unseeded for emergency-unavailable tests).
-        registry.setInitialCollarBounds(address(0), address(usdc), 0.5e18, 2e18);
-        registry.setInitialCollarBounds(address(0), address(wSpyx), 0.5e18, 2e18);
         vm.stopPrank();
     }
 
@@ -360,6 +357,8 @@ contract HardAssetDividendVaultV4Test is Test {
     }
 
     function test_v4_one_hop_erc20_to_native_hype_delivers_native_reward() public {
+        vm.prank(governance);
+        registry.setInitialCollarBounds(address(0), address(usdc), 0.5e18, 2e18);
         MemeToken token = _deployToken(address(usdc), address(0));
 
         uint256 quoteAmt = 500e6;
@@ -383,6 +382,10 @@ contract HardAssetDividendVaultV4Test is Test {
     }
 
     function test_v4_two_hop_usdc_to_hype_to_wspyx_with_zero_filler_inventory() public {
+        vm.startPrank(governance);
+        registry.setInitialCollarBounds(address(0), address(usdc), 0.5e18, 2e18);
+        registry.setInitialCollarBounds(address(0), address(wSpyx), 0.5e18, 2e18);
+        vm.stopPrank();
         MemeToken token = _deployToken(address(usdc), address(wSpyx));
 
         uint256 quoteAmt = 1000e6;
