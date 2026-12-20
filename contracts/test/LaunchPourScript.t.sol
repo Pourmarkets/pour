@@ -134,7 +134,7 @@ contract DirectQuoteSwapper is IUnlockCallback {
 /// @notice Unit guard tests and pinned Elysium mainnet fork test for `LaunchPour` and `VerifyPourLaunch`.
 contract LaunchPourScriptTest is Test {
     uint256 internal constant ELYSIUM_MAINNET_CHAIN_ID = 99_901;
-    uint256 internal constant PINNED_FORK_BLOCK = 28_086_546;
+    uint256 internal constant PINNED_FORK_BLOCK = 28_327_506;
 
     address internal constant POOL_MANAGER = 0xE2e105d3F7209A9DA11f83cCf3E7398a753823F1;
     address internal constant SWAP_ROUTER_02 = 0x2d01411773c8C24805306E89A41F7855C3c4Fe65;
@@ -148,6 +148,10 @@ contract LaunchPourScriptTest is Test {
     bytes32 internal constant SWAP_FEE_ROUTED_SIG =
         keccak256("SwapFeeRouted(bytes32,address,uint256,uint256,uint256,uint256,address)");
     bytes32 internal constant SWAP_FEE_DEFERRED_SIG = keccak256("SwapFeeDeferred(bytes32,address,uint256,address)");
+    bytes32 internal constant TOKEN_LAUNCHED_SIG =
+        keccak256("TokenLaunched(address,bytes32,address,address,uint8,address,uint256)");
+    bytes32 internal constant ZAP_BUY_SIG =
+        keccak256("ZapBuy(bytes32,address,address,address,uint256,uint256,address)");
 
     LaunchPour internal launchScript;
     VerifyPourLaunch internal verifyScript;
@@ -470,13 +474,14 @@ contract LaunchPourScriptTest is Test {
         (LaunchPour.ValidatedConfig memory dryCfg,,,) = forkLaunch.prepareLaunch(dryInput);
         LaunchPour.DevBuyEstimate memory devEst = forkLaunch.estimateDevBuy(dryCfg, predictedToken);
         assertGt(devEst.expectedKntq, 0, "expected KNTQ dev buy quote must be > 0");
+        assertGt(devEst.minKntqOut, 0, "minKntqOut for Step (a) must be > 0");
         assertGt(devEst.expectedPour, 0, "expected $POUR dev buy quote must be > 0");
         assertGt(devEst.minPourOut, 0, "minPourOut must be > 0");
 
-        // Record logs starting before live launch so the 1 HYPE dev buy swap fees are included in wei accounting.
+        // Record logs starting before live launch so atomic dev buy + TokenLaunched events are verified.
         vm.recordLogs();
 
-        // Execute live launch from separate non-governance launcher wallet with 1 HYPE dev buy and fee lock enabled.
+        // Execute live launch from separate non-governance launcher wallet with atomic 1 HYPE -> KNTQ -> launch() dev buy.
         LaunchPour.LaunchPourInput memory liveInput = dryInput;
         liveInput.confirmLaunch = true;
         (address token, bytes32 rawPoolId, bool launched) = forkLaunch.executeLaunch(liveInput);
@@ -488,6 +493,29 @@ contract LaunchPourScriptTest is Test {
 
         uint256 launcherPour = IERC20(token).balanceOf(launcher);
         assertGe(launcherPour, devEst.minPourOut, "launcher dev buy must deliver real $POUR >= minPourOut");
+
+        // M-5 proof: dev allocation landed atomically inside `LaunchFactory.launch()` (same tx/block as TokenLaunched)
+        // with zero post-launch `ZapBuy` transaction.
+        Vm.Log[] memory launchLogs = vm.getRecordedLogs();
+        uint256 atomicDevTokensFromEvent = 0;
+        bool sawTokenLaunched = false;
+        for (uint256 i; i < launchLogs.length; ++i) {
+            if (launchLogs[i].emitter == address(zapRouter) && launchLogs[i].topics[0] == ZAP_BUY_SIG) {
+                revert("DEV_BUY_MUST_NOT_USE_POST_LAUNCH_ZAP_BUY");
+            }
+            if (launchLogs[i].emitter == address(factory) && launchLogs[i].topics[0] == TOKEN_LAUNCHED_SIG) {
+                sawTokenLaunched = true;
+                (,,, uint256 devOut) = abi.decode(launchLogs[i].data, (address, uint8, address, uint256));
+                atomicDevTokensFromEvent = devOut;
+            }
+        }
+        assertTrue(sawTokenLaunched, "TokenLaunched event must be emitted");
+        assertEq(
+            atomicDevTokensFromEvent, launcherPour, "atomic TokenLaunched devTokensOut must equal launcher balance"
+        );
+
+        // Re-start log recording for post-launch trades, keeping launch-tx fee totals from `launchLogs`.
+        vm.recordLogs();
 
         // Verify full on-chain post-launch invariants via VerifyPourLaunch.
         VerifyPourLaunch.VerifyPourLaunchInput memory verifyInput = VerifyPourLaunch.VerifyPourLaunchInput({
@@ -538,9 +566,11 @@ contract LaunchPourScriptTest is Test {
         vm.stopPrank();
         assertGe(hypeOut, minSellHypeOut, "sellExactMeme must return real HYPE");
 
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        (uint256 expectedProtocolPourCut, uint256 expectedTotalCreatorFee) =
-            _sumExpectedFeeShares(logs, address(hook), rawPoolId);
+        Vm.Log[] memory tradeLogs = vm.getRecordedLogs();
+        (uint256 launchPourCut, uint256 launchCreatorFee) = _sumExpectedFeeShares(launchLogs, address(hook), rawPoolId);
+        (uint256 tradePourCut, uint256 tradeCreatorFee) = _sumExpectedFeeShares(tradeLogs, address(hook), rawPoolId);
+        uint256 expectedProtocolPourCut = launchPourCut + tradePourCut;
+        uint256 expectedTotalCreatorFee = launchCreatorFee + tradeCreatorFee;
         assertGt(expectedTotalCreatorFee, 0, "expected creator fee must be non-zero");
 
         if (hook.pendingPoolCreatorFees(poolId) > 0) {
@@ -553,8 +583,12 @@ contract LaunchPourScriptTest is Test {
             hook.flushArenaAssetPot(kntq);
         }
 
-        (uint256 exactBurnCut, uint256 exactDividendCut, uint256 exactMarketingCut, uint256 exactTreasuryCut) =
-            _sumExactCreatorSplits(logs, address(hook), rawPoolId);
+        (uint256 b1, uint256 d1, uint256 m1, uint256 t1) = _sumExactCreatorSplits(launchLogs, address(hook), rawPoolId);
+        (uint256 b2, uint256 d2, uint256 m2, uint256 t2) = _sumExactCreatorSplits(tradeLogs, address(hook), rawPoolId);
+        uint256 exactBurnCut = b1 + b2;
+        uint256 exactDividendCut = d1 + d2;
+        uint256 exactMarketingCut = m1 + m2;
+        uint256 exactTreasuryCut = t1 + t2;
         assertEq(
             exactBurnCut + exactDividendCut + exactMarketingCut + exactTreasuryCut,
             expectedTotalCreatorFee,

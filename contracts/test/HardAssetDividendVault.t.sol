@@ -393,6 +393,12 @@ contract HardAssetDividendVaultTest is Test {
                 v3FeeTier: 3000
             })
         );
+        // Seed unit-test collars for V3-routed assets (leave xaut0/slvr unseeded so filler tests exercise collar guards).
+        registry.setInitialCollarBounds(address(0), address(wNVDAx), 1, 1e24);
+        registry.setInitialCollarBounds(address(0), address(usdc), 1, 1e12);
+        registry.setInitialCollarBounds(address(0), address(ubtc), 1, 1e12);
+        registry.setInitialCollarBounds(address(0), address(eqspcx), 1, 1e12);
+        registry.setInitialCollarBounds(address(usdc), address(eqspcx), 1e12, 1e30);
         vm.stopPrank();
 
         // Fund router liquidity & launchHook gas balances.

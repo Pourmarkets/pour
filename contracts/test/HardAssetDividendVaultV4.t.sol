@@ -282,6 +282,9 @@ contract HardAssetDividendVaultV4Test is Test {
         rUsdcWSpyx.hop2 = hypeWSpyxKey;
         rUsdcWSpyx.maxClipQuote = 2000e6;
         registry.setPairRoute(address(usdc), address(wSpyx), rUsdcWSpyx);
+        // Seed collars for USDC and wSPYx in setUp (leave UBTC unseeded for emergency-unavailable tests).
+        registry.setInitialCollarBounds(address(0), address(usdc), 0.5e18, 2e18);
+        registry.setInitialCollarBounds(address(0), address(wSpyx), 0.5e18, 2e18);
         vm.stopPrank();
     }
 
@@ -320,6 +323,8 @@ contract HardAssetDividendVaultV4Test is Test {
     }
 
     function test_v4_one_hop_native_hype_to_erc20_without_whype_or_filler() public {
+        vm.prank(governance);
+        registry.setInitialCollarBounds(address(0), address(ubtc), 0.5e18, 2e18);
         MemeToken token = _deployToken(address(0), address(ubtc));
 
         // Accrue 5 native HYPE fees (filler holds 0 UBTC; dummy WHYPE and V3 router revert if touched).
@@ -562,6 +567,8 @@ contract HardAssetDividendVaultV4Test is Test {
 
     function test_effective_clip_cap_follows_thinner_route_cap_in_normal_and_emergency_conversion() public {
         // HYPE quoteCfg.maxClipQuote = 50 ether, while HYPE -> UBTC route.maxClipQuote = 8 ether.
+        vm.prank(governance);
+        registry.setInitialCollarBounds(address(0), address(ubtc), 0.5e18, 2e18);
         MemeToken token = _deployToken(address(0), address(ubtc));
 
         vm.deal(launchHook, 20 ether);

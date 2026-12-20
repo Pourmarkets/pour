@@ -173,6 +173,12 @@ interface IAssetRegistry {
 
     /// @notice Returns the canonical wrapped native `HYPE` (`WHYPE`) token address.
     function whype() external view returns (address);
+
+    /// @notice Returns the governance-bounded `[minRateE18, maxRateE18]` collar and last re-center timestamp for a pair.
+    function getCollarBounds(address quoteAsset, address rewardAsset)
+        external
+        view
+        returns (uint256 minRateE18, uint256 maxRateE18, uint40 lastRecenteredAt);
 }
 
 /// @title IDividendHook

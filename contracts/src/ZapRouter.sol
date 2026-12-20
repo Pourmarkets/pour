@@ -213,6 +213,31 @@ contract ZapRouter is IUnlockCallback, ReentrancyGuard {
         _sendNative(msg.sender, amountOut);
     }
 
+    /// @notice Swaps exact native `HYPE` into an ERC-20 `quoteAsset` (e.g., before an atomic ERC-20 `LaunchFactory.launch`).
+    /// @param quoteAsset Non-zero ERC-20 quote token address to receive.
+    /// @param minQuoteOut Minimum acceptable `quoteAsset` output (strictly non-zero).
+    /// @param v3FeeTier Pool fee tier (`100`, `500`, `3000`, or `10000`) used for the V4/V3 quote pool.
+    /// @param deadline Unix timestamp after which the swap reverts.
+    /// @return quoteOut Exact `quoteAsset` amount delivered to `msg.sender`.
+    function swapExactHypeToQuote(address quoteAsset, uint256 minQuoteOut, uint24 v3FeeTier, uint256 deadline)
+        external
+        payable
+        nonReentrant
+        returns (uint256 quoteOut)
+    {
+        // User-supplied swap deadline tolerates minor validator timestamp drift.
+        // forge-lint: disable-next-line(block-timestamp)
+        if (block.timestamp > deadline) revert PourErrors.SignatureExpired();
+        if (quoteAsset == address(0)) revert PourErrors.ZeroAddress();
+        if (msg.value == 0) revert PourErrors.ZeroAmount();
+        if (minQuoteOut == 0) revert PourErrors.SlippageExceeded();
+
+        quoteOut = _swapNativeToQuote(quoteAsset, msg.value, v3FeeTier);
+        if (quoteOut < minQuoteOut) revert PourErrors.SlippageExceeded();
+
+        IERC20(quoteAsset).safeTransfer(msg.sender, quoteOut);
+    }
+
     /// @inheritdoc IUnlockCallback
     function unlockCallback(bytes calldata data) external override returns (bytes memory) {
         if (msg.sender != address(poolManager) || !_unlockInFlight) revert PourErrors.Unauthorized();

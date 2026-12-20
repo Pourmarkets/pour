@@ -4,7 +4,9 @@ import { formatKeeperError } from './errors.js';
 
 export const DEFAULT_ARENA_ASSET_STALL_ALERT_SECONDS = 48 * 3600;
 export const DEFAULT_ESTIMATED_ARENA_CONVERT_GAS = 250_000n;
+export const DEFAULT_COLLAR_EDGE_ALERT_BPS = 500n;
 const BPS_DENOMINATOR = 10_000n;
+const ONE_HYPE_WEI = 10n ** 18n;
 
 export interface ArenaAssetConfigOnChain {
   readonly minBatchHype: bigint;
@@ -33,6 +35,13 @@ export interface ArenaAssetLoopGateway {
     rewardAsset: Address,
   ): Promise<{ readonly venue: number; readonly maxClipQuote: bigint } | null>;
   quoteSafeAssetToHypeMinOut(asset: Address, clipAmount: bigint): Promise<ArenaAssetSafeQuote>;
+  quoteSafeHypeToAssetMinOut?(
+    asset: Address,
+    clipAmount: bigint,
+  ): Promise<{ readonly safeMinAssetOut: bigint; readonly spotAssetOut: bigint }>;
+  getCollarBounds?(
+    asset: Address,
+  ): Promise<{ readonly minRateE18: bigint; readonly maxRateE18: bigint } | null>;
   quoteErc20ToHypeOut(asset: Address, clipAmount: bigint): Promise<bigint>;
   getGasPrice(): Promise<bigint>;
   estimateConvertAssetGas?(params: {
@@ -90,6 +99,9 @@ export interface ArenaAssetLoopOptions {
   readonly dryRun: boolean;
   readonly stallAlertSeconds?: number;
   readonly skipTracker?: Map<Address, ArenaAssetSkipTrackerEntry>;
+  readonly winnerSkipTracker?: Map<Address, ArenaAssetSkipTrackerEntry>;
+  readonly collarEdgeAlertActive?: Set<Address>;
+  readonly collarEdgeThresholdBps?: bigint;
   readonly now?: () => number;
   readonly logger?: ArenaAssetLoopLogger;
   readonly onAlert?: (message: string, key?: string) => void | Promise<void>;
@@ -123,6 +135,8 @@ async function trackSkipAndMaybeAlert(params: {
   readonly nowSeconds: number;
   readonly stallAlertSeconds: number;
   readonly skipTracker?: Map<Address, ArenaAssetSkipTrackerEntry>;
+  readonly keyPrefix?: string;
+  readonly subjectLabel?: string;
   readonly dryRun: boolean;
   readonly logger: ArenaAssetLoopLogger;
   readonly onAlert?: (message: string, key?: string) => void | Promise<void>;
@@ -134,8 +148,10 @@ async function trackSkipAndMaybeAlert(params: {
 
   const stalledSeconds = params.nowSeconds - firstSkippedAtSeconds;
   if (stalledSeconds >= params.stallAlertSeconds) {
-    const alertKey = `arena:asset_convert_stall:${params.asset.toLowerCase()}`;
-    const alertMessage = `[ALERT][arena] Non-HYPE Arena conversion for ${params.asset} skipped for ${stalledSeconds}s while pending=${params.pendingAmount.toString()} (reason: ${params.reason})`;
+    const keyPrefix = params.keyPrefix ?? 'arena:asset_convert_stall';
+    const subjectLabel = params.subjectLabel ?? 'Non-HYPE Arena conversion';
+    const alertKey = `${keyPrefix}:${params.asset.toLowerCase()}`;
+    const alertMessage = `[ALERT][arena] ${subjectLabel} for ${params.asset} skipped for ${stalledSeconds}s while pending=${params.pendingAmount.toString()} (reason: ${params.reason})`;
     params.logger.warn(alertMessage);
     if (!params.dryRun && params.onAlert) {
       try {
@@ -150,6 +166,7 @@ async function trackSkipAndMaybeAlert(params: {
 async function clearSkipAndResolveAlert(params: {
   readonly asset: Address;
   readonly skipTracker?: Map<Address, ArenaAssetSkipTrackerEntry>;
+  readonly keyPrefix?: string;
   readonly onResolveAlert?: (key: string, message?: string) => void | Promise<void>;
   readonly message: string;
 }): Promise<void> {
@@ -157,9 +174,88 @@ async function clearSkipAndResolveAlert(params: {
   params.skipTracker.delete(params.asset);
   if (params.onResolveAlert) {
     try {
-      await params.onResolveAlert(`arena:asset_convert_stall:${params.asset.toLowerCase()}`, params.message);
+      const keyPrefix = params.keyPrefix ?? 'arena:asset_convert_stall';
+      await params.onResolveAlert(`${keyPrefix}:${params.asset.toLowerCase()}`, params.message);
     } catch {
       // Ignore alert resolution errors
+    }
+  }
+}
+
+/**
+ * Alerts (`[ALERT][price]`) when live V4 spot `assetPerHypeE18` moves within 5% of an asset's
+ * governance collar edge (`minRateE18` or `maxRateE18`), giving the owner time to re-center
+ * via `AssetRegistry.recenterCollarBounds` before conversions stall.
+ */
+export async function checkCollarEdgeProximity(params: {
+  readonly gateway: ArenaAssetLoopGateway;
+  readonly assets: readonly Address[];
+  readonly thresholdBps?: bigint;
+  readonly activeAlerts?: Set<Address>;
+  readonly dryRun: boolean;
+  readonly logger: ArenaAssetLoopLogger;
+  readonly onAlert?: (message: string, key?: string) => void | Promise<void>;
+  readonly onResolveAlert?: (key: string, message?: string) => void | Promise<void>;
+}): Promise<void> {
+  if (!params.gateway.getCollarBounds) return;
+  const edgeBps = params.thresholdBps ?? DEFAULT_COLLAR_EDGE_ALERT_BPS;
+
+  for (const rawAsset of params.assets) {
+    const asset = getAddress(rawAsset);
+    if (asset === zeroAddress) continue;
+    try {
+      const bounds = await params.gateway.getCollarBounds(asset);
+      if (!bounds || bounds.minRateE18 <= 0n || bounds.maxRateE18 <= bounds.minRateE18) continue;
+
+      let spotE18 = 0n;
+      if (params.gateway.quoteSafeHypeToAssetMinOut) {
+        try {
+          const safeQ = await params.gateway.quoteSafeHypeToAssetMinOut(asset, ONE_HYPE_WEI);
+          spotE18 = safeQ.spotAssetOut;
+        } catch {
+          spotE18 = 0n;
+        }
+      }
+      if (spotE18 <= 0n && params.gateway.quoteHypeToErc20Out) {
+        try {
+          spotE18 = await params.gateway.quoteHypeToErc20Out(asset, ONE_HYPE_WEI);
+        } catch {
+          spotE18 = 0n;
+        }
+      }
+      if (spotE18 <= 0n) continue;
+
+      const nearLower = spotE18 * BPS_DENOMINATOR <= bounds.minRateE18 * (BPS_DENOMINATOR + edgeBps);
+      const nearUpper = spotE18 * BPS_DENOMINATOR >= bounds.maxRateE18 * (BPS_DENOMINATOR - edgeBps);
+      const alertKey = `price:collar_edge:${asset.toLowerCase()}`;
+
+      if (nearLower || nearUpper) {
+        const edge = nearLower ? 'lower' : 'upper';
+        const message = `[ALERT][price] Spot for ${asset} (${spotE18.toString()}) is within ${Number(edgeBps) / 100}% of ${edge} collar edge [${bounds.minRateE18.toString()}, ${bounds.maxRateE18.toString()}] — re-center via AssetRegistry.recenterCollarBounds`;
+        params.logger.warn(message);
+        params.activeAlerts?.add(asset);
+        if (!params.dryRun && params.onAlert) {
+          try {
+            await params.onAlert(message, alertKey);
+          } catch {
+            // Ops alerting must never abort keeper tick execution
+          }
+        }
+      } else if (params.activeAlerts?.has(asset)) {
+        params.activeAlerts.delete(asset);
+        if (params.onResolveAlert) {
+          try {
+            await params.onResolveAlert(
+              alertKey,
+              `spot for ${asset} (${spotE18.toString()}) returned safely inside collar [${bounds.minRateE18.toString()}, ${bounds.maxRateE18.toString()}]`,
+            );
+          } catch {
+            // Ignore alert resolution errors
+          }
+        }
+      }
+    } catch {
+      // Price monitoring must never block Arena conversion ticks
     }
   }
 }
@@ -462,6 +558,18 @@ export async function runArenaAssetLoop(
     }
   }
 
+  // 2b. Monitor collar-edge proximity for every non-HYPE quote asset (`[ALERT][price]` within 5% of edge)
+  await checkCollarEdgeProximity({
+    gateway: options.gateway,
+    assets: options.erc20QuoteAssets,
+    thresholdBps: options.collarEdgeThresholdBps,
+    activeAlerts: options.collarEdgeAlertActive,
+    dryRun: options.dryRun,
+    logger,
+    onAlert: options.onAlert,
+    onResolveAlert: options.onResolveAlert,
+  });
+
   // 3. Dispatch any queued non-HYPE Arena winner buybacks (HYPE -> winnerQuoteAsset -> LaunchHook)
   if (
     options.winnerCandidates &&
@@ -474,9 +582,19 @@ export async function runArenaAssetLoop(
     for (const rawWinner of options.winnerCandidates) {
       const winner = getAddress(rawWinner);
       if (winner === zeroAddress) continue;
+      let pendingHype = 0n;
       try {
-        const pendingHype = await options.gateway.getPendingWinnerBuybackHype(winner);
-        if (pendingHype <= 0n) continue;
+        pendingHype = await options.gateway.getPendingWinnerBuybackHype(winner);
+        if (pendingHype <= 0n) {
+          await clearSkipAndResolveAlert({
+            asset: winner,
+            skipTracker: options.winnerSkipTracker,
+            keyPrefix: 'arena:winner_buyback_stall',
+            onResolveAlert: options.onResolveAlert,
+            message: `pending winner buyback cleared for ${winner}`,
+          });
+          continue;
+        }
         const quoteAsset = getAddress(await options.gateway.getTokenQuoteAsset(winner));
         if (quoteAsset === zeroAddress) continue;
 
@@ -491,9 +609,54 @@ export async function runArenaAssetLoop(
         const effectiveMax = routeMax > 0n && (baseMax === 0n || routeMax < baseMax) ? routeMax : baseMax;
         const clipAmount = effectiveMax > 0n && pendingHype > effectiveMax ? effectiveMax : pendingHype;
 
+        let safeMinAssetOut = 0n;
+        if (options.gateway.quoteSafeHypeToAssetMinOut) {
+          try {
+            const safeQuote = await options.gateway.quoteSafeHypeToAssetMinOut(quoteAsset, clipAmount);
+            safeMinAssetOut = safeQuote.safeMinAssetOut;
+          } catch (error: unknown) {
+            const reason = `no safe price (${formatKeeperError(error)})`;
+            await trackSkipAndMaybeAlert({
+              asset: winner,
+              reason: 'no safe price',
+              pendingAmount: pendingHype,
+              nowSeconds,
+              stallAlertSeconds,
+              skipTracker: options.winnerSkipTracker,
+              keyPrefix: 'arena:winner_buyback_stall',
+              subjectLabel: 'Non-HYPE Arena winner buyback',
+              dryRun: options.dryRun,
+              logger,
+              onAlert: options.onAlert,
+            });
+            reports.push({
+              kind: 'dispatch_winner_buyback',
+              asset: winner,
+              status: 'skipped_no_safe_price',
+              amountIn: clipAmount,
+              reason,
+            });
+            continue;
+          }
+        }
+
         const expectedQuote = await options.gateway.quoteHypeToErc20Out(quoteAsset, clipAmount);
-        const minQuoteOut = applySlippageBps(expectedQuote, slippageBps);
+        const quotedMinOut = applySlippageBps(expectedQuote, slippageBps);
+        const minQuoteOut = safeMinAssetOut > quotedMinOut ? safeMinAssetOut : quotedMinOut;
         if (minQuoteOut <= 0n) {
+          await trackSkipAndMaybeAlert({
+            asset: winner,
+            reason: 'zero quote',
+            pendingAmount: pendingHype,
+            nowSeconds,
+            stallAlertSeconds,
+            skipTracker: options.winnerSkipTracker,
+            keyPrefix: 'arena:winner_buyback_stall',
+            subjectLabel: 'Non-HYPE Arena winner buyback',
+            dryRun: options.dryRun,
+            logger,
+            onAlert: options.onAlert,
+          });
           reports.push({
             kind: 'dispatch_winner_buyback',
             asset: winner,
@@ -514,13 +677,27 @@ export async function runArenaAssetLoop(
               deadline,
             });
           } catch (error: unknown) {
+            const reason = formatKeeperError(error);
+            await trackSkipAndMaybeAlert({
+              asset: winner,
+              reason: 'simulation failed',
+              pendingAmount: pendingHype,
+              nowSeconds,
+              stallAlertSeconds,
+              skipTracker: options.winnerSkipTracker,
+              keyPrefix: 'arena:winner_buyback_stall',
+              subjectLabel: 'Non-HYPE Arena winner buyback',
+              dryRun: options.dryRun,
+              logger,
+              onAlert: options.onAlert,
+            });
             reports.push({
               kind: 'dispatch_winner_buyback',
               asset: winner,
               status: 'skipped_simulation_failed',
               amountIn: clipAmount,
               minOut: minQuoteOut,
-              reason: formatKeeperError(error),
+              reason,
             });
             continue;
           }
@@ -543,6 +720,13 @@ export async function runArenaAssetLoop(
           minQuoteOut,
           deadline,
         });
+        await clearSkipAndResolveAlert({
+          asset: winner,
+          skipTracker: options.winnerSkipTracker,
+          keyPrefix: 'arena:winner_buyback_stall',
+          onResolveAlert: options.onResolveAlert,
+          message: `dispatched winner buyback for ${winner} in tx ${txHash}`,
+        });
         reports.push({
           kind: 'dispatch_winner_buyback',
           asset: winner,
@@ -552,11 +736,27 @@ export async function runArenaAssetLoop(
           txHash,
         });
       } catch (error: unknown) {
+        const reason = formatKeeperError(error);
+        if (pendingHype > 0n) {
+          await trackSkipAndMaybeAlert({
+            asset: winner,
+            reason,
+            pendingAmount: pendingHype,
+            nowSeconds,
+            stallAlertSeconds,
+            skipTracker: options.winnerSkipTracker,
+            keyPrefix: 'arena:winner_buyback_stall',
+            subjectLabel: 'Non-HYPE Arena winner buyback',
+            dryRun: options.dryRun,
+            logger,
+            onAlert: options.onAlert,
+          });
+        }
         reports.push({
           kind: 'dispatch_winner_buyback',
           asset: winner,
           status: 'failed',
-          reason: formatKeeperError(error),
+          reason,
         });
       }
     }

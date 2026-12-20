@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.28;
 
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
@@ -26,6 +28,22 @@ contract AssetRegistry is IAssetRegistry {
 
     /// @notice Minimum Uniswap V3 oracle observation cardinality required when registering a TWAP pool.
     uint16 public constant MIN_TWAP_OBSERVATION_CARDINALITY = 10;
+
+    /// @notice Maximum relative center shift permitted per governance collar re-center call (20%).
+    uint16 public constant MAX_COLLAR_RECENTER_MOVE_BPS = 2000;
+
+    /// @notice Minimum elapsed seconds required between consecutive collar re-center calls per pair (24 hours).
+    uint32 public constant COLLAR_RECENTER_COOLDOWN = 24 hours;
+
+    /// @dev Basis points denominator (100%).
+    uint256 private constant BPS_DENOMINATOR = 10_000;
+
+    /// @notice Governance-bounded `[minRateE18, maxRateE18]` price collar and re-center cooldown state.
+    struct CollarBounds {
+        uint256 minRateE18;
+        uint256 maxRateE18;
+        uint40 lastRecenteredAt;
+    }
 
     /// @notice Canonical Uniswap V4 `PoolManager` queried when validating V4 route pool keys.
     IPoolManager public immutable poolManager;
@@ -53,6 +71,24 @@ contract AssetRegistry is IAssetRegistry {
 
     /// @dev Per-pair swap routing configuration keyed by `(quoteAsset, rewardAsset)`.
     mapping(address quoteAsset => mapping(address rewardAsset => PairRoute route)) private _pairRoutes;
+
+    /// @dev Per-pair bounded price collar keyed by `(quoteAsset, rewardAsset)` (`rewardPerQuoteE18`).
+    mapping(address quoteAsset => mapping(address rewardAsset => CollarBounds bounds)) private _collarBounds;
+
+    /// @notice Emitted once when governance seeds the initial `[minRateE18, maxRateE18]` collar for a pair.
+    event CollarBoundsInitialized(
+        address indexed quoteAsset, address indexed rewardAsset, uint256 minRateE18, uint256 maxRateE18
+    );
+
+    /// @notice Emitted whenever governance re-centers an existing price collar within the 20%/24h no-widening guard.
+    event CollarBoundsRecentered(
+        address indexed quoteAsset,
+        address indexed rewardAsset,
+        uint256 oldMinRateE18,
+        uint256 oldMaxRateE18,
+        uint256 newMinRateE18,
+        uint256 newMaxRateE18
+    );
 
     /// @notice Emitted whenever an asset's quote, reward, or slippage configuration is updated.
     event AssetConfigured(
@@ -290,6 +326,103 @@ contract AssetRegistry is IAssetRegistry {
     /// @notice Returns every asset address that has been configured at least once.
     function configuredAssets() external view returns (address[] memory) {
         return _configuredAssets;
+    }
+
+    /// @inheritdoc IAssetRegistry
+    function getCollarBounds(address quoteAsset, address rewardAsset)
+        external
+        view
+        override
+        returns (uint256 minRateE18, uint256 maxRateE18, uint40 lastRecenteredAt)
+    {
+        CollarBounds storage b = _collarBounds[quoteAsset][rewardAsset];
+        return (b.minRateE18, b.maxRateE18, b.lastRecenteredAt);
+    }
+
+    /// @notice Seeds the one-time initial `[minRateE18, maxRateE18]` price collar for `(quoteAsset, rewardAsset)`.
+    /// @dev Subsequent moves must go through `recenterCollarBounds` (max 20% center move, once per 24h, never widens).
+    function setInitialCollarBounds(address quoteAsset, address rewardAsset, uint256 minRateE18, uint256 maxRateE18)
+        external
+        onlyGovernance
+    {
+        _setInitialCollarBounds(quoteAsset, rewardAsset, minRateE18, maxRateE18);
+    }
+
+    /// @notice Seeds multiple initial price collars in a single governance transaction.
+    function setInitialCollarBoundsBatch(
+        address[] calldata quoteAssets,
+        address[] calldata rewardAssets,
+        uint256[] calldata minRatesE18,
+        uint256[] calldata maxRatesE18
+    ) external onlyGovernance {
+        uint256 len = quoteAssets.length;
+        if (len != rewardAssets.length || len != minRatesE18.length || len != maxRatesE18.length) {
+            revert PourErrors.InvalidClipConfig();
+        }
+        for (uint256 i; i < len; ++i) {
+            _setInitialCollarBounds(quoteAssets[i], rewardAssets[i], minRatesE18[i], maxRatesE18[i]);
+        }
+    }
+
+    /// @notice Re-centers an existing price collar by at most 20% per call, at most once per 24h, without widening the band.
+    /// @param quoteAsset Quote currency address (`address(0)` denotes native `HYPE`).
+    /// @param rewardAsset Non-zero reward currency address.
+    /// @param newMinRateE18 New lower `rewardPerQuoteE18` bound (strictly non-zero).
+    /// @param newMaxRateE18 New upper `rewardPerQuoteE18` bound (`>= newMinRateE18`, relative band `<=` previous band).
+    function recenterCollarBounds(address quoteAsset, address rewardAsset, uint256 newMinRateE18, uint256 newMaxRateE18)
+        external
+        onlyGovernance
+    {
+        CollarBounds storage b = _collarBounds[quoteAsset][rewardAsset];
+        uint256 oldMin = b.minRateE18;
+        uint256 oldMax = b.maxRateE18;
+        if (oldMin == 0) revert PourErrors.InvalidRoute();
+        if (newMinRateE18 == 0 || newMaxRateE18 < newMinRateE18) revert PourErrors.InvalidImpactCap();
+
+        // 24-hour governance re-center cooldown tolerates minor validator timestamp drift.
+        // forge-lint: disable-next-line(block-timestamp)
+        if (b.lastRecenteredAt != 0 && block.timestamp < uint256(b.lastRecenteredAt) + COLLAR_RECENTER_COOLDOWN) {
+            revert PourErrors.CooldownActive();
+        }
+
+        uint256 oldCenter = Math.average(oldMin, oldMax);
+        uint256 newCenter = Math.average(newMinRateE18, newMaxRateE18);
+        uint256 centerDelta = newCenter > oldCenter ? newCenter - oldCenter : oldCenter - newCenter;
+        uint256 maxCenterMove = FullMath.mulDiv(oldCenter, MAX_COLLAR_RECENTER_MOVE_BPS, BPS_DENOMINATOR);
+        if (centerDelta > maxCenterMove) revert PourErrors.InvalidImpactCap();
+
+        // Strictly forbid widening the relative band (`newMax / newMin <= oldMax / oldMin`).
+        if (FullMath.mulDivRoundingUp(newMaxRateE18, oldMin, newMinRateE18) > oldMax) {
+            revert PourErrors.InvalidImpactCap();
+        }
+
+        b.minRateE18 = newMinRateE18;
+        b.maxRateE18 = newMaxRateE18;
+        // uint40 unix timestamp will not overflow for >34,000 years.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        b.lastRecenteredAt = uint40(block.timestamp);
+
+        emit CollarBoundsRecentered(quoteAsset, rewardAsset, oldMin, oldMax, newMinRateE18, newMaxRateE18);
+    }
+
+    function _setInitialCollarBounds(address quoteAsset, address rewardAsset, uint256 minRateE18, uint256 maxRateE18)
+        internal
+    {
+        // Batch collar seeding must revert atomically if any entry is invalid or already initialized.
+        // forge-lint: disable-start(require-revert-in-loop)
+        if (rewardAsset == address(0)) revert PourErrors.ZeroAddress();
+        if (minRateE18 == 0 || maxRateE18 < minRateE18) revert PourErrors.InvalidImpactCap();
+        CollarBounds storage b = _collarBounds[quoteAsset][rewardAsset];
+        if (b.minRateE18 != 0) revert PourErrors.AlreadyInitialized();
+        // forge-lint: disable-end(require-revert-in-loop)
+
+        b.minRateE18 = minRateE18;
+        b.maxRateE18 = maxRateE18;
+        // uint40 unix timestamp will not overflow for >34,000 years.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        b.lastRecenteredAt = uint40(block.timestamp);
+
+        emit CollarBoundsInitialized(quoteAsset, rewardAsset, minRateE18, maxRateE18);
     }
 
     /// @dev Validates and persists a single asset configuration.

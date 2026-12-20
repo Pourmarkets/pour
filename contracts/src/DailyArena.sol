@@ -417,7 +417,7 @@ contract DailyArena is IDailyArena, IUnlockCallback, ReentrancyGuard {
 
         _arenaAssetConfigs[asset] =
             ArenaAssetConfig({minBatchHype: minBatchHype, maxGasShareBps: maxGasShareBps, maxImpactBps: maxImpactBps});
-        _refreshAboveMinClock(asset, false);
+        _startAboveMinClockIfEligible(asset);
 
         emit ArenaAssetConfigUpdated(asset, minBatchHype, maxGasShareBps, maxImpactBps);
     }
@@ -516,7 +516,7 @@ contract DailyArena is IDailyArena, IUnlockCallback, ReentrancyGuard {
             credited = IERC20(asset).balanceOf(address(this)) - balBefore;
             if (credited == 0) revert PourErrors.ZeroAmount();
             pendingAssetPot[asset] += credited;
-            _refreshAboveMinClock(asset, false);
+            _startAboveMinClockIfEligible(asset);
         }
 
         if (tokenQuoteAsset[token] == address(0)) {
@@ -575,7 +575,7 @@ contract DailyArena is IDailyArena, IUnlockCallback, ReentrancyGuard {
         if (credited == 0) revert PourErrors.ZeroAmount();
 
         pendingAssetPot[asset] += credited;
-        _refreshAboveMinClock(asset, false);
+        _startAboveMinClockIfEligible(asset);
 
         // Emitted under `nonReentrant` after verified ERC-20 transfer delta is credited.
         // forge-lint: disable-next-line(reentrancy-events)
@@ -626,6 +626,22 @@ contract DailyArena is IDailyArena, IUnlockCallback, ReentrancyGuard {
     {
         return DailyArenaLib.quoteSafeAssetToHypeMinOut(
             assetRegistry, poolManager, filler, asset, clipAmount, getArenaAssetConfig(asset)
+        );
+    }
+
+    /// @notice Computes the flash-loan-resistant minimum `asset` output and live V4 spot output for a `HYPE -> asset` clip.
+    /// @dev Fails closed (`EmergencyFallbackUnavailable`) if neither governance collar nor V3 TWAP floor exists.
+    /// @param asset Non-zero ERC-20 quote asset address.
+    /// @param clipAmount Native `HYPE` amount to convert into `asset`.
+    /// @return safeMinAssetOut Impact-bounded safe minimum `asset` output enforced on-chain.
+    /// @return spotAssetOut Unimpacted theoretical V4 spot `asset` output.
+    function quoteSafeHypeToAssetMinOut(address asset, uint256 clipAmount)
+        public
+        view
+        returns (uint256 safeMinAssetOut, uint256 spotAssetOut)
+    {
+        return DailyArenaLib.quoteSafeHypeToAssetMinOut(
+            assetRegistry, poolManager, filler, asset, clipAmount, getArenaAssetConfig(asset).maxImpactBps
         );
     }
 
@@ -821,9 +837,10 @@ contract DailyArena is IDailyArena, IUnlockCallback, ReentrancyGuard {
     }
 
     /// @notice Converts a keeper-bounded clip of queued winner `HYPE` into the winner's quote asset and credits `LaunchHook`.
+    /// @dev Enforces `max(safeMinQuoteOut, minQuoteOut)` on-chain from governance collar / validated V3 TWAP and V4 spot.
     /// @param winner Non-HYPE winning token address with pending buyback `HYPE`.
     /// @param clipAmount Exact native `HYPE` amount to convert and dispatch.
-    /// @param minQuoteOut Minimum quote tokens required from V4 conversion (strictly non-zero).
+    /// @param minQuoteOut Caller slippage floor (strictly non-zero; enforced via `max(safeMinQuoteOut, minQuoteOut)`).
     /// @param deadline Unix timestamp after which execution reverts.
     function dispatchWinnerBuyback(address winner, uint256 clipAmount, uint256 minQuoteOut, uint256 deadline)
         external
@@ -837,11 +854,32 @@ contract DailyArena is IDailyArena, IUnlockCallback, ReentrancyGuard {
         if (clipAmount == 0) revert PourErrors.ZeroAmount();
         if (minQuoteOut == 0) revert PourErrors.SlippageExceeded();
 
+        _dispatchWinnerBuyback(winner, clipAmount, minQuoteOut, false);
+    }
+
+    /// @notice Permissionlessly dispatches a stalled non-HYPE winner buyback after 24 hours pending using safe price floors.
+    /// @param winner Non-HYPE winning token address whose buyback has been queued for at least `EMERGENCY_CONVERT_DELAY`.
+    function emergencyDispatchWinnerBuyback(address winner) external nonReentrant {
+        if (winner == address(0)) revert PourErrors.ZeroAddress();
+        uint40 since = winnerBuybackPendingSince[winner];
+        // 24-hour emergency liveness delay is unaffected by minor validator timestamp drift.
+        // forge-lint: disable-next-line(block-timestamp)
+        if (since == 0 || block.timestamp < uint256(since) + EMERGENCY_CONVERT_DELAY) {
+            revert PourErrors.EmergencyNotReady();
+        }
+
+        _dispatchWinnerBuyback(winner, 0, 0, true);
+    }
+
+    /// @dev Shared winner buyback conversion enforcing clip bounds and flash-loan-resistant HYPE -> quote price floor.
+    function _dispatchWinnerBuyback(address winner, uint256 requestedClip, uint256 callerMinQuoteOut, bool isEmergency)
+        internal
+    {
         address winnerQuote = tokenQuoteAsset[winner];
         if (winnerQuote == address(0)) revert PourErrors.PoolNotAuthorized();
 
         uint256 pending = pendingWinnerBuybackHype[winner];
-        if (clipAmount > pending) revert PourErrors.ExceedsPending();
+        if (pending == 0) revert PourErrors.ZeroAmount();
 
         PairRoute memory route = assetRegistry.getPairRoute(address(0), winnerQuote);
         if (route.venue != RouteVenue.V4) revert PourErrors.InvalidRoute();
@@ -852,18 +890,36 @@ contract DailyArena is IDailyArena, IUnlockCallback, ReentrancyGuard {
             effectiveMaxClip = route.maxClipQuote;
         }
         if (effectiveMaxClip == 0) revert PourErrors.InvalidClipConfig();
+
+        uint256 clipAmount = isEmergency ? Math.min(pending, effectiveMaxClip) : requestedClip;
+        if (clipAmount == 0) revert PourErrors.ZeroAmount();
+        if (clipAmount > pending) revert PourErrors.ExceedsPending();
         if (clipAmount > effectiveMaxClip) revert PourErrors.ExceedsMaxClip();
+
+        // Only `safeMinQuoteOut` is needed; spot output is enforced inside `quoteSafeHypeToAssetMinOut`.
+        // forge-lint: disable-start(unused-return)
+        (uint256 safeMinQuoteOut,) = DailyArenaLib.quoteSafeHypeToAssetMinOut(
+            assetRegistry, poolManager, filler, winnerQuote, clipAmount, getArenaAssetConfig(winnerQuote).maxImpactBps
+        );
+        // forge-lint: disable-end(unused-return)
+        uint256 effectiveMinOut = Math.max(safeMinQuoteOut, callerMinQuoteOut);
+        if (effectiveMinOut == 0) revert PourErrors.SlippageExceeded();
 
         address hook = launchHook;
         if (hook == address(0)) revert PourErrors.ZeroAddress();
 
-        pendingWinnerBuybackHype[winner] = pending - clipAmount;
+        uint256 remaining = pending - clipAmount;
+        pendingWinnerBuybackHype[winner] = remaining;
         totalPendingWinnerBuybacks -= clipAmount;
-        if (pending == clipAmount) {
+        if (remaining == 0) {
             winnerBuybackPendingSince[winner] = 0;
+        } else if (!isEmergency) {
+            // uint40 unix timestamp will not overflow for >34,000 years.
+            // forge-lint: disable-next-line(unsafe-typecast)
+            winnerBuybackPendingSince[winner] = uint40(block.timestamp);
         }
 
-        uint256 quoteReceived = _swapViaV4(address(0), winnerQuote, route, clipAmount, minQuoteOut);
+        uint256 quoteReceived = _swapViaV4(address(0), winnerQuote, route, clipAmount, effectiveMinOut);
         IERC20(winnerQuote).forceApprove(hook, quoteReceived);
         ILaunchHook(hook).accrueTokenBuyback(winner, winnerQuote, quoteReceived);
         IERC20(winnerQuote).forceApprove(hook, 0);
@@ -940,7 +996,7 @@ contract DailyArena is IDailyArena, IUnlockCallback, ReentrancyGuard {
         epochAssetConvertedIn[epoch][asset] += clipAmount;
         epochAssetConvertedHype[epoch][asset] += hypeReceived;
 
-        _refreshAboveMinClock(asset, true);
+        _updateAboveMinClockAfterConversion(asset, !isEmergency);
 
         // Emitted under `nonReentrant` once exact converted native HYPE is verified and credited.
         // forge-lint: disable-next-line(reentrancy-events)
@@ -976,17 +1032,32 @@ contract DailyArena is IDailyArena, IUnlockCallback, ReentrancyGuard {
         }
     }
 
-    /// @dev Refreshes the 24-hour emergency liveness timer for `asset` without reverting on missing routes.
-    function _refreshAboveMinClock(address asset, bool resetIfStillAbove) internal {
+    /// @dev Starts the 24-hour emergency liveness timer the first time `pendingAssetPot[asset]` crosses `minBatchHype`.
+    ///      Never resets or clears an already-running timer so transient spot-price manipulation cannot stall liveness.
+    function _startAboveMinClockIfEligible(address asset) internal {
+        if (assetAboveMinSince[asset] != 0) return;
+        uint256 pending = pendingAssetPot[asset];
+        if (pending == 0) return;
+        uint256 estSpotHype = DailyArenaLib.tryQuoteV4SpotToHype(assetRegistry, poolManager, asset, pending);
+        ArenaAssetConfig memory cfg = getArenaAssetConfig(asset);
+        if (estSpotHype >= uint256(cfg.minBatchHype)) {
+            // uint40 unix timestamp will not overflow for >34,000 years.
+            // forge-lint: disable-next-line(unsafe-typecast)
+            assetAboveMinSince[asset] = uint40(block.timestamp);
+        }
+    }
+
+    /// @dev Updates or clears the 24-hour emergency liveness timer strictly after a successful conversion succeeds.
+    function _updateAboveMinClockAfterConversion(address asset, bool refreshIfStillAbove) internal {
         uint256 pending = pendingAssetPot[asset];
         uint256 estSpotHype =
             pending > 0 ? DailyArenaLib.tryQuoteV4SpotToHype(assetRegistry, poolManager, asset, pending) : 0;
         ArenaAssetConfig memory cfg = getArenaAssetConfig(asset);
-        if (estSpotHype < uint256(cfg.minBatchHype)) {
+        if (pending == 0 || estSpotHype < uint256(cfg.minBatchHype)) {
             if (assetAboveMinSince[asset] != 0) {
                 assetAboveMinSince[asset] = 0;
             }
-        } else if (resetIfStillAbove || assetAboveMinSince[asset] == 0) {
+        } else if (refreshIfStillAbove || assetAboveMinSince[asset] == 0) {
             // uint40 unix timestamp will not overflow for >34,000 years.
             // forge-lint: disable-next-line(unsafe-typecast)
             assetAboveMinSince[asset] = uint40(block.timestamp);

@@ -380,9 +380,10 @@ contract PourKntqAndMultiPairArenaTest is Test {
         registry.setPairRoute(address(0), address(kntq), kntqRoute);
         registry.setPairRoute(address(altAsset), address(0), altRoute);
         registry.setPairRoute(address(0), address(altAsset), altRoute);
-        // Set governance collar for HYPE -> KNTQ around 1:1 [0.8e18, 1.2e18].
+        // Set canonical governance collar in AssetRegistry for HYPE -> KNTQ around 1:1 [0.8e18, 1.2e18].
         // Intentionally leave altAsset with NO collar and NO TWAP for fail-closed tests.
-        filler.setRateBounds(address(0), address(kntq), 0.8 ether, 1.2 ether);
+        filler.setAssetRegistryOnce(address(registry));
+        registry.setInitialCollarBounds(address(0), address(kntq), 0.8 ether, 1.2 ether);
         vm.stopPrank();
     }
 

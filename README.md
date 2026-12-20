@@ -72,7 +72,7 @@ Every token locks its creator fee route immutably at launch across one of six no
 | **Swap Fee Tiers** | `1.00%` · `2.00%` · `3.00%` · `5.00%` (creators may only lower fees post-launch, never raise) |
 | **Protocol Fee** | Fixed `0.40%` (`40 bps`): split across `35%` `$POUR` buyback-and-burn (`0.14%`), `25%` instant on-chain referrer kickbacks (`0.10%`), `25%` treasury (`0.10%`), and `15%` Daily Buyback Arena pot (`0.06%` across **all pairs**; non-HYPE Arena shares accrue per quote asset and convert to `HYPE` in safe batches). Unreferred swaps split the `0.10%` referral share 50/50 between Arena and `$POUR` burn across all pairs. Direct same-wallet self-referrals are blocked; a second-wallet self-referral collects the `0.10%` referrer share for an effective `0.30%` protocol fee |
 | **Anti-Sniper Shield** | Optional 15-minute launch decay (`99%` → base fee on buys) with rounding-up dust protection; `sniperExcess` routes 50/50 to the Daily Arena pot and `$POUR` burn on HYPE pools, and 100% to `$POUR` burn on non-HYPE pools (0% to token creator or holders) |
-| **Daily Buyback Arena** | 24h UTC leaderboard funded by **all pairs** (non-HYPE quote shares accrue per asset and convert to `HYPE` in safe batches `>= 0.05 HYPE`, gas `<= 5%`, with a 24h permissionless fallback), settled via a permissionless 15-minute challenge window with strict anti-wash-trade payout caps (`≤ 50%` winning token converted HYPE fees, `≤ 20%` top-5 referrers) |
+| **Daily Buyback Arena** | 24h UTC leaderboard funded by **all pairs** (non-HYPE quote shares accrue per asset and convert to `HYPE` in safe batches `>= 0.05 HYPE`, gas `<= 5%`, swept shortly before UTC midnight so eligible volume credits the closing day; small non-HYPE balances below the minimum roll into the next day's Arena; 24h permissionless fallback for both asset conversions and queued winner buybacks), settled via a permissionless 15-minute challenge window with strict anti-wash-trade payout caps (`≤ 50%` winning token converted HYPE fees, `≤ 20%` top-5 referrers) |
 | **Montra CTO Migration** | Verified on-chain via `MontraRegistryAdapter` for a transparent `1.2x` Day-1 Arena ranking boost |
 
 ## Security & Immutability
@@ -96,7 +96,7 @@ Every token locks its creator fee route immutably at launch across one of six no
 | `ReferralVault.sol` | Same-block `25%` protocol fee kickback pull vault |
 | `DailyArena.sol` | Trustless 24h UTC leaderboard, 15-minute challenge window, and anti-wash payout caps |
 | `PourBuybackVault.sol` | Automated `$POUR` buyback-and-burn treasury vault |
-| `AssetRegistry.sol` | Governance registry for the 22 canonical Elysium assets (10 live V4 direct quotes: `HYPE`, `USDC`, `kHYPE`, `KNTQ`, `UBTC`, `wNVDAx`, `EQSPCX`, `wSPYx`, `EQTSLA`, `wQQQx`; 22 dividend rewards) and 90 Uniswap V4 conversion routes |
+| `AssetRegistry.sol` | Governance registry for the 22 canonical Elysium assets (10 live V4 direct quotes: `HYPE`, `USDC`, `kHYPE`, `KNTQ`, `UBTC`, `wNVDAx`, `EQSPCX`, `wSPYx`, `EQTSLA`, `wQQQx`; 22 dividend rewards), 90 Uniswap V4 conversion routes, and bounded price collars (`recenterCollarBounds`: max 20% center move, once per 24h, never widens) |
 | `adapters/MontraRegistryAdapter.sol` | Trustless on-chain verification of Montra origin tokens for CTO migrations |
 | `periphery/PourLens.sol` | Stateless single-RPC view aggregator for markets, dividends, portfolios, X vaults, and Arena state |
 
