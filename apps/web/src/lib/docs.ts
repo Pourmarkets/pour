@@ -87,10 +87,10 @@ export const DOC_GROUPS: readonly DocNavGroup[] = [
       {
         id: 'd-cto',
         slug: 'cto',
-        label: 'Community takeover from Montra',
-        summary: 'Native POUR Community CTO takeovers and verified Montra CTO migrations with timelock and creator veto.',
+        label: 'Community takeover',
+        summary: 'Community CTO takeovers and verified token migrations with timelock and creator veto.',
         keywords:
-          'community takeover cto montra community cto abandoned relaunch native pour 7 days 0.10% mode 0 1 2 3 4 mode 5 pour split 48-hour timelock creator veto 14-day cooldown 3 active proposals 1.2x boost daily arena first day 0% creator supply',
+          'community takeover cto migrate migrated migration community cto abandoned relaunch native pour 7 days 0.10% mode 0 1 2 3 4 mode 5 pour split 48-hour timelock creator veto 14-day cooldown 3 active proposals 1.2x boost daily arena first day 0% creator supply',
       },
     ],
   },
@@ -206,7 +206,7 @@ export const DOC_GROUPS: readonly DocNavGroup[] = [
         label: 'Contracts and addresses',
         summary: 'Deployed Pour contracts and Elysium protocol addresses on chain ID 99901.',
         keywords:
-          'contracts addresses elysium mainnet 99901 explorer open source launchfactory launchhook zaprouter hardassetdividendvault socialfeevault referralvault dailyarena montraregistry uniswap v4 poolmanager swaprouter02 whype montra directory',
+          'contracts addresses elysium mainnet 99901 explorer open source launchfactory launchhook zaprouter hardassetdividendvault socialfeevault referralvault dailyarena migration registry directory uniswap v4 poolmanager swaprouter02 whype',
       },
       {
         id: 'd-offchain',
@@ -243,7 +243,7 @@ export const DOC_GROUPS: readonly DocNavGroup[] = [
         label: 'Glossary',
         summary: 'Plain definitions for Pair, What is inside, Keeper, Filler, Burn, and Takeover.',
         keywords:
-          'glossary terms pair whats inside keeper filler burn takeover montra',
+          'glossary terms pair whats inside keeper filler burn takeover migration',
       },
     ],
   },

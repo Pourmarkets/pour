@@ -39,7 +39,7 @@ const FILTER_PILLS: readonly FilterPill[] = [
   { id: 'khype', label: 'kHYPE' },
   { id: 'kntq', label: 'KNTQ' },
   { id: 'x-claimable', label: 'X Vaults' },
-  { id: 'cto', label: 'Montra CTO' },
+  { id: 'cto', label: 'Migrated' },
 ];
 
 interface SortOption {

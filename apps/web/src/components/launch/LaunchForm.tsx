@@ -1378,7 +1378,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
       missing.push('a valid launch buy');
     }
     if (ctoEnabled && !resolvedCtoOrigin) {
-      missing.push('a valid Montra address');
+      missing.push('a valid original token address');
     }
     if (missing.length > 0) {
       setFormError(`Add ${missing.join(', ')} to launch.`);
@@ -1847,7 +1847,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                 <span>
                   <b>Community takeover</b>
                   <small>
-                    Relaunch a token that started on Montra. Gets a 1.2x Arena boost on day one.
+                    Relaunch an abandoned token. Gets a 1.2x Arena boost on day one.
                   </small>
                 </span>
                 <span className="pour-tg">
@@ -1870,7 +1870,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
 
               {ctoEnabled && (
                 <div className="pour-fl mt-2.5">
-                  <label htmlFor="ctoA">Original Montra token address</label>
+                  <label htmlFor="ctoA">Original token address</label>
                   <input
                     id="ctoA"
                     type="text"
@@ -1971,7 +1971,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                 {resolvedCtoOrigin && (
                   <span className="pour-badge pour-pcard-badge">
                     <i style={{ background: '#A78BFA' }} aria-hidden="true" />
-                    <span>Montra CTO · 1.2x Day-1 Boost</span>
+                    <span>Migrated · 1.2x Day-1 Boost</span>
                   </span>
                 )}
               </div>

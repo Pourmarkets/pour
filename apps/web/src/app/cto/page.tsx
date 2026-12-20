@@ -7,7 +7,7 @@ import { getWebConfig } from '@/lib/config';
 export const metadata: Metadata = {
   title: 'Community Takeover · CTO Hub',
   description:
-    'Apply for a native POUR community takeover or verify an original Montra token on-chain to relaunch on POUR with a 1.2x Day-1 Arena boost.',
+    'Apply for a community takeover or verify an existing token on-chain to migrate to POUR with a 1.2x Day-1 Arena boost.',
 };
 
 export default function CtoPage() {
@@ -15,7 +15,7 @@ export default function CtoPage() {
     return (
       <OpeningSoonGate
         section="Verified CTO"
-        description="Native POUR CTO applications and Montra CTO verification open once Pour contracts deploy on Elysium."
+        description="Community takeover applications and token migration verification open once Pour contracts deploy on Elysium."
       />
     );
   }

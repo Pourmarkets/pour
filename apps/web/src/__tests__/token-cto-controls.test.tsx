@@ -702,8 +702,8 @@ describe('TokenDetailView 48h CTO challenge banner, single multicall, and creato
   });
 });
 
-describe('Badge differentiation (Montra CTO vs Community CTO)', () => {
-  it('renders Montra CTO when ctoOriginAddress is present and Community CTO when null across AssetBadge, TokenCard, TokenDirectory, and TokenDetailView', async () => {
+describe('Badge differentiation (Migrated vs Community CTO)', () => {
+  it('renders Migrated when ctoOriginAddress is present and Community CTO when null across AssetBadge, TokenCard, TokenDirectory, and TokenDetailView', async () => {
     expect(getCtoBadgeTag(SAMPLE_MONTRA_ORIGIN)).toBe('cto');
     expect(getCtoBadgeTag(null)).toBe('community-cto');
     expect(getCtoBadgeTag(zeroAddress)).toBe('community-cto');
@@ -714,13 +714,13 @@ describe('Badge differentiation (Montra CTO vs Community CTO)', () => {
         <AssetBadge tag="community-cto" size="sm" />
       </div>,
     );
-    expect(screen.getByText('Montra CTO')).toBeInTheDocument();
+    expect(screen.getByText('Migrated')).toBeInTheDocument();
     expect(screen.getByText('Community CTO')).toBeInTheDocument();
     uBadge();
 
     const montraToken = makeToken({
       address: getAddress('0x223400000000000000000000000000000000901d'),
-      name: 'Montra Token',
+      name: 'Migrated Token',
       symbol: 'MTR',
       isCto: true,
       ctoOriginAddress: SAMPLE_MONTRA_ORIGIN,
@@ -740,7 +740,7 @@ describe('Badge differentiation (Montra CTO vs Community CTO)', () => {
         <TokenCard token={nativeCtoToken} />
       </div>,
     );
-    expect(screen.getByText('Montra CTO')).toBeInTheDocument();
+    expect(screen.getByText('Migrated')).toBeInTheDocument();
     expect(screen.getByText('Community CTO')).toBeInTheDocument();
     uCards();
 
@@ -756,7 +756,7 @@ describe('Badge differentiation (Montra CTO vs Community CTO)', () => {
       // Switch to table view and verify both badges appear there too
       fireEvent.click(screen.getByRole('button', { name: 'Table view' }));
       const table = await screen.findByRole('table');
-      expect(within(table).getByText('Montra CTO')).toBeInTheDocument();
+      expect(within(table).getByText('Migrated')).toBeInTheDocument();
       expect(within(table).getByText('Community CTO')).toBeInTheDocument();
       uDir();
 
@@ -1059,7 +1059,7 @@ describe('Expanded Edit details modal (logo upload + collapsible swap fee lower/
 });
 
 describe('Docs CTO and Who controls what sections', () => {
-  it('documents native POUR CTO rules, Mode 4 vs Modes 0-3, safety controls, and Montra vs Community CTO badges', () => {
+  it('documents native POUR CTO rules, Mode 4 vs Modes 0-3, safety controls, and Migrated vs Community CTO badges', () => {
     const { unmount } = render(<DocsView activeSlug="cto" />);
     const ctoSection = document.querySelector('[data-doc-section="cto"]')?.textContent ?? '';
     expect(ctoSection).toMatch(/7 days/i);
@@ -1068,7 +1068,7 @@ describe('Docs CTO and Who controls what sections', () => {
     expect(ctoSection).toMatch(/48-hour/i);
     expect(ctoSection).toMatch(/14-day/i);
     expect(ctoSection).toMatch(/3 active/i);
-    expect(ctoSection).toMatch(/Montra CTO/);
+    expect(ctoSection).toMatch(/Migrated/);
     expect(ctoSection).toMatch(/Community CTO/);
     expect(ctoSection).toMatch(/0% creator supply/i);
     expect(ctoSection).not.toMatch(/\s—\s[a-z0-9]/i);

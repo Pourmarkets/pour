@@ -333,7 +333,7 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
       { label: 'SocialFeeVault', address: webConfig.contracts.socialFeeVault },
       { label: 'ReferralVault', address: webConfig.contracts.referralVault },
       { label: 'DailyArena', address: webConfig.contracts.dailyArena },
-      { label: 'MontraRegistry', address: webConfig.contracts.montraRegistry },
+      { label: 'Migration registry', address: webConfig.contracts.montraRegistry },
       { label: 'PourLens', address: webConfig.contracts.pourLens },
     ];
     return entries.filter((entry) => entry.address !== zeroAddress);
@@ -586,7 +586,7 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
             <h2>Community takeovers</h2>
             <p>
               Pour supports two distinct takeover badges so traders can tell provenance at a glance:
-              {' '}<strong>Montra CTO</strong> for abandoned tokens migrated from Montra, and{' '}
+              {' '}<strong>Migrated</strong> for abandoned tokens migrated to Pour, and{' '}
               <strong>Community CTO</strong> for native Pour tokens taken over on-chain.
             </p>
             <h3>Native POUR CTO (Community CTO)</h3>
@@ -626,14 +626,14 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
                 the same time.
               </li>
             </ul>
-            <h3>Migrated from Montra (Montra CTO)</h3>
+            <h3>Migrated tokens (Migrated)</h3>
             <p>
-              If a token launched on Montra was abandoned, its community can relaunch it on Pour. You
-              paste the original address, and Pour checks on-chain that it is a real Montra token.
+              If an existing token was abandoned, its community can relaunch it on Pour. You paste
+              the original address, and Pour verifies it on-chain against the migration registry.
             </p>
             <ul className="pour-dlist">
               <li>Each original token can be relaunched once.</li>
-              <li>The new token carries the Montra CTO badge.</li>
+              <li>The new token carries the Migrated badge.</li>
               <li>It gets a 1.2x boost in the Daily Arena ranking on its first day.</li>
             </ul>
           </section>
@@ -1065,7 +1065,7 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
                     </td>
                   </tr>
                   <tr>
-                    <td>Montra directory</td>
+                    <td>Migration registry</td>
                     <td className="font-mono">
                       <a
                         href={getExplorerAddressUrl(
@@ -1204,7 +1204,7 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
               <dt>Burn</dt>
               <dd>Sending tokens to an address nobody controls, removing them for good.</dd>
               <dt>Takeover</dt>
-              <dd>Relaunching an abandoned Montra token on Pour.</dd>
+              <dd>Taking over an abandoned Pour token on-chain or migrating an existing token to Pour.</dd>
             </dl>
           </section>
         );

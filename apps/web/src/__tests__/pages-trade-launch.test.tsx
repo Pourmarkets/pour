@@ -285,9 +285,9 @@ describe('LaunchForm (/launch single-page redesign)', () => {
 
     renderWithProviders(<LaunchForm />);
 
-    // Verified Montra CTO prefill + sticky preview
-    expect(screen.getByText(/Montra CTO · 1\.2x Day-1 Boost/i)).toBeInTheDocument();
-    expect(screen.getByLabelText(/Original Montra token address/i)).toHaveValue(ctoOrigin);
+    // Verified migration prefill + sticky preview
+    expect(screen.getByText(/Migrated · 1\.2x Day-1 Boost/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Original token address/i)).toHaveValue(ctoOrigin);
 
     // Fill basics and watch sticky preview update live
     fireEvent.change(screen.getByLabelText(/^Name$/i), {
@@ -329,17 +329,17 @@ describe('LaunchForm (/launch single-page redesign)', () => {
   });
 });
 
-describe('Verified Montra CTO page (/cto)', () => {
+describe('Verified migration page (/cto)', () => {
   it('rejects invalid EVM addresses, resolves live registry eligibility states, and links to /launch?cto=...', async () => {
     const { unmount } = renderWithProviders(<CtoPage />);
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Migrate from Montra' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Migrate a token' }));
 
     expect(
-      screen.getByRole('heading', { name: /Migrate a Token from Montra/i }),
+      screen.getByRole('heading', { name: /^Migrate a token$/i }),
     ).toBeInTheDocument();
 
-    const unconfiguredInput = screen.getByLabelText(/Montra Origin Token Address/i);
+    const unconfiguredInput = screen.getByLabelText(/Original Token Address/i);
 
     // Invalid EVM address rejection
     fireEvent.change(unconfiguredInput, { target: { value: 'not-an-address' } });
@@ -355,8 +355,8 @@ describe('Verified Montra CTO page (/cto)', () => {
       // Already Migrated (ctoUsed == true)
       wagmiMock.readContractByFn = { ctoUsed: true, isRegistered: true };
       const { rerender } = renderWithProviders(<CtoPage />);
-      fireEvent.click(screen.getByRole('tab', { name: 'Migrate from Montra' }));
-      const input = screen.getByLabelText(/Montra Origin Token Address/i);
+      fireEvent.click(screen.getByRole('tab', { name: 'Migrate a token' }));
+      const input = screen.getByLabelText(/Original Token Address/i);
       fireEvent.change(input, { target: { value: migratedOrigin } });
       expect(screen.getByText('Already Migrated')).toBeInTheDocument();
 
@@ -370,9 +370,9 @@ describe('Verified Montra CTO page (/cto)', () => {
       fireEvent.change(input, {
         target: { value: '0x000000000000000000000000000000000000dEaD' },
       });
-      expect(screen.getByText('Not Registered on Montra')).toBeInTheDocument();
+      expect(screen.getByText('Not eligible for migration')).toBeInTheDocument();
 
-      // Eligible Montra origin (ctoUsed == false, isRegistered == true)
+      // Eligible migration origin (ctoUsed == false, isRegistered == true)
       wagmiMock.readContractByFn = { ctoUsed: false, isRegistered: true };
       rerender(
         <Providers>
@@ -382,7 +382,7 @@ describe('Verified Montra CTO page (/cto)', () => {
       const eligibleOrigin = getAddress('0x7777000000000000000000000000000000000099');
       fireEvent.change(input, { target: { value: eligibleOrigin } });
       expect(
-        screen.getByText(/Eligible for Verified Montra CTO · 1\.2x Day-1 Arena Ranking Boost/i),
+        screen.getByText(/Eligible for Verified Migration · 1\.2x Day-1 Arena Ranking Boost/i),
       ).toBeInTheDocument();
       expect(screen.getByText(/50% anti-wash cap unchanged/i)).toBeInTheDocument();
 
@@ -604,7 +604,7 @@ describe('Token Detail Trading Terminal (/token/[address])', () => {
       });
 
       expect(screen.getAllByText(/\$JENSN/i).length).toBeGreaterThan(0);
-      expect(screen.getByText('Montra CTO')).toBeInTheDocument();
+      expect(screen.getByText('Migrated')).toBeInTheDocument();
       expect(screen.getByText('@kinetiq_ai')).toBeInTheDocument();
       expect(screen.getByRole('heading', { name: /What's inside/i })).toBeInTheDocument();
       expect(
