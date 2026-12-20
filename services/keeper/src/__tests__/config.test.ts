@@ -30,6 +30,9 @@ describe('loadKeeperConfig', () => {
   it('loads safe defaults in development with 0.25 HYPE low-gas threshold and dryRun=true', () => {
     const cfg = loadKeeperConfig({ NODE_ENV: 'development' });
     expect(cfg.dryRun).toBe(true);
+    expect(cfg.loopIntervalMs).toBe(10_000);
+    expect(cfg.minBurnHypeWei).toBe(parseEther('0.075'));
+    expect(cfg.minPushHypeWei).toBe(parseEther('0.05'));
     expect(cfg.lowGasThresholdWei).toBe(parseEther('0.25'));
     expect(cfg.maxFeePerGasWei).toBe(parseGwei('50'));
     expect(cfg.slippageBps).toBe(100);
