@@ -967,7 +967,7 @@ describe('PortfolioView multi-deployment aggregation & Treasury claims', () => {
       expect(collectVisibleAndAriaText(rendered.container)).not.toMatch(FORBIDDEN_DEPLOYMENT_WORDS);
 
       // 1. Claim gen-a dividend -> gen-a dividendVault
-      fireEvent.click(screen.getByTestId(`portfolio-claim-dividend-${TOKEN_GEN_A.toLowerCase()}`));
+      fireEvent.click(await screen.findByTestId(`portfolio-claim-dividend-${TOKEN_GEN_A.toLowerCase()}`));
       await waitFor(() => {
         expect(wagmiMock.writeContractAsync).toHaveBeenCalledWith(
           expect.objectContaining({
@@ -980,7 +980,7 @@ describe('PortfolioView multi-deployment aggregation & Treasury claims', () => {
 
       // 2. Claim v4 dividend -> v4 dividendVault
       wagmiMock.writeContractAsync.mockClear();
-      fireEvent.click(screen.getByTestId(`portfolio-claim-dividend-${TOKEN_V4.toLowerCase()}`));
+      fireEvent.click(await screen.findByTestId(`portfolio-claim-dividend-${TOKEN_V4.toLowerCase()}`));
       await waitFor(() => {
         expect(wagmiMock.writeContractAsync).toHaveBeenCalledWith(
           expect.objectContaining({
