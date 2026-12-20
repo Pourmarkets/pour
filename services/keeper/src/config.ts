@@ -1,8 +1,11 @@
 import {
   AddressSchema,
+  DEFAULT_DEPLOYMENT_ID,
   DecimalStringSchema,
   ELYSIUM_MAINNET,
   ELYSIUM_TESTNET,
+  getDefaultDeployment,
+  parsePourDeploymentsJson,
 } from '@pour/shared';
 import { type Address, type Hex, getAddress, parseEther, parseGwei, zeroAddress } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
@@ -121,6 +124,7 @@ const RawKeeperEnvSchema = z.object({
   TELEGRAM_OPS_CHAT_ID: z.string().optional(),
   TELEGRAM_BOT_TOKEN: z.string().optional(),
   TELEGRAM_CHAT_ID: z.string().optional(),
+  POUR_DEPLOYMENTS_JSON: z.string().optional(),
   LAUNCH_HOOK_ADDRESS: AddressSchema.default(zeroAddress),
   ASSET_REGISTRY_ADDRESS: AddressSchema.default(zeroAddress),
   HARD_ASSET_DIVIDEND_VAULT_ADDRESS: AddressSchema.optional(),
@@ -139,6 +143,15 @@ export interface KeeperContractAddresses {
   readonly dailyArena: Address;
   readonly pourBuybackVault: Address;
   readonly zapRouter: Address;
+}
+
+export interface KeeperDeploymentConfig {
+  readonly id: string;
+  readonly startBlock: bigint;
+  readonly isDefault: boolean;
+  readonly supportsCto: boolean;
+  readonly supportsMultiAssetArena: boolean;
+  readonly contracts: KeeperContractAddresses;
 }
 
 export interface KeeperConfig {
@@ -167,6 +180,7 @@ export interface KeeperConfig {
   readonly telegramBotToken: string | null;
   readonly telegramChatId: string | null;
   readonly contracts: KeeperContractAddresses;
+  readonly deployments: readonly KeeperDeploymentConfig[];
 }
 
 /** Validates keeper configuration and enforces fail-closed production RPC, signer, and contract checks. */
@@ -215,32 +229,68 @@ export function loadKeeperConfig(env: NodeJS.ProcessEnv = process.env): KeeperCo
     throw new Error('KEEPER_PRIVATE_KEY is required when DRY_RUN=false');
   }
 
-  const contracts: KeeperContractAddresses = {
-    launchHook: getAddress(parsed.LAUNCH_HOOK_ADDRESS),
-    assetRegistry: getAddress(parsed.ASSET_REGISTRY_ADDRESS),
-    dividendVault: getAddress(
-      parsed.HARD_ASSET_DIVIDEND_VAULT_ADDRESS ?? parsed.DIVIDEND_VAULT_ADDRESS ?? zeroAddress,
-    ),
-    hardAssetFiller: getAddress(parsed.HARD_ASSET_FILLER_ADDRESS),
-    dailyArena: getAddress(parsed.DAILY_ARENA_ADDRESS),
-    pourBuybackVault: getAddress(parsed.POUR_BUYBACK_VAULT_ADDRESS),
-    zapRouter: getAddress(parsed.ZAP_ROUTER_ADDRESS),
-  };
+  const rawDeploymentsJson = optionalNonEmpty(parsed.POUR_DEPLOYMENTS_JSON);
+  let deployments: readonly KeeperDeploymentConfig[];
 
-  if (parsed.NODE_ENV === 'production') {
-    const required: Array<[string, Address]> = [
-      ['LAUNCH_HOOK_ADDRESS', contracts.launchHook],
-      ['ASSET_REGISTRY_ADDRESS', contracts.assetRegistry],
-      ['HARD_ASSET_DIVIDEND_VAULT_ADDRESS', contracts.dividendVault],
-      ['DAILY_ARENA_ADDRESS', contracts.dailyArena],
-      ['POUR_BUYBACK_VAULT_ADDRESS', contracts.pourBuybackVault],
-    ];
-    for (const [name, addr] of required) {
-      if (addr === zeroAddress) {
-        throw new Error(`${name} cannot be the zero address in production`);
+  if (rawDeploymentsJson) {
+    const parsedDeployments = parsePourDeploymentsJson(rawDeploymentsJson, 'POUR_DEPLOYMENTS_JSON');
+    deployments = parsedDeployments.map((entry) => ({
+      id: entry.id,
+      startBlock: entry.startBlock,
+      isDefault: entry.isDefault,
+      supportsCto: entry.supportsCto,
+      supportsMultiAssetArena: entry.supportsMultiAssetArena,
+      contracts: {
+        launchHook: entry.contracts.launchHook,
+        assetRegistry: entry.contracts.assetRegistry ?? zeroAddress,
+        dividendVault: entry.contracts.dividendVault,
+        hardAssetFiller: entry.contracts.hardAssetFiller ?? zeroAddress,
+        dailyArena: entry.contracts.dailyArena,
+        pourBuybackVault: entry.contracts.pourBuybackVault ?? zeroAddress,
+        zapRouter: entry.contracts.zapRouter ?? zeroAddress,
+      },
+    }));
+  } else {
+    const flatContracts: KeeperContractAddresses = {
+      launchHook: getAddress(parsed.LAUNCH_HOOK_ADDRESS),
+      assetRegistry: getAddress(parsed.ASSET_REGISTRY_ADDRESS),
+      dividendVault: getAddress(
+        parsed.HARD_ASSET_DIVIDEND_VAULT_ADDRESS ?? parsed.DIVIDEND_VAULT_ADDRESS ?? zeroAddress,
+      ),
+      hardAssetFiller: getAddress(parsed.HARD_ASSET_FILLER_ADDRESS),
+      dailyArena: getAddress(parsed.DAILY_ARENA_ADDRESS),
+      pourBuybackVault: getAddress(parsed.POUR_BUYBACK_VAULT_ADDRESS),
+      zapRouter: getAddress(parsed.ZAP_ROUTER_ADDRESS),
+    };
+
+    if (parsed.NODE_ENV === 'production') {
+      const required: Array<[string, Address]> = [
+        ['LAUNCH_HOOK_ADDRESS', flatContracts.launchHook],
+        ['ASSET_REGISTRY_ADDRESS', flatContracts.assetRegistry],
+        ['HARD_ASSET_DIVIDEND_VAULT_ADDRESS', flatContracts.dividendVault],
+        ['DAILY_ARENA_ADDRESS', flatContracts.dailyArena],
+        ['POUR_BUYBACK_VAULT_ADDRESS', flatContracts.pourBuybackVault],
+      ];
+      for (const [name, addr] of required) {
+        if (addr === zeroAddress) {
+          throw new Error(`${name} cannot be the zero address in production`);
+        }
       }
     }
+
+    deployments = [
+      {
+        id: DEFAULT_DEPLOYMENT_ID,
+        startBlock: 0n,
+        isDefault: true,
+        supportsCto: true,
+        supportsMultiAssetArena: true,
+        contracts: flatContracts,
+      },
+    ];
   }
+
+  const contracts = getDefaultDeployment(deployments).contracts;
 
   const maxFeePerGasWei = parseGwei(parsed.KEEPER_MAX_FEE_PER_GAS_GWEI);
   if (maxFeePerGasWei <= 0n) {
@@ -287,5 +337,6 @@ export function loadKeeperConfig(env: NodeJS.ProcessEnv = process.env): KeeperCo
     telegramBotToken,
     telegramChatId,
     contracts,
+    deployments,
   };
 }

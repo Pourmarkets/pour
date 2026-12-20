@@ -140,16 +140,19 @@ describe('keeper startup self-check and 6-hour pending-conversion stall alert', 
     });
 
     expect(result).toEqual({
+      deploymentId: 'v4',
       balanceWei: parseEther('0.2'),
       lastProcessedBlock: 26_031_073n,
       pendingConversions: 3,
+      pendingArenaEpochs: 0,
       pendingArenaAssets: [],
     });
     expect(infoLogs).toHaveLength(1);
-    expect(infoLogs[0]).toContain(`[keeper][startup] address=${KEEPER_ADDR}`);
+    expect(infoLogs[0]).toContain(`[keeper][startup] deployment=v4 address=${KEEPER_ADDR}`);
     expect(infoLogs[0]).toContain('balance=0.2 HYPE');
     expect(infoLogs[0]).toContain('lastProcessedBlock=26031073');
     expect(infoLogs[0]).toContain('pendingConversions=3');
+    expect(infoLogs[0]).toContain('pendingArenaEpochs=0');
     expect(infoLogs[0]).toContain('dryRun=false');
     expect(sentTexts).toHaveLength(1);
     expect(sentTexts[0]).toContain('LOW GAS WARNING');
@@ -259,7 +262,7 @@ describe('keeper startup self-check and 6-hour pending-conversion stall alert', 
     stalledGateways.dividendGateway.quoteDexSwap.mockResolvedValue(parseEther('1'));
     await stalledRunner.runOnce();
     expect(sentTexts).toHaveLength(2);
-    expect(sentTexts[1]).toContain('RESOLVED [keeper:conversion_stall]');
+    expect(sentTexts[1]).toContain('RESOLVED [keeper:stall:v4]');
 
     // Subsequent tick with another tx does not repeat RESOLVED
     chainNow += 60;
