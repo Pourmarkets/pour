@@ -1,4 +1,4 @@
-FROM node:22-alpine AS base
+FROM node:25-alpine AS base
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"
 RUN corepack enable && corepack prepare pnpm@10.33.4 --activate
@@ -16,7 +16,7 @@ COPY services/keeper services/keeper
 RUN pnpm --filter @pour/shared build && pnpm --filter @pour/indexer build && pnpm --filter @pour/keeper build
 RUN pnpm prune --prod
 
-FROM node:22-alpine AS runner
+FROM node:25-alpine AS runner
 ENV NODE_ENV=production
 WORKDIR /app
 RUN addgroup -S pour && adduser -S pour -G pour
