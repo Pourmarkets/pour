@@ -100,6 +100,7 @@ export async function startApiService(
   const repo = new PostgresApiRepository(dbHandle.db, {
     hypeUsdPrice: config.hypeUsdPrice,
     assetFilters: config.assetFilters,
+    deployments: config.deployments,
   });
 
   const xOAuthClient =

@@ -19,6 +19,7 @@ export * from './ingest.js';
 
 export interface IndexerServiceHandle {
   readonly indexer: ElysiumIndexer;
+  readonly indexers: readonly ElysiumIndexer[];
   readonly dbHandle: IndexerDbHandle;
   shutdown(): Promise<void>;
 }
@@ -58,26 +59,34 @@ export async function startIndexerService(
   const rpc = createViemIndexerRpcClient(publicClient);
   const store = new PostgresIndexerStore(dbHandle.db);
 
-  const indexer = new ElysiumIndexer({
-    config,
-    rpc,
-    store,
-    onError: (error) => {
-      console.error('[indexer] sync cycle failed:', sanitizeErrorMessage(error));
-    },
-    onCtoSecurityEvent: options.onCtoSecurityEvent,
-  });
+  const indexers = config.deployments.map(
+    (deployment) =>
+      new ElysiumIndexer({
+        config,
+        deployment,
+        rpc,
+        store,
+        onError: (error) => {
+          console.error(`[indexer:${deployment.id}] sync cycle failed:`, sanitizeErrorMessage(error));
+        },
+        onCtoSecurityEvent: deployment.supportsCto ? options.onCtoSecurityEvent : undefined,
+      }),
+  );
 
-  await indexer.start();
+  const defaultIndex = config.deployments.findIndex((dep) => dep.isDefault);
+  const defaultIndexer = indexers[defaultIndex >= 0 ? defaultIndex : 0]!;
+
+  await Promise.all(indexers.map((idx) => idx.start()));
 
   let shutdownPromise: Promise<void> | null = null;
   return {
-    indexer,
+    indexer: defaultIndexer,
+    indexers,
     dbHandle,
     shutdown(): Promise<void> {
       if (!shutdownPromise) {
         shutdownPromise = (async () => {
-          await indexer.stop();
+          await Promise.all(indexers.map((idx) => idx.stop()));
           if (ownsDb) {
             await dbHandle.close();
           }

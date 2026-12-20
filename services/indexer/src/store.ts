@@ -1,4 +1,5 @@
 import {
+  DEFAULT_DEPLOYMENT_ID,
   EPOCH_DURATION,
   CHALLENGE_WINDOW,
   ELYSIUM_ADDRESSES,
@@ -12,7 +13,7 @@ import {
   computeTokenScore,
   type FreshnessState,
 } from '@pour/shared';
-import { and, asc, desc, eq, gt, gte, inArray, lt, lte, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, inArray, lt, lte, ne, or, sql } from 'drizzle-orm';
 import type { PgDatabase, PgQueryResultHKT } from 'drizzle-orm/pg-core';
 import type { PostgresJsQueryResultHKT } from 'drizzle-orm/postgres-js';
 import { type Address, type Hex, getAddress, zeroAddress, zeroHash } from 'viem';
@@ -35,6 +36,7 @@ import {
   ctoApplications,
   dailyArenaEntries,
   dailyArenaEpochs,
+  deploymentIndexerState,
   dividendConversions,
   fillerFills,
   indexedBlocks,
@@ -71,6 +73,38 @@ export function getAssetDecimals(asset: Address): number {
   return QUOTE_DECIMALS_BY_ADDRESS.get(getAddress(asset)) ?? 18;
 }
 
+const FRESHNESS_SEVERITY: Readonly<Record<FreshnessState, number>> = {
+  live: 0,
+  syncing: 1,
+  delayed: 2,
+  stale: 3,
+};
+
+function worstFreshnessState(states: readonly FreshnessState[]): FreshnessState {
+  let worst: FreshnessState = 'live';
+  for (const state of states) {
+    if (FRESHNESS_SEVERITY[state] > FRESHNESS_SEVERITY[worst]) {
+      worst = state;
+    }
+  }
+  return worst;
+}
+
+function arenaEpochMapKey(deployment: string, epoch: string): string {
+  return deployment === DEFAULT_DEPLOYMENT_ID ? epoch : `${deployment}:${epoch}`;
+}
+
+function arenaEntryMapKey(
+  deployment: string,
+  epoch: string,
+  entryType: 'token' | 'referrer',
+  address: Address,
+): string {
+  return deployment === DEFAULT_DEPLOYMENT_ID
+    ? `${epoch}:${entryType}:${address}`
+    : `${deployment}:${epoch}:${entryType}:${address}`;
+}
+
 export interface BlockRecord {
   readonly blockNumber: bigint;
   readonly blockHash: Hex;
@@ -94,6 +128,7 @@ export interface TokenMetadataInput {
 }
 
 export interface IndexerBatchInput {
+  readonly deployment?: string;
   readonly chainId: number;
   readonly headBlock: bigint;
   readonly finalizedBlock: bigint;
@@ -106,6 +141,17 @@ export interface IndexerBatchInput {
   readonly hypeUsdPrice?: string | null;
   readonly hypeUsdAsOf?: number | null;
   readonly quoteUsdPricesJson?: string | null;
+}
+
+export interface DeploymentCursor {
+  readonly deployment: string;
+  readonly chainId: number;
+  readonly lastIndexedBlock: bigint;
+  readonly lastIndexedHash: Hex;
+  readonly finalizedBlock: bigint;
+  readonly headBlock: bigint;
+  readonly freshnessState: FreshnessState;
+  readonly updatedAt: number;
 }
 
 export interface IndexerStateSnapshot {
@@ -124,6 +170,7 @@ export interface IndexerStateSnapshot {
 }
 
 export interface SyncStatusUpdate {
+  readonly deployment?: string;
   readonly chainId: number;
   readonly headBlock: bigint;
   readonly finalizedBlock: bigint;
@@ -136,6 +183,7 @@ export interface SyncStatusUpdate {
 
 export interface TokenRecord {
   address: Address;
+  deployment: string;
   poolId: Hex;
   name: string;
   symbol: string;
@@ -172,6 +220,7 @@ export interface TokenRecord {
 
 export interface SwapRecord {
   readonly id: string;
+  readonly deployment: string;
   readonly blockNumber: bigint;
   readonly blockTimestamp: number;
   readonly txHash: Hex;
@@ -195,6 +244,7 @@ export interface SwapRecord {
 
 export interface DividendConversionRecord {
   readonly id: string;
+  readonly deployment: string;
   readonly blockNumber: bigint;
   readonly blockTimestamp: number;
   readonly tokenAddress: Address;
@@ -210,6 +260,7 @@ export interface DividendConversionRecord {
 
 export interface FillerFillRecord {
   readonly id: string;
+  readonly deployment: string;
   readonly blockNumber: bigint;
   readonly blockTimestamp: number;
   readonly txHash: Hex;
@@ -221,6 +272,7 @@ export interface FillerFillRecord {
 }
 
 export interface XVaultBalanceRecord {
+  deployment: string;
   handleHash: Hex;
   tokenAddress: Address;
   quoteAsset: Address;
@@ -236,6 +288,7 @@ export interface XVaultBalanceRecord {
 }
 
 export interface DailyArenaEpochRecord {
+  deployment: string;
   epoch: string;
   potHype: string;
   finalized: boolean;
@@ -251,6 +304,7 @@ export interface DailyArenaEpochRecord {
 }
 
 export interface DailyArenaEntryRecord {
+  deployment: string;
   epoch: string;
   entryType: 'token' | 'referrer';
   address: Address;
@@ -264,10 +318,11 @@ export interface DailyArenaEntryRecord {
 
 export interface IndexerStore {
   getState(): Promise<IndexerStateSnapshot | null>;
+  getCursor(deploymentId?: string): Promise<DeploymentCursor | null>;
   getBlock(blockNumber: bigint): Promise<IndexedBlockRecord | null>;
   getEarliestBlockNumber(): Promise<bigint | null>;
   applyBatch(batch: IndexerBatchInput): Promise<void>;
-  rollbackFromBlock(fromBlock: bigint): Promise<void>;
+  rollbackFromBlock(fromBlock: bigint, deploymentId?: string): Promise<void>;
   updateSyncStatus(status: SyncStatusUpdate): Promise<void>;
 }
 
@@ -391,6 +446,7 @@ function getQuotePrice(
 }
 
 function createInitialTokenRecord(
+  deploymentId: string,
   poolId: Hex,
   tokenAddress: Address,
   quoteAsset: Address,
@@ -406,6 +462,7 @@ function createInitialTokenRecord(
   const quote = getAddress(quoteAsset);
   return {
     address: token,
+    deployment: deploymentId,
     poolId: poolId.toLowerCase() as Hex,
     name: meta?.name ?? 'POUR Token',
     symbol: meta?.symbol ?? 'POUR',
@@ -443,6 +500,7 @@ function createInitialTokenRecord(
 
 function applyTokenMetadataEvent(
   event: DecodedPourEvent,
+  deploymentId: string,
   tokensByAddress: Map<Address, TokenRecord>,
   poolToToken: Map<Hex, Address>,
   tokenMetadata: ReadonlyMap<Hex, TokenMetadataInput>,
@@ -463,6 +521,7 @@ function applyTokenMetadataEvent(
     const existing = tokensByAddress.get(token);
     if (!existing) {
       const created = createInitialTokenRecord(
+        deploymentId,
         poolId,
         token,
         event.args.quoteAsset,
@@ -507,6 +566,7 @@ function applyTokenMetadataEvent(
     let existing = tokensByAddress.get(token);
     if (!existing) {
       existing = createInitialTokenRecord(
+        deploymentId,
         poolId,
         token,
         event.args.quoteAsset,
@@ -834,6 +894,7 @@ function matchFramedSwapEvents(
 }
 
 function processIncomingBatchEvents(
+  deploymentId: string,
   sortedIncoming: readonly DecodedPourEvent[],
   existingIds: ReadonlySet<string>,
   tokensByAddress: Map<Address, TokenRecord>,
@@ -886,6 +947,7 @@ function processIncomingBatchEvents(
       const event = txEvents[i]!;
       applyTokenMetadataEvent(
         event,
+        deploymentId,
         tokensByAddress,
         poolToToken,
         tokenMetadata,
@@ -908,6 +970,7 @@ function processIncomingBatchEvents(
       if (event.kind === 'FillerFilled') {
         newFillerFills.push({
           id: event.id,
+          deployment: deploymentId,
           blockNumber: event.blockNumber,
           blockTimestamp: event.blockTimestamp,
           txHash: event.txHash,
@@ -937,6 +1000,7 @@ function processIncomingBatchEvents(
 
         newDividends.push({
           id: event.id,
+          deployment: deploymentId,
           blockNumber: event.blockNumber,
           blockTimestamp: event.blockTimestamp,
           tokenAddress: tokenAddr,
@@ -1068,6 +1132,7 @@ function processIncomingBatchEvents(
 
       newSwaps.push({
         id: event.id,
+        deployment: deploymentId,
         blockNumber: event.blockNumber,
         blockTimestamp: event.blockTimestamp,
         txHash: event.txHash,
@@ -1199,6 +1264,7 @@ function reconstructTokenStateFromEvents(
 }
 
 function reduceSocialEvents(
+  deploymentId: string,
   events: readonly DecodedPourEvent[],
   knownHandles?: ReadonlyMap<Hex, string>,
 ): XVaultBalanceRecord[] {
@@ -1217,6 +1283,7 @@ function reduceSocialEvents(
     if (!row) {
       const binding = bindings.get(handleHash);
       row = {
+        deployment: deploymentId,
         handleHash,
         tokenAddress,
         quoteAsset,
@@ -1321,6 +1388,7 @@ function reduceSocialEvents(
 }
 
 function reduceArenaEvents(
+  deploymentId: string,
   events: readonly DecodedPourEvent[],
   targetEpochs?: ReadonlySet<string>,
 ): {
@@ -1342,6 +1410,7 @@ function reduceArenaEvents(
     let row = epochs.get(epochId);
     if (!row) {
       row = {
+        deployment: deploymentId,
         epoch: epochId,
         potHype: '0',
         finalized: false,
@@ -1370,6 +1439,7 @@ function reduceArenaEvents(
     let row = entries.get(key);
     if (!row) {
       row = {
+        deployment: deploymentId,
         epoch: epochId,
         entryType,
         address,
@@ -1624,7 +1694,10 @@ function collectAffectedScopes(events: readonly DecodedPourEvent[]): {
 /** Deterministic in-memory reference `IndexerStore` sharing identical event/rollback reducers with Postgres. */
 export class InMemoryIndexerStore implements IndexerStore {
   readonly blocks = new Map<bigint, IndexedBlockRecord>();
-  readonly events = new Map<string, { event: DecodedPourEvent; meta: ReturnType<typeof extractEventIndexMeta> }>();
+  readonly events = new Map<
+    string,
+    { event: DecodedPourEvent; meta: ReturnType<typeof extractEventIndexMeta>; deployment: string }
+  >();
   readonly tokens = new Map<Address, TokenRecord>();
   readonly poolToToken = new Map<Hex, Address>();
   readonly swaps = new Map<string, SwapRecord>();
@@ -1634,8 +1707,59 @@ export class InMemoryIndexerStore implements IndexerStore {
   readonly xVaultBalances = new Map<string, XVaultBalanceRecord>();
   readonly dailyArenaEpochs = new Map<string, DailyArenaEpochRecord>();
   readonly dailyArenaEntries = new Map<string, DailyArenaEntryRecord>();
+  readonly deploymentStates = new Map<string, DeploymentCursor>();
   state: IndexerStateSnapshot | null = null;
   private lastVolumeDecayAt = 0;
+
+  private recomputeAggregateState(params: {
+    readonly totalPourBurned: bigint;
+    readonly hypeUsdPrice?: string | null;
+    readonly hypeUsdAsOf?: number | null;
+    readonly quoteUsdPricesJson?: string | null;
+  }): void {
+    const depRows = [...this.deploymentStates.values()];
+    if (depRows.length === 0) {
+      this.state = null;
+      return;
+    }
+
+    let minRow = depRows[0]!;
+    let minFinalized = minRow.finalizedBlock;
+    let maxHead = minRow.headBlock;
+    let maxUpdatedAt = minRow.updatedAt;
+    for (let i = 1; i < depRows.length; i += 1) {
+      const row = depRows[i]!;
+      if (row.lastIndexedBlock < minRow.lastIndexedBlock) {
+        minRow = row;
+      }
+      if (row.finalizedBlock < minFinalized) {
+        minFinalized = row.finalizedBlock;
+      }
+      if (row.headBlock > maxHead) {
+        maxHead = row.headBlock;
+      }
+      if (row.updatedAt > maxUpdatedAt) {
+        maxUpdatedAt = row.updatedAt;
+      }
+    }
+
+    const prev = this.state;
+    this.state = {
+      chainId: minRow.chainId,
+      lastIndexedBlock: minRow.lastIndexedBlock,
+      lastIndexedHash: minRow.lastIndexedHash,
+      finalizedBlock: minFinalized,
+      headBlock: maxHead,
+      freshnessState: worstFreshnessState(depRows.map((r) => r.freshnessState)),
+      totalPourBurned: params.totalPourBurned,
+      totalLaunches: this.tokens.size,
+      hypeUsdPrice: params.hypeUsdPrice !== undefined ? params.hypeUsdPrice : (prev?.hypeUsdPrice ?? null),
+      hypeUsdAsOf: params.hypeUsdAsOf !== undefined ? params.hypeUsdAsOf : (prev?.hypeUsdAsOf ?? null),
+      quoteUsdPricesJson:
+        params.quoteUsdPricesJson !== undefined ? params.quoteUsdPricesJson : (prev?.quoteUsdPricesJson ?? null),
+      updatedAt: maxUpdatedAt,
+    };
+  }
 
   private decayQuietVolumesIfDue(headTimestamp: number, excludeTokens: ReadonlySet<Address> = new Set()): void {
     if (headTimestamp <= 0) return;
@@ -1664,6 +1788,26 @@ export class InMemoryIndexerStore implements IndexerStore {
     return Promise.resolve(this.state ? { ...this.state } : null);
   }
 
+  getCursor(deploymentId: string = DEFAULT_DEPLOYMENT_ID): Promise<DeploymentCursor | null> {
+    const depState = this.deploymentStates.get(deploymentId);
+    if (depState) {
+      return Promise.resolve({ ...depState });
+    }
+    if (this.deploymentStates.size === 0 && deploymentId === DEFAULT_DEPLOYMENT_ID && this.state) {
+      return Promise.resolve({
+        deployment: deploymentId,
+        chainId: this.state.chainId,
+        lastIndexedBlock: this.state.lastIndexedBlock,
+        lastIndexedHash: this.state.lastIndexedHash,
+        finalizedBlock: this.state.finalizedBlock,
+        headBlock: this.state.headBlock,
+        freshnessState: this.state.freshnessState,
+        updatedAt: this.state.updatedAt,
+      });
+    }
+    return Promise.resolve(null);
+  }
+
   getBlock(blockNumber: bigint): Promise<IndexedBlockRecord | null> {
     return Promise.resolve(this.blocks.get(blockNumber) ?? null);
   }
@@ -1680,6 +1824,7 @@ export class InMemoryIndexerStore implements IndexerStore {
 
   applyBatch(batch: IndexerBatchInput): Promise<void> {
     return Promise.resolve().then(() => {
+    const deploymentId = batch.deployment ?? DEFAULT_DEPLOYMENT_ID;
     for (const block of batch.blocks) {
       this.blocks.set(block.blockNumber, {
         ...block,
@@ -1692,20 +1837,35 @@ export class InMemoryIndexerStore implements IndexerStore {
       }
     }
 
+    // Scope pool/token lookup strictly to this deployment so shared PoolManager swaps never cross deployments.
+    const deploymentTokens = new Map<Address, TokenRecord>();
+    const deploymentPoolToToken = new Map<Hex, Address>();
+    for (const [addr, token] of this.tokens.entries()) {
+      if (token.deployment === deploymentId) {
+        deploymentTokens.set(addr, token);
+        deploymentPoolToToken.set(token.poolId, addr);
+      }
+    }
+
     const sortedIncoming = [...batch.events].sort(compareEvents);
     const existingIds = new Set<string>(this.events.keys());
     const { acceptedEvents: newEvents, newSwaps, newDividends, newFillerFills } = processIncomingBatchEvents(
+      deploymentId,
       sortedIncoming,
       existingIds,
-      this.tokens,
-      this.poolToToken,
+      deploymentTokens,
+      deploymentPoolToToken,
       batch.tokenMetadata,
       batch.quoteUsdPrices,
       batch.defaultQuoteUsdPrice ?? '0',
     );
+    for (const [addr, token] of deploymentTokens.entries()) {
+      this.tokens.set(addr, token);
+      this.poolToToken.set(token.poolId, addr);
+    }
     for (const event of newEvents) {
-      const meta = extractEventIndexMeta(event, this.poolToToken);
-      this.events.set(event.id, { event, meta });
+      const meta = extractEventIndexMeta(event, deploymentPoolToToken);
+      this.events.set(event.id, { event, meta, deployment: deploymentId });
     }
 
     for (const swap of newSwaps) {
@@ -1728,7 +1888,8 @@ export class InMemoryIndexerStore implements IndexerStore {
     }
 
     const latestBlock = batch.blocks[batch.blocks.length - 1];
-    const headTimestamp = latestBlock?.timestamp ?? this.state?.updatedAt ?? 0;
+    const prevDepState = this.deploymentStates.get(deploymentId);
+    const headTimestamp = latestBlock?.timestamp ?? prevDepState?.updatedAt ?? this.state?.updatedAt ?? 0;
 
     // Update rolling 24h USD volume for tokens touched by new swaps
     const touchedTokens = new Set<Address>(newSwaps.map((s) => s.tokenAddress));
@@ -1750,13 +1911,13 @@ export class InMemoryIndexerStore implements IndexerStore {
 
     if (handles.size > 0) {
       const knownHandles = new Map<Hex, string>();
-      for (const token of this.tokens.values()) {
+      for (const token of deploymentTokens.values()) {
         if (token.xHandle && handles.has(token.xHandleHash)) {
           knownHandles.set(token.xHandleHash, token.xHandle);
         }
       }
       for (const [key, row] of this.xVaultBalances.entries()) {
-        if (handles.has(row.handleHash)) {
+        if (row.deployment === deploymentId && handles.has(row.handleHash)) {
           if (row.xHandle) {
             knownHandles.set(row.handleHash, row.xHandle);
           }
@@ -1765,38 +1926,39 @@ export class InMemoryIndexerStore implements IndexerStore {
       }
       const handleEvents: DecodedPourEvent[] = [];
       for (const entry of this.events.values()) {
-        if (entry.meta.handleHash && handles.has(entry.meta.handleHash)) {
+        if (entry.deployment === deploymentId && entry.meta.handleHash && handles.has(entry.meta.handleHash)) {
           handleEvents.push(entry.event);
         }
       }
-      for (const row of reduceSocialEvents(handleEvents, knownHandles)) {
+      for (const row of reduceSocialEvents(deploymentId, handleEvents, knownHandles)) {
         this.xVaultBalances.set(`${row.handleHash}:${row.tokenAddress}:${row.quoteAsset}`, row);
       }
     }
 
     if (epochs.size > 0) {
       for (const epochNum of epochs) {
-        this.dailyArenaEpochs.delete(epochNum);
+        this.dailyArenaEpochs.delete(arenaEpochMapKey(deploymentId, epochNum));
       }
       for (const [key, entry] of this.dailyArenaEntries.entries()) {
-        if (epochs.has(entry.epoch)) {
+        if (entry.deployment === deploymentId && epochs.has(entry.epoch)) {
           this.dailyArenaEntries.delete(key);
         }
       }
       const epochEvents: DecodedPourEvent[] = [];
       for (const entry of this.events.values()) {
+        if (entry.deployment !== deploymentId) continue;
         const matchesEpoch = entry.meta.epoch !== null && epochs.has(entry.meta.epoch);
         const matchesRollover = entry.meta.rolloverEpoch !== null && epochs.has(entry.meta.rolloverEpoch);
         if (matchesEpoch || matchesRollover) {
           epochEvents.push(entry.event);
         }
       }
-      const reduced = reduceArenaEvents(epochEvents, epochs);
+      const reduced = reduceArenaEvents(deploymentId, epochEvents, epochs);
       for (const row of reduced.epochs) {
-        this.dailyArenaEpochs.set(row.epoch, row);
+        this.dailyArenaEpochs.set(arenaEpochMapKey(deploymentId, row.epoch), row);
       }
       for (const row of reduced.entries) {
-        this.dailyArenaEntries.set(`${row.epoch}:${row.entryType}:${row.address}`, row);
+        this.dailyArenaEntries.set(arenaEntryMapKey(deploymentId, row.epoch, row.entryType, row.address), row);
       }
     }
 
@@ -1807,39 +1969,61 @@ export class InMemoryIndexerStore implements IndexerStore {
       }
     }
 
-    const prevState = this.state;
-    this.state = {
+    this.deploymentStates.set(deploymentId, {
+      deployment: deploymentId,
       chainId: batch.chainId,
-      lastIndexedBlock: latestBlock ? latestBlock.blockNumber : (prevState?.lastIndexedBlock ?? batch.headBlock),
-      lastIndexedHash: latestBlock ? latestBlock.blockHash : (prevState?.lastIndexedHash ?? zeroHash),
+      lastIndexedBlock: latestBlock ? latestBlock.blockNumber : (prevDepState?.lastIndexedBlock ?? batch.headBlock),
+      lastIndexedHash: latestBlock ? latestBlock.blockHash : (prevDepState?.lastIndexedHash ?? zeroHash),
       finalizedBlock: batch.finalizedBlock,
       headBlock: batch.headBlock,
       freshnessState: batch.freshnessState,
-      totalPourBurned: (prevState?.totalPourBurned ?? 0n) + burnDelta,
-      totalLaunches: this.tokens.size,
-      hypeUsdPrice: batch.hypeUsdPrice !== undefined ? batch.hypeUsdPrice : (prevState?.hypeUsdPrice ?? null),
-      hypeUsdAsOf: batch.hypeUsdAsOf !== undefined ? batch.hypeUsdAsOf : (prevState?.hypeUsdAsOf ?? null),
-      quoteUsdPricesJson:
-        batch.quoteUsdPricesJson !== undefined ? batch.quoteUsdPricesJson : (prevState?.quoteUsdPricesJson ?? null),
       updatedAt: headTimestamp,
-    };
+    });
+
+    this.recomputeAggregateState({
+      totalPourBurned: (this.state?.totalPourBurned ?? 0n) + burnDelta,
+      hypeUsdPrice: batch.hypeUsdPrice,
+      hypeUsdAsOf: batch.hypeUsdAsOf,
+      quoteUsdPricesJson: batch.quoteUsdPricesJson,
+    });
     });
   }
 
-  rollbackFromBlock(fromBlock: bigint): Promise<void> {
+  rollbackFromBlock(fromBlock: bigint, deploymentId?: string): Promise<void> {
     return Promise.resolve().then(() => {
     this.lastVolumeDecayAt = 0;
+    const matchesDep = (dep: string): boolean => deploymentId === undefined || dep === deploymentId;
+
     const deletedEvents: DecodedPourEvent[] = [];
+    const affectedDeployments = new Set<string>();
+    if (deploymentId !== undefined) {
+      affectedDeployments.add(deploymentId);
+    }
     for (const [id, entry] of this.events.entries()) {
-      if (entry.event.blockNumber >= fromBlock) {
+      if (matchesDep(entry.deployment) && entry.event.blockNumber >= fromBlock) {
         deletedEvents.push(entry.event);
+        affectedDeployments.add(entry.deployment);
         this.events.delete(id);
       }
     }
 
-    for (const blockNum of [...this.blocks.keys()]) {
-      if (blockNum >= fromBlock) {
-        this.blocks.delete(blockNum);
+    if (deploymentId === undefined) {
+      for (const blockNum of [...this.blocks.keys()]) {
+        if (blockNum >= fromBlock) {
+          this.blocks.delete(blockNum);
+        }
+      }
+    } else {
+      let maxOtherIndexed: bigint | null = null;
+      for (const [dep, depState] of this.deploymentStates.entries()) {
+        if (dep !== deploymentId && (maxOtherIndexed === null || depState.lastIndexedBlock > maxOtherIndexed)) {
+          maxOtherIndexed = depState.lastIndexedBlock;
+        }
+      }
+      for (const blockNum of [...this.blocks.keys()]) {
+        if (blockNum >= fromBlock && (maxOtherIndexed === null || blockNum > maxOtherIndexed)) {
+          this.blocks.delete(blockNum);
+        }
       }
     }
 
@@ -1847,7 +2031,7 @@ export class InMemoryIndexerStore implements IndexerStore {
     const affectedTokens = new Set<Address>();
 
     for (const [id, swap] of this.swaps.entries()) {
-      if (swap.blockNumber >= fromBlock) {
+      if (matchesDep(swap.deployment) && swap.blockNumber >= fromBlock) {
         this.swaps.delete(id);
         const bucket = bucketTimestamp1m(swap.blockTimestamp);
         affectedBuckets.set(`${swap.tokenAddress}:${bucket}`, { tokenAddress: swap.tokenAddress, bucket });
@@ -1856,19 +2040,19 @@ export class InMemoryIndexerStore implements IndexerStore {
     }
 
     for (const [id, div] of this.dividendConversions.entries()) {
-      if (div.blockNumber >= fromBlock) {
+      if (matchesDep(div.deployment) && div.blockNumber >= fromBlock) {
         this.dividendConversions.delete(id);
         affectedTokens.add(div.tokenAddress);
       }
     }
     for (const [id, fill] of this.fillerFills.entries()) {
-      if (fill.blockNumber >= fromBlock) {
+      if (matchesDep(fill.deployment) && fill.blockNumber >= fromBlock) {
         this.fillerFills.delete(id);
       }
     }
 
     for (const [addr, token] of this.tokens.entries()) {
-      if (token.launchBlock >= fromBlock) {
+      if (matchesDep(token.deployment) && token.launchBlock >= fromBlock) {
         this.poolToToken.delete(token.poolId);
         this.tokens.delete(addr);
         affectedTokens.delete(addr);
@@ -1912,64 +2096,74 @@ export class InMemoryIndexerStore implements IndexerStore {
       }
     }
 
-    // Rebuild affected X-vault balances from remaining events
+    const rebuildDeps =
+      affectedDeployments.size > 0
+        ? [...affectedDeployments]
+        : [deploymentId ?? DEFAULT_DEPLOYMENT_ID];
+
+    // Rebuild affected X-vault balances from remaining events per deployment
     if (handles.size > 0) {
-      const knownHandles = new Map<Hex, string>();
-      for (const token of this.tokens.values()) {
-        if (token.xHandle && handles.has(token.xHandleHash)) {
-          knownHandles.set(token.xHandleHash, token.xHandle);
-        }
-      }
-      for (const [key, row] of this.xVaultBalances.entries()) {
-        if (handles.has(row.handleHash)) {
-          if (row.xHandle) {
-            knownHandles.set(row.handleHash, row.xHandle);
+      for (const dep of rebuildDeps) {
+        const knownHandles = new Map<Hex, string>();
+        for (const token of this.tokens.values()) {
+          if (token.deployment === dep && token.xHandle && handles.has(token.xHandleHash)) {
+            knownHandles.set(token.xHandleHash, token.xHandle);
           }
-          this.xVaultBalances.delete(key);
         }
-      }
-      const remainingHandleEvents: DecodedPourEvent[] = [];
-      for (const entry of this.events.values()) {
-        if (entry.meta.handleHash && handles.has(entry.meta.handleHash)) {
-          remainingHandleEvents.push(entry.event);
+        for (const [key, row] of this.xVaultBalances.entries()) {
+          if (row.deployment === dep && handles.has(row.handleHash)) {
+            if (row.xHandle) {
+              knownHandles.set(row.handleHash, row.xHandle);
+            }
+            this.xVaultBalances.delete(key);
+          }
         }
-      }
-      for (const row of reduceSocialEvents(remainingHandleEvents, knownHandles)) {
-        this.xVaultBalances.set(`${row.handleHash}:${row.tokenAddress}:${row.quoteAsset}`, row);
+        const remainingHandleEvents: DecodedPourEvent[] = [];
+        for (const entry of this.events.values()) {
+          if (entry.deployment === dep && entry.meta.handleHash && handles.has(entry.meta.handleHash)) {
+            remainingHandleEvents.push(entry.event);
+          }
+        }
+        for (const row of reduceSocialEvents(dep, remainingHandleEvents, knownHandles)) {
+          this.xVaultBalances.set(`${row.handleHash}:${row.tokenAddress}:${row.quoteAsset}`, row);
+        }
       }
     }
 
-    // Rebuild affected DailyArena epochs & entries from remaining events
+    // Rebuild affected DailyArena epochs & entries from remaining events per deployment
     if (epochs.size > 0) {
-      for (const epochNum of epochs) {
-        this.dailyArenaEpochs.delete(epochNum);
-      }
-      for (const [key, entry] of this.dailyArenaEntries.entries()) {
-        if (epochs.has(entry.epoch)) {
-          this.dailyArenaEntries.delete(key);
+      for (const dep of rebuildDeps) {
+        for (const epochNum of epochs) {
+          this.dailyArenaEpochs.delete(arenaEpochMapKey(dep, epochNum));
         }
-      }
-      const remainingEpochEvents: DecodedPourEvent[] = [];
-      for (const entry of this.events.values()) {
-        const matchesEpoch = entry.meta.epoch !== null && epochs.has(entry.meta.epoch);
-        const matchesRollover = entry.meta.rolloverEpoch !== null && epochs.has(entry.meta.rolloverEpoch);
-        if (matchesEpoch || matchesRollover) {
-          remainingEpochEvents.push(entry.event);
+        for (const [key, entry] of this.dailyArenaEntries.entries()) {
+          if (entry.deployment === dep && epochs.has(entry.epoch)) {
+            this.dailyArenaEntries.delete(key);
+          }
         }
-      }
-      const reduced = reduceArenaEvents(remainingEpochEvents, epochs);
-      for (const row of reduced.epochs) {
-        this.dailyArenaEpochs.set(row.epoch, row);
-      }
-      for (const row of reduced.entries) {
-        this.dailyArenaEntries.set(`${row.epoch}:${row.entryType}:${row.address}`, row);
+        const remainingEpochEvents: DecodedPourEvent[] = [];
+        for (const entry of this.events.values()) {
+          if (entry.deployment !== dep) continue;
+          const matchesEpoch = entry.meta.epoch !== null && epochs.has(entry.meta.epoch);
+          const matchesRollover = entry.meta.rolloverEpoch !== null && epochs.has(entry.meta.rolloverEpoch);
+          if (matchesEpoch || matchesRollover) {
+            remainingEpochEvents.push(entry.event);
+          }
+        }
+        const reduced = reduceArenaEvents(dep, remainingEpochEvents, epochs);
+        for (const row of reduced.epochs) {
+          this.dailyArenaEpochs.set(arenaEpochMapKey(dep, row.epoch), row);
+        }
+        for (const row of reduced.entries) {
+          this.dailyArenaEntries.set(arenaEntryMapKey(dep, row.epoch, row.entryType, row.address), row);
+        }
       }
     }
 
-    // Determine new latest remaining block
+    // Determine latest remaining block strictly below `fromBlock`
     let latestRemaining: IndexedBlockRecord | null = null;
     for (const block of this.blocks.values()) {
-      if (!latestRemaining || block.blockNumber > latestRemaining.blockNumber) {
+      if (block.blockNumber < fromBlock && (!latestRemaining || block.blockNumber > latestRemaining.blockNumber)) {
         latestRemaining = block;
       }
     }
@@ -1982,7 +2176,7 @@ export class InMemoryIndexerStore implements IndexerStore {
 
       const tokenEvents: DecodedPourEvent[] = [];
       for (const entry of this.events.values()) {
-        if (entry.meta.tokenAddress === tokenAddr) {
+        if (entry.deployment === token.deployment && entry.meta.tokenAddress === tokenAddr) {
           tokenEvents.push(entry.event);
         }
       }
@@ -2046,36 +2240,62 @@ export class InMemoryIndexerStore implements IndexerStore {
       }
     }
 
-    if (this.state) {
+    const targets = deploymentId !== undefined ? [deploymentId] : [...this.deploymentStates.keys()];
+    for (const dep of targets) {
+      const existing = this.deploymentStates.get(dep);
+      if (!existing) continue;
+      if (deploymentId === undefined && existing.lastIndexedBlock < fromBlock) continue;
       if (!latestRemaining) {
-        this.state = null;
+        this.deploymentStates.delete(dep);
       } else {
         const nextLastBlock = latestRemaining.blockNumber;
-        this.state = {
-          ...this.state,
+        this.deploymentStates.set(dep, {
+          ...existing,
           lastIndexedBlock: nextLastBlock,
           lastIndexedHash: latestRemaining.blockHash,
-          finalizedBlock:
-            this.state.finalizedBlock < nextLastBlock ? this.state.finalizedBlock : nextLastBlock,
-          totalPourBurned,
-          totalLaunches: this.tokens.size,
+          finalizedBlock: existing.finalizedBlock < nextLastBlock ? existing.finalizedBlock : nextLastBlock,
           updatedAt: newHeadTs,
-        };
+        });
       }
+    }
+
+    if (this.deploymentStates.size === 0) {
+      this.state = null;
+    } else {
+      this.recomputeAggregateState({ totalPourBurned });
     }
     });
   }
 
   updateSyncStatus(status: SyncStatusUpdate): Promise<void> {
+    const deploymentId = status.deployment ?? DEFAULT_DEPLOYMENT_ID;
     for (const [blockNum, block] of this.blocks.entries()) {
       if (!block.finalized && blockNum <= status.finalizedBlock) {
         this.blocks.set(blockNum, { ...block, finalized: true });
       }
     }
+    this.decayQuietVolumesIfDue(status.updatedAt);
+    const depState = this.deploymentStates.get(deploymentId);
+    if (depState) {
+      this.deploymentStates.set(deploymentId, {
+        ...depState,
+        chainId: status.chainId,
+        headBlock: status.headBlock,
+        finalizedBlock: status.finalizedBlock,
+        freshnessState: status.freshnessState,
+        updatedAt: status.updatedAt,
+      });
+      this.recomputeAggregateState({
+        totalPourBurned: this.state?.totalPourBurned ?? 0n,
+        hypeUsdPrice: status.hypeUsdPrice,
+        hypeUsdAsOf: status.hypeUsdAsOf,
+        quoteUsdPricesJson: status.quoteUsdPricesJson,
+      });
+      return Promise.resolve();
+    }
     if (!this.state) {
       return Promise.resolve();
     }
-    this.decayQuietVolumesIfDue(status.updatedAt);
     this.state = {
       ...this.state,
       chainId: status.chainId,
@@ -2167,6 +2387,164 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
     };
   }
 
+  async getCursor(deploymentId: string = DEFAULT_DEPLOYMENT_ID): Promise<DeploymentCursor | null> {
+    const [depRow] = await this.db
+      .select()
+      .from(deploymentIndexerState)
+      .where(eq(deploymentIndexerState.deployment, deploymentId))
+      .limit(1);
+    if (depRow) {
+      return {
+        deployment: depRow.deployment,
+        chainId: depRow.chainId,
+        lastIndexedBlock: depRow.lastIndexedBlock,
+        lastIndexedHash: depRow.lastIndexedHash as Hex,
+        finalizedBlock: depRow.finalizedBlock,
+        headBlock: depRow.headBlock,
+        freshnessState: depRow.freshnessState,
+        updatedAt: depRow.updatedAt,
+      };
+    }
+
+    if (deploymentId === DEFAULT_DEPLOYMENT_ID) {
+      const [anyDepRow] = await this.db
+        .select({ deployment: deploymentIndexerState.deployment })
+        .from(deploymentIndexerState)
+        .limit(1);
+      if (!anyDepRow) {
+        const [legacyRow] = await this.db
+          .select()
+          .from(indexerState)
+          .where(eq(indexerState.id, 1))
+          .limit(1);
+        if (legacyRow) {
+          return {
+            deployment: deploymentId,
+            chainId: legacyRow.chainId,
+            lastIndexedBlock: legacyRow.lastIndexedBlock,
+            lastIndexedHash: legacyRow.lastIndexedHash as Hex,
+            finalizedBlock: legacyRow.finalizedBlock,
+            headBlock: legacyRow.headBlock,
+            freshnessState: legacyRow.freshnessState,
+            updatedAt: legacyRow.updatedAt,
+          };
+        }
+      }
+    }
+
+    return null;
+  }
+
+  private async syncAggregateIndexerState(
+    tx: Pick<
+      PgDatabase<TQueryResult, typeof schema>,
+      'select' | 'insert' | 'update' | 'delete' | 'execute'
+    >,
+    opts: {
+      readonly burnDelta?: bigint;
+      readonly recomputeBurn?: boolean;
+      readonly hypeUsdPrice?: string | null;
+      readonly hypeUsdAsOf?: number | null;
+      readonly quoteUsdPricesJson?: string | null;
+    } = {},
+  ): Promise<void> {
+    // Serialize aggregate indexer_state writes across concurrent deployment sync transactions.
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended('indexer_state_agg', 0))`);
+    const depRows = await tx.select().from(deploymentIndexerState);
+    if (depRows.length === 0) {
+      await tx.delete(indexerState).where(eq(indexerState.id, 1));
+      return;
+    }
+
+    const [prevStateRow] = await tx.select().from(indexerState).where(eq(indexerState.id, 1)).limit(1);
+
+    let minRow = depRows[0]!;
+    let minFinalized = minRow.finalizedBlock;
+    let maxHead = minRow.headBlock;
+    let maxUpdatedAt = minRow.updatedAt;
+    for (let i = 1; i < depRows.length; i += 1) {
+      const row = depRows[i]!;
+      if (row.lastIndexedBlock < minRow.lastIndexedBlock) {
+        minRow = row;
+      }
+      if (row.finalizedBlock < minFinalized) {
+        minFinalized = row.finalizedBlock;
+      }
+      if (row.headBlock > maxHead) {
+        maxHead = row.headBlock;
+      }
+      if (row.updatedAt > maxUpdatedAt) {
+        maxUpdatedAt = row.updatedAt;
+      }
+    }
+
+    let nextBurned: bigint;
+    if (opts.recomputeBurn) {
+      const burnRows = await tx
+        .select()
+        .from(indexedEvents)
+        .where(eq(indexedEvents.kind, 'PourBuybackBurned'));
+      let sum = 0n;
+      for (const br of burnRows) {
+        const ev = deserializeEvent(br.payloadJson);
+        if (ev.kind === 'PourBuybackBurned') {
+          sum += ev.args.pourBurned;
+        }
+      }
+      nextBurned = sum;
+    } else {
+      nextBurned = (prevStateRow ? BigInt(prevStateRow.totalPourBurned) : 0n) + (opts.burnDelta ?? 0n);
+    }
+
+    const countRows = await tx.select({ count: sql<number>`count(*)::int` }).from(tokens);
+    const totalLaunches = countRows[0]?.count ?? 0;
+
+    const nextFreshness = worstFreshnessState(depRows.map((r) => r.freshnessState));
+    const nextHypeUsdPrice =
+      opts.hypeUsdPrice !== undefined ? opts.hypeUsdPrice : (prevStateRow?.hypeUsdPrice ?? null);
+    const nextHypeUsdAsOf =
+      opts.hypeUsdAsOf !== undefined ? opts.hypeUsdAsOf : (prevStateRow?.hypeUsdAsOf ?? null);
+    const nextQuoteUsdPricesJson =
+      opts.quoteUsdPricesJson !== undefined
+        ? opts.quoteUsdPricesJson
+        : (prevStateRow?.quoteUsdPricesJson ?? null);
+
+    await tx
+      .insert(indexerState)
+      .values({
+        id: 1,
+        chainId: minRow.chainId,
+        lastIndexedBlock: minRow.lastIndexedBlock,
+        lastIndexedHash: minRow.lastIndexedHash,
+        finalizedBlock: minFinalized,
+        headBlock: maxHead,
+        freshnessState: nextFreshness,
+        totalPourBurned: nextBurned.toString(),
+        totalLaunches,
+        hypeUsdPrice: nextHypeUsdPrice,
+        hypeUsdAsOf: nextHypeUsdAsOf,
+        quoteUsdPricesJson: nextQuoteUsdPricesJson,
+        updatedAt: maxUpdatedAt,
+      })
+      .onConflictDoUpdate({
+        target: indexerState.id,
+        set: {
+          chainId: minRow.chainId,
+          lastIndexedBlock: minRow.lastIndexedBlock,
+          lastIndexedHash: minRow.lastIndexedHash,
+          finalizedBlock: minFinalized,
+          headBlock: maxHead,
+          freshnessState: nextFreshness,
+          totalPourBurned: nextBurned.toString(),
+          totalLaunches,
+          hypeUsdPrice: nextHypeUsdPrice,
+          hypeUsdAsOf: nextHypeUsdAsOf,
+          quoteUsdPricesJson: nextQuoteUsdPricesJson,
+          updatedAt: maxUpdatedAt,
+        },
+      });
+  }
+
   async getBlock(blockNumber: bigint): Promise<IndexedBlockRecord | null> {
     const [row] = await this.db
       .select()
@@ -2193,6 +2571,7 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
   }
 
   async applyBatch(batch: IndexerBatchInput): Promise<void> {
+    const deploymentId = batch.deployment ?? DEFAULT_DEPLOYMENT_ID;
     await this.db.transaction(async (tx) => {
       if (batch.blocks.length > 0) {
         for (const blockChunk of chunkArray(
@@ -2227,12 +2606,16 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
       }
 
       const latestBlock = batch.blocks[batch.blocks.length - 1];
+      const [prevDepRow] = await tx
+        .select()
+        .from(deploymentIndexerState)
+        .where(eq(deploymentIndexerState.deployment, deploymentId))
+        .limit(1);
       const [prevStateRow] = await tx.select().from(indexerState).where(eq(indexerState.id, 1)).limit(1);
-      const headTimestamp = latestBlock?.timestamp ?? prevStateRow?.updatedAt ?? 0;
+      const headTimestamp = latestBlock?.timestamp ?? prevDepRow?.updatedAt ?? prevStateRow?.updatedAt ?? 0;
 
       const sortedIncoming = [...batch.events].sort(compareEvents);
       let burnDelta = 0n;
-      let totalLaunches = prevStateRow?.totalLaunches ?? 0;
       const swapTouchedTokens = new Set<Address>();
 
       if (sortedIncoming.length > 0) {
@@ -2247,7 +2630,8 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
           }
         }
 
-        const knownTokens = await tx.select().from(tokens);
+        // Load only this deployment's tokens so shared PoolManager swaps never cross deployments.
+        const knownTokens = await tx.select().from(tokens).where(eq(tokens.deployment, deploymentId));
         const tokensByAddress = new Map<Address, TokenRecord>();
         const poolToToken = new Map<Hex, Address>();
         for (const row of knownTokens) {
@@ -2256,6 +2640,7 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
           poolToToken.set(poolId, addr);
           tokensByAddress.set(addr, {
             address: addr,
+            deployment: row.deployment,
             poolId,
             name: row.name,
             symbol: row.symbol,
@@ -2293,6 +2678,7 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
 
         const { acceptedEvents: newEvents, newSwaps, newDividends, newFillerFills, dirtyTokens } =
           processIncomingBatchEvents(
+            deploymentId,
             sortedIncoming,
             existingIds,
             tokensByAddress,
@@ -2306,6 +2692,7 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
           const meta = extractEventIndexMeta(event, poolToToken);
           return {
             id: event.id,
+            deployment: deploymentId,
             blockNumber: event.blockNumber,
             blockTimestamp: event.blockTimestamp,
             txHash: event.txHash,
@@ -2564,19 +2951,22 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
           const existingHandleRows = await tx
             .select({ handleHash: xVaultBalances.handleHash, xHandle: xVaultBalances.xHandle })
             .from(xVaultBalances)
-            .where(inArray(xVaultBalances.handleHash, handleList));
+            .where(and(eq(xVaultBalances.deployment, deploymentId), inArray(xVaultBalances.handleHash, handleList)));
           for (const row of existingHandleRows) {
             if (row.xHandle) {
               knownHandles.set(row.handleHash.toLowerCase() as Hex, row.xHandle);
             }
           }
-          await tx.delete(xVaultBalances).where(inArray(xVaultBalances.handleHash, handleList));
+          await tx
+            .delete(xVaultBalances)
+            .where(and(eq(xVaultBalances.deployment, deploymentId), inArray(xVaultBalances.handleHash, handleList)));
           const rows = await tx
             .select()
             .from(indexedEvents)
-            .where(inArray(indexedEvents.handleHash, handleList))
+            .where(and(eq(indexedEvents.deployment, deploymentId), inArray(indexedEvents.handleHash, handleList)))
             .orderBy(asc(indexedEvents.blockNumber), asc(indexedEvents.logIndex));
           const reduced = reduceSocialEvents(
+            deploymentId,
             rows.map((r) => deserializeEvent(r.payloadJson)),
             knownHandles,
           );
@@ -2587,14 +2977,24 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
 
         if (epochs.size > 0) {
           const epochList = [...epochs];
-          await tx.delete(dailyArenaEntries).where(inArray(dailyArenaEntries.epoch, epochList));
-          await tx.delete(dailyArenaEpochs).where(inArray(dailyArenaEpochs.epoch, epochList));
+          await tx
+            .delete(dailyArenaEntries)
+            .where(and(eq(dailyArenaEntries.deployment, deploymentId), inArray(dailyArenaEntries.epoch, epochList)));
+          await tx
+            .delete(dailyArenaEpochs)
+            .where(and(eq(dailyArenaEpochs.deployment, deploymentId), inArray(dailyArenaEpochs.epoch, epochList)));
           const rows = await tx
             .select()
             .from(indexedEvents)
-            .where(or(inArray(indexedEvents.epoch, epochList), inArray(indexedEvents.rolloverEpoch, epochList)))
+            .where(
+              and(
+                eq(indexedEvents.deployment, deploymentId),
+                or(inArray(indexedEvents.epoch, epochList), inArray(indexedEvents.rolloverEpoch, epochList)),
+              ),
+            )
             .orderBy(asc(indexedEvents.blockNumber), asc(indexedEvents.logIndex));
           const reduced = reduceArenaEvents(
+            deploymentId,
             rows.map((r) => deserializeEvent(r.payloadJson)),
             epochs,
           );
@@ -2611,42 +3011,27 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
             burnDelta += ev.args.pourBurned;
           }
         }
-        totalLaunches = tokensByAddress.size;
       }
 
       await this.decayQuietVolumesIfDue(tx, headTimestamp, swapTouchedTokens);
 
-      const nextBurned = (prevStateRow ? BigInt(prevStateRow.totalPourBurned) : 0n) + burnDelta;
-      const nextLastBlock = latestBlock ? latestBlock.blockNumber : (prevStateRow?.lastIndexedBlock ?? batch.headBlock);
-      const nextLastHash = latestBlock ? latestBlock.blockHash : (prevStateRow?.lastIndexedHash ?? zeroHash);
-      const nextHypeUsdPrice =
-        batch.hypeUsdPrice !== undefined ? batch.hypeUsdPrice : (prevStateRow?.hypeUsdPrice ?? null);
-      const nextHypeUsdAsOf =
-        batch.hypeUsdAsOf !== undefined ? batch.hypeUsdAsOf : (prevStateRow?.hypeUsdAsOf ?? null);
-      const nextQuoteUsdPricesJson =
-        batch.quoteUsdPricesJson !== undefined
-          ? batch.quoteUsdPricesJson
-          : (prevStateRow?.quoteUsdPricesJson ?? null);
+      const nextLastBlock = latestBlock ? latestBlock.blockNumber : (prevDepRow?.lastIndexedBlock ?? batch.headBlock);
+      const nextLastHash = latestBlock ? latestBlock.blockHash : (prevDepRow?.lastIndexedHash ?? zeroHash);
 
       await tx
-        .insert(indexerState)
+        .insert(deploymentIndexerState)
         .values({
-          id: 1,
+          deployment: deploymentId,
           chainId: batch.chainId,
           lastIndexedBlock: nextLastBlock,
           lastIndexedHash: nextLastHash,
           finalizedBlock: batch.finalizedBlock,
           headBlock: batch.headBlock,
           freshnessState: batch.freshnessState,
-          totalPourBurned: nextBurned.toString(),
-          totalLaunches,
-          hypeUsdPrice: nextHypeUsdPrice,
-          hypeUsdAsOf: nextHypeUsdAsOf,
-          quoteUsdPricesJson: nextQuoteUsdPricesJson,
           updatedAt: headTimestamp,
         })
         .onConflictDoUpdate({
-          target: indexerState.id,
+          target: deploymentIndexerState.deployment,
           set: {
             chainId: batch.chainId,
             lastIndexedBlock: nextLastBlock,
@@ -2654,39 +3039,63 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
             finalizedBlock: batch.finalizedBlock,
             headBlock: batch.headBlock,
             freshnessState: batch.freshnessState,
-            totalPourBurned: nextBurned.toString(),
-            totalLaunches,
-            hypeUsdPrice: nextHypeUsdPrice,
-            hypeUsdAsOf: nextHypeUsdAsOf,
-            quoteUsdPricesJson: nextQuoteUsdPricesJson,
             updatedAt: headTimestamp,
           },
         });
+
+      await this.syncAggregateIndexerState(tx, {
+        burnDelta,
+        hypeUsdPrice: batch.hypeUsdPrice,
+        hypeUsdAsOf: batch.hypeUsdAsOf,
+        quoteUsdPricesJson: batch.quoteUsdPricesJson,
+      });
     });
   }
 
-  async rollbackFromBlock(fromBlock: bigint): Promise<void> {
+  async rollbackFromBlock(fromBlock: bigint, deploymentId?: string): Promise<void> {
     this.lastVolumeDecayAt = 0;
     await this.db.transaction(async (tx) => {
-      const deletedEventRows = await tx
-        .select()
-        .from(indexedEvents)
-        .where(gte(indexedEvents.blockNumber, fromBlock));
+      const eventsWhere =
+        deploymentId !== undefined
+          ? and(eq(indexedEvents.deployment, deploymentId), gte(indexedEvents.blockNumber, fromBlock))
+          : gte(indexedEvents.blockNumber, fromBlock);
+      const swapsWhere =
+        deploymentId !== undefined
+          ? and(eq(swaps.deployment, deploymentId), gte(swaps.blockNumber, fromBlock))
+          : gte(swaps.blockNumber, fromBlock);
+      const divsWhere =
+        deploymentId !== undefined
+          ? and(eq(dividendConversions.deployment, deploymentId), gte(dividendConversions.blockNumber, fromBlock))
+          : gte(dividendConversions.blockNumber, fromBlock);
+      const fillsWhere =
+        deploymentId !== undefined
+          ? and(eq(fillerFills.deployment, deploymentId), gte(fillerFills.blockNumber, fromBlock))
+          : gte(fillerFills.blockNumber, fromBlock);
+      const tokensWhere =
+        deploymentId !== undefined
+          ? and(eq(tokens.deployment, deploymentId), gte(tokens.launchBlock, fromBlock))
+          : gte(tokens.launchBlock, fromBlock);
+
+      const deletedEventRows = await tx.select().from(indexedEvents).where(eventsWhere);
       const deletedEvents = deletedEventRows.map((r) => deserializeEvent(r.payloadJson));
+      const affectedDeployments = new Set<string>(deletedEventRows.map((r) => r.deployment));
+      if (deploymentId !== undefined) {
+        affectedDeployments.add(deploymentId);
+      }
 
       const deletedSwaps = await tx
         .select({ tokenAddress: swaps.tokenAddress, blockTimestamp: swaps.blockTimestamp })
         .from(swaps)
-        .where(gte(swaps.blockNumber, fromBlock));
+        .where(swapsWhere);
       const deletedDividends = await tx
         .select({ tokenAddress: dividendConversions.tokenAddress })
         .from(dividendConversions)
-        .where(gte(dividendConversions.blockNumber, fromBlock));
+        .where(divsWhere);
 
       const rolledBackLaunches = await tx
         .select({ launchTxHash: tokens.launchTxHash })
         .from(tokens)
-        .where(gte(tokens.launchBlock, fromBlock));
+        .where(tokensWhere);
       const rolledBackTxHashes = [...new Set(rolledBackLaunches.map((r) => r.launchTxHash.toLowerCase()))];
       for (const txChunk of chunkArray(rolledBackTxHashes)) {
         await tx
@@ -2695,12 +3104,33 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
           .where(inArray(preminedSalts.consumedTxHash, txChunk));
       }
 
-      await tx.delete(indexedEvents).where(gte(indexedEvents.blockNumber, fromBlock));
-      await tx.delete(swaps).where(gte(swaps.blockNumber, fromBlock));
-      await tx.delete(dividendConversions).where(gte(dividendConversions.blockNumber, fromBlock));
-      await tx.delete(fillerFills).where(gte(fillerFills.blockNumber, fromBlock));
-      await tx.delete(tokens).where(gte(tokens.launchBlock, fromBlock));
-      await tx.delete(indexedBlocks).where(gte(indexedBlocks.blockNumber, fromBlock));
+      await tx.delete(indexedEvents).where(eventsWhere);
+      await tx.delete(swaps).where(swapsWhere);
+      await tx.delete(dividendConversions).where(divsWhere);
+      await tx.delete(fillerFills).where(fillsWhere);
+      await tx.delete(tokens).where(tokensWhere);
+
+      if (deploymentId === undefined) {
+        await tx.delete(indexedBlocks).where(gte(indexedBlocks.blockNumber, fromBlock));
+      } else {
+        const otherDeps = await tx
+          .select({ lastIndexedBlock: deploymentIndexerState.lastIndexedBlock })
+          .from(deploymentIndexerState)
+          .where(ne(deploymentIndexerState.deployment, deploymentId));
+        let maxOther: bigint | null = null;
+        for (const dep of otherDeps) {
+          if (maxOther === null || dep.lastIndexedBlock > maxOther) {
+            maxOther = dep.lastIndexedBlock;
+          }
+        }
+        if (maxOther === null) {
+          await tx.delete(indexedBlocks).where(gte(indexedBlocks.blockNumber, fromBlock));
+        } else if (maxOther < fromBlock) {
+          await tx.delete(indexedBlocks).where(gte(indexedBlocks.blockNumber, fromBlock));
+        } else {
+          await tx.delete(indexedBlocks).where(gt(indexedBlocks.blockNumber, maxOther));
+        }
+      }
 
       const affectedBuckets = new Map<string, { tokenAddress: Address; bucket: number }>();
       const affectedTokens = new Set<Address>();
@@ -2757,58 +3187,80 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
       }
 
       const { handles, epochs, hadPourBurn } = collectAffectedScopes(deletedEvents);
+      const rebuildDeps =
+        affectedDeployments.size > 0
+          ? [...affectedDeployments]
+          : [deploymentId ?? DEFAULT_DEPLOYMENT_ID];
 
       if (handles.size > 0) {
         const handleList = [...handles];
-        const knownHandles = new Map<Hex, string>();
-        const existingHandleRows = await tx
-          .select({ handleHash: xVaultBalances.handleHash, xHandle: xVaultBalances.xHandle })
-          .from(xVaultBalances)
-          .where(inArray(xVaultBalances.handleHash, handleList));
-        for (const row of existingHandleRows) {
-          if (row.xHandle) {
-            knownHandles.set(row.handleHash.toLowerCase() as Hex, row.xHandle);
+        for (const dep of rebuildDeps) {
+          const knownHandles = new Map<Hex, string>();
+          const existingHandleRows = await tx
+            .select({ handleHash: xVaultBalances.handleHash, xHandle: xVaultBalances.xHandle })
+            .from(xVaultBalances)
+            .where(and(eq(xVaultBalances.deployment, dep), inArray(xVaultBalances.handleHash, handleList)));
+          for (const row of existingHandleRows) {
+            if (row.xHandle) {
+              knownHandles.set(row.handleHash.toLowerCase() as Hex, row.xHandle);
+            }
           }
-        }
-        await tx.delete(xVaultBalances).where(inArray(xVaultBalances.handleHash, handleList));
-        const remainingRows = await tx
-          .select()
-          .from(indexedEvents)
-          .where(inArray(indexedEvents.handleHash, handleList))
-          .orderBy(asc(indexedEvents.blockNumber), asc(indexedEvents.logIndex));
-        const reduced = reduceSocialEvents(
-          remainingRows.map((r) => deserializeEvent(r.payloadJson)),
-          knownHandles,
-        );
-        for (const socialChunk of chunkArray(reduced)) {
-          await tx.insert(xVaultBalances).values(socialChunk);
+          await tx
+            .delete(xVaultBalances)
+            .where(and(eq(xVaultBalances.deployment, dep), inArray(xVaultBalances.handleHash, handleList)));
+          const remainingRows = await tx
+            .select()
+            .from(indexedEvents)
+            .where(and(eq(indexedEvents.deployment, dep), inArray(indexedEvents.handleHash, handleList)))
+            .orderBy(asc(indexedEvents.blockNumber), asc(indexedEvents.logIndex));
+          const reduced = reduceSocialEvents(
+            dep,
+            remainingRows.map((r) => deserializeEvent(r.payloadJson)),
+            knownHandles,
+          );
+          for (const socialChunk of chunkArray(reduced)) {
+            await tx.insert(xVaultBalances).values(socialChunk);
+          }
         }
       }
 
       if (epochs.size > 0) {
         const epochList = [...epochs];
-        await tx.delete(dailyArenaEntries).where(inArray(dailyArenaEntries.epoch, epochList));
-        await tx.delete(dailyArenaEpochs).where(inArray(dailyArenaEpochs.epoch, epochList));
-        const remainingRows = await tx
-          .select()
-          .from(indexedEvents)
-          .where(or(inArray(indexedEvents.epoch, epochList), inArray(indexedEvents.rolloverEpoch, epochList)))
-          .orderBy(asc(indexedEvents.blockNumber), asc(indexedEvents.logIndex));
-        const reduced = reduceArenaEvents(
-          remainingRows.map((r) => deserializeEvent(r.payloadJson)),
-          epochs,
-        );
-        for (const epochChunk of chunkArray(reduced.epochs)) {
-          await tx.insert(dailyArenaEpochs).values(epochChunk);
-        }
-        for (const entryChunk of chunkArray(reduced.entries)) {
-          await tx.insert(dailyArenaEntries).values(entryChunk);
+        for (const dep of rebuildDeps) {
+          await tx
+            .delete(dailyArenaEntries)
+            .where(and(eq(dailyArenaEntries.deployment, dep), inArray(dailyArenaEntries.epoch, epochList)));
+          await tx
+            .delete(dailyArenaEpochs)
+            .where(and(eq(dailyArenaEpochs.deployment, dep), inArray(dailyArenaEpochs.epoch, epochList)));
+          const remainingRows = await tx
+            .select()
+            .from(indexedEvents)
+            .where(
+              and(
+                eq(indexedEvents.deployment, dep),
+                or(inArray(indexedEvents.epoch, epochList), inArray(indexedEvents.rolloverEpoch, epochList)),
+              ),
+            )
+            .orderBy(asc(indexedEvents.blockNumber), asc(indexedEvents.logIndex));
+          const reduced = reduceArenaEvents(
+            dep,
+            remainingRows.map((r) => deserializeEvent(r.payloadJson)),
+            epochs,
+          );
+          for (const epochChunk of chunkArray(reduced.epochs)) {
+            await tx.insert(dailyArenaEpochs).values(epochChunk);
+          }
+          for (const entryChunk of chunkArray(reduced.entries)) {
+            await tx.insert(dailyArenaEntries).values(entryChunk);
+          }
         }
       }
 
       const [latestBlock] = await tx
         .select()
         .from(indexedBlocks)
+        .where(lt(indexedBlocks.blockNumber, fromBlock))
         .orderBy(desc(indexedBlocks.blockNumber))
         .limit(1);
       const newHeadTs = latestBlock?.timestamp ?? 0;
@@ -2822,7 +3274,7 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
         const tokenEventRows = await tx
           .select()
           .from(indexedEvents)
-          .where(eq(indexedEvents.tokenAddress, tokenAddr))
+          .where(and(eq(indexedEvents.deployment, row.deployment), eq(indexedEvents.tokenAddress, tokenAddr)))
           .orderBy(asc(indexedEvents.blockNumber), asc(indexedEvents.logIndex));
         const tokenEvents = tokenEventRows.map((r) => deserializeEvent(r.payloadJson));
 
@@ -2912,6 +3364,43 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
         }
       }
 
+      const existingDepRows =
+        deploymentId !== undefined
+          ? await tx
+              .select()
+              .from(deploymentIndexerState)
+              .where(eq(deploymentIndexerState.deployment, deploymentId))
+          : await tx
+              .select()
+              .from(deploymentIndexerState)
+              .where(gte(deploymentIndexerState.lastIndexedBlock, fromBlock));
+
+      if (existingDepRows.length > 0) {
+        for (const depRow of existingDepRows) {
+          if (!latestBlock) {
+            await tx
+              .delete(deploymentIndexerState)
+              .where(eq(deploymentIndexerState.deployment, depRow.deployment));
+          } else {
+            const nextLastBlock = latestBlock.blockNumber;
+            const nextFinalized =
+              depRow.finalizedBlock < nextLastBlock ? depRow.finalizedBlock : nextLastBlock;
+            await tx
+              .update(deploymentIndexerState)
+              .set({
+                lastIndexedBlock: nextLastBlock,
+                lastIndexedHash: latestBlock.blockHash,
+                finalizedBlock: nextFinalized,
+                updatedAt: newHeadTs,
+              })
+              .where(eq(deploymentIndexerState.deployment, depRow.deployment));
+          }
+        }
+        await this.syncAggregateIndexerState(tx, { recomputeBurn: hadPourBurn });
+        return;
+      }
+
+      // Legacy fallback when only singleton indexer_state exists without deployment_indexer_state rows.
       const [stateRow] = await tx.select().from(indexerState).where(eq(indexerState.id, 1)).limit(1);
       if (stateRow) {
         if (!latestBlock) {
@@ -2960,6 +3449,7 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
   }
 
   async updateSyncStatus(status: SyncStatusUpdate): Promise<void> {
+    const deploymentId = status.deployment ?? DEFAULT_DEPLOYMENT_ID;
     await this.db.transaction(async (tx) => {
       if (status.finalizedBlock > 0n) {
         await tx
@@ -2968,6 +3458,41 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
           .where(and(eq(indexedBlocks.finalized, false), lte(indexedBlocks.blockNumber, status.finalizedBlock)));
       }
       await this.decayQuietVolumesIfDue(tx, status.updatedAt);
+
+      const updatedDep = await tx
+        .update(deploymentIndexerState)
+        .set({
+          chainId: status.chainId,
+          headBlock: status.headBlock,
+          finalizedBlock: status.finalizedBlock,
+          freshnessState: status.freshnessState,
+          updatedAt: status.updatedAt,
+        })
+        .where(eq(deploymentIndexerState.deployment, deploymentId))
+        .returning({ deployment: deploymentIndexerState.deployment });
+
+      if (updatedDep.length > 0) {
+        await this.syncAggregateIndexerState(tx, {
+          hypeUsdPrice: status.hypeUsdPrice,
+          hypeUsdAsOf: status.hypeUsdAsOf,
+          quoteUsdPricesJson: status.quoteUsdPricesJson,
+        });
+        return;
+      }
+
+      const [anyDep] = await tx
+        .select({ deployment: deploymentIndexerState.deployment })
+        .from(deploymentIndexerState)
+        .limit(1);
+      if (anyDep) {
+        await this.syncAggregateIndexerState(tx, {
+          hypeUsdPrice: status.hypeUsdPrice,
+          hypeUsdAsOf: status.hypeUsdAsOf,
+          quoteUsdPricesJson: status.quoteUsdPricesJson,
+        });
+        return;
+      }
+
       const pricePatch: {
         hypeUsdPrice?: string | null;
         hypeUsdAsOf?: number | null;

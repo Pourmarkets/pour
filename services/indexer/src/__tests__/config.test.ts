@@ -143,5 +143,63 @@ describe('loadIndexerConfig', () => {
     expect(() => loadIndexerConfig(createValidEnv({ DATABASE_URL: '' }))).toThrow();
     expect(() => loadIndexerConfig(createValidEnv({ LAUNCH_HOOK_ADDRESS: '0xnotanaddress' }))).toThrow();
     expect(() => loadIndexerConfig(createValidEnv({ CHAIN_ID: '1' }))).toThrow();
+    expect(() => loadIndexerConfig(createValidEnv({ LAUNCH_FACTORY_ADDRESS: undefined }))).toThrow(
+      /LAUNCH_FACTORY_ADDRESS/i,
+    );
+  });
+
+  it('parses multi-deployment POUR_DEPLOYMENTS_JSON without requiring flat contract env vars', () => {
+    const deploymentsJson = JSON.stringify([
+      {
+        id: 'gen-a',
+        startBlock: '1000',
+        isDefault: false,
+        supportsCto: false,
+        supportsMultiAssetArena: false,
+        contracts: {
+          launchFactory: '0x1111111111111111111111111111111111110001',
+          launchHook: '0x1111111111111111111111111111111111110002',
+          zapRouter: '0x1111111111111111111111111111111111110003',
+          dividendVault: '0x1111111111111111111111111111111111110004',
+          socialFeeVault: '0x1111111111111111111111111111111111110005',
+          referralVault: '0x1111111111111111111111111111111111110006',
+          dailyArena: '0x1111111111111111111111111111111111110007',
+        },
+      },
+      {
+        id: 'v4',
+        startBlock: '5000',
+        isDefault: true,
+        supportsCto: true,
+        supportsMultiAssetArena: true,
+        contracts: {
+          launchFactory: '0x2222222222222222222222222222222222220001',
+          launchHook: '0x2222222222222222222222222222222222220002',
+          zapRouter: '0x2222222222222222222222222222222222220003',
+          dividendVault: '0x2222222222222222222222222222222222220004',
+          socialFeeVault: '0x2222222222222222222222222222222222220005',
+          referralVault: '0x2222222222222222222222222222222222220006',
+          dailyArena: '0x2222222222222222222222222222222222220007',
+          pourBuybackVault: '0x2222222222222222222222222222222222220008',
+        },
+      },
+    ]);
+
+    const config = loadIndexerConfig({
+      NODE_ENV: 'production',
+      CHAIN_ID: '99901',
+      ELYSIUM_RPC_URL: 'https://dedicated.elysium-rpc.invalid/v1/key',
+      DATABASE_URL: 'postgres://pour:pour@localhost:5432/pour',
+      POUR_DEPLOYMENTS_JSON: deploymentsJson,
+    });
+
+    expect(config.deployments).toHaveLength(2);
+    expect(config.deployments[0]?.id).toBe('gen-a');
+    expect(config.deployments[0]?.startBlock).toBe(1000n);
+    expect(config.deployments[0]?.supportsCto).toBe(false);
+    expect(config.deployments[0]?.contracts.pourBuybackVault).toBeNull();
+    expect(config.deployments[0]?.contracts.poolManager).toBe(ELYSIUM_ADDRESSES.PoolManager);
+    expect(config.startBlock).toBe(5000n);
+    expect(config.contracts.launchFactory).toBe('0x2222222222222222222222222222222222220001');
   });
 });

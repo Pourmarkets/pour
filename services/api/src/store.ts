@@ -12,6 +12,7 @@ import {
   ctoApplications,
   dailyArenaEntries,
   dailyArenaEpochs,
+  deploymentIndexerState,
   dividendConversions,
   fillerFills,
   indexedEvents,
@@ -36,11 +37,14 @@ import {
   type CtoSplitRecipient,
   CtoSplitRecipientSchema,
   CursorStringSchema,
+  DEFAULT_DEPLOYMENT_ID,
   DecimalStringSchema,
+  type DeploymentHealth,
   ELYSIUM_ADDRESSES,
   EPOCH_DURATION,
   type FreshnessState,
   HARD_ASSET_CATALOG,
+  type PourDeploymentConfig,
   type TokenFilter,
   type TokenMetadata,
   type TokenSort,
@@ -95,6 +99,7 @@ export interface TokenListQuery {
   readonly filter: TokenFilter;
   readonly sort: TokenSort;
   readonly q?: string;
+  readonly allowedDeployments?: readonly string[];
 }
 
 export interface TokenSwapItem {
@@ -160,6 +165,7 @@ export interface ClaimsQuery {
 export interface TokenDetailResult {
   readonly token: TokenSummary;
   readonly metadata?: TokenMetadata | null;
+  readonly holderCount?: number;
   readonly recentSwaps: readonly TokenSwapItem[];
   readonly recentConversions: readonly TokenDividendItem[];
 }
@@ -187,6 +193,7 @@ export interface TokenMetadataAuthMeta {
 
 export interface TokenCtoMeta {
   readonly address: Address;
+  readonly deployment: string;
   readonly creator: Address;
   readonly vaultMode: number;
   readonly launchedAt: number;
@@ -219,6 +226,7 @@ export interface CtoApplicationListQuery {
   readonly applicant?: Address;
   readonly cursor?: string;
   readonly limit: number;
+  readonly allowedDeployments?: readonly string[];
 }
 
 export interface CtoApplicationPageResult {
@@ -280,11 +288,13 @@ export interface RepositoryOptions {
     readonly gold?: readonly Address[];
     readonly silver?: readonly Address[];
   };
+  readonly deployments?: readonly PourDeploymentConfig[];
   readonly now?: () => number;
 }
 
 export interface PourApiRepository {
   healthCheck(): Promise<HealthStatus>;
+  getDeploymentHealth?(deploymentIds: readonly string[]): Promise<Record<string, DeploymentHealth>>;
   getCanonicalStats(): Promise<CanonicalStats>;
   listTokens(query: TokenListQuery): Promise<CursorPageResult<TokenSummary>>;
   getTokenDetail(address: Address): Promise<TokenDetailResult | null>;
@@ -320,6 +330,7 @@ interface NormalizedRepoContext {
   readonly quoteUsdPrices: ReadonlyMap<Address, string>;
   readonly goldAddresses: readonly Address[];
   readonly silverAddresses: readonly Address[];
+  readonly ctoDeploymentIds: readonly string[] | null;
   readonly now?: () => number;
 }
 
@@ -358,12 +369,17 @@ function createRepoContext(options: RepositoryOptions = {}): NormalizedRepoConte
   const goldAddresses = dedupeAddresses([...goldDefaults, ...(options.assetFilters?.gold ?? [])]);
   const silverAddresses = dedupeAddresses([...silverDefaults, ...(options.assetFilters?.silver ?? [])]);
 
+  const ctoDeploymentIds = options.deployments
+    ? options.deployments.filter((dep) => dep.supportsCto).map((dep) => dep.id)
+    : null;
+
   return {
     hypeUsdPrice,
     hypeUsdAsOf,
     quoteUsdPrices,
     goldAddresses,
     silverAddresses,
+    ctoDeploymentIds,
     now: options.now,
   };
 }
@@ -502,6 +518,7 @@ function mapTokenSummary(
     volume24hUsd: normalizeDecimalString(row.volume24hUsd),
     totalDividendsUsd: normalizeDecimalString(row.totalDividendsUsd),
     imageUrl: buildTokenImageUrl(address, row.hasImage, imageSha256),
+    deployment: row.deployment,
     pendingCto:
       row.pendingCtoLead && row.pendingCtoExecutableAt != null
         ? {
@@ -1015,16 +1032,70 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
     }
   }
 
+  async getDeploymentHealth(deploymentIds: readonly string[]): Promise<Record<string, DeploymentHealth>> {
+    const depRows = await this.db.select().from(deploymentIndexerState);
+    const out: Record<string, DeploymentHealth> = {};
+
+    if (depRows.length === 0) {
+      if (deploymentIds.length === 1) {
+        const [stateRow] = await this.db.select().from(indexerState).where(eq(indexerState.id, 1)).limit(1);
+        const state: FreshnessState = stateRow?.freshnessState ?? 'syncing';
+        out[deploymentIds[0]!] = {
+          ok: stateRow !== undefined && state === 'live',
+          freshnessState: state,
+          indexedBlock: stateRow ? Number(stateRow.lastIndexedBlock) : 0,
+          headBlock: stateRow ? Number(stateRow.headBlock) : 0,
+        };
+        return out;
+      }
+      for (const id of deploymentIds) {
+        out[id] = {
+          ok: false,
+          freshnessState: 'stale',
+          indexedBlock: 0,
+          headBlock: 0,
+        };
+      }
+      return out;
+    }
+
+    const byId = new Map<string, schema.DeploymentIndexerStateRow>(
+      depRows.map((row) => [row.deployment, row]),
+    );
+    for (const id of deploymentIds) {
+      const row = byId.get(id);
+      if (!row) {
+        out[id] = {
+          ok: false,
+          freshnessState: 'stale',
+          indexedBlock: 0,
+          headBlock: 0,
+        };
+      } else {
+        out[id] = {
+          ok: row.freshnessState === 'live',
+          freshnessState: row.freshnessState,
+          indexedBlock: Number(row.lastIndexedBlock),
+          headBlock: Number(row.headBlock),
+        };
+      }
+    }
+    return out;
+  }
+
   async getCanonicalStats(): Promise<CanonicalStats> {
     const [stateRow] = await this.db.select().from(indexerState).where(eq(indexerState.id, 1)).limit(1);
     const chainNow = this.ctx.now ? this.ctx.now() : (stateRow?.updatedAt ?? Math.floor(Date.now() / 1000));
     const activeEpoch = Math.floor(chainNow / Number(EPOCH_DURATION)).toString();
 
-    const [epochRow] = await this.db
+    const epochRows = await this.db
       .select({ potHype: dailyArenaEpochs.potHype })
       .from(dailyArenaEpochs)
-      .where(eq(dailyArenaEpochs.epoch, activeEpoch))
-      .limit(1);
+      .where(eq(dailyArenaEpochs.epoch, activeEpoch));
+    let dailyPotHypeBig = 0n;
+    for (const row of epochRows) {
+      dailyPotHypeBig += BigInt(row.potHype);
+    }
 
     const tokenAggRows = await this.db
       .select({
@@ -1053,7 +1124,7 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
       totalUnclaimedXUsd = addDecimals(totalUnclaimedXUsd, usd);
     }
 
-    const dailyPotHype = epochRow?.potHype ?? '0';
+    const dailyPotHype = dailyPotHypeBig.toString();
     const dailyPotUsd = computeUsdFromWei(dailyPotHype, zeroAddress, liveCtx);
     const totalPourBurned = formatDecimalFromBigInt(BigInt(stateRow?.totalPourBurned ?? '0'), 18, 18);
     const tokenAgg = tokenAggRows[0];
@@ -1095,6 +1166,16 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
       conditions.push(inArray(tokens.vaultMode, [1, 2]));
     } else if (query.filter === 'cto') {
       conditions.push(eq(tokens.isCto, true));
+      const allowedDeployments = query.allowedDeployments ?? this.ctx.ctoDeploymentIds;
+      if (allowedDeployments !== null) {
+        if (allowedDeployments.length === 0) {
+          if (query.cursor !== undefined) {
+            decodeTokenCursor(query.cursor, query.sort);
+          }
+          return { items: [], nextCursor: null, hasMore: false, limit: query.limit };
+        }
+        conditions.push(inArray(tokens.deployment, [...allowedDeployments]));
+      }
     }
 
     const trimmedQ = query.q?.trim().replace(/^@+/, '');
@@ -1237,6 +1318,21 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
       .orderBy(desc(dividendConversions.blockNumber), desc(dividendConversions.id))
       .limit(50);
 
+    // shortcut: holderCount derives net-positive balances from indexed swaps; ignores direct ERC-20 transfers outside the pool.
+    const holderRes = await this.db.execute(sql`
+      SELECT count(*)::int AS count FROM (
+        SELECT lower(${swaps.trader}) AS holder
+        FROM ${swaps}
+        WHERE ${swaps.tokenAddress} = ${normalized}
+        GROUP BY lower(${swaps.trader})
+        HAVING sum(CASE WHEN ${swaps.isBuy} THEN ${swaps.amountToken} ELSE -${swaps.amountToken} END) > 0
+      ) AS holders
+    `);
+    const holderRows = Array.isArray(holderRes)
+      ? holderRes
+      : ((holderRes as { rows?: unknown[] }).rows ?? []);
+    const holderCount = Number((holderRows[0] as { count?: number | string } | undefined)?.count ?? 0);
+
     const refMap = await this.resolvePrice24hRefMap([normalized]);
 
     return {
@@ -1250,6 +1346,7 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
             updatedAt: joined.metadata.updatedAt,
           }
         : null,
+      holderCount,
       recentSwaps: recentSwapRows.map((row) => ({
         id: row.id,
         blockNumber: Number(row.blockNumber),
@@ -1458,11 +1555,46 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
     }
 
     const epochStr = targetEpoch.toString();
-    const [epochRow] = await this.db
+    const epochRows = await this.db
       .select()
       .from(dailyArenaEpochs)
-      .where(eq(dailyArenaEpochs.epoch, epochStr))
-      .limit(1);
+      .where(eq(dailyArenaEpochs.epoch, epochStr));
+
+    let mergedEpochRow: {
+      readonly potHype: string;
+      readonly finalized: boolean;
+      readonly leadingToken: string | null;
+      readonly leadingTokenScore: string;
+      readonly winnerToken: string | null;
+      readonly challengeWindowEnd: string;
+    } | null = null;
+    if (epochRows.length > 0) {
+      let totalPot = 0n;
+      let allFinalized = true;
+      let bestLeadingToken: string | null = null;
+      let bestLeadingScore = 0n;
+      let bestWinnerToken: string | null = null;
+      for (const row of epochRows) {
+        totalPot += BigInt(row.potHype);
+        if (!row.finalized) allFinalized = false;
+        const score = BigInt(row.leadingTokenScore);
+        if (score > bestLeadingScore || (bestLeadingToken === null && row.leadingToken !== null)) {
+          bestLeadingScore = score;
+          bestLeadingToken = row.leadingToken;
+        }
+        if (row.winnerToken && (bestWinnerToken === null || score >= bestLeadingScore)) {
+          bestWinnerToken = row.winnerToken;
+        }
+      }
+      mergedEpochRow = {
+        potHype: totalPot.toString(),
+        finalized: allFinalized,
+        leadingToken: bestLeadingToken,
+        leadingTokenScore: bestLeadingScore.toString(),
+        winnerToken: bestWinnerToken,
+        challengeWindowEnd: epochRows[0]!.challengeWindowEnd,
+      };
+    }
 
     const entryRows = await this.db
       .select({
@@ -1480,7 +1612,7 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
       .where(eq(dailyArenaEntries.epoch, epochStr));
 
     const tokenRows: RawArenaTokenRow[] = [];
-    const referrerRows: RawArenaReferrerRow[] = [];
+    const referrersByAddr = new Map<Address, RawArenaReferrerRow>();
     for (const row of entryRows) {
       const address = getAddress(row.address);
       if (row.entryType === 'token') {
@@ -1493,20 +1625,35 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
           score: row.score,
         });
       } else {
-        referrerRows.push({
-          address,
-          feesHype: row.feesHype,
-          uniqueParticipants: row.uniqueParticipants,
-          score: row.score,
-          proposedRank: row.proposedRank,
-        });
+        const existing = referrersByAddr.get(address);
+        if (!existing) {
+          referrersByAddr.set(address, {
+            address,
+            feesHype: row.feesHype,
+            uniqueParticipants: row.uniqueParticipants,
+            score: row.score,
+            proposedRank: row.proposedRank,
+          });
+        } else {
+          referrersByAddr.set(address, {
+            address,
+            feesHype: (BigInt(existing.feesHype) + BigInt(row.feesHype)).toString(),
+            uniqueParticipants: existing.uniqueParticipants + row.uniqueParticipants,
+            score: (BigInt(existing.score) + BigInt(row.score)).toString(),
+            proposedRank:
+              existing.proposedRank !== null && row.proposedRank !== null
+                ? Math.min(existing.proposedRank, row.proposedRank)
+                : (existing.proposedRank ?? row.proposedRank),
+          });
+        }
       }
     }
+    const referrerRows: RawArenaReferrerRow[] = [...referrersByAddr.values()];
 
     const { ctx: liveCtx } = await this.resolveLivePriceContext();
     return assembleArenaLeaderboard({
       epoch: targetEpoch,
-      epochRow: epochRow ?? null,
+      epochRow: mergedEpochRow,
       tokenRows,
       referrerRows,
       ctx: liveCtx,
@@ -1577,6 +1724,7 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
 
     const rows = await this.db
       .select({
+        deployment: xVaultBalances.deployment,
         handleHash: xVaultBalances.handleHash,
         xHandle: xVaultBalances.xHandle,
         boundWallet: xVaultBalances.boundWallet,
@@ -1599,6 +1747,7 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
     const sliced: UnclaimedXVault[] = rows.slice(0, query.limit).map((row) => {
       const quoteAsset = getAddress(row.quoteAsset);
       return {
+        deployment: row.deployment,
         handleHash: row.handleHash.toLowerCase() as Hex,
         xHandle: row.xHandle,
         boundWallet: row.boundWallet ? getAddress(row.boundWallet) : null,
@@ -1873,6 +2022,7 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
     const [row] = await this.db
       .select({
         address: tokens.address,
+        deployment: tokens.deployment,
         creator: tokens.creator,
         vaultMode: tokens.vaultMode,
         launchedAt: tokens.launchedAt,
@@ -1883,6 +2033,7 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
     if (!row) return null;
     return {
       address: getAddress(row.address),
+      deployment: row.deployment,
       creator: getAddress(row.creator),
       vaultMode: row.vaultMode,
       launchedAt: Number(row.launchedAt),
@@ -1965,6 +2116,14 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
   }
 
   async listCtoApplications(query: CtoApplicationListQuery): Promise<CtoApplicationPageResult> {
+    const allowedDeployments = query.allowedDeployments ?? this.ctx.ctoDeploymentIds;
+    if (allowedDeployments !== null && allowedDeployments.length === 0) {
+      if (query.cursor !== undefined) {
+        decodeCtoCursor(query.cursor);
+      }
+      return { items: [], nextCursor: null };
+    }
+
     const conditions: SQL[] = [];
     if (query.token) {
       conditions.push(eq(ctoApplications.tokenAddress, query.token.toLowerCase()));
@@ -1985,11 +2144,24 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
       );
     }
 
-    const baseQuery = this.db.select().from(ctoApplications);
-    const filtered = conditions.length > 0 ? baseQuery.where(and(...conditions)) : baseQuery;
-    const rows = await filtered
-      .orderBy(desc(ctoApplications.createdAt), desc(ctoApplications.id))
-      .limit(query.limit + 1);
+    let rows: schema.CtoApplicationRow[];
+    if (allowedDeployments !== null) {
+      conditions.push(inArray(tokens.deployment, [...allowedDeployments]));
+      const joined = await this.db
+        .select({ app: ctoApplications })
+        .from(ctoApplications)
+        .innerJoin(tokens, sql`lower(${tokens.address}) = ${ctoApplications.tokenAddress}`)
+        .where(and(...conditions))
+        .orderBy(desc(ctoApplications.createdAt), desc(ctoApplications.id))
+        .limit(query.limit + 1);
+      rows = joined.map((entry) => entry.app);
+    } else {
+      const baseQuery = this.db.select().from(ctoApplications);
+      const filtered = conditions.length > 0 ? baseQuery.where(and(...conditions)) : baseQuery;
+      rows = await filtered
+        .orderBy(desc(ctoApplications.createdAt), desc(ctoApplications.id))
+        .limit(query.limit + 1);
+    }
 
     const hasMore = rows.length > query.limit;
     const items = rows.slice(0, query.limit).map(mapCtoApplicationRow);
@@ -2043,6 +2215,7 @@ export interface InMemoryArenaSeed {
 }
 
 export interface InMemoryXVaultSeed {
+  readonly deployment?: string;
   readonly handleHash: Hex;
   readonly xHandle: string | null;
   readonly boundWallet: Address | null;
@@ -2072,6 +2245,7 @@ export class InMemoryApiRepository implements PourApiRepository {
   }> = [];
   readonly claimEvents: ClaimEventItem[] = [];
   readonly ctoApplicationsMap = new Map<string, schema.CtoApplicationRow>();
+  readonly deploymentHealthMap = new Map<string, DeploymentHealth>();
 
   dbDown = false;
   freshnessState: FreshnessState = 'live';
@@ -2096,6 +2270,7 @@ export class InMemoryApiRepository implements PourApiRepository {
     const dividendRewardAsset = getAddress(input.dividendRewardAsset ?? zeroAddress);
     const row: schema.TokenRow = {
       address,
+      deployment: input.deployment ?? DEFAULT_DEPLOYMENT_ID,
       poolId: input.poolId.toLowerCase(),
       name: input.name,
       symbol: input.symbol,
@@ -2142,6 +2317,40 @@ export class InMemoryApiRepository implements PourApiRepository {
       freshnessState: this.freshnessState,
       indexedBlock: this.indexedBlock,
     });
+  }
+
+  getDeploymentHealth(deploymentIds: readonly string[]): Promise<Record<string, DeploymentHealth>> {
+    const out: Record<string, DeploymentHealth> = {};
+    if (this.dbDown) {
+      for (const id of deploymentIds) {
+        out[id] = { ok: false, freshnessState: 'stale', indexedBlock: 0, headBlock: 0 };
+      }
+      return Promise.resolve(out);
+    }
+
+    if (this.deploymentHealthMap.size === 0) {
+      if (deploymentIds.length === 1) {
+        out[deploymentIds[0]!] = {
+          ok: this.freshnessState === 'live',
+          freshnessState: this.freshnessState,
+          indexedBlock: this.indexedBlock,
+          headBlock: this.indexedBlock,
+        };
+        return Promise.resolve(out);
+      }
+      for (const id of deploymentIds) {
+        out[id] = { ok: false, freshnessState: 'stale', indexedBlock: 0, headBlock: 0 };
+      }
+      return Promise.resolve(out);
+    }
+
+    for (const id of deploymentIds) {
+      const entry = this.deploymentHealthMap.get(id);
+      out[id] = entry
+        ? { ...entry, ok: entry.ok && entry.freshnessState === 'live' }
+        : { ok: false, freshnessState: 'stale', indexedBlock: 0, headBlock: 0 };
+    }
+    return Promise.resolve(out);
   }
 
   getCanonicalStats(): Promise<CanonicalStats> {
@@ -2234,6 +2443,9 @@ export class InMemoryApiRepository implements PourApiRepository {
 
     const qLower = query.q?.trim().toLowerCase() ?? '';
     const decodedCursor = query.cursor !== undefined ? decodeTokenCursor(query.cursor, query.sort) : null;
+    const allowedCtoDeployments =
+      query.filter === 'cto' ? (query.allowedDeployments ?? this.ctx.ctoDeploymentIds) : null;
+    const allowedCtoSet = allowedCtoDeployments !== null ? new Set(allowedCtoDeployments) : null;
 
     let summaries = [...this.tokensMap.values()].map((row) => {
       const normalized = getAddress(row.address);
@@ -2253,6 +2465,9 @@ export class InMemoryApiRepository implements PourApiRepository {
         if (token.vaultMode !== 1 && token.vaultMode !== 2) return false;
       } else if (query.filter === 'cto') {
         if (!token.isCto) return false;
+        if (allowedCtoSet !== null && !allowedCtoSet.has(token.deployment ?? DEFAULT_DEPLOYMENT_ID)) {
+          return false;
+        }
       }
 
       if (qLower.length > 0) {
@@ -2295,9 +2510,21 @@ export class InMemoryApiRepository implements PourApiRepository {
     const row = this.tokensMap.get(normalized);
     if (!row) return null;
 
-    const recentSwaps = [...(this.swapsByToken.get(normalized) ?? [])]
+    const allSwaps = this.swapsByToken.get(normalized) ?? [];
+    const recentSwaps = [...allSwaps]
       .sort((a, b) => (b.blockNumber !== a.blockNumber ? b.blockNumber - a.blockNumber : b.logIndex - a.logIndex))
       .slice(0, 50);
+
+    const netByHolder = new Map<string, bigint>();
+    for (const s of allSwaps) {
+      const key = s.trader.toLowerCase();
+      const delta = s.isBuy ? BigInt(s.amountToken) : -BigInt(s.amountToken);
+      netByHolder.set(key, (netByHolder.get(key) ?? 0n) + delta);
+    }
+    let holderCount = 0;
+    for (const bal of netByHolder.values()) {
+      if (bal > 0n) holderCount += 1;
+    }
 
     const recentConversions = [...(this.conversionsByToken.get(normalized) ?? [])]
       .sort((a, b) => (b.blockNumber !== a.blockNumber ? b.blockNumber - a.blockNumber : b.id.localeCompare(a.id)))
@@ -2310,6 +2537,7 @@ export class InMemoryApiRepository implements PourApiRepository {
         this.resolveInMemoryPrice24hRefUsd(normalized),
       ),
       metadata: this.metadataByToken.get(normalized) ?? null,
+      holderCount,
       recentSwaps,
       recentConversions,
     };
@@ -2441,6 +2669,7 @@ export class InMemoryApiRepository implements PourApiRepository {
       }
 
       const item: UnclaimedXVault = {
+        deployment: v.deployment ?? this.tokensMap.get(tokenAddr)?.deployment ?? DEFAULT_DEPLOYMENT_ID,
         handleHash: v.handleHash.toLowerCase() as Hex,
         xHandle: v.xHandle,
         boundWallet: v.boundWallet ? getAddress(v.boundWallet) : null,
@@ -2665,7 +2894,8 @@ export class InMemoryApiRepository implements PourApiRepository {
           return true;
         })
         .sort((a, b) => b.blockNumber - a.blockNumber || b.id.localeCompare(a.id))
-        .slice(0, safeLimit),
+        .slice(0, safeLimit)
+        .map((item) => ({ ...item, deployment: item.deployment ?? DEFAULT_DEPLOYMENT_ID })),
     );
   }
 
@@ -2675,6 +2905,7 @@ export class InMemoryApiRepository implements PourApiRepository {
     if (!row) return Promise.resolve(null);
     return Promise.resolve({
       address: normalized,
+      deployment: row.deployment,
       creator: getAddress(row.creator),
       vaultMode: row.vaultMode,
       launchedAt: Number(row.launchedAt),
@@ -2746,9 +2977,15 @@ export class InMemoryApiRepository implements PourApiRepository {
       const tokenLower = query.token?.toLowerCase();
       const applicantLower = query.applicant?.toLowerCase();
       const cursor = query.cursor !== undefined ? decodeCtoCursor(query.cursor) : null;
+      const allowedDeployments = query.allowedDeployments ?? this.ctx.ctoDeploymentIds;
+      const allowedSet = allowedDeployments !== null ? new Set(allowedDeployments) : null;
 
       const filtered = [...this.ctoApplicationsMap.values()]
         .filter((row) => {
+          if (allowedSet !== null) {
+            const tokenRow = this.tokensMap.get(getAddress(row.tokenAddress));
+            if (!tokenRow || !allowedSet.has(tokenRow.deployment)) return false;
+          }
           if (tokenLower && row.tokenAddress !== tokenLower) return false;
           if (query.status && row.status !== query.status) return false;
           if (applicantLower && row.applicant !== applicantLower) return false;
@@ -2825,6 +3062,7 @@ function parseClaimFromIndexedEventRow(row: schema.IndexedEventRow): ClaimEventI
       case 'DividendClaimed':
         return {
           id: row.id,
+          deployment: row.deployment,
           kind: 'dividend',
           account: getAddress(args.account as Address),
           token: getAddress(args.token as Address),
@@ -2837,6 +3075,7 @@ function parseClaimFromIndexedEventRow(row: schema.IndexedEventRow): ClaimEventI
       case 'SocialFeeClaimed':
         return {
           id: row.id,
+          deployment: row.deployment,
           kind: 'social',
           account: getAddress(args.recipient as Address),
           token: getAddress(args.token as Address),
@@ -2849,6 +3088,7 @@ function parseClaimFromIndexedEventRow(row: schema.IndexedEventRow): ClaimEventI
       case 'ReferralClaimed':
         return {
           id: row.id,
+          deployment: row.deployment,
           kind: 'referral',
           account: getAddress(args.referrer as Address),
           token: null,
@@ -2861,6 +3101,7 @@ function parseClaimFromIndexedEventRow(row: schema.IndexedEventRow): ClaimEventI
       case 'PrizeClaimed':
         return {
           id: row.id,
+          deployment: row.deployment,
           kind: 'arena',
           account: getAddress(args.referrer as Address),
           token: null,
@@ -2873,6 +3114,7 @@ function parseClaimFromIndexedEventRow(row: schema.IndexedEventRow): ClaimEventI
       case 'TeamFeesClaimed':
         return {
           id: row.id,
+          deployment: row.deployment,
           kind: 'team',
           account: getAddress(args.recipient as Address),
           token: null,

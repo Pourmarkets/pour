@@ -180,7 +180,7 @@ function makeConfig(startBlock = 1n): IndexerConfig {
     SOCIAL_FEE_VAULT_ADDRESS: CONTRACTS.socialFeeVault,
     REFERRAL_VAULT_ADDRESS: CONTRACTS.referralVault,
     DAILY_ARENA_ADDRESS: CONTRACTS.dailyArena,
-    POUR_BUYBACK_VAULT_ADDRESS: CONTRACTS.pourBuybackVault,
+    POUR_BUYBACK_VAULT_ADDRESS: CONTRACTS.pourBuybackVault ?? undefined,
     POOL_MANAGER_ADDRESS: CONTRACTS.poolManager,
     START_BLOCK: startBlock.toString(),
   });
@@ -307,7 +307,7 @@ describe('CTO indexing, reconciliation, reorg replay, and ops alerts (PGlite)', 
   beforeEach(async () => {
     await pg.exec(`
       TRUNCATE TABLE
-        indexer_state, indexed_blocks, tokens, swaps, candles_1m,
+        indexer_state, deployment_indexer_state, indexed_blocks, tokens, swaps, candles_1m,
         dividend_conversions, filler_fills, x_vault_balances, daily_arena_epochs,
         daily_arena_entries, token_images, token_metadata, premined_salts,
         indexed_events, cto_applications

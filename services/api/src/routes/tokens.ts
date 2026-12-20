@@ -109,7 +109,14 @@ export function registerTokenRoutes(app: FastifyInstance, deps: TokenRouteDeps):
 
   app.get('/v1/tokens', async (request, reply) => {
     const query = ListTokensQuerySchema.parse(request.query);
-    const page = await deps.repo.listTokens(query);
+    const allowedDeployments =
+      query.filter === 'cto'
+        ? deps.config.deployments.filter((d) => d.supportsCto).map((d) => d.id)
+        : undefined;
+    const page = await deps.repo.listTokens({
+      ...query,
+      allowedDeployments,
+    });
     const validated = TokenPageResponseSchema.parse(page);
     return reply.code(200).send(validated);
   });
@@ -123,6 +130,7 @@ export function registerTokenRoutes(app: FastifyInstance, deps: TokenRouteDeps):
     return reply.code(200).send({
       token: TokenSummarySchema.parse(detail.token),
       metadata: detail.metadata ? TokenMetadataSchema.parse(detail.metadata) : null,
+      holderCount: detail.holderCount ?? 0,
       recentSwaps: detail.recentSwaps,
       recentConversions: detail.recentConversions,
     });

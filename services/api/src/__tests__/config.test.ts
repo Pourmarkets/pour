@@ -201,4 +201,60 @@ describe('loadApiConfig', () => {
     const override = loadApiConfig(createValidEnv({ GOLD_ASSET_ADDRESSES: customGold }));
     expect(override.assetFilters.gold).toEqual([customGold]);
   });
+
+  it('parses and validates POUR_DEPLOYMENTS_JSON and binds flat contracts to the default deployment', () => {
+    const deploymentsJson = JSON.stringify([
+      {
+        id: 'gen-a',
+        startBlock: '100',
+        isDefault: false,
+        supportsCto: false,
+        supportsMultiAssetArena: false,
+        contracts: {
+          launchFactory: '0x1111111111111111111111111111111111110001',
+          launchHook: '0x1111111111111111111111111111111111110002',
+          zapRouter: '0x1111111111111111111111111111111111110003',
+          dividendVault: '0x1111111111111111111111111111111111110004',
+          socialFeeVault: '0x1111111111111111111111111111111111110005',
+          referralVault: '0x1111111111111111111111111111111111110006',
+          dailyArena: '0x1111111111111111111111111111111111110007',
+        },
+      },
+      {
+        id: 'v4',
+        startBlock: '200',
+        isDefault: true,
+        supportsCto: true,
+        supportsMultiAssetArena: true,
+        contracts: {
+          launchFactory: '0x2222222222222222222222222222222222220001',
+          launchHook: '0x2222222222222222222222222222222222220002',
+          zapRouter: '0x2222222222222222222222222222222222220003',
+          dividendVault: '0x2222222222222222222222222222222222220004',
+          socialFeeVault: '0x2222222222222222222222222222222222220005',
+          referralVault: '0x2222222222222222222222222222222222220006',
+          dailyArena: '0x2222222222222222222222222222222222220007',
+          memeTokenImpl: '0x2222222222222222222222222222222222220009',
+        },
+      },
+    ]);
+
+    const config = loadApiConfig({
+      NODE_ENV: 'production',
+      DATABASE_URL: 'postgres://pour:pour@localhost:5432/pour',
+      RPC_URL: 'https://rpc.keyed.provider.invalid/v1/abc123',
+      CORS_ORIGINS: 'https://pourmarkets.xyz',
+      POUR_DEPLOYMENTS_JSON: deploymentsJson,
+    });
+
+    expect(config.deployments.map((d) => d.id)).toEqual(['gen-a', 'v4']);
+    expect(config.contracts.launchFactory).toBe('0x2222222222222222222222222222222222220001');
+    expect(config.contracts.launchHook).toBe('0x2222222222222222222222222222222222220002');
+    expect(config.contracts.socialFeeVault).toBe('0x2222222222222222222222222222222222220005');
+    expect(config.contracts.memeTokenImplementation).toBe('0x2222222222222222222222222222222222220009');
+
+    expect(() =>
+      loadApiConfig(createValidEnv({ POUR_DEPLOYMENTS_JSON: '{invalid-json' })),
+    ).toThrow(/POUR_DEPLOYMENTS_JSON/i);
+  });
 });

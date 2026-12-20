@@ -2,11 +2,14 @@ import { type Address, getAddress, zeroAddress } from 'viem';
 import { z } from 'zod';
 import {
   AddressSchema,
+  DEFAULT_DEPLOYMENT_ID,
   DecimalStringSchema,
   ELYSIUM_INDEXER_DEFAULTS,
   ELYSIUM_ADDRESSES,
   ELYSIUM_MAINNET,
   ELYSIUM_TESTNET,
+  getDefaultDeployment,
+  parsePourDeploymentsJson,
 } from '@pour/shared';
 
 export const PUBLIC_ELYSIUM_RPC_HOSTS: ReadonlySet<string> = new Set([
@@ -61,13 +64,14 @@ const RawEnvSchema = z.object({
     .default(ELYSIUM_INDEXER_DEFAULTS.confirmations),
   // Test-only bootstrap override; ignored outside NODE_ENV=test so production always uses live on-chain pool prices.
   HYPE_USD_PRICE: DecimalStringSchema.optional(),
-  LAUNCH_FACTORY_ADDRESS: AddressSchema,
-  LAUNCH_HOOK_ADDRESS: AddressSchema,
-  HARD_ASSET_DIVIDEND_VAULT_ADDRESS: AddressSchema,
-  SOCIAL_FEE_VAULT_ADDRESS: AddressSchema,
-  REFERRAL_VAULT_ADDRESS: AddressSchema,
-  DAILY_ARENA_ADDRESS: AddressSchema,
-  POUR_BUYBACK_VAULT_ADDRESS: AddressSchema,
+  POUR_DEPLOYMENTS_JSON: z.string().optional(),
+  LAUNCH_FACTORY_ADDRESS: AddressSchema.optional(),
+  LAUNCH_HOOK_ADDRESS: AddressSchema.optional(),
+  HARD_ASSET_DIVIDEND_VAULT_ADDRESS: AddressSchema.optional(),
+  SOCIAL_FEE_VAULT_ADDRESS: AddressSchema.optional(),
+  REFERRAL_VAULT_ADDRESS: AddressSchema.optional(),
+  DAILY_ARENA_ADDRESS: AddressSchema.optional(),
+  POUR_BUYBACK_VAULT_ADDRESS: AddressSchema.optional(),
   POOL_MANAGER_ADDRESS: AddressSchema.default(ELYSIUM_ADDRESSES.PoolManager),
   ZAP_ROUTER_ADDRESS: AddressSchema.optional(),
   ASSET_REGISTRY_ADDRESS: AddressSchema.optional(),
@@ -82,12 +86,21 @@ export interface IndexerContractsConfig {
   readonly socialFeeVault: Address;
   readonly referralVault: Address;
   readonly dailyArena: Address;
-  readonly pourBuybackVault: Address;
+  readonly pourBuybackVault: Address | null;
   readonly poolManager: Address;
   readonly zapRouter: Address | null;
   readonly assetRegistry: Address | null;
   readonly hardAssetFiller: Address | null;
   readonly pourToken: Address | null;
+}
+
+export interface IndexerDeploymentConfig {
+  readonly id: string;
+  readonly startBlock: bigint;
+  readonly isDefault: boolean;
+  readonly supportsCto: boolean;
+  readonly supportsMultiAssetArena: boolean;
+  readonly contracts: IndexerContractsConfig;
 }
 
 export interface IndexerConfig {
@@ -104,6 +117,7 @@ export interface IndexerConfig {
   /** Test-only bootstrap price (always `null` outside `NODE_ENV=test`). */
   readonly hypeUsdPrice: string | null;
   readonly contracts: IndexerContractsConfig;
+  readonly deployments: readonly IndexerDeploymentConfig[];
 }
 
 function parseHttpRpcUrl(rawUrl: string): URL {
@@ -143,51 +157,109 @@ export function loadIndexerConfig(env: NodeJS.ProcessEnv = process.env): Indexer
     }
   }
 
-  const contracts: IndexerContractsConfig = {
-    launchFactory: getAddress(parsed.LAUNCH_FACTORY_ADDRESS),
-    launchHook: getAddress(parsed.LAUNCH_HOOK_ADDRESS),
-    dividendVault: getAddress(parsed.HARD_ASSET_DIVIDEND_VAULT_ADDRESS),
-    socialFeeVault: getAddress(parsed.SOCIAL_FEE_VAULT_ADDRESS),
-    referralVault: getAddress(parsed.REFERRAL_VAULT_ADDRESS),
-    dailyArena: getAddress(parsed.DAILY_ARENA_ADDRESS),
-    pourBuybackVault: getAddress(parsed.POUR_BUYBACK_VAULT_ADDRESS),
-    poolManager: getAddress(parsed.POOL_MANAGER_ADDRESS),
-    zapRouter: parsed.ZAP_ROUTER_ADDRESS ? getAddress(parsed.ZAP_ROUTER_ADDRESS) : null,
-    assetRegistry: parsed.ASSET_REGISTRY_ADDRESS ? getAddress(parsed.ASSET_REGISTRY_ADDRESS) : null,
-    hardAssetFiller: parsed.HARD_ASSET_FILLER_ADDRESS ? getAddress(parsed.HARD_ASSET_FILLER_ADDRESS) : null,
-    pourToken: parsed.POUR_TOKEN_ADDRESS ? getAddress(parsed.POUR_TOKEN_ADDRESS) : null,
-  };
+  const rawDeploymentsJson = parsed.POUR_DEPLOYMENTS_JSON?.trim();
+  let deployments: readonly IndexerDeploymentConfig[];
 
-  if (parsed.NODE_ENV === 'production') {
-    const requiredCore: Array<[string, Address]> = [
-      ['LAUNCH_FACTORY_ADDRESS', contracts.launchFactory],
-      ['LAUNCH_HOOK_ADDRESS', contracts.launchHook],
-      ['HARD_ASSET_DIVIDEND_VAULT_ADDRESS', contracts.dividendVault],
-      ['SOCIAL_FEE_VAULT_ADDRESS', contracts.socialFeeVault],
-      ['REFERRAL_VAULT_ADDRESS', contracts.referralVault],
-      ['DAILY_ARENA_ADDRESS', contracts.dailyArena],
-      ['POUR_BUYBACK_VAULT_ADDRESS', contracts.pourBuybackVault],
-      ['POOL_MANAGER_ADDRESS', contracts.poolManager],
-    ];
-    for (const [name, addr] of requiredCore) {
-      if (addr === zeroAddress) {
-        throw new Error(`${name} cannot be the zero address in production`);
+  if (rawDeploymentsJson && rawDeploymentsJson.length > 0) {
+    const parsedDeployments = parsePourDeploymentsJson(rawDeploymentsJson, 'POUR_DEPLOYMENTS_JSON');
+    const fallbackPoolManager = getAddress(parsed.POOL_MANAGER_ADDRESS);
+    deployments = parsedDeployments.map((entry) => ({
+      id: entry.id,
+      startBlock: entry.startBlock,
+      isDefault: entry.isDefault,
+      supportsCto: entry.supportsCto,
+      supportsMultiAssetArena: entry.supportsMultiAssetArena,
+      contracts: {
+        launchFactory: entry.contracts.launchFactory,
+        launchHook: entry.contracts.launchHook,
+        dividendVault: entry.contracts.dividendVault,
+        socialFeeVault: entry.contracts.socialFeeVault,
+        referralVault: entry.contracts.referralVault,
+        dailyArena: entry.contracts.dailyArena,
+        pourBuybackVault: entry.contracts.pourBuybackVault,
+        poolManager: entry.contracts.poolManager ?? fallbackPoolManager,
+        zapRouter: entry.contracts.zapRouter,
+        assetRegistry: entry.contracts.assetRegistry,
+        hardAssetFiller: entry.contracts.hardAssetFiller,
+        pourToken: entry.contracts.pourToken,
+      },
+    }));
+
+    if (parsed.NODE_ENV === 'production') {
+      for (const dep of deployments) {
+        if (dep.contracts.poolManager === zeroAddress) {
+          throw new Error(`Deployment "${dep.id}" poolManager cannot be the zero address in production`);
+        }
       }
     }
+  } else {
+    const requireFlatAddress = (name: string, value: string | undefined): Address => {
+      if (!value) {
+        throw new Error(`Missing required environment variable ${name} (or configure POUR_DEPLOYMENTS_JSON)`);
+      }
+      return getAddress(value);
+    };
+
+    const flatContracts: IndexerContractsConfig = {
+      launchFactory: requireFlatAddress('LAUNCH_FACTORY_ADDRESS', parsed.LAUNCH_FACTORY_ADDRESS),
+      launchHook: requireFlatAddress('LAUNCH_HOOK_ADDRESS', parsed.LAUNCH_HOOK_ADDRESS),
+      dividendVault: requireFlatAddress('HARD_ASSET_DIVIDEND_VAULT_ADDRESS', parsed.HARD_ASSET_DIVIDEND_VAULT_ADDRESS),
+      socialFeeVault: requireFlatAddress('SOCIAL_FEE_VAULT_ADDRESS', parsed.SOCIAL_FEE_VAULT_ADDRESS),
+      referralVault: requireFlatAddress('REFERRAL_VAULT_ADDRESS', parsed.REFERRAL_VAULT_ADDRESS),
+      dailyArena: requireFlatAddress('DAILY_ARENA_ADDRESS', parsed.DAILY_ARENA_ADDRESS),
+      pourBuybackVault: requireFlatAddress('POUR_BUYBACK_VAULT_ADDRESS', parsed.POUR_BUYBACK_VAULT_ADDRESS),
+      poolManager: getAddress(parsed.POOL_MANAGER_ADDRESS),
+      zapRouter: parsed.ZAP_ROUTER_ADDRESS ? getAddress(parsed.ZAP_ROUTER_ADDRESS) : null,
+      assetRegistry: parsed.ASSET_REGISTRY_ADDRESS ? getAddress(parsed.ASSET_REGISTRY_ADDRESS) : null,
+      hardAssetFiller: parsed.HARD_ASSET_FILLER_ADDRESS ? getAddress(parsed.HARD_ASSET_FILLER_ADDRESS) : null,
+      pourToken: parsed.POUR_TOKEN_ADDRESS ? getAddress(parsed.POUR_TOKEN_ADDRESS) : null,
+    };
+
+    if (parsed.NODE_ENV === 'production') {
+      const requiredCore: Array<[string, Address | null]> = [
+        ['LAUNCH_FACTORY_ADDRESS', flatContracts.launchFactory],
+        ['LAUNCH_HOOK_ADDRESS', flatContracts.launchHook],
+        ['HARD_ASSET_DIVIDEND_VAULT_ADDRESS', flatContracts.dividendVault],
+        ['SOCIAL_FEE_VAULT_ADDRESS', flatContracts.socialFeeVault],
+        ['REFERRAL_VAULT_ADDRESS', flatContracts.referralVault],
+        ['DAILY_ARENA_ADDRESS', flatContracts.dailyArena],
+        ['POUR_BUYBACK_VAULT_ADDRESS', flatContracts.pourBuybackVault],
+        ['POOL_MANAGER_ADDRESS', flatContracts.poolManager],
+      ];
+      for (const [name, addr] of requiredCore) {
+        if (!addr || addr === zeroAddress) {
+          throw new Error(`${name} cannot be the zero address in production`);
+        }
+      }
+    }
+
+    deployments = [
+      {
+        id: DEFAULT_DEPLOYMENT_ID,
+        startBlock: parsed.START_BLOCK,
+        isDefault: true,
+        supportsCto: true,
+        supportsMultiAssetArena: true,
+        contracts: flatContracts,
+      },
+    ];
   }
+
+  const defaultDeployment = getDefaultDeployment(deployments);
 
   return {
     nodeEnv: parsed.NODE_ENV,
     chainId: parsed.CHAIN_ID,
     rpcUrl: selectedRpc,
     databaseUrl: parsed.DATABASE_URL,
-    startBlock: parsed.START_BLOCK,
+    startBlock: defaultDeployment.startBlock,
     batchSize: parsed.INDEXER_BATCH_SIZE,
     pollIntervalMs: parsed.INDEXER_POLL_INTERVAL_MS,
     reorgDepth: parsed.INDEXER_REORG_DEPTH,
     confirmations: parsed.INDEXER_CONFIRMATIONS,
     freshness: ELYSIUM_INDEXER_DEFAULTS.freshness,
     hypeUsdPrice: parsed.NODE_ENV === 'test' ? (parsed.HYPE_USD_PRICE ?? null) : null,
-    contracts,
+    contracts: defaultDeployment.contracts,
+    deployments,
   };
 }
