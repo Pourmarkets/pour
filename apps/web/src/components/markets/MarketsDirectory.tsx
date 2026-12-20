@@ -113,11 +113,18 @@ export interface LiveStatusPillProps {
   readonly status: WsConnectionStatus | 'disabled';
   readonly lastDataAtMs?: number | null;
   readonly nowMs?: number;
+  readonly isLoading?: boolean;
   readonly onRetry?: () => void;
 }
 
-/** Honest stream badge: "Live" only while connected and data arrived within 15s, otherwise "Delayed" with elapsed age. */
-export function LiveStatusPill({ status, lastDataAtMs, nowMs, onRetry }: LiveStatusPillProps) {
+/** Honest stream badge: "Connecting" on initial load, "Live" while connected with data <=15s, else "Delayed". */
+export function LiveStatusPill({
+  status,
+  lastDataAtMs,
+  nowMs,
+  isLoading = false,
+  onRetry,
+}: LiveStatusPillProps) {
   const [tickMs, setTickMs] = useState<number | null>(() => nowMs ?? null);
 
   useEffect(() => {
@@ -144,6 +151,15 @@ export function LiveStatusPill({ status, lastDataAtMs, nowMs, onRetry }: LiveSta
   const isFresh =
     status === 'connected' &&
     (lastDataAtMs === undefined || (ageMs !== null && ageMs <= LIVE_DATA_FRESH_WINDOW_MS));
+
+  if (isLoading) {
+    return (
+      <span className="pour-livepill" data-live-state="connecting" role="status">
+        <i aria-hidden="true" />
+        <span>Connecting</span>
+      </span>
+    );
+  }
 
   if (isFresh) {
     return (
@@ -419,6 +435,11 @@ export function MarketsDirectory() {
           <LiveStatusPill
             status={tokensQuery.isError ? 'closed' : status}
             lastDataAtMs={lastDataAtMs}
+            isLoading={
+              !tokensQuery.isError &&
+              !statsQuery.isError &&
+              (!mounted || (tokensQuery.isPending && statsQuery.isPending))
+            }
             onRetry={() => {
               void tokensQuery.refetch();
               void statsQuery.refetch();

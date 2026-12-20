@@ -40,7 +40,8 @@ export const SALT_RESERVATION_MIN_REUSE_REMAINING_SECONDS = 60;
 const MAX_MINING_ITERATIONS = 2_000_000;
 const MINING_YIELD_CHUNK = 2_048;
 const MAX_POOL_CLAIM_ATTEMPTS = 8;
-const MAX_MINING_QUEUE = 6;
+const MAX_MINING_CONCURRENCY = 1;
+const MAX_MINING_QUEUE = 3;
 const ONCHAIN_CONSUMED_SENTINEL: Hex = `0x${'ff'.repeat(32)}`;
 
 export interface UsedSaltChecker {
@@ -154,7 +155,8 @@ function isSaltValidForFactory(params: {
 
 /** Registers creator-bound `0x...901d` vanity salt reservation and pool stats routes. */
 export function registerSaltRoutes(app: FastifyInstance, deps: SaltRouteDeps): void {
-  const miningLimiter = deps.miningLimiter ?? createConcurrencyLimiter(3, MAX_MINING_QUEUE);
+  const miningLimiter =
+    deps.miningLimiter ?? createConcurrencyLimiter(MAX_MINING_CONCURRENCY, MAX_MINING_QUEUE);
   const inFlightByCreator = new Map<Address, Promise<SaltReservationResponse>>();
 
   async function isUsedOnChain(userSalt: Hex): Promise<boolean> {
@@ -233,6 +235,9 @@ export function registerSaltRoutes(app: FastifyInstance, deps: SaltRouteDeps): v
     // LaunchFactory._resolveEffectiveSalt verifies SaltReservation(userSalt, msg.sender, deadline)
     // and deploys Clones.cloneDeterministic(memeTokenImpl, userSalt).
     if (!userSalt || !predictedAddress) {
+      if (deps.config.disableOndemandSaltMining) {
+        throw new ApiError(503, 'SALT_POOL_EMPTY', 'Pre-mined vanity salt pool is exhausted; retry shortly');
+      }
       let mined: { readonly userSalt: Hex; readonly predictedAddress: Address; readonly iterations: number };
       try {
         mined = await miningLimiter(async () =>

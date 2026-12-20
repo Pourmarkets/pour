@@ -1165,12 +1165,17 @@ contract LaunchFactoryTest is Test {
         vm.expectRevert(PourErrors.AssetNotRewardEnabled.selector);
         factory.launch(p);
 
-        // 2) WHYPE quoteAsset with POUR_SPLIT (HYPE dividends) reverts AssetNotRewardEnabled.
+        // 2) Non-native quoteAsset (WHYPE or ERC-20) with POUR_SPLIT reverts AssetNotRewardEnabled.
         p = _baseHypeParams(salt);
         p.vaultMode = VaultMode.POUR_SPLIT;
         p.quoteAsset = address(whype);
         p.dividendRewardAsset = address(0);
         p.teamSplits = validSplits;
+        vm.prank(creator);
+        vm.expectRevert(PourErrors.AssetNotRewardEnabled.selector);
+        factory.launch(p);
+
+        p.quoteAsset = address(midQuote);
         vm.prank(creator);
         vm.expectRevert(PourErrors.AssetNotRewardEnabled.selector);
         factory.launch(p);

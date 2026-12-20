@@ -70,8 +70,8 @@ Every token locks its creator fee route immutably at launch across one of six no
 | :--- | :--- |
 | **Launch Fee** | `0 HYPE` (gas only; fixed `1,000,000,000` token supply) |
 | **Swap Fee Tiers** | `1.00%` · `2.00%` · `3.00%` · `5.00%` (creators may only lower fees post-launch, never raise) |
-| **Protocol Fee** | Fixed `0.40%` (`40 bps`): split across `35%` `$POUR` buyback-and-burn (`0.14%`), `25%` instant on-chain referrer kickbacks (`0.10%`), `25%` treasury (`0.10%`), and `15%` Daily Buyback Arena pot (`0.06%` on HYPE pools; routes to `$POUR` buyback-and-burn on non-HYPE pools for `0.20%` total) |
-| **Anti-Sniper Shield** | Optional 15-minute launch decay (`99%` → base fee on buys) with rounding-up dust protection |
+| **Protocol Fee** | Fixed `0.40%` (`40 bps`): split across `35%` `$POUR` buyback-and-burn (`0.14%`), `25%` instant on-chain referrer kickbacks (`0.10%`), `25%` treasury (`0.10%`), and `15%` Daily Buyback Arena pot (`0.06%` on HYPE pools; routes to `$POUR` buyback-and-burn on non-HYPE pools for `0.20%` total). Direct same-wallet self-referrals are blocked; a second-wallet self-referral collects the `0.10%` referrer share for an effective `0.30%` protocol fee |
+| **Anti-Sniper Shield** | Optional 15-minute launch decay (`99%` → base fee on buys) with rounding-up dust protection; `sniperExcess` routes 50/50 to the Daily Arena pot and `$POUR` burn on HYPE pools, and 100% to `$POUR` burn on non-HYPE pools (0% to token creator or holders) |
 | **Daily Buyback Arena** | 24h UTC leaderboard settled via a permissionless 15-minute challenge window with strict anti-wash-trade payout caps (`≤ 50%` winning token buyback, `≤ 20%` top-5 referrers) |
 | **Montra CTO Migration** | Verified on-chain via `MontraRegistryAdapter` for a transparent `1.2x` Day-1 Arena ranking boost |
 
@@ -80,7 +80,7 @@ Every token locks its creator fee route immutably at launch across one of six no
 - **Non-Upgradeable Contracts:** Zero UUPS/transparent proxies across the entire protocol. Liquidity positions lock permanently in `LaunchHook` with no withdraw or pause backdoors.
 - **MEV & Flash-Loan Hardening:** Linear dividend reward streaming (`HardAssetDividendVault`), rounding-up Exact-In fee math (`LaunchHook`), bounded keeper clips with `HardAssetFiller` rate ceilings on normal conversions, bounded 24-hour emergency dividend fallback (`HardAssetDividendVault.emergencyConvertWithTwap`: 30-minute Uniswap V3 TWAP on V3 routes; stocked fresh `HardAssetFiller` when available or direct Uniswap V4 swap bounded by governance rate collars / V3 TWAP and max impact cap on V4 routes), and fee-exempt protocol buyback paths.
 - **Privacy-First App & Infrastructure:** Zero analytics SDKs, zero tracking cookies, `localStorage`-only wallet state, `Referrer-Policy: no-referrer`, redacted API request logs, and self-hosted fonts.
-- **Verification & Governance:** Two-step governance transfers (supporting plain-wallet launch with optional later handoff to a Safe multisig; `LaunchHook` treasury is immutable at deploy), optional `POUR_REQUIRE_SAFE=true` deployment gate, 24-hour timelocked OAuth attestor rotation, invariant fuzzing, and live Elysium fork dry-runs. See [SECURITY.md](SECURITY.md) to report vulnerabilities.
+- **Verification & Governance:** Two-step governance transfers (supporting plain-wallet launch with optional later handoff to a Safe multisig; `LaunchHook` treasury is immutable at deploy), optional `POUR_REQUIRE_SAFE=true` deployment gate, 24-hour timelocked OAuth attestor and dividend-vault keeper rotations (with instant emergency revoke), invariant fuzzing, and live Elysium fork dry-runs. See [SECURITY.md](SECURITY.md) to report vulnerabilities.
 
 ## Smart Contracts (`contracts/src/`)
 

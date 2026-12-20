@@ -59,6 +59,9 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
     /// @notice Lookback window in seconds queried on the Uniswap V3 pool for emergency TWAP pricing (30 minutes).
     uint32 public constant EMERGENCY_TWAP_SECONDS = 1800;
 
+    /// @notice Mandatory timelock delay before a proposed keeper rotation can execute (24 hours).
+    uint256 public constant KEEPER_ROTATION_TIMELOCK = 24 hours;
+
     /// @notice Canonical burn address excluded from dividend eligibility on every registered token.
     address public constant DEAD_ADDRESS = 0x000000000000000000000000000000000000dEaD;
 
@@ -137,6 +140,12 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
     /// @notice Authorized keeper allowed to trigger bounded conversions (never permitted to withdraw funds).
     address public keeper;
 
+    /// @notice Pending keeper queued for activation after `KEEPER_ROTATION_TIMELOCK`.
+    address public pendingKeeper;
+
+    /// @notice Earliest timestamp when `pendingKeeper` may be activated via `executeKeeperRotation`.
+    uint40 public keeperReadyAt;
+
     /// @notice Canonical `LaunchFactory` authorized to register newly launched tokens.
     address public launchFactory;
 
@@ -167,7 +176,13 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
     /// @notice Emitted when governance control transfers from `previousGovernance` to `newGovernance`.
     event GovernanceTransferred(address indexed previousGovernance, address indexed newGovernance);
 
-    /// @notice Emitted when governance rotates the authorized conversion keeper.
+    /// @notice Emitted when governance proposes a timelocked keeper replacement.
+    event KeeperProposed(address indexed pendingKeeper, uint40 readyAt);
+
+    /// @notice Emitted when governance cancels a pending keeper rotation proposal.
+    event KeeperProposalCancelled(address indexed cancelledPendingKeeper);
+
+    /// @notice Emitted when governance rotates or revokes the authorized conversion keeper.
     event KeeperUpdated(address indexed previousKeeper, address indexed newKeeper);
 
     /// @notice Emitted once when `launchFactory` and `launchHook` are permanently bound.
@@ -266,13 +281,49 @@ contract HardAssetDividendVault is IDividendHook, IHardAssetDividendVault, IUnlo
         emit GovernanceTransferred(previousGovernance, newGovernance);
     }
 
-    /// @notice Rotates the keeper address authorized to invoke bounded reward conversions.
-    /// @param newKeeper Non-zero replacement keeper address.
-    function setKeeper(address newKeeper) external onlyGovernance {
+    /// @notice Queues a replacement keeper subject to the mandatory 24-hour timelock.
+    /// @param newKeeper Non-zero address proposed as the next conversion keeper.
+    function proposeKeeper(address newKeeper) external onlyGovernance {
         if (newKeeper == address(0)) revert PourErrors.ZeroAddress();
+        // uint40 unix timestamp will not overflow for >34,000 years.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        uint40 readyAt = uint40(block.timestamp + KEEPER_ROTATION_TIMELOCK);
+        pendingKeeper = newKeeper;
+        keeperReadyAt = readyAt;
+        emit KeeperProposed(newKeeper, readyAt);
+    }
+
+    /// @notice Activates `pendingKeeper` once the 24-hour rotation timelock has elapsed.
+    function executeKeeperRotation() external onlyGovernance {
+        address newKeeper = pendingKeeper;
+        if (newKeeper == address(0)) revert PourErrors.ZeroAddress();
+        // 24-hour rotation timelock tolerates minor validator timestamp drift.
+        // forge-lint: disable-next-line(block-timestamp)
+        if (block.timestamp < keeperReadyAt) revert PourErrors.CooldownActive();
         address previousKeeper = keeper;
         keeper = newKeeper;
+        delete pendingKeeper;
+        delete keeperReadyAt;
         emit KeeperUpdated(previousKeeper, newKeeper);
+    }
+
+    /// @notice Cancels the currently queued keeper rotation proposal.
+    function cancelKeeperProposal() external onlyGovernance {
+        address cancelled = pendingKeeper;
+        if (cancelled == address(0)) revert PourErrors.ZeroAddress();
+        delete pendingKeeper;
+        delete keeperReadyAt;
+        emit KeeperProposalCancelled(cancelled);
+    }
+
+    /// @notice Immediately revokes the active keeper (and clears any pending proposal) to halt a leaked key.
+    /// @dev Permissionless 24-hour `emergencyConvertWithTwap` fallback continues to operate unaffected.
+    function emergencyRevokeKeeper() external onlyGovernance {
+        address previousKeeper = keeper;
+        keeper = address(0);
+        delete pendingKeeper;
+        delete keeperReadyAt;
+        emit KeeperUpdated(previousKeeper, address(0));
     }
 
     /// @inheritdoc IHardAssetDividendVault

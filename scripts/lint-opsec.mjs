@@ -125,7 +125,12 @@ const REQUIRED_IGNORED_PATHS = [
   '.design/',
   `.${['ag', 'ents'].join('')}/`,
   `.${['ag', 'ent'].join('')}/`,
+  `.${['super', 'powers'].join('')}/`,
+  `docs/${['super', 'powers'].join('')}/`,
+  `.${['clau', 'de'].join('')}/`,
   'AGENTS.md',
+  `${['CLAU', 'DE'].join('')}.md`,
+  `${['GEM', 'INI'].join('')}.md`,
 ];
 
 const FORBIDDEN_TRACKED_PATH_PATTERNS = [

@@ -17,6 +17,35 @@ const navMock = vi.hoisted(() => ({
   replace: vi.fn(),
 }));
 
+const wagmiMock = vi.hoisted(() => ({
+  readContractsOverride: undefined as
+    | ((config?: {
+        contracts?: readonly unknown[];
+        query?: { enabled?: boolean; meta?: unknown };
+      }) => {
+        data: readonly { status: 'success' | 'failure'; result?: unknown }[] | undefined;
+        isPending: boolean;
+        isLoading: boolean;
+      })
+    | undefined,
+}));
+
+vi.mock('wagmi', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('wagmi')>();
+  return {
+    ...actual,
+    useReadContracts: (config?: {
+      contracts?: readonly unknown[];
+      query?: { enabled?: boolean; meta?: unknown };
+    }) => {
+      if (wagmiMock.readContractsOverride) {
+        return wagmiMock.readContractsOverride(config);
+      }
+      return actual.useReadContracts(config as never);
+    },
+  };
+});
+
 vi.mock('next/navigation', () => ({
   usePathname: () => '/docs',
   useRouter: () => ({
@@ -142,6 +171,45 @@ describe('DocsView (/docs) — 22 section routes in 7 groups, search, links, and
       const link = table.querySelector('a[href*="/address/0x1111000000000000000000000000000000000001"]');
       expect(link).not.toBeNull();
     });
+  });
+
+  it('batches on-chain contract lookups on /docs/contracts and displays all 13 contracts linked to Blockscout', () => {
+    let seenMeta: unknown;
+    let seenCount = 0;
+    wagmiMock.readContractsOverride = (config) => {
+      seenMeta = config?.query?.meta;
+      seenCount = config?.contracts?.length ?? 0;
+      return {
+        data: [
+          { status: 'success', result: '0x2222000000000000000000000000000000000010' },
+          { status: 'success', result: '0x2222000000000000000000000000000000000011' },
+          { status: 'success', result: '0x2222000000000000000000000000000000000012' },
+          { status: 'success', result: '0x2222000000000000000000000000000000000013' },
+        ],
+        isPending: false,
+        isLoading: false,
+      };
+    };
+    try {
+      withConfiguredContracts(() => {
+        renderWithProviders(<DocsView activeSlug="contracts" />);
+        expect(seenCount).toBe(4);
+        expect(seenMeta).toEqual({ skipBlockRefresh: true });
+        const table = screen.getByTestId('docs-deployed-contracts');
+        expect(table.querySelectorAll('tbody tr')).toHaveLength(13);
+        for (const [label, addr] of [
+          ['PourBuybackVault', '0x2222000000000000000000000000000000000010'],
+          ['AssetRegistry', '0x2222000000000000000000000000000000000011'],
+          ['HardAssetFiller', '0x2222000000000000000000000000000000000012'],
+          ['MemeToken (Impl)', '0x2222000000000000000000000000000000000013'],
+        ] as const) {
+          expect(table).toHaveTextContent(label);
+          expect(table.querySelector(`a[href*="/address/${addr}"]`)).not.toBeNull();
+        }
+      });
+    } finally {
+      wagmiMock.readContractsOverride = undefined;
+    }
   });
 });
 

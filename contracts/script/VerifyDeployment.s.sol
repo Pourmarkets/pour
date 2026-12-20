@@ -68,6 +68,7 @@ contract VerifyDeployment is Script {
         _verifyCode(input);
         _verifyRoles(input);
         _verifyWiring(input);
+        _verifyDirectQuoteExitRoutes(AssetRegistry(input.deployed.assetRegistry), IPoolManager(input.poolManager));
         if (input.checkCanonicalMainnetConfig) {
             _verifyCanonicalAssets(AssetRegistry(input.deployed.assetRegistry));
             _verifyCanonicalV4Routes(AssetRegistry(input.deployed.assetRegistry), IPoolManager(input.poolManager));
@@ -269,6 +270,30 @@ contract VerifyDeployment is Script {
         _requireAddr(address(lens.referralVault()), d.referralVault, "PourLens.referralVault");
         _requireAddr(address(lens.dailyArena()), d.dailyArena, "PourLens.dailyArena");
         _requireAddr(address(lens.pourBuybackVault()), d.pourBuybackVault, "PourLens.pourBuybackVault");
+    }
+
+    function _verifyDirectQuoteExitRoutes(AssetRegistry registry, IPoolManager pm) internal view {
+        address[] memory assets = registry.configuredAssets();
+        for (uint256 i; i < assets.length; ++i) {
+            address asset = assets[i];
+            if (asset == address(0)) continue;
+            if (!registry.isDirectQuoteEnabled(asset)) continue;
+
+            PairRoute memory exitRoute = registry.getPairRoute(asset, address(0));
+            require(exitRoute.venue != RouteVenue.NONE, "MISSING_QUOTE_EXIT_ROUTE");
+            if (exitRoute.venue == RouteVenue.V4) {
+                (uint160 sp1,,,) = pm.getSlot0(exitRoute.hop1.toId());
+                uint128 liq1 = pm.getLiquidity(exitRoute.hop1.toId());
+                require(sp1 > 0 && liq1 > 0, "QUOTE_EXIT_ROUTE_HOP1_NOT_LIVE");
+                if (exitRoute.hasHop2) {
+                    (uint160 sp2,,,) = pm.getSlot0(exitRoute.hop2.toId());
+                    uint128 liq2 = pm.getLiquidity(exitRoute.hop2.toId());
+                    require(sp2 > 0 && liq2 > 0, "QUOTE_EXIT_ROUTE_HOP2_NOT_LIVE");
+                }
+            } else {
+                require(exitRoute.v3FeeTier != 0, "QUOTE_EXIT_ROUTE_V3_FEE_ZERO");
+            }
+        }
     }
 
     function _verifyCanonicalAssets(AssetRegistry registry) internal view {

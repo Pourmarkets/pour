@@ -447,6 +447,7 @@ describe('TokenDetailView 48h CTO challenge banner, single multicall, and creato
       expect(banner).toHaveTextContent(/40\.00%/);
       expect(banner).toHaveTextContent(/\d{2}:\d{2}:\d{2}/);
       expect(banner).toHaveTextContent(/current creator can veto/i);
+      expect(screen.getByTestId('token-fee-lock-badge')).toHaveTextContent('Fee mutable');
       expect(screen.queryByRole('button', { name: "I'm still active: Veto CTO" })).not.toBeInTheDocument();
       expect(screen.queryByRole('link', { name: /Apply for CTO/i })).not.toBeInTheDocument();
 
@@ -459,7 +460,7 @@ describe('TokenDetailView 48h CTO challenge banner, single multicall, and creato
   });
 
   it('lets the current creator veto an active CTO proposal, refetches strictly once on confirm, and shows ready-for-execution when timelock elapsed', async () => {
-    const token = makeToken({ vaultMode: 4 });
+    const token = makeToken({ vaultMode: 4, feeLocked: true });
     const elapsedExecutableAt = Math.floor(Date.now() / 1000) - 60;
     const vetoHash = `0x${'ee'.repeat(32)}` as Hex;
     installTokenApiMock({ token, metadata: null, recentSwaps: [], recentConversions: [] });
@@ -501,6 +502,7 @@ describe('TokenDetailView 48h CTO challenge banner, single multicall, and creato
 
       const banner = await screen.findByTestId('cto-challenge-banner');
       expect(banner).toHaveTextContent(/Timelock elapsed: ready for governance execution/i);
+      expect(screen.getByTestId('token-fee-lock-badge')).toHaveTextContent('Fee locked');
 
       const vetoButton = screen.getByRole('button', { name: "I'm still active: Veto CTO" });
       fireEvent.click(vetoButton);

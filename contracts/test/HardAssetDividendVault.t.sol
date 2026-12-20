@@ -1514,4 +1514,77 @@ contract HardAssetDividendVaultTest is Test {
         vm.expectRevert(PourErrors.ValueMismatch.selector);
         vault.accrueQuote{value: 1 wei}(address(ercToken), 100e6);
     }
+
+    function test_keeper_rotation_timelock_cancel_and_emergency_revoke() public {
+        address newKeeper = makeAddr("newKeeper");
+        address altKeeper = makeAddr("altKeeper");
+        MemeToken token = _deployAndRegisterToken("Timelock Div", "TLDIV", address(0), address(wNVDAx));
+        vm.prank(poolManager);
+        token.transfer(alice, 100_000_000 ether);
+        _accrueNative(address(token), 5 ether);
+        router.setNextAmountOut(50 ether, true);
+
+        // Unauthorized callers cannot propose, execute, cancel, or emergency revoke.
+        vm.prank(stranger);
+        vm.expectRevert(PourErrors.Unauthorized.selector);
+        vault.proposeKeeper(newKeeper);
+
+        vm.prank(governance);
+        vm.expectRevert(PourErrors.ZeroAddress.selector);
+        vault.proposeKeeper(address(0));
+
+        // Governance proposes newKeeper -> 24h timelock required.
+        uint40 expectedReadyAt = uint40(block.timestamp + vault.KEEPER_ROTATION_TIMELOCK());
+        vm.expectEmit(true, false, false, true);
+        emit HardAssetDividendVault.KeeperProposed(newKeeper, expectedReadyAt);
+        vm.prank(governance);
+        vault.proposeKeeper(newKeeper);
+        assertEq(vault.pendingKeeper(), newKeeper);
+        assertEq(vault.keeperReadyAt(), expectedReadyAt);
+
+        // Executing before 24h reverts CooldownActive.
+        skip(vault.KEEPER_ROTATION_TIMELOCK() - 1);
+        vm.prank(governance);
+        vm.expectRevert(PourErrors.CooldownActive.selector);
+        vault.executeKeeperRotation();
+
+        // Cancel clears the pending proposal and blocks execution.
+        vm.expectEmit(true, false, false, false);
+        emit HardAssetDividendVault.KeeperProposalCancelled(newKeeper);
+        vm.prank(governance);
+        vault.cancelKeeperProposal();
+        assertEq(vault.pendingKeeper(), address(0));
+        assertEq(vault.keeperReadyAt(), 0);
+        vm.prank(governance);
+        vm.expectRevert(PourErrors.ZeroAddress.selector);
+        vault.executeKeeperRotation();
+
+        // Re-propose altKeeper, wait full 24h, and execute rotation.
+        vm.prank(governance);
+        vault.proposeKeeper(altKeeper);
+        skip(vault.KEEPER_ROTATION_TIMELOCK());
+        vm.expectEmit(true, true, false, false);
+        emit HardAssetDividendVault.KeeperUpdated(keeper, altKeeper);
+        vm.prank(governance);
+        vault.executeKeeperRotation();
+        assertEq(vault.keeper(), altKeeper);
+        assertEq(vault.pendingKeeper(), address(0));
+        assertEq(vault.keeperReadyAt(), 0);
+
+        // Queue another proposal, then emergency-revoke the active keeper instantaneously.
+        vm.prank(governance);
+        vault.proposeKeeper(newKeeper);
+        vm.expectEmit(true, true, false, false);
+        emit HardAssetDividendVault.KeeperUpdated(altKeeper, address(0));
+        vm.prank(governance);
+        vault.emergencyRevokeKeeper();
+        assertEq(vault.keeper(), address(0));
+        assertEq(vault.pendingKeeper(), address(0));
+        assertEq(vault.keeperReadyAt(), 0);
+
+        // Compromised keeper is immediately blocked from convertAndDistribute.
+        vm.prank(altKeeper);
+        vm.expectRevert(PourErrors.Unauthorized.selector);
+        vault.convertAndDistribute(address(token), 5 ether, 1, vm.getBlockTimestamp() + 60);
+    }
 }
