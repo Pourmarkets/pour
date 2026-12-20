@@ -211,6 +211,7 @@ const RawEnvSchema = z.object({
   ATTESTOR_PRIVATE_KEY: z.string().optional(),
   OAUTH_ATTESTOR_PRIVATE_KEY: z.string().optional(),
   SALT_SIGNER_PRIVATE_KEY: z.string().optional(),
+  DISABLE_ONDEMAND_SALT_MINING: z.enum(['true', 'false']).optional(),
   X_CLIENT_ID: z.string().optional(),
   X_CLIENT_SECRET: z.string().optional(),
   X_REDIRECT_URI: z.string().optional(),
@@ -248,6 +249,7 @@ export interface ApiConfig {
   readonly assetFilters: ApiAssetFilterConfig;
   readonly attestorPrivateKey: Hex | null;
   readonly saltSignerPrivateKey: Hex | null;
+  readonly disableOndemandSaltMining: boolean;
   readonly xClientId: string | null;
   readonly xClientSecret: string | null;
   readonly xRedirectUri: string | null;
@@ -364,6 +366,7 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     },
     attestorPrivateKey,
     saltSignerPrivateKey,
+    disableOndemandSaltMining: parsed.DISABLE_ONDEMAND_SALT_MINING === 'true',
     xClientId,
     xClientSecret,
     xRedirectUri,

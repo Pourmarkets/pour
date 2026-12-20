@@ -314,4 +314,30 @@ describe('0x...901d vanity salt reservation & stats routes', () => {
     await blockerPromise;
     await busyApp.close();
   }, 20_000);
+
+  it('returns 503 SALT_POOL_EMPTY when DISABLE_ONDEMAND_SALT_MINING=true and pool is exhausted (M-5)', async () => {
+    const now = () => 1_700_000_000;
+    const config = loadApiConfig({
+      NODE_ENV: 'test',
+      DATABASE_URL: 'postgres://pour:pour@localhost:5432/pour',
+      LAUNCH_FACTORY_ADDRESS: LAUNCH_FACTORY,
+      MEME_TOKEN_IMPLEMENTATION_ADDRESS: MEME_IMPL,
+      SALT_SIGNER_PRIVATE_KEY: SALT_SIGNER_PK,
+      DISABLE_ONDEMAND_SALT_MINING: 'true',
+    });
+    expect(config.disableOndemandSaltMining).toBe(true);
+
+    const repo = new InMemoryApiRepository({ now });
+    const { app } = buildApiApp({ config, repo, now });
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/v1/salts/reserve',
+      payload: { creator: CREATOR_A },
+    });
+    expect(res.statusCode).toBe(503);
+    expect(res.json<{ error: { code: string } }>().error.code).toBe('SALT_POOL_EMPTY');
+
+    await app.close();
+  });
 });

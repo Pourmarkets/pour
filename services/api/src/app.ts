@@ -40,6 +40,7 @@ export interface BuildApiAppDeps {
   readonly fillerOnChainReader?: FillerOnChainReader | null;
   readonly ctoOnChainReader?: CtoOnChainReader | null;
   readonly rpcHealthCheck?: () => Promise<RpcHealthCheckResult>;
+  readonly healthCacheTtlMs?: number;
   readonly healthzCacheTtlMs?: number;
   readonly now?: () => number;
   readonly logger?: FastifyServerOptions['logger'];
@@ -222,14 +223,46 @@ export function buildApiApp(deps: BuildApiAppDeps): BuiltApiApp {
   });
 
   app.after(() => {
+    const getHealthNowMs = () => (deps.now ? deps.now() * 1_000 : Date.now());
+    const healthCacheTtlMs =
+      deps.healthCacheTtlMs ?? (deps.config.nodeEnv === 'test' ? 0 : DEFAULT_HEALTHZ_CACHE_TTL_MS);
+    type HealthResponse = Awaited<ReturnType<typeof deps.repo.healthCheck>>;
+    let healthCache: { readonly response: HealthResponse; readonly expiresAtMs: number } | null = null;
+    let healthInFlight: Promise<HealthResponse> | null = null;
+
     app.get('/health', { config: { rateLimit: false } }, async (_request, reply) => {
-      const status = await deps.repo.healthCheck();
+      const nowMs = getHealthNowMs();
+      if (healthCacheTtlMs > 0 && healthCache && nowMs < healthCache.expiresAtMs) {
+        return reply.code(healthCache.response.ok ? 200 : 503).send(healthCache.response);
+      }
+
+      if (!healthInFlight) {
+        const pending = deps.repo
+          .healthCheck()
+          .then((status): HealthResponse => {
+            if (healthCacheTtlMs > 0) {
+              healthCache = {
+                response: status,
+                expiresAtMs: getHealthNowMs() + healthCacheTtlMs,
+              };
+            }
+            return status;
+          })
+          .finally(() => {
+            if (healthInFlight === pending) {
+              healthInFlight = null;
+            }
+          });
+        healthInFlight = pending;
+      }
+
+      const status = await healthInFlight;
       return reply.code(status.ok ? 200 : 503).send(status);
     });
 
     const healthzCacheTtlMs =
       deps.healthzCacheTtlMs ?? (deps.config.nodeEnv === 'test' ? 0 : DEFAULT_HEALTHZ_CACHE_TTL_MS);
-    const getHealthzNowMs = () => (deps.now ? deps.now() * 1_000 : Date.now());
+    const getHealthzNowMs = getHealthNowMs;
     interface HealthzResponse {
       readonly ok: boolean;
       readonly db: unknown;
@@ -281,7 +314,7 @@ export function buildApiApp(deps: BuildApiAppDeps): BuiltApiApp {
       return reply.code(200).send({
         name: 'pour-api',
         version: deps.config.appVersion,
-        gitSha: deps.config.gitSha,
+        ...(deps.config.nodeEnv === 'production' ? {} : { gitSha: deps.config.gitSha }),
         chainId: deps.config.chainId,
       });
     });

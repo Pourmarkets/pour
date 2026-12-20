@@ -28,7 +28,12 @@ scripts/ops/
 .agents/
 .agent/
 .design/
+.superpowers/
+docs/superpowers/
+.claude/
 AGENTS.md
+CLAUDE.md
+GEMINI.md
 
 # OS & editor files
 .DS_Store

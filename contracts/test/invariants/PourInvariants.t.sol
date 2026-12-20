@@ -68,6 +68,10 @@ contract InvariantMockWHYPE is ERC20, IWHYPE {
 }
 
 contract InvariantMockSwapRouter02 is ISwapRouter02 {
+    function factory() external pure override returns (address) {
+        return address(0);
+    }
+
     function exactInputSingle(ExactInputSingleParams calldata) external payable override returns (uint256) {
         revert("UNUSED_IN_FILLER_PATH");
     }
@@ -505,7 +509,7 @@ contract PourInvariantsTest is StdInvariant, Test {
         montraRegistry = new InvariantMockMontraRegistry();
         rewardToken = new InvariantMockRewardERC20("Tether Gold", "XAUT0", 6);
 
-        registry = new AssetRegistry(governance, address(poolManager));
+        registry = new AssetRegistry(governance, address(poolManager), makeAddr("v3Factory"), makeAddr("whype"));
         referralVault = new ReferralVault();
         socialFeeVault = new SocialFeeVault(governance, oauthAttestor);
         filler = new HardAssetFiller(governance, treasury, keeper);

@@ -1475,6 +1475,7 @@ contract ElysiumForkTest is Test {
                 saltSigner: address(0),
                 poolManager: POOL_MANAGER,
                 swapRouter02: SWAP_ROUTER_02,
+                v3Factory: address(0),
                 whype: WHYPE,
                 montraRegistry: address(0),
                 montraDirectory: MONTRA_PROTOCOL_REGISTRY,
@@ -1494,6 +1495,7 @@ contract ElysiumForkTest is Test {
             saltSigner: address(0),
             poolManager: POOL_MANAGER,
             swapRouter02: SWAP_ROUTER_02,
+            v3Factory: UNISWAP_V3_FACTORY,
             whype: WHYPE,
             checkCanonicalMainnetConfig: true
         });
@@ -1513,6 +1515,17 @@ contract ElysiumForkTest is Test {
         AssetRegistry(d.assetRegistry).setPairRoute(address(0), UBTC, emptyRoute);
         vm.expectRevert(bytes("ROUTE_MISMATCH:venue"));
         verifier.verifyWithInput(vInput);
+
+        // Live Elysium V3 WHYPE/USDC pool (fee=500, high cardinality) passes on-chain factory + oracle verification.
+        PairRoute memory v3WhypeUsdc;
+        v3WhypeUsdc.venue = RouteVenue.V3;
+        v3WhypeUsdc.twapPool = deploy.ELYSIUM_V3_WHYPE_USDC_500();
+        v3WhypeUsdc.v3FeeTier = deploy.ELYSIUM_V3_WHYPE_USDC_FEE();
+        vm.prank(governance);
+        AssetRegistry(d.assetRegistry).setPairRoute(address(0), USDC, v3WhypeUsdc);
+        assertEq(
+            AssetRegistry(d.assetRegistry).getPairRoute(address(0), USDC).twapPool, deploy.ELYSIUM_V3_WHYPE_USDC_500()
+        );
     }
 
     /// @notice Verifies full native CTO lifecycle for Mode 4 (`TEAM_CTO_SPLIT`) and Mode 0 (`HARD_ASSET_DIVIDEND`)
@@ -1648,6 +1661,58 @@ contract ElysiumForkTest is Test {
         assertEq(s.hook.teamClaimable(ctoLead, address(0)), ctoLeadClaimBeforeDiv);
     }
 
+    /// @notice Proves a V4-routed HYPE/wNVDAx dividend token converts permissionlessly after 24h via Uniswap V4
+    ///         with zero keeper participation, zero filler stock, and zero published filler rates.
+    function test_fork_v4Permissionless24hEmergencyFallbackWithoutKeeperOrFiller() public {
+        ForkStack memory s = _deployForkStack();
+
+        assertEq(IERC20(WNVDAX).balanceOf(address(s.filler)), 0, "filler must start with zero wNVDAx");
+        (uint256 publishedRate,,,) = s.filler.rates(address(0), WNVDAX);
+        assertEq(publishedRate, 0, "filler must start with zero published rate");
+        (uint256 minRateE18,) = s.filler.rateBounds(address(0), WNVDAX);
+        assertGt(minRateE18, 0, "DeployPour must seed wNVDAx rateBounds");
+
+        vm.deal(creator, 10 ether);
+        vm.deal(trader, 50 ether);
+
+        (address token, bytes32 rawPoolId) =
+            _launchForkPool(s, VaultMode.HARD_ASSET_DIVIDEND, WNVDAX, new SplitRecipient[](0), 3_300_000);
+        PoolId poolId = PoolId.wrap(rawPoolId);
+        (Currency c0, Currency c1, uint24 fee, int24 tickSpacing, IHooks hooks_) = s.hook.poolKeys(poolId);
+        PoolKey memory key = PoolKey({currency0: c0, currency1: c1, fee: fee, tickSpacing: tickSpacing, hooks: hooks_});
+
+        vm.prank(trader, trader);
+        assertGt(s.zapRouter.buyExactHype{value: 20 ether}(key, 1, address(0), 0, vm.getBlockTimestamp() + 60), 0);
+        if (s.hook.pendingPoolCreatorFees(poolId) > 0) {
+            s.hook.flushPoolCreatorFees(poolId);
+        }
+
+        AssetConfig memory hypeCfg = s.registry.getAssetConfig(address(0));
+        (,,,, uint256 pendingQuote,,,,,) = s.dividendVault.tokenStates(token);
+        assertGe(pendingQuote, hypeCfg.minConvertAmount, "pending HYPE must meet minConvertAmount");
+
+        // Skip keeper completely and warp past the 24-hour emergency stall window.
+        vm.warp(block.timestamp + s.dividendVault.EMERGENCY_STALL_WINDOW() + 1);
+
+        address randomCaller = makeAddr("randomCaller");
+        uint256 treasuryBefore = treasury.balance;
+        uint256 vaultBefore = IERC20(WNVDAX).balanceOf(address(s.dividendVault));
+        vm.prank(randomCaller);
+        s.dividendVault.emergencyConvertWithTwap(token);
+        uint256 received = IERC20(WNVDAX).balanceOf(address(s.dividendVault)) - vaultBefore;
+        assertGt(received, 0, "emergency V4 fallback must deliver real wNVDAx");
+        assertEq(treasury.balance, treasuryBefore, "emergency V4 fallback must bypass empty filler");
+
+        vm.warp(block.timestamp + s.dividendVault.REWARD_STREAM_DURATION());
+        uint256 claimable = s.dividendVault.pendingReward(token, trader);
+        assertGt(claimable, 0, "holder must accrue wNVDAx after stream");
+
+        uint256 traderBefore = IERC20(WNVDAX).balanceOf(trader);
+        vm.prank(trader);
+        s.dividendVault.claim(token);
+        assertEq(IERC20(WNVDAX).balanceOf(trader) - traderBefore, claimable, "holder wNVDAx claim mismatch");
+    }
+
     function _launchForkPool(
         ForkStack memory s,
         VaultMode mode,
@@ -1692,6 +1757,7 @@ contract ElysiumForkTest is Test {
                 saltSigner: address(0),
                 poolManager: POOL_MANAGER,
                 swapRouter02: SWAP_ROUTER_02,
+                v3Factory: address(0),
                 whype: WHYPE,
                 montraRegistry: address(0),
                 montraDirectory: MONTRA_PROTOCOL_REGISTRY,

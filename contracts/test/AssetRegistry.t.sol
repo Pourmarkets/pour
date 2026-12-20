@@ -26,6 +26,40 @@ contract MockExtsloadPoolManager {
     }
 }
 
+contract MockRegistryV3Pool {
+    address public token0;
+    address public token1;
+    uint24 public fee;
+    uint160 public sqrtPriceX96;
+    uint16 public observationCardinality;
+
+    constructor(address token0_, address token1_, uint24 fee_, uint160 sqrtPriceX96_, uint16 observationCardinality_) {
+        token0 = token0_;
+        token1 = token1_;
+        fee = fee_;
+        sqrtPriceX96 = sqrtPriceX96_;
+        observationCardinality = observationCardinality_;
+    }
+
+    function slot0() external view returns (uint160, int24, uint16, uint16, uint16, uint8, bool) {
+        return (sqrtPriceX96, 0, 0, observationCardinality, observationCardinality, 0, true);
+    }
+}
+
+contract MockRegistryV3Factory {
+    mapping(address token0 => mapping(address token1 => mapping(uint24 fee => address pool))) private _pools;
+
+    function setPool(address tokenA, address tokenB, uint24 fee, address pool) external {
+        (address t0, address t1) = tokenA < tokenB ? (tokenA, tokenB) : (tokenB, tokenA);
+        _pools[t0][t1][fee] = pool;
+    }
+
+    function getPool(address tokenA, address tokenB, uint24 fee) external view returns (address) {
+        (address t0, address t1) = tokenA < tokenB ? (tokenA, tokenB) : (tokenB, tokenA);
+        return _pools[t0][t1][fee];
+    }
+}
+
 contract AssetRegistryTest is Test {
     using PoolIdLibrary for PoolKey;
 
@@ -39,13 +73,25 @@ contract AssetRegistryTest is Test {
     address internal constant EQ_SPCX = address(0x1002);
     address internal constant GOLD_TOKEN = address(0x2001);
     address internal constant SILVER_TOKEN = address(0x2002);
+    address internal constant WHYPE = address(0x0900);
 
     MockExtsloadPoolManager internal mockPoolManager;
+    MockRegistryV3Factory internal mockV3Factory;
     AssetRegistry internal registry;
 
     function setUp() public {
         mockPoolManager = new MockExtsloadPoolManager();
-        registry = new AssetRegistry(GOVERNANCE, address(mockPoolManager));
+        mockV3Factory = new MockRegistryV3Factory();
+        registry = new AssetRegistry(GOVERNANCE, address(mockPoolManager), address(mockV3Factory), WHYPE);
+    }
+
+    function _deployPool(address tokenA, address tokenB, uint24 fee, uint160 sqrtPriceX96, uint16 cardinality)
+        internal
+        returns (MockRegistryV3Pool pool)
+    {
+        (address t0, address t1) = tokenA < tokenB ? (tokenA, tokenB) : (tokenB, tokenA);
+        pool = new MockRegistryV3Pool(t0, t1, fee, sqrtPriceX96, cardinality);
+        mockV3Factory.setPool(t0, t1, fee, address(pool));
     }
 
     function _v3Route(address twapPool, uint24 v3FeeTier, uint128 maxClipQuote)
@@ -83,7 +129,7 @@ contract AssetRegistryTest is Test {
             cooldownSeconds: 300,
             minConvertAmount: 1e16,
             maxClipQuote: 5e18,
-            twapPool: address(0x3001),
+            twapPool: address(0),
             v3FeeTier: 3000
         });
     }
@@ -98,17 +144,23 @@ contract AssetRegistryTest is Test {
             cooldownSeconds: 600,
             minConvertAmount: 5e16,
             maxClipQuote: 2e18,
-            twapPool: address(0x3002),
+            twapPool: address(0),
             v3FeeTier: 10_000
         });
     }
 
     function test_constructor_rejects_zero_governance() public {
         vm.expectRevert(PourErrors.ZeroAddress.selector);
-        new AssetRegistry(address(0), address(mockPoolManager));
+        new AssetRegistry(address(0), address(mockPoolManager), address(mockV3Factory), WHYPE);
 
         vm.expectRevert(PourErrors.ZeroAddress.selector);
-        new AssetRegistry(GOVERNANCE, address(0));
+        new AssetRegistry(GOVERNANCE, address(0), address(mockV3Factory), WHYPE);
+
+        vm.expectRevert(PourErrors.ZeroAddress.selector);
+        new AssetRegistry(GOVERNANCE, address(mockPoolManager), address(0), WHYPE);
+
+        vm.expectRevert(PourErrors.ZeroAddress.selector);
+        new AssetRegistry(GOVERNANCE, address(mockPoolManager), address(mockV3Factory), address(0));
     }
 
     function test_only_governance_can_configure_asset() public {
@@ -332,7 +384,12 @@ contract AssetRegistryTest is Test {
     }
 
     function test_pair_route_configuration_and_native_hype_fallback() public {
+        MockRegistryV3Pool goldHype10k = _deployPool(WHYPE, GOLD_TOKEN, 10_000, 1 << 96, 64);
+        MockRegistryV3Pool nvdaGold500 = _deployPool(W_NVDAX, GOLD_TOKEN, 500, 1 << 96, 64);
+        MockRegistryV3Pool hypeGold3k = _deployPool(WHYPE, GOLD_TOKEN, 3000, 1 << 96, 64);
+
         AssetConfig memory rewardCfg = _validRewardOnlyConfig();
+        rewardCfg.twapPool = address(goldHype10k);
         vm.prank(GOVERNANCE);
         registry.setAssetConfig(GOLD_TOKEN, rewardCfg);
 
@@ -349,16 +406,19 @@ contract AssetRegistryTest is Test {
         assertEq(route.v3FeeTier, 0);
 
         // Non-governance cannot configure pair routes.
-        vm.etch(address(0x4001), hex"00");
-        vm.etch(address(0x4002), hex"00");
         vm.prank(STRANGER);
         vm.expectRevert(PourErrors.Unauthorized.selector);
-        registry.setPairRoute(W_NVDAX, GOLD_TOKEN, _v3Route(address(0x4001), 500, 0));
+        registry.setPairRoute(W_NVDAX, GOLD_TOKEN, _v3Route(address(nvdaGold500), 500, 0));
 
-        // Invalid V3 fee tier or EOA twapPool MUST revert InvalidRoute.
+        // Invalid V3 fee tier (on route or config) or EOA twapPool MUST revert InvalidRoute.
+        AssetConfig memory badFeeCfg = rewardCfg;
+        badFeeCfg.twapPool = address(0);
+        badFeeCfg.v3FeeTier = 1234;
         vm.startPrank(GOVERNANCE);
         vm.expectRevert(PourErrors.InvalidRoute.selector);
-        registry.setPairRoute(W_NVDAX, GOLD_TOKEN, _v3Route(address(0x4001), 1234, 0));
+        registry.setAssetConfig(GOLD_TOKEN, badFeeCfg);
+        vm.expectRevert(PourErrors.InvalidRoute.selector);
+        registry.setPairRoute(W_NVDAX, GOLD_TOKEN, _v3Route(address(nvdaGold500), 1234, 0));
         vm.expectRevert(PourErrors.InvalidRoute.selector);
         registry.setPairRoute(W_NVDAX, GOLD_TOKEN, _v3Route(address(0x4009), 500, 0));
         vm.stopPrank();
@@ -367,37 +427,39 @@ contract AssetRegistryTest is Test {
         vm.prank(GOVERNANCE);
         vm.expectEmit(true, true, false, true);
         emit AssetRegistry.PairRouteConfigured(
-            W_NVDAX, GOLD_TOKEN, RouteVenue.V3, bytes32(0), bytes32(0), address(0x4001), 500, 10 ether
+            W_NVDAX, GOLD_TOKEN, RouteVenue.V3, bytes32(0), bytes32(0), address(nvdaGold500), 500, 10 ether
         );
-        registry.setPairRoute(W_NVDAX, GOLD_TOKEN, _v3Route(address(0x4001), 500, 10 ether));
+        registry.setPairRoute(W_NVDAX, GOLD_TOKEN, _v3Route(address(nvdaGold500), 500, 10 ether));
 
         route = registry.getPairRoute(W_NVDAX, GOLD_TOKEN);
         assertEq(uint8(route.venue), uint8(RouteVenue.V3));
-        assertEq(route.twapPool, address(0x4001));
+        assertEq(route.twapPool, address(nvdaGold500));
         assertEq(route.v3FeeTier, 500);
         assertEq(route.maxClipQuote, 10 ether);
 
         vm.prank(GOVERNANCE);
-        registry.setPairRoute(NATIVE_HYPE, GOLD_TOKEN, _v3Route(address(0x4002), 3000, 0));
+        registry.setPairRoute(NATIVE_HYPE, GOLD_TOKEN, _v3Route(address(hypeGold3k), 3000, 0));
         route = registry.getPairRoute(NATIVE_HYPE, GOLD_TOKEN);
         assertEq(uint8(route.venue), uint8(RouteVenue.V3));
-        assertEq(route.twapPool, address(0x4002));
+        assertEq(route.twapPool, address(hypeGold3k));
         assertEq(route.v3FeeTier, 3000);
     }
 
     function test_native_hype_pair_route_merges_twap_pool_and_fee_tier_independently() public {
+        MockRegistryV3Pool goldHype10k = _deployPool(WHYPE, GOLD_TOKEN, 10_000, 1 << 96, 64);
+        MockRegistryV3Pool nvdaGold500 = _deployPool(W_NVDAX, GOLD_TOKEN, 500, 1 << 96, 64);
+
         AssetConfig memory rewardCfg = _validRewardOnlyConfig();
+        rewardCfg.twapPool = address(goldHype10k);
         vm.prank(GOVERNANCE);
         registry.setAssetConfig(GOLD_TOKEN, rewardCfg);
 
-        // Custom twapPool with v3FeeTier == 0 must fall back to rewardCfg.v3FeeTier.
-        vm.etch(address(0x5001), hex"00");
-        vm.etch(address(0x5002), hex"00");
+        // Explicit twapPool with v3FeeTier == 0 resolves effective fee tier from rewardCfg.v3FeeTier on native HYPE.
         vm.prank(GOVERNANCE);
-        registry.setPairRoute(NATIVE_HYPE, GOLD_TOKEN, _v3Route(address(0x5001), 0, 0));
+        registry.setPairRoute(NATIVE_HYPE, GOLD_TOKEN, _v3Route(address(goldHype10k), 0, 0));
         PairRoute memory route = registry.getPairRoute(NATIVE_HYPE, GOLD_TOKEN);
         assertEq(uint8(route.venue), uint8(RouteVenue.V3));
-        assertEq(route.twapPool, address(0x5001));
+        assertEq(route.twapPool, address(goldHype10k));
         assertEq(route.v3FeeTier, rewardCfg.v3FeeTier);
 
         // Custom v3FeeTier with twapPool == address(0) must fall back to rewardCfg.twapPool.
@@ -407,12 +469,10 @@ contract AssetRegistryTest is Test {
         assertEq(route.twapPool, rewardCfg.twapPool);
         assertEq(route.v3FeeTier, 500);
 
-        // Non-HYPE quote asset with partial route must NOT fall back to rewardCfg defaults.
+        // Non-HYPE quote asset with twapPool != 0 and v3FeeTier == 0 cannot resolve a fallback fee tier and reverts.
         vm.prank(GOVERNANCE);
-        registry.setPairRoute(W_NVDAX, GOLD_TOKEN, _v3Route(address(0x5002), 0, 0));
-        route = registry.getPairRoute(W_NVDAX, GOLD_TOKEN);
-        assertEq(route.twapPool, address(0x5002));
-        assertEq(route.v3FeeTier, 0);
+        vm.expectRevert(PourErrors.InvalidRoute.selector);
+        registry.setPairRoute(W_NVDAX, GOLD_TOKEN, _v3Route(address(nvdaGold500), 0, 0));
     }
 
     function test_v4_pair_route_validates_initialization_liquidity_hookless_and_hop_connectivity() public {
@@ -578,5 +638,71 @@ contract AssetRegistryTest is Test {
         vm.prank(GOVERNANCE);
         vm.expectRevert(PourErrors.InvalidRoute.selector);
         registry.setPairRoutesBatch(quotes, badRewards, routes);
+    }
+
+    function test_v3TwapPool_revertsWhenFakeContractNotFromFactory() public {
+        // Fake contract with matching token0/token1/fee/slot0/cardinality NOT registered in factory.
+        MockRegistryV3Pool fakePool = new MockRegistryV3Pool(WHYPE, GOLD_TOKEN, 3000, 1 << 96, 64);
+
+        vm.prank(GOVERNANCE);
+        vm.expectRevert(PourErrors.InvalidRoute.selector);
+        registry.setPairRoute(NATIVE_HYPE, GOLD_TOKEN, _v3Route(address(fakePool), 3000, 0));
+
+        AssetConfig memory cfg = _validRewardOnlyConfig();
+        cfg.twapPool = address(fakePool);
+        cfg.v3FeeTier = 3000;
+        vm.prank(GOVERNANCE);
+        vm.expectRevert(PourErrors.InvalidRoute.selector);
+        registry.setAssetConfig(GOLD_TOKEN, cfg);
+    }
+
+    function test_v3TwapPool_revertsWhenRealFactoryPoolHasWrongTokens() public {
+        // Real factory pool for (WHYPE, SILVER_TOKEN), not (WHYPE, GOLD_TOKEN).
+        MockRegistryV3Pool wrongPairPool = _deployPool(WHYPE, SILVER_TOKEN, 3000, 1 << 96, 64);
+
+        vm.prank(GOVERNANCE);
+        vm.expectRevert(PourErrors.InvalidRoute.selector);
+        registry.setPairRoute(NATIVE_HYPE, GOLD_TOKEN, _v3Route(address(wrongPairPool), 3000, 0));
+
+        AssetConfig memory cfg = _validRewardOnlyConfig();
+        cfg.twapPool = address(wrongPairPool);
+        cfg.v3FeeTier = 3000;
+        vm.prank(GOVERNANCE);
+        vm.expectRevert(PourErrors.InvalidRoute.selector);
+        registry.setAssetConfig(GOLD_TOKEN, cfg);
+    }
+
+    function test_v3TwapPool_revertsWhenRealPoolHasLowObservationCardinality() public {
+        MockRegistryV3Pool lowCardPool = _deployPool(WHYPE, GOLD_TOKEN, 3000, 1 << 96, 9);
+
+        vm.prank(GOVERNANCE);
+        vm.expectRevert(PourErrors.InsufficientTwapCardinality.selector);
+        registry.setPairRoute(NATIVE_HYPE, GOLD_TOKEN, _v3Route(address(lowCardPool), 3000, 0));
+
+        AssetConfig memory cfg = _validRewardOnlyConfig();
+        cfg.twapPool = address(lowCardPool);
+        cfg.v3FeeTier = 3000;
+        vm.prank(GOVERNANCE);
+        vm.expectRevert(PourErrors.InsufficientTwapCardinality.selector);
+        registry.setAssetConfig(GOLD_TOKEN, cfg);
+    }
+
+    function test_v3TwapPool_acceptsValidFactoryPoolWithMatchingTokensAndCardinality() public {
+        MockRegistryV3Pool nativeGoldPool = _deployPool(WHYPE, GOLD_TOKEN, 3000, 1 << 96, 10);
+        MockRegistryV3Pool usdcGoldPool = _deployPool(USDC_TOKEN, GOLD_TOKEN, 500, 1 << 96, 3600);
+
+        AssetConfig memory cfg = _validRewardOnlyConfig();
+        cfg.twapPool = address(nativeGoldPool);
+        cfg.v3FeeTier = 3000;
+
+        vm.startPrank(GOVERNANCE);
+        registry.setAssetConfig(GOLD_TOKEN, cfg);
+        registry.setPairRoute(NATIVE_HYPE, GOLD_TOKEN, _v3Route(address(nativeGoldPool), 3000, 0));
+        registry.setPairRoute(USDC_TOKEN, GOLD_TOKEN, _v3Route(address(usdcGoldPool), 500, 0));
+        vm.stopPrank();
+
+        assertEq(registry.getAssetConfig(GOLD_TOKEN).twapPool, address(nativeGoldPool));
+        assertEq(registry.getPairRoute(NATIVE_HYPE, GOLD_TOKEN).twapPool, address(nativeGoldPool));
+        assertEq(registry.getPairRoute(USDC_TOKEN, GOLD_TOKEN).twapPool, address(usdcGoldPool));
     }
 }

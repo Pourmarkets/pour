@@ -6,7 +6,14 @@ import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
-import {AssetConfig, IAssetRegistry, PairRoute, RouteVenue} from "./interfaces/IPourInterfaces.sol";
+import {
+    AssetConfig,
+    IAssetRegistry,
+    IUniswapV3FactoryMinimal,
+    IUniswapV3PoolOracleMinimal,
+    PairRoute,
+    RouteVenue
+} from "./interfaces/IPourInterfaces.sol";
 import {PourErrors} from "./libraries/PourErrors.sol";
 
 /// @title AssetRegistry
@@ -17,8 +24,17 @@ contract AssetRegistry is IAssetRegistry {
     /// @notice Hard protocol ceiling on per-clip price impact during hard-asset conversion (3%).
     uint16 public constant MAX_IMPACT_BPS = 300;
 
+    /// @notice Minimum Uniswap V3 oracle observation cardinality required when registering a TWAP pool.
+    uint16 public constant MIN_TWAP_OBSERVATION_CARDINALITY = 10;
+
     /// @notice Canonical Uniswap V4 `PoolManager` queried when validating V4 route pool keys.
     IPoolManager public immutable poolManager;
+
+    /// @notice Canonical Uniswap V3 factory queried when validating V3 TWAP pool addresses.
+    address public immutable v3Factory;
+
+    /// @notice Canonical wrapped native `HYPE` token used to normalize `address(0)` in V3 pool checks.
+    address public immutable whype;
 
     /// @notice Active governance address authorized to configure assets, routes, and transfer control.
     address public governance;
@@ -66,13 +82,20 @@ contract AssetRegistry is IAssetRegistry {
         _;
     }
 
-    /// @notice Deploys the registry with an initial governance address and Uniswap V4 `PoolManager`.
+    /// @notice Deploys the registry with governance, Uniswap V4 `PoolManager`, Uniswap V3 factory, and `WHYPE`.
     /// @param governance_ Non-zero address granted initial governance authority.
     /// @param poolManager_ Non-zero Uniswap V4 `PoolManager` address used to verify V4 routes on-chain.
-    constructor(address governance_, address poolManager_) {
-        if (governance_ == address(0) || poolManager_ == address(0)) revert PourErrors.ZeroAddress();
+    /// @param v3Factory_ Non-zero Uniswap V3 factory address used to verify TWAP pool authenticity on-chain.
+    /// @param whype_ Non-zero wrapped native `HYPE` address used to normalize `address(0)` for V3 checks.
+    constructor(address governance_, address poolManager_, address v3Factory_, address whype_) {
+        if (governance_ == address(0) || poolManager_ == address(0) || v3Factory_ == address(0) || whype_ == address(0))
+        {
+            revert PourErrors.ZeroAddress();
+        }
         governance = governance_;
         poolManager = IPoolManager(poolManager_);
+        v3Factory = v3Factory_;
+        whype = whype_;
         emit GovernanceTransferred(address(0), governance_);
     }
 
@@ -159,16 +182,15 @@ contract AssetRegistry is IAssetRegistry {
                 // forge-lint: disable-next-line(require-revert-in-loop)
                 revert PourErrors.InvalidRoute();
             }
-            if (
-                route.v3FeeTier != 0 && route.v3FeeTier != 100 && route.v3FeeTier != 500 && route.v3FeeTier != 3000
-                    && route.v3FeeTier != 10_000
-            ) {
+            if (!_isValidV3FeeTier(route.v3FeeTier)) {
                 // forge-lint: disable-next-line(require-revert-in-loop)
                 revert PourErrors.InvalidRoute();
             }
-            if (route.twapPool != address(0) && route.twapPool.code.length == 0) {
-                // forge-lint: disable-next-line(require-revert-in-loop)
-                revert PourErrors.InvalidRoute();
+            if (route.twapPool != address(0)) {
+                uint24 effectiveFee = route.v3FeeTier != 0
+                    ? route.v3FeeTier
+                    : (quoteAsset == address(0) ? _configs[rewardAsset].v3FeeTier : 0);
+                _validateV3TwapPool(route.twapPool, quoteAsset, rewardAsset, effectiveFee);
             }
 
             _pairRoutes[quoteAsset][rewardAsset] = route;
@@ -281,6 +303,11 @@ contract AssetRegistry is IAssetRegistry {
         }
         // forge-lint: disable-next-line(require-revert-in-loop)
         if (cfg.directQuoteEnabled && cfg.lpRangeTicks <= 0) revert PourErrors.InvalidClipConfig();
+        // forge-lint: disable-next-line(require-revert-in-loop)
+        if (!_isValidV3FeeTier(cfg.v3FeeTier)) revert PourErrors.InvalidRoute();
+        if (cfg.twapPool != address(0)) {
+            _validateV3TwapPool(cfg.twapPool, address(0), asset, cfg.v3FeeTier);
+        }
 
         _configs[asset] = cfg;
         if (!_isConfigured[asset]) {
@@ -289,6 +316,70 @@ contract AssetRegistry is IAssetRegistry {
         }
 
         emit AssetConfigured(asset, cfg.directQuoteEnabled, cfg.dividendRewardEnabled, cfg.maxImpactBps);
+    }
+
+    /// @dev Returns true when `feeTier` is zero (unset) or a canonical Uniswap V3 fee tier.
+    function _isValidV3FeeTier(uint24 feeTier) internal pure returns (bool) {
+        return feeTier == 0 || feeTier == 100 || feeTier == 500 || feeTier == 3000 || feeTier == 10_000;
+    }
+
+    /// @dev Verifies a Uniswap V3 TWAP pool belongs to `v3Factory`, matches `(quoteAsset, rewardAsset, v3FeeTier)`,
+    ///      is initialized, and holds at least `MIN_TWAP_OBSERVATION_CARDINALITY` observations.
+    function _validateV3TwapPool(address twapPool, address quoteAsset, address rewardAsset, uint24 v3FeeTier)
+        internal
+        view
+    {
+        // Batch config and route registration must query factory/pool state per entry and revert atomically on failure.
+        // forge-lint: disable-start(require-revert-in-loop, calls-loop)
+        address tokenA = quoteAsset == address(0) ? whype : quoteAsset;
+        address tokenB = rewardAsset == address(0) ? whype : rewardAsset;
+        if (tokenA == tokenB || v3FeeTier == 0 || twapPool.code.length == 0) {
+            revert PourErrors.InvalidRoute();
+        }
+
+        try IUniswapV3FactoryMinimal(v3Factory).getPool(tokenA, tokenB, v3FeeTier) returns (address factoryPool) {
+            if (factoryPool != twapPool) revert PourErrors.InvalidRoute();
+        } catch {
+            revert PourErrors.InvalidRoute();
+        }
+
+        IUniswapV3PoolOracleMinimal pool = IUniswapV3PoolOracleMinimal(twapPool);
+        address t0 = address(0);
+        address t1 = address(0);
+        uint24 poolFee = 0;
+        uint160 sqrtPriceX96 = 0;
+        uint16 observationCardinality = 0;
+
+        try pool.token0() returns (address token0_) {
+            t0 = token0_;
+        } catch {
+            revert PourErrors.InvalidRoute();
+        }
+        try pool.token1() returns (address token1_) {
+            t1 = token1_;
+        } catch {
+            revert PourErrors.InvalidRoute();
+        }
+        try pool.fee() returns (uint24 fee_) {
+            poolFee = fee_;
+        } catch {
+            revert PourErrors.InvalidRoute();
+        }
+        if (!((t0 == tokenA && t1 == tokenB) || (t0 == tokenB && t1 == tokenA)) || poolFee != v3FeeTier) {
+            revert PourErrors.InvalidRoute();
+        }
+
+        try pool.slot0() returns (uint160 sqrtPriceX96_, int24, uint16, uint16 cardinality_, uint16, uint8, bool) {
+            sqrtPriceX96 = sqrtPriceX96_;
+            observationCardinality = cardinality_;
+        } catch {
+            revert PourErrors.InvalidRoute();
+        }
+        if (sqrtPriceX96 == 0) revert PourErrors.InvalidRoute();
+        if (observationCardinality < MIN_TWAP_OBSERVATION_CARDINALITY) {
+            revert PourErrors.InsufficientTwapCardinality();
+        }
+        // forge-lint: disable-end(require-revert-in-loop, calls-loop)
     }
 
     /// @dev Verifies a Uniswap V4 `PoolKey` is hookless, sorted, initialized, and has active liquidity on `poolManager`.

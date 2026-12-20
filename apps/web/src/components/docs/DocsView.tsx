@@ -4,6 +4,8 @@ import {
   ASSET_REGISTRY_ABI,
   ELYSIUM_ADDRESSES,
   HARD_ASSET_DIVIDEND_VAULT_ABI,
+  LAUNCH_FACTORY_ABI,
+  LAUNCH_HOOK_ABI,
   getExplorerAddressUrl,
 } from '@pour/shared';
 import Link from 'next/link';
@@ -139,6 +141,161 @@ function DocsFillerLimitsLive() {
   }, [routeResults]);
 
   return <DocsFillerLimitsContent dexRoutableAddresses={dexRoutableAddresses} />;
+}
+
+function parseOptionalAddress(value: unknown): Address | null {
+  if (typeof value !== 'string' || !isAddress(value)) return null;
+  const checksummed = getAddress(value);
+  return checksummed === zeroAddress ? null : checksummed;
+}
+
+function DocsDeployedContractsRows({
+  baseEntries,
+}: {
+  readonly baseEntries: readonly { readonly label: string; readonly address: Address }[];
+}) {
+  const webConfig = getWebConfig();
+  return (
+    <DocsDeployedContractsTableBody
+      baseEntries={baseEntries}
+      chainId={webConfig.chainId}
+    />
+  );
+}
+
+function DocsDeployedContractsTableBody({
+  baseEntries,
+  chainId,
+  derivedEntries = [],
+}: {
+  readonly baseEntries: readonly { readonly label: string; readonly address: Address }[];
+  readonly chainId: 99901 | 99801;
+  readonly derivedEntries?: readonly { readonly label: string; readonly address: Address }[];
+}) {
+  const rows = [...baseEntries, ...derivedEntries];
+  return (
+    <tbody>
+      {rows.map((contract) => (
+        <tr key={contract.label}>
+          <td>{contract.label}</td>
+          <td className="font-mono">
+            <a
+              href={getExplorerAddressUrl(contract.address, chainId)}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={contract.address}
+            >
+              {shortRefAddress(contract.address)}
+            </a>
+          </td>
+        </tr>
+      ))}
+    </tbody>
+  );
+}
+
+function DocsDeployedContractsLive({
+  baseEntries,
+}: {
+  readonly baseEntries: readonly { readonly label: string; readonly address: Address }[];
+}) {
+  const mounted = useMounted();
+  const webConfig = getWebConfig();
+  const contracts = useMemo(() => {
+    const list: Array<{
+      readonly address: Address;
+      readonly abi: readonly unknown[];
+      readonly functionName: string;
+      readonly chainId: number;
+    }> = [];
+    if (webConfig.contracts.launchHook !== zeroAddress) {
+      list.push({
+        address: webConfig.contracts.launchHook,
+        abi: LAUNCH_HOOK_ABI,
+        functionName: 'pourBuybackVault',
+        chainId: webConfig.chainId,
+      });
+    }
+    if (webConfig.contracts.dividendVault !== zeroAddress) {
+      list.push(
+        {
+          address: webConfig.contracts.dividendVault,
+          abi: HARD_ASSET_DIVIDEND_VAULT_ABI,
+          functionName: 'assetRegistry',
+          chainId: webConfig.chainId,
+        },
+        {
+          address: webConfig.contracts.dividendVault,
+          abi: HARD_ASSET_DIVIDEND_VAULT_ABI,
+          functionName: 'filler',
+          chainId: webConfig.chainId,
+        },
+      );
+    }
+    if (webConfig.contracts.launchFactory !== zeroAddress) {
+      list.push({
+        address: webConfig.contracts.launchFactory,
+        abi: LAUNCH_FACTORY_ABI,
+        functionName: 'memeTokenImpl',
+        chainId: webConfig.chainId,
+      });
+    }
+    return list;
+  }, [webConfig.chainId, webConfig.contracts]);
+
+  const { data } = useReadContracts({
+    contracts: contracts as never,
+    query: {
+      enabled: mounted && webConfig.contractsConfigured && contracts.length > 0,
+      meta: { skipBlockRefresh: true },
+    },
+  });
+
+  const readData = data as
+    | readonly { readonly status?: string; readonly result?: unknown }[]
+    | undefined;
+
+  const derivedEntries = useMemo(() => {
+    if (!Array.isArray(readData) || readData.length !== contracts.length) return [];
+    const labelMap: Record<string, string> = {
+      pourBuybackVault: 'PourBuybackVault',
+      assetRegistry: 'AssetRegistry',
+      filler: 'HardAssetFiller',
+      memeTokenImpl: 'MemeToken (Impl)',
+    };
+    const out: { readonly label: string; readonly address: Address }[] = [];
+    for (let i = 0; i < contracts.length; i += 1) {
+      const entry = readData[i];
+      if (entry?.status !== 'success') continue;
+      const addr = parseOptionalAddress(entry.result);
+      const label = labelMap[contracts[i]!.functionName];
+      if (addr && label) {
+        out.push({ label, address: addr });
+      }
+    }
+    return out;
+  }, [contracts, readData]);
+
+  return (
+    <DocsDeployedContractsTableBody
+      baseEntries={baseEntries}
+      chainId={webConfig.chainId}
+      derivedEntries={derivedEntries}
+    />
+  );
+}
+
+function DocsDeployedContractsBody({
+  baseEntries,
+}: {
+  readonly baseEntries: readonly { readonly label: string; readonly address: Address }[];
+}) {
+  const wagmiConfig = useContext(WagmiContext);
+  const webConfig = getWebConfig();
+  if (!wagmiConfig || !webConfig.contractsConfigured) {
+    return <DocsDeployedContractsRows baseEntries={baseEntries} />;
+  }
+  return <DocsDeployedContractsLive baseEntries={baseEntries} />;
 }
 
 function DocsFillerLimitsItem() {
@@ -416,8 +573,9 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
             <p>
               Optional. For the first 15 minutes, buys pay a higher fee that starts at 99% and falls
               in a straight line to the normal fee. Sells pay the normal fee the whole time. The extra
-              fee goes to the Arena and the $POUR burn, never to the creator. It keeps bots from
-              grabbing most of the supply in the first block.
+              sniper excess fee routes 50/50 to the Daily Arena pot and $POUR burn on HYPE pools, and
+              100% to the $POUR burn on non-HYPE pools (0% goes to the token creator or holders). It
+              keeps bots from grabbing most of the supply in the first block.
             </p>
           </section>
         );
@@ -609,8 +767,11 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
             </p>
             <h3>If conversions stop</h3>
             <p>
-              The vault guards conversions with bounded minimum-output checks (and 30-minute TWAP
-              on Uniswap V3 routes), falling back to HardAssetFiller after 24 hours if needed.
+              After a 24-hour stall, anyone can trigger the fallback converter. Uniswap V3 routes
+              use a 30-minute TWAP bound. Uniswap V4 routes use the stocked HardAssetFiller when a
+              fresh rate exists, or swap directly on Uniswap V4 bounded by governance rate collars
+              (or a V3 TWAP when configured) and the asset&apos;s max impact cap. Filler-only assets
+              with no V4 or V3 route still require filler stock and a fresh rate.
             </p>
           </section>
         );
@@ -682,7 +843,9 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
             <p>
               Share any Pour link with your address added. Whenever someone trades through it, you
               earn 0.10% of every trade (25% of the protocol fee), credited as the trade settles. It
-              costs the trader nothing extra. Self-referrals don&apos;t count.
+              costs the trader nothing extra. Direct same-wallet self-referrals don&apos;t count;
+              using a second wallet collects the 0.10% referrer share for an effective 0.30%
+              protocol fee.
             </p>
           </section>
         );
@@ -836,23 +999,7 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
                         <th>Address</th>
                       </tr>
                     </thead>
-                    <tbody>
-                      {deployedPourContracts.map((contract) => (
-                        <tr key={contract.label}>
-                          <td>{contract.label}</td>
-                          <td className="font-mono">
-                            <a
-                              href={getExplorerAddressUrl(contract.address, webConfig.chainId)}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              title={contract.address}
-                            >
-                              {shortRefAddress(contract.address)}
-                            </a>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
+                    <DocsDeployedContractsBody baseEntries={deployedPourContracts} />
                   </table>
                 </div>
               </>
@@ -948,7 +1095,9 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
               <li>Arena settlement is open to anyone.</li>
               <li>
                 Dividend conversions wait. After 24 hours the public backup uses a 30-minute TWAP on
-                V3 routes, or the stocked filler on V4 routes when a fresh rate is available.
+                V3 routes. On V4 routes it uses the stocked filler when a fresh rate exists, or swaps
+                directly on Uniswap V4 bounded by governance rate collars (or a V3 TWAP when
+                configured) and the max impact cap.
               </li>
               <li>First-time X claims wait for the login service. Linked accounts aren&apos;t affected.</li>
             </ul>
@@ -969,10 +1118,11 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
               </li>
               <DocsFillerLimitsItem />
               <li>
-                Hookless Uniswap V4 pools have no on-chain TWAP price history, so the 24-hour
-                emergency fallback does not trust V4 spot prices. For V4-routed dividend assets, the
-                emergency fallback converts through HardAssetFiller only when the filler holds stock
-                and a fresh rate, and reverts otherwise.
+                Hookless Uniswap V4 pools have no on-chain TWAP price history. After a 24-hour stall,
+                the emergency fallback for V4-routed dividend assets uses HardAssetFiller when
+                stocked with a fresh rate; otherwise it swaps directly on Uniswap V4 with a minimum
+                output floor set by the max of governance rate collars, a configured V3 TWAP, and the
+                impact-discounted V4 spot quote (reverting if no on-chain collar or V3 TWAP exists).
               </li>
               <li>
                 Normal conversions take their minimum price from the keeper, inside batch size and

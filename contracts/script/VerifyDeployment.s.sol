@@ -19,7 +19,13 @@ import {PourBuybackVault} from "../src/PourBuybackVault.sol";
 import {ReferralVault} from "../src/ReferralVault.sol";
 import {SocialFeeVault} from "../src/SocialFeeVault.sol";
 import {ZapRouter} from "../src/ZapRouter.sol";
-import {AssetConfig, IMontraRegistry, PairRoute, RouteVenue} from "../src/interfaces/IPourInterfaces.sol";
+import {
+    AssetConfig,
+    IMontraRegistry,
+    ISwapRouter02,
+    PairRoute,
+    RouteVenue
+} from "../src/interfaces/IPourInterfaces.sol";
 import {PourLens} from "../src/periphery/PourLens.sol";
 import {DeployPour} from "./DeployPour.s.sol";
 
@@ -42,6 +48,7 @@ contract VerifyDeployment is Script {
         address saltSigner;
         address poolManager;
         address swapRouter02;
+        address v3Factory;
         address whype;
         bool checkCanonicalMainnetConfig;
     }
@@ -61,6 +68,7 @@ contract VerifyDeployment is Script {
         _verifyCode(input);
         _verifyRoles(input);
         _verifyWiring(input);
+        _verifyDirectQuoteExitRoutes(AssetRegistry(input.deployed.assetRegistry), IPoolManager(input.poolManager));
         if (input.checkCanonicalMainnetConfig) {
             _verifyCanonicalAssets(AssetRegistry(input.deployed.assetRegistry));
             _verifyCanonicalV4Routes(AssetRegistry(input.deployed.assetRegistry), IPoolManager(input.poolManager));
@@ -106,6 +114,10 @@ contract VerifyDeployment is Script {
         input.swapRouter02 = isMainnet
             ? vm.envOr("POUR_SWAP_ROUTER_02", _canonical.ELYSIUM_SWAP_ROUTER_02())
             : vm.envAddress("POUR_SWAP_ROUTER_02");
+        address configuredV3Factory = vm.envOr("POUR_V3_FACTORY", address(0));
+        input.v3Factory = configuredV3Factory != address(0)
+            ? configuredV3Factory
+            : (input.swapRouter02.code.length > 0 ? ISwapRouter02(input.swapRouter02).factory() : address(0));
         input.whype = isMainnet ? vm.envOr("POUR_WHYPE", _canonical.ELYSIUM_WHYPE()) : vm.envAddress("POUR_WHYPE");
         input.checkCanonicalMainnetConfig = vm.envOr("POUR_VERIFY_CANONICAL_MAINNET", isMainnet);
     }
@@ -122,6 +134,7 @@ contract VerifyDeployment is Script {
         DeployPour.DeployedAddresses memory d = input.deployed;
         _requireCode(input.poolManager, "PoolManager");
         _requireCode(input.swapRouter02, "SwapRouter02");
+        _requireCode(input.v3Factory, "UniswapV3Factory");
         _requireCode(input.whype, "WHYPE");
         _requireCode(d.montraRegistryAdapter, "MontraRegistryAdapter");
         _requireCode(d.assetRegistry, "AssetRegistry");
@@ -191,6 +204,8 @@ contract VerifyDeployment is Script {
 
         AssetRegistry registry = AssetRegistry(d.assetRegistry);
         _requireAddr(address(registry.poolManager()), input.poolManager, "AssetRegistry.poolManager");
+        _requireAddr(registry.v3Factory(), input.v3Factory, "AssetRegistry.v3Factory");
+        _requireAddr(registry.whype(), input.whype, "AssetRegistry.whype");
 
         LaunchFactory factory = LaunchFactory(payable(d.launchFactory));
         _requireAddr(address(factory.poolManager()), input.poolManager, "LaunchFactory.poolManager");
@@ -255,6 +270,30 @@ contract VerifyDeployment is Script {
         _requireAddr(address(lens.referralVault()), d.referralVault, "PourLens.referralVault");
         _requireAddr(address(lens.dailyArena()), d.dailyArena, "PourLens.dailyArena");
         _requireAddr(address(lens.pourBuybackVault()), d.pourBuybackVault, "PourLens.pourBuybackVault");
+    }
+
+    function _verifyDirectQuoteExitRoutes(AssetRegistry registry, IPoolManager pm) internal view {
+        address[] memory assets = registry.configuredAssets();
+        for (uint256 i; i < assets.length; ++i) {
+            address asset = assets[i];
+            if (asset == address(0)) continue;
+            if (!registry.isDirectQuoteEnabled(asset)) continue;
+
+            PairRoute memory exitRoute = registry.getPairRoute(asset, address(0));
+            require(exitRoute.venue != RouteVenue.NONE, "MISSING_QUOTE_EXIT_ROUTE");
+            if (exitRoute.venue == RouteVenue.V4) {
+                (uint160 sp1,,,) = pm.getSlot0(exitRoute.hop1.toId());
+                uint128 liq1 = pm.getLiquidity(exitRoute.hop1.toId());
+                require(sp1 > 0 && liq1 > 0, "QUOTE_EXIT_ROUTE_HOP1_NOT_LIVE");
+                if (exitRoute.hasHop2) {
+                    (uint160 sp2,,,) = pm.getSlot0(exitRoute.hop2.toId());
+                    uint128 liq2 = pm.getLiquidity(exitRoute.hop2.toId());
+                    require(sp2 > 0 && liq2 > 0, "QUOTE_EXIT_ROUTE_HOP2_NOT_LIVE");
+                }
+            } else {
+                require(exitRoute.v3FeeTier != 0, "QUOTE_EXIT_ROUTE_V3_FEE_ZERO");
+            }
+        }
     }
 
     function _verifyCanonicalAssets(AssetRegistry registry) internal view {

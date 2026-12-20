@@ -82,6 +82,10 @@ contract MockArenaSwapRouter02 is ISwapRouter02 {
         enforceMinOut = true;
     }
 
+    function factory() external pure override returns (address) {
+        return address(0);
+    }
+
     function exactInputSingle(ExactInputSingleParams calldata params)
         external
         payable
@@ -327,8 +331,8 @@ contract DailyArenaAndPourBuybackTest is Test {
         arena.setHookOnce(address(mockHook));
 
         // Deploy PourBuybackVault dependencies.
-        registry = new AssetRegistry(governance, makeAddr("poolManager"));
         whype = new MockArenaWHYPE();
+        registry = new AssetRegistry(governance, makeAddr("poolManager"), makeAddr("v3Factory"), address(whype));
         swapRouter = new MockArenaSwapRouter02();
         buybackBurner = new MockPourBuybackBurner();
         usdc = new MockArenaERC20("USD Coin", "USDC", 6);

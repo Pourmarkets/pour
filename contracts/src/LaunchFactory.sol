@@ -478,8 +478,8 @@ contract LaunchFactory is IUnlockCallback, EIP712, ReentrancyGuard {
 
         if (p.vaultMode == VaultMode.POUR_SPLIT) {
             if (
-                p.dividendRewardAsset != address(0) || !assetRegistry.isDividendRewardEnabled(address(0))
-                    || p.quoteAsset == whype
+                p.quoteAsset != address(0) || p.dividendRewardAsset != address(0)
+                    || !assetRegistry.isDividendRewardEnabled(address(0))
             ) {
                 revert PourErrors.AssetNotRewardEnabled();
             }

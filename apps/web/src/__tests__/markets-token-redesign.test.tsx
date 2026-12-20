@@ -204,6 +204,11 @@ describe('MarketsPage (/markets) and LiveStatusPill', () => {
     expect(screen.getByRole('status')).toHaveTextContent(/Delayed · 4s ago/);
 
     const onRetry = vi.fn();
+    rerender(<LiveStatusPill status="connecting" isLoading onRetry={onRetry} />);
+    expect(screen.getByRole('status')).toHaveTextContent('Connecting');
+    expect(screen.getByRole('status')).not.toHaveTextContent(/Delayed/i);
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+
     rerender(<LiveStatusPill status="closed" onRetry={onRetry} />);
     expect(screen.getByRole('status')).toHaveTextContent('Live feed unavailable');
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));

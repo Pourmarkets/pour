@@ -75,6 +75,36 @@ contract LensDummyRouter {}
 
 contract LensDummyZapRouter {}
 
+contract LensMockV3Pool {
+    address public token0;
+    address public token1;
+    uint24 public fee;
+
+    constructor(address token0_, address token1_, uint24 fee_) {
+        token0 = token0_;
+        token1 = token1_;
+        fee = fee_;
+    }
+
+    function slot0() external pure returns (uint160, int24, uint16, uint16, uint16, uint8, bool) {
+        return (1 << 96, 0, 0, 64, 64, 0, true);
+    }
+}
+
+contract LensMockV3Factory {
+    mapping(address token0 => mapping(address token1 => mapping(uint24 fee => address pool))) private _pools;
+
+    function setPool(address tokenA, address tokenB, uint24 fee, address pool) external {
+        (address t0, address t1) = tokenA < tokenB ? (tokenA, tokenB) : (tokenB, tokenA);
+        _pools[t0][t1][fee] = pool;
+    }
+
+    function getPool(address tokenA, address tokenB, uint24 fee) external view returns (address) {
+        (address t0, address t1) = tokenA < tokenB ? (tokenA, tokenB) : (tokenB, tokenA);
+        return _pools[t0][t1][fee];
+    }
+}
+
 contract LensMockMontraRegistry is IMontraRegistry {
     mapping(address token => bool) public registered;
 
@@ -171,6 +201,7 @@ contract PourLensTest is Test {
         | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG | Hooks.AFTER_SWAP_RETURNS_DELTA_FLAG;
 
     IPoolManager internal poolManager;
+    LensMockV3Factory internal v3Factory;
     AssetRegistry internal registry;
     ReferralVault internal referralVault;
     SocialFeeVault internal socialFeeVault;
@@ -210,7 +241,8 @@ contract PourLensTest is Test {
         v3Router = new LensDummyRouter();
         zapRouter = new LensDummyZapRouter();
         montraRegistry = new LensMockMontraRegistry();
-        registry = new AssetRegistry(governance, address(poolManager));
+        v3Factory = new LensMockV3Factory();
+        registry = new AssetRegistry(governance, address(poolManager), address(v3Factory), address(whype));
         referralVault = new ReferralVault();
         socialFeeVault = new SocialFeeVault(governance, oauthAttestor);
         filler = new HardAssetFiller(governance, treasury, keeper);
@@ -573,10 +605,14 @@ contract PourLensTest is Test {
 
         // Once governance configures a TWAP pool (with v3FeeTier == 0 falling back to rewardCfg.v3FeeTier),
         // emergencyReady flips true.
+        (address t0, address t1) = address(whype) < address(rewardAsset)
+            ? (address(whype), address(rewardAsset))
+            : (address(rewardAsset), address(whype));
+        LensMockV3Pool twapPool = new LensMockV3Pool(t0, t1, 3000);
+        v3Factory.setPool(t0, t1, 3000, address(twapPool));
         PairRoute memory twapOnlyRoute;
         twapOnlyRoute.venue = RouteVenue.V3;
-        twapOnlyRoute.twapPool = makeAddr("rewardTwapPool");
-        vm.etch(twapOnlyRoute.twapPool, hex"00");
+        twapOnlyRoute.twapPool = address(twapPool);
         vm.prank(governance);
         registry.setPairRoute(address(0), address(rewardAsset), twapOnlyRoute);
         PourLens.TokenOverview memory ovStalled = lens.getTokenOverview(divToken);

@@ -393,4 +393,51 @@ describe('Stats, Daily Arena, Health, Version, and CORS routes', () => {
 
     await app.close();
   });
+
+  it('caches /health DB check for 5s with single-flight coalescing (M-4) and omits gitSha on /version in production (L-4)', async () => {
+    let nowSeconds = 1_750_000_000;
+    const config = loadApiConfig({
+      NODE_ENV: 'production',
+      DATABASE_URL: 'postgres://pour:pour@localhost:5432/pour',
+      RPC_URL: 'https://elysium-rpc.pourmarkets.xyz/v1/live',
+      CORS_ORIGINS: 'https://pourmarkets.xyz',
+      ALLOW_UNCONFIGURED_CONTRACTS: 'true',
+      APP_VERSION: '1.2.3',
+      GIT_SHA: 'deadbeef',
+    });
+    const repo = new InMemoryApiRepository({ now: () => nowSeconds });
+    const healthSpy = vi.spyOn(repo, 'healthCheck');
+    const { app } = buildApiApp({
+      config,
+      repo,
+      healthCacheTtlMs: 5_000,
+      now: () => nowSeconds,
+    });
+
+    const [h1, h2] = await Promise.all([
+      app.inject({ method: 'GET', url: '/health' }),
+      app.inject({ method: 'GET', url: '/health' }),
+    ]);
+    expect(h1.statusCode).toBe(200);
+    expect(h2.statusCode).toBe(200);
+    expect(healthSpy).toHaveBeenCalledTimes(1);
+
+    nowSeconds += 4;
+    const h3 = await app.inject({ method: 'GET', url: '/health' });
+    expect(h3.statusCode).toBe(200);
+    expect(healthSpy).toHaveBeenCalledTimes(1);
+
+    nowSeconds += 2;
+    const h4 = await app.inject({ method: 'GET', url: '/health' });
+    expect(h4.statusCode).toBe(200);
+    expect(healthSpy).toHaveBeenCalledTimes(2);
+
+    const prodVersion = await app.inject({ method: 'GET', url: '/version' });
+    expect(prodVersion.statusCode).toBe(200);
+    const body = prodVersion.json<Record<string, unknown>>();
+    expect(body).toEqual({ name: 'pour-api', version: '1.2.3', chainId: 99901 });
+    expect('gitSha' in body).toBe(false);
+
+    await app.close();
+  });
 });

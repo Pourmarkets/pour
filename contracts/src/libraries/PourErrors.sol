@@ -57,6 +57,9 @@ library PourErrors {
     /// @notice Thrown when a pair route is malformed, targets a hooked/uninitialized/empty V4 pool, or has disconnected hops.
     error InvalidRoute();
 
+    /// @notice Thrown when a Uniswap V3 TWAP pool has insufficient oracle observation cardinality.
+    error InsufficientTwapCardinality();
+
     /*//////////////////////////////////////////////////////////////
                       VANITY MINING & SIGNATURES
     //////////////////////////////////////////////////////////////*/

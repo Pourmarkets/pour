@@ -58,6 +58,10 @@ contract BuybackV4StrictDummyWHYPE is ERC20, IWHYPE {
 }
 
 contract BuybackV4StrictDummyV3Router is ISwapRouter02 {
+    function factory() external pure override returns (address) {
+        return address(0);
+    }
+
     function exactInputSingle(ExactInputSingleParams calldata) external payable override returns (uint256) {
         revert("V3_ROUTER_MUST_NOT_BE_CALLED_ON_V4");
     }
@@ -65,6 +69,10 @@ contract BuybackV4StrictDummyV3Router is ISwapRouter02 {
 
 contract BuybackV4FallbackV3Router is ISwapRouter02 {
     uint256 public nextAmountOut;
+
+    function factory() external pure override returns (address) {
+        return address(0);
+    }
 
     function setNextAmountOut(uint256 out) external {
         nextAmountOut = out;
@@ -160,8 +168,8 @@ contract PourBuybackVaultV4Test is Test {
 
         poolManager = IPoolManager(deployCode("PoolManager.sol:PoolManager", abi.encode(address(this))));
         seeder = new BuybackV4LiquiditySeeder(poolManager);
-        registry = new AssetRegistry(governance, address(poolManager));
         strictWhype = new BuybackV4StrictDummyWHYPE();
+        registry = new AssetRegistry(governance, address(poolManager), makeAddr("v3Factory"), address(strictWhype));
         strictV3Router = new BuybackV4StrictDummyV3Router();
 
         vault = new PourBuybackVault(

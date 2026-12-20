@@ -97,6 +97,10 @@ contract MockSwapRouter02 is ISwapRouter02 {
         enforceMinOut = true;
     }
 
+    function factory() external pure override returns (address) {
+        return address(0);
+    }
+
     function exactInputSingle(ExactInputSingleParams calldata params)
         external
         payable
@@ -124,12 +128,21 @@ contract MockSwapRouter02 is ISwapRouter02 {
 contract MockV3TwapPool {
     address public token0;
     address public token1;
+    uint24 public fee = 3000;
     int56 public tickCumulativeOlder;
     int56 public tickCumulativeNow;
 
     constructor(address token0_, address token1_) {
         token0 = token0_;
         token1 = token1_;
+    }
+
+    function setFee(uint24 fee_) external {
+        fee = fee_;
+    }
+
+    function slot0() external pure returns (uint160, int24, uint16, uint16, uint16, uint8, bool) {
+        return (1 << 96, 0, 0, 64, 64, 0, true);
     }
 
     function setTickCumulatives(int56 older, int56 latest) external {
@@ -147,6 +160,20 @@ contract MockV3TwapPool {
         secondsPerLiquidityCumulativeX128s = new uint160[](2);
         tickCumulatives[0] = tickCumulativeOlder;
         tickCumulatives[1] = tickCumulativeNow;
+    }
+}
+
+contract MockV3Factory {
+    mapping(address token0 => mapping(address token1 => mapping(uint24 fee => address pool))) private _pools;
+
+    function setPool(address tokenA, address tokenB, uint24 fee, address pool) external {
+        (address t0, address t1) = tokenA < tokenB ? (tokenA, tokenB) : (tokenB, tokenA);
+        _pools[t0][t1][fee] = pool;
+    }
+
+    function getPool(address tokenA, address tokenB, uint24 fee) external view returns (address) {
+        (address t0, address t1) = tokenA < tokenB ? (tokenA, tokenB) : (tokenB, tokenA);
+        return _pools[t0][t1][fee];
     }
 }
 
@@ -203,6 +230,7 @@ contract HardAssetDividendVaultTest is Test {
     address internal constant DEAD = 0x000000000000000000000000000000000000dEaD;
 
     AssetRegistry internal registry;
+    MockV3Factory internal v3Factory;
     MemeToken internal tokenImpl;
     MockWHYPE internal whype;
     MockSwapRouter02 internal router;
@@ -236,9 +264,10 @@ contract HardAssetDividendVaultTest is Test {
     function setUp() public {
         vm.warp(1_750_000_000);
 
-        registry = new AssetRegistry(governance, poolManager);
-        tokenImpl = new MemeToken();
+        v3Factory = new MockV3Factory();
         whype = new MockWHYPE();
+        registry = new AssetRegistry(governance, poolManager, address(v3Factory), address(whype));
+        tokenImpl = new MemeToken();
         router = new MockSwapRouter02();
 
         // Realistic multi-decimal assets matching live Elysium deployments.
@@ -753,6 +782,7 @@ contract HardAssetDividendVaultTest is Test {
     function test_24h_stalled_emergency_fallback_requires_twap_bound_and_prevents_griefing() public {
         // Case A: token0 = WHYPE, token1 = wNVDAx, positive mean tick (+23027 -> price ~= 10.0x).
         MockV3TwapPool twapPoolForward = new MockV3TwapPool(address(whype), address(wNVDAx));
+        v3Factory.setPool(address(whype), address(wNVDAx), 3000, address(twapPoolForward));
         int24 forwardTick = 23_027;
         twapPoolForward.setTickCumulatives(0, int56(forwardTick) * int56(uint56(vault.EMERGENCY_TWAP_SECONDS())));
 
@@ -845,6 +875,7 @@ contract HardAssetDividendVaultTest is Test {
         // Case B: reverse token ordering (token0 = xaut0, token1 = WHYPE) with negative tick floor division!
         // tickCumulativesDelta = -1800 * 23027 - 1 => floor meanTick = -23028.
         MockV3TwapPool twapPoolReverse = new MockV3TwapPool(address(xaut0), address(whype));
+        v3Factory.setPool(address(xaut0), address(whype), 3000, address(twapPoolReverse));
         int56 negDelta = -(int56(23_027) * int56(uint56(vault.EMERGENCY_TWAP_SECONDS()))) - 1;
         twapPoolReverse.setTickCumulatives(0, negDelta);
 
@@ -1100,6 +1131,8 @@ contract HardAssetDividendVaultTest is Test {
         // Configure explicit Uniswap V3 pair route for (USDC 6-dec -> EQSPCX 8-dec).
         // Suppose 1 USDC (1e6) = 0.02 EQSPCX (2e6 raw units) => price = 2.0 in raw units => tick = 6931.
         MockV3TwapPool usdcSpcxPool = new MockV3TwapPool(address(usdc), address(eqspcx));
+        usdcSpcxPool.setFee(500);
+        v3Factory.setPool(address(usdc), address(eqspcx), 500, address(usdcSpcxPool));
         int24 pairTick = 6931;
         usdcSpcxPool.setTickCumulatives(0, int56(pairTick) * int56(uint56(vault.EMERGENCY_TWAP_SECONDS())));
 
@@ -1283,6 +1316,7 @@ contract HardAssetDividendVaultTest is Test {
     {
         // Configure TWAP pool for emergency conversion.
         MockV3TwapPool twapPool = new MockV3TwapPool(address(whype), address(wNVDAx));
+        v3Factory.setPool(address(whype), address(wNVDAx), 3000, address(twapPool));
         int24 meanTick = 23_027;
         twapPool.setTickCumulatives(0, int56(meanTick) * int56(uint56(vault.EMERGENCY_TWAP_SECONDS())));
 
@@ -1479,5 +1513,78 @@ contract HardAssetDividendVaultTest is Test {
         vm.prank(launchHook);
         vm.expectRevert(PourErrors.ValueMismatch.selector);
         vault.accrueQuote{value: 1 wei}(address(ercToken), 100e6);
+    }
+
+    function test_keeper_rotation_timelock_cancel_and_emergency_revoke() public {
+        address newKeeper = makeAddr("newKeeper");
+        address altKeeper = makeAddr("altKeeper");
+        MemeToken token = _deployAndRegisterToken("Timelock Div", "TLDIV", address(0), address(wNVDAx));
+        vm.prank(poolManager);
+        token.transfer(alice, 100_000_000 ether);
+        _accrueNative(address(token), 5 ether);
+        router.setNextAmountOut(50 ether, true);
+
+        // Unauthorized callers cannot propose, execute, cancel, or emergency revoke.
+        vm.prank(stranger);
+        vm.expectRevert(PourErrors.Unauthorized.selector);
+        vault.proposeKeeper(newKeeper);
+
+        vm.prank(governance);
+        vm.expectRevert(PourErrors.ZeroAddress.selector);
+        vault.proposeKeeper(address(0));
+
+        // Governance proposes newKeeper -> 24h timelock required.
+        uint40 expectedReadyAt = uint40(block.timestamp + vault.KEEPER_ROTATION_TIMELOCK());
+        vm.expectEmit(true, false, false, true);
+        emit HardAssetDividendVault.KeeperProposed(newKeeper, expectedReadyAt);
+        vm.prank(governance);
+        vault.proposeKeeper(newKeeper);
+        assertEq(vault.pendingKeeper(), newKeeper);
+        assertEq(vault.keeperReadyAt(), expectedReadyAt);
+
+        // Executing before 24h reverts CooldownActive.
+        skip(vault.KEEPER_ROTATION_TIMELOCK() - 1);
+        vm.prank(governance);
+        vm.expectRevert(PourErrors.CooldownActive.selector);
+        vault.executeKeeperRotation();
+
+        // Cancel clears the pending proposal and blocks execution.
+        vm.expectEmit(true, false, false, false);
+        emit HardAssetDividendVault.KeeperProposalCancelled(newKeeper);
+        vm.prank(governance);
+        vault.cancelKeeperProposal();
+        assertEq(vault.pendingKeeper(), address(0));
+        assertEq(vault.keeperReadyAt(), 0);
+        vm.prank(governance);
+        vm.expectRevert(PourErrors.ZeroAddress.selector);
+        vault.executeKeeperRotation();
+
+        // Re-propose altKeeper, wait full 24h, and execute rotation.
+        vm.prank(governance);
+        vault.proposeKeeper(altKeeper);
+        skip(vault.KEEPER_ROTATION_TIMELOCK());
+        vm.expectEmit(true, true, false, false);
+        emit HardAssetDividendVault.KeeperUpdated(keeper, altKeeper);
+        vm.prank(governance);
+        vault.executeKeeperRotation();
+        assertEq(vault.keeper(), altKeeper);
+        assertEq(vault.pendingKeeper(), address(0));
+        assertEq(vault.keeperReadyAt(), 0);
+
+        // Queue another proposal, then emergency-revoke the active keeper instantaneously.
+        vm.prank(governance);
+        vault.proposeKeeper(newKeeper);
+        vm.expectEmit(true, true, false, false);
+        emit HardAssetDividendVault.KeeperUpdated(altKeeper, address(0));
+        vm.prank(governance);
+        vault.emergencyRevokeKeeper();
+        assertEq(vault.keeper(), address(0));
+        assertEq(vault.pendingKeeper(), address(0));
+        assertEq(vault.keeperReadyAt(), 0);
+
+        // Compromised keeper is immediately blocked from convertAndDistribute.
+        vm.prank(altKeeper);
+        vm.expectRevert(PourErrors.Unauthorized.selector);
+        vault.convertAndDistribute(address(token), 5 ether, 1, vm.getBlockTimestamp() + 60);
     }
 }

@@ -17,6 +17,9 @@ contract HardAssetFiller is IHardAssetFiller, ReentrancyGuard {
     /// @notice Hard protocol ceiling on filler spread in basis points (3%).
     uint16 public constant MAX_SPREAD_BPS = 300;
 
+    /// @notice Maximum relative move a keeper may apply to an existing non-zero rate per update (15%).
+    uint16 public constant MAX_KEEPER_RATE_MOVE_BPS = 1500;
+
     /// @dev Basis points denominator (100%).
     uint256 private constant BPS_DENOMINATOR = 10_000;
 
@@ -200,6 +203,17 @@ contract HardAssetFiller is IHardAssetFiller, ReentrancyGuard {
         RateBounds memory bounds = rateBounds[quoteAsset][rewardAsset];
         if (bounds.minRateE18 == 0 || rewardPerQuoteE18 < bounds.minRateE18 || rewardPerQuoteE18 > bounds.maxRateE18) {
             revert PourErrors.InvalidImpactCap();
+        }
+
+        if (msg.sender == keeper && msg.sender != governance) {
+            uint256 prevRate = rates[quoteAsset][rewardAsset].rewardPerQuoteE18;
+            if (prevRate > 0) {
+                uint256 delta =
+                    rewardPerQuoteE18 > prevRate ? rewardPerQuoteE18 - prevRate : prevRate - rewardPerQuoteE18;
+                if (delta > FullMath.mulDiv(prevRate, MAX_KEEPER_RATE_MOVE_BPS, BPS_DENOMINATOR)) {
+                    revert PourErrors.InvalidImpactCap();
+                }
+            }
         }
 
         rates[quoteAsset][rewardAsset] = RateConfig({

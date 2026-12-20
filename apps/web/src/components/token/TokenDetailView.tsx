@@ -618,13 +618,26 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
               {livePrice.isFresh && priceAge ? ` · ${priceAge}` : ''}
             </span>
           )}
-          <span className="pour-mono text-xs font-semibold text-[var(--ink2)]">
-            {formatBps(token.totalFeeBps)} swap fee · MC{' '}
-            {formatUsdForAsset(token.marketCapUsd, token.quoteAsset, livePrice, { compact: true })}{' '}
-            · 24h{' '}
-            {historyUnavailable
-              ? '—'
-              : formatUsdForAsset(token.volume24hUsd, token.quoteAsset, livePrice, { compact: true })}
+          <span className="inline-flex flex-wrap items-center gap-2 pour-mono text-xs font-semibold text-[var(--ink2)]">
+            <span>{formatBps(token.totalFeeBps)} swap fee</span>
+            <span
+              data-testid="token-fee-lock-badge"
+              className={
+                token.feeLocked
+                  ? 'rounded-full border border-[var(--up)]/35 bg-[var(--up)]/10 px-2 py-0.5 text-[10px] font-semibold text-[var(--up)]'
+                  : 'rounded-full border border-[var(--line)] bg-[var(--raise)] px-2 py-0.5 text-[10px] font-semibold text-[var(--ink2)]'
+              }
+            >
+              {token.feeLocked ? 'Fee locked' : 'Fee mutable'}
+            </span>
+            <span>
+              · MC{' '}
+              {formatUsdForAsset(token.marketCapUsd, token.quoteAsset, livePrice, { compact: true })}{' '}
+              · 24h{' '}
+              {historyUnavailable
+                ? '—'
+                : formatUsdForAsset(token.volume24hUsd, token.quoteAsset, livePrice, { compact: true })}
+            </span>
           </span>
         </div>
       </div>

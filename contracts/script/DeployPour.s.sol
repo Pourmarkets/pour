@@ -19,7 +19,13 @@ import {ReferralVault} from "../src/ReferralVault.sol";
 import {SocialFeeVault} from "../src/SocialFeeVault.sol";
 import {ZapRouter} from "../src/ZapRouter.sol";
 import {MontraRegistryAdapter} from "../src/adapters/MontraRegistryAdapter.sol";
-import {AssetConfig, IMontraRegistry, PairRoute, RouteVenue} from "../src/interfaces/IPourInterfaces.sol";
+import {
+    AssetConfig,
+    IMontraRegistry,
+    ISwapRouter02,
+    PairRoute,
+    RouteVenue
+} from "../src/interfaces/IPourInterfaces.sol";
 import {PourErrors} from "../src/libraries/PourErrors.sol";
 import {PourLens} from "../src/periphery/PourLens.sol";
 
@@ -81,153 +87,122 @@ contract DeployPour is Script {
     address public constant ELYSIUM_EQQQQ = 0x6c4a8a4712c8dEB7d14b97A35c6e96d2e83aE1b7;
 
     // Governance safety collars for HardAssetFiller Gold (XAUt0, 6 dec) conversions.
-    // HYPE (18 dec) -> XAUt0 (6 dec): 0.0005 to 0.5 oz per HYPE.
-    uint256 public constant XAUT0_HYPE_MIN_RATE_E18 = 500;
-    uint256 public constant XAUT0_HYPE_MAX_RATE_E18 = 500_000;
-    // USDC (6 dec) -> XAUt0 (6 dec): $10,000/oz down to $1,000/oz.
-    uint256 public constant XAUT0_USDC_MIN_RATE_E18 = 1e14;
-    uint256 public constant XAUT0_USDC_MAX_RATE_E18 = 1e15;
+    // XAUt0 has zero live V4 pool on Elysium 99901; collar spans ~-25% / +30% around reference 10,000 raw/HYPE.
+    uint256 public constant XAUT0_HYPE_MIN_RATE_E18 = 7500;
+    uint256 public constant XAUT0_HYPE_MAX_RATE_E18 = 13_000;
+    // USDC (6 dec) -> XAUt0 (6 dec): ~-26% / +26% around 1.9e14 (~$5,263/oz).
+    uint256 public constant XAUT0_USDC_MIN_RATE_E18 = 14e13;
+    uint256 public constant XAUT0_USDC_MAX_RATE_E18 = 24e13;
 
     // Governance safety collars for HardAssetFiller HYPE -> Tier-3 reward conversions.
-    // Reference spot rates derived on Elysium 99901 block 22,694,147 using live Uniswap V4 HYPE/USDC
-    // (`0xb303...65cc`, HYPE = $58.85) and each asset's live Uniswap V4 ASSET/USDC pool on PoolManager.
-    // UETH (18 dec): $1,438.22 via V4 UETH/USDC (`0xb265...e576`, cross-checked Ramses UETH/WHYPE = 0.04094 UETH/HYPE).
-    // Spot ~= 0.04092 UETH/HYPE (4.09e16); collar 0.002 to 0.5 UETH per HYPE.
-    uint256 public constant UETH_HYPE_MIN_RATE_E18 = 0.002 ether;
-    uint256 public constant UETH_HYPE_MAX_RATE_E18 = 0.5 ether;
-    // EQNVDA (8 dec): $126.86 via V4 EQNVDA/USDC (`0xf07e...b082`).
-    // Spot ~= 0.4639 EQNVDA/HYPE (46,387,255); collar 0.02 to 5.0 EQNVDA per HYPE.
-    uint256 public constant EQNVDA_HYPE_MIN_RATE_E18 = 2_000_000;
-    uint256 public constant EQNVDA_HYPE_MAX_RATE_E18 = 500_000_000;
-    // EQANT (8 dec): $119.42 via V4 EQANT/USDC (`0xca64...0228`).
-    // Spot ~= 0.4928 EQANT/HYPE (49,277,060); collar 0.02 to 5.0 EQANT per HYPE.
-    uint256 public constant EQANT_HYPE_MIN_RATE_E18 = 2_000_000;
-    uint256 public constant EQANT_HYPE_MAX_RATE_E18 = 500_000_000;
-    // EQSPY (8 dec): $705.41 via V4 EQSPY/USDC (`0x2757...0517`).
-    // Spot ~= 0.0834 EQSPY/HYPE (8,342,070); collar 0.005 to 1.0 EQSPY per HYPE.
-    uint256 public constant EQSPY_HYPE_MIN_RATE_E18 = 500_000;
-    uint256 public constant EQSPY_HYPE_MAX_RATE_E18 = 100_000_000;
-    // EQQQQ (8 dec): $637.83 via V4 EQQQQ/USDC (`0x4231...c150`).
-    // Spot ~= 0.0923 EQQQQ/HYPE (9,225,963); collar 0.005 to 1.0 EQQQQ per HYPE.
-    uint256 public constant EQQQQ_HYPE_MIN_RATE_E18 = 500_000;
-    uint256 public constant EQQQQ_HYPE_MAX_RATE_E18 = 100_000_000;
+    // Tightened to ~+/-28-30% around live Elysium 99901 block 26,031,073 V4 spot rates (HYPE ~= $62.32).
+    // UETH (18 dec): spot ~= 47.40e15 wei/HYPE; collar [-28.3%, +28.7%].
+    uint256 public constant UETH_HYPE_MIN_RATE_E18 = 34e15;
+    uint256 public constant UETH_HYPE_MAX_RATE_E18 = 61e15;
+    // EQNVDA (8 dec): spot ~= 51,259,462 raw/HYPE; collar [-29.8%, +28.8%].
+    uint256 public constant EQNVDA_HYPE_MIN_RATE_E18 = 36_000_000;
+    uint256 public constant EQNVDA_HYPE_MAX_RATE_E18 = 66_000_000;
+    // EQANT (8 dec): spot ~= 47,709,590 raw/HYPE; collar [-28.7%, +30.0%].
+    uint256 public constant EQANT_HYPE_MIN_RATE_E18 = 34_000_000;
+    uint256 public constant EQANT_HYPE_MAX_RATE_E18 = 62_000_000;
+    // EQSPY (8 dec): spot ~= 8,984,415 raw/HYPE; collar [-28.8%, +28.0%].
+    uint256 public constant EQSPY_HYPE_MIN_RATE_E18 = 6_400_000;
+    uint256 public constant EQSPY_HYPE_MAX_RATE_E18 = 11_500_000;
+    // EQQQQ (8 dec): spot ~= 9,860,461 raw/HYPE; collar [-29.0%, +28.8%].
+    uint256 public constant EQQQQ_HYPE_MIN_RATE_E18 = 7_000_000;
+    uint256 public constant EQQQQ_HYPE_MAX_RATE_E18 = 12_700_000;
 
     // Governance safety collars for HardAssetFiller USDC (6 dec) -> Tier-3 reward conversions.
-    // Reference spot rates derived on Elysium 99901 block 22,712,017 from each asset's live Uniswap V4 ASSET/USDC pool.
-    // UETH (18 dec): $1,440.61 via V4 UETH/USDC (`0xb265...e576`).
-    // Spot ~= 6.9415e26 wei UETH per 1e18 raw USDC; collar 2.5e26 ($4,000/UETH) to 3e27 ($333/UETH).
-    uint256 public constant UETH_USDC_MIN_RATE_E18 = 25e25;
-    uint256 public constant UETH_USDC_MAX_RATE_E18 = 3e27;
-    // EQNVDA (8 dec): $126.86 via V4 EQNVDA/USDC (`0xf07e...b082`).
-    // Spot ~= 7.8829e17 raw EQNVDA per 1e18 raw USDC; collar 3e17 ($333/share) to 3.2e18 ($31.25/share).
-    uint256 public constant EQNVDA_USDC_MIN_RATE_E18 = 3e17;
-    uint256 public constant EQNVDA_USDC_MAX_RATE_E18 = 32e17;
-    // EQANT (8 dec): $119.42 via V4 EQANT/USDC (`0xca64...0228`).
-    // Spot ~= 8.3739e17 raw EQANT per 1e18 raw USDC; collar 3.3e17 ($303/share) to 3.4e18 ($29.41/share).
-    uint256 public constant EQANT_USDC_MIN_RATE_E18 = 33e16;
-    uint256 public constant EQANT_USDC_MAX_RATE_E18 = 34e17;
-    // EQSPY (8 dec): $705.41 via V4 EQSPY/USDC (`0x2757...0517`).
-    // Spot ~= 1.4176e17 raw EQSPY per 1e18 raw USDC; collar 5.5e16 ($1,818/share) to 5.7e17 ($175/share).
-    uint256 public constant EQSPY_USDC_MIN_RATE_E18 = 55e15;
-    uint256 public constant EQSPY_USDC_MAX_RATE_E18 = 57e16;
-    // EQQQQ (8 dec): $637.83 via V4 EQQQQ/USDC (`0x4231...c150`).
-    // Spot ~= 1.5678e17 raw EQQQQ per 1e18 raw USDC; collar 6e16 ($1,667/share) to 6.3e17 ($159/share).
-    uint256 public constant EQQQQ_USDC_MIN_RATE_E18 = 6e16;
-    uint256 public constant EQQQQ_USDC_MAX_RATE_E18 = 63e16;
+    // Tightened to ~+/-28-30% around live Elysium 99901 block 26,031,073 V4 spot rates.
+    // UETH (18 dec): spot ~= 7.60e26; collar [-29.0%, +28.9%].
+    uint256 public constant UETH_USDC_MIN_RATE_E18 = 54e25;
+    uint256 public constant UETH_USDC_MAX_RATE_E18 = 98e25;
+    // EQNVDA (8 dec): spot ~= 8.22e17; collar [-28.3%, +28.9%].
+    uint256 public constant EQNVDA_USDC_MIN_RATE_E18 = 59e16;
+    uint256 public constant EQNVDA_USDC_MAX_RATE_E18 = 106e16;
+    // EQANT (8 dec): spot ~= 7.65e17; collar [-28.1%, +28.0%].
+    uint256 public constant EQANT_USDC_MIN_RATE_E18 = 55e16;
+    uint256 public constant EQANT_USDC_MAX_RATE_E18 = 98e16;
+    // EQSPY (8 dec): spot ~= 1.44e17; collar [-29.2%, +28.3%].
+    uint256 public constant EQSPY_USDC_MIN_RATE_E18 = 102e15;
+    uint256 public constant EQSPY_USDC_MAX_RATE_E18 = 185e15;
+    // EQQQQ (8 dec): spot ~= 1.58e17; collar [-29.2%, +29.6%].
+    uint256 public constant EQQQQ_USDC_MIN_RATE_E18 = 112e15;
+    uint256 public constant EQQQQ_USDC_MAX_RATE_E18 = 205e15;
 
     // Governance safety collars for HardAssetFiller conversions of Bitcoin (UBTC), core V4-liquid crypto (KNTQ, kHYPE),
-    // and all Tier-2/Tier-3 tokenized equities whose live Elysium liquidity sits on Uniswap V4 PoolManager (`0xE2e1...23F1`)
-    // rather than canonical Uniswap V3 (`0x1707...a9f`).
-    // Reference spot rates derived on Elysium 99901 block 25,618,135 using live V4 HYPE/USDC (`0xb303...65cc`, HYPE = $62.29)
-    // and each asset's live active Uniswap V4 pool on PoolManager.
+    // and Tier-2/Tier-3 tokenized equities, tightened to ~+/-28-30% around live Elysium 99901 block 26,031,073 V4 spots.
     //
-    // UBTC (8 dec): $44,811.85 via V4 UBTC/USDC (`0xbad8...af6c`, cross-checked V4 UBTC/HYPE `0xf842...bd75` = $44,823.62).
-    // HYPE -> UBTC spot ~= 138,993 (0.00139 BTC/HYPE); collar 10,000 (0.0001) to 2,000,000 (0.02 BTC/HYPE).
-    // USDC -> UBTC spot ~= 2.2316e15; collar 4e14 ($250k/BTC) to 1e16 ($10k/BTC).
-    uint256 public constant UBTC_HYPE_MIN_RATE_E18 = 10_000;
-    uint256 public constant UBTC_HYPE_MAX_RATE_E18 = 2_000_000;
-    uint256 public constant UBTC_USDC_MIN_RATE_E18 = 4e14;
-    uint256 public constant UBTC_USDC_MAX_RATE_E18 = 1e16;
-    // KNTQ (18 dec): $0.1659 via V4 KNTQ/USDC (`0xc22f...fd59`, cross-checked V4 KNTQ/HYPE `0xf9b8...6c8a` = $0.1663).
-    // HYPE -> KNTQ spot ~= 375.45 KNTQ/HYPE; collar 20 to 5,000 KNTQ/HYPE.
-    // USDC -> KNTQ spot ~= 6.028e30; collar 5e29 ($2.00) to 5e31 ($0.02).
-    uint256 public constant KNTQ_HYPE_MIN_RATE_E18 = 20 ether;
-    uint256 public constant KNTQ_HYPE_MAX_RATE_E18 = 5000 ether;
-    uint256 public constant KNTQ_USDC_MIN_RATE_E18 = 5e29;
-    uint256 public constant KNTQ_USDC_MAX_RATE_E18 = 5e31;
-    // kHYPE (18 dec): $64.06 via V4 kHYPE/WHYPE (`0x890f...740c`, 0.9724 kHYPE/HYPE).
-    // HYPE -> kHYPE spot ~= 0.9724 kHYPE/HYPE; collar 0.5 to 1.5 kHYPE/HYPE.
-    // USDC -> kHYPE spot ~= 1.561e28; collar 2e27 ($500) to 1e29 ($10).
-    uint256 public constant KHYPE_HYPE_MIN_RATE_E18 = 0.5 ether;
-    uint256 public constant KHYPE_HYPE_MAX_RATE_E18 = 1.5 ether;
-    uint256 public constant KHYPE_USDC_MIN_RATE_E18 = 2e27;
-    uint256 public constant KHYPE_USDC_MAX_RATE_E18 = 1e29;
-    // wNVDAx (18 dec): $118.74 via V4 wNVDAx/USDC (`0x6547...f7bc`).
-    // HYPE -> wNVDAx spot ~= 0.5246; collar 0.02 to 5.0. USDC -> wNVDAx spot ~= 8.422e27; collar 3e27 ($333) to 3.2e28 ($31.25).
-    uint256 public constant WNVDAX_HYPE_MIN_RATE_E18 = 0.02 ether;
-    uint256 public constant WNVDAX_HYPE_MAX_RATE_E18 = 5 ether;
-    uint256 public constant WNVDAX_USDC_MIN_RATE_E18 = 3e27;
-    uint256 public constant WNVDAX_USDC_MAX_RATE_E18 = 32e27;
-    // EQSPCX (8 dec): $148.35 via V4 EQSPCX/USDC (`0x8933...5eea`).
-    // HYPE -> EQSPCX spot ~= 41,985,429; collar 0.02 to 5.0. USDC -> EQSPCX spot ~= 6.741e17; collar 2.5e17 ($400) to 2.8e18 ($35.71).
-    uint256 public constant EQSPCX_HYPE_MIN_RATE_E18 = 2_000_000;
-    uint256 public constant EQSPCX_HYPE_MAX_RATE_E18 = 500_000_000;
-    uint256 public constant EQSPCX_USDC_MIN_RATE_E18 = 25e16;
-    uint256 public constant EQSPCX_USDC_MAX_RATE_E18 = 28e17;
-    // wSPYx (18 dec): $690.38 via V4 wSPYx/USDC (`0x2bd3...7d43`).
-    // HYPE -> wSPYx spot ~= 0.0902; collar 0.005 to 1.0. USDC -> wSPYx spot ~= 1.448e27; collar 5.5e26 ($1,818) to 5.7e27 ($175).
-    uint256 public constant WSPYX_HYPE_MIN_RATE_E18 = 0.005 ether;
-    uint256 public constant WSPYX_HYPE_MAX_RATE_E18 = 1 ether;
-    uint256 public constant WSPYX_USDC_MIN_RATE_E18 = 55e25;
-    uint256 public constant WSPYX_USDC_MAX_RATE_E18 = 57e26;
-    // EQTSLA (8 dec): $365.31 via V4 EQTSLA/USDC (`0xef31...85cb`).
-    // HYPE -> EQTSLA spot ~= 17,050,133; collar 0.01 to 2.0. USDC -> EQTSLA spot ~= 2.737e17; collar 1e17 ($1,000) to 1.1e18 ($90.91).
-    uint256 public constant EQTSLA_HYPE_MIN_RATE_E18 = 1_000_000;
-    uint256 public constant EQTSLA_HYPE_MAX_RATE_E18 = 200_000_000;
-    uint256 public constant EQTSLA_USDC_MIN_RATE_E18 = 1e17;
-    uint256 public constant EQTSLA_USDC_MAX_RATE_E18 = 11e17;
-    // wQQQx (18 dec): $628.78 via V4 wQQQx/USDC (`0xa5b5...880b`).
-    // HYPE -> wQQQx spot ~= 0.0991; collar 0.005 to 1.0. USDC -> wQQQx spot ~= 1.590e27; collar 6e26 ($1,667) to 6.3e27 ($159).
-    uint256 public constant WQQQX_HYPE_MIN_RATE_E18 = 0.005 ether;
-    uint256 public constant WQQQX_HYPE_MAX_RATE_E18 = 1 ether;
-    uint256 public constant WQQQX_USDC_MIN_RATE_E18 = 6e26;
-    uint256 public constant WQQQX_USDC_MAX_RATE_E18 = 63e26;
-    // EQAAPL (8 dec): $330.52 via V4 EQAAPL/USDC (`0x4fba...8a99`).
-    // HYPE -> EQAAPL spot ~= 18,844,494; collar 0.01 to 2.0. USDC -> EQAAPL spot ~= 3.025e17; collar 1.1e17 ($909) to 1.2e18 ($83.33).
-    uint256 public constant EQAAPL_HYPE_MIN_RATE_E18 = 1_000_000;
-    uint256 public constant EQAAPL_HYPE_MAX_RATE_E18 = 200_000_000;
-    uint256 public constant EQAAPL_USDC_MIN_RATE_E18 = 11e16;
-    uint256 public constant EQAAPL_USDC_MAX_RATE_E18 = 12e17;
-    // EQAMZN (8 dec): $252.78 via V4 EQAMZN/USDC (`0x14b3...2b5d`).
-    // HYPE -> EQAMZN spot ~= 24,640,647; collar 0.01 to 3.0. USDC -> EQAMZN spot ~= 3.956e17; collar 1.5e17 ($667) to 1.6e18 ($62.50).
-    uint256 public constant EQAMZN_HYPE_MIN_RATE_E18 = 1_000_000;
-    uint256 public constant EQAMZN_HYPE_MAX_RATE_E18 = 300_000_000;
-    uint256 public constant EQAMZN_USDC_MIN_RATE_E18 = 15e16;
-    uint256 public constant EQAMZN_USDC_MAX_RATE_E18 = 16e17;
-    // EQGOOG (8 dec): $264.58 via V4 EQGOOG/USDC (`0xc006...7d49`).
-    // HYPE -> EQGOOG spot ~= 23,541,113; collar 0.01 to 3.0. USDC -> EQGOOG spot ~= 3.780e17; collar 1.4e17 ($714) to 1.5e18 ($66.67).
-    uint256 public constant EQGOOG_HYPE_MIN_RATE_E18 = 1_000_000;
-    uint256 public constant EQGOOG_HYPE_MAX_RATE_E18 = 300_000_000;
-    uint256 public constant EQGOOG_USDC_MIN_RATE_E18 = 14e16;
-    uint256 public constant EQGOOG_USDC_MAX_RATE_E18 = 15e17;
-    // EQMETA (8 dec): $659.92 via V4 EQMETA/USDC (`0x2b9e...3f0d`).
-    // HYPE -> EQMETA spot ~= 9,438,359; collar 0.005 to 1.0. USDC -> EQMETA spot ~= 1.515e17; collar 5.5e16 ($1,818) to 6e17 ($167).
-    uint256 public constant EQMETA_HYPE_MIN_RATE_E18 = 500_000;
-    uint256 public constant EQMETA_HYPE_MAX_RATE_E18 = 100_000_000;
-    uint256 public constant EQMETA_USDC_MIN_RATE_E18 = 55e15;
-    uint256 public constant EQMETA_USDC_MAX_RATE_E18 = 6e17;
-    // EQMSFT (8 dec): $425.75 via V4 EQMSFT/USDC (`0x6c51...9938`).
-    // HYPE -> EQMSFT spot ~= 14,629,487; collar 0.008 to 2.0. USDC -> EQMSFT spot ~= 2.349e17; collar 9e16 ($1,111) to 9.5e17 ($105).
-    uint256 public constant EQMSFT_HYPE_MIN_RATE_E18 = 800_000;
-    uint256 public constant EQMSFT_HYPE_MAX_RATE_E18 = 200_000_000;
-    uint256 public constant EQMSFT_USDC_MIN_RATE_E18 = 9e16;
-    uint256 public constant EQMSFT_USDC_MAX_RATE_E18 = 95e16;
-    // EQMU (8 dec): $754.65 via V4 EQMU/USDC (`0xf695...e9e5`).
-    // HYPE -> EQMU spot ~= 8,253,554; collar 0.004 to 1.0. USDC -> EQMU spot ~= 1.325e17; collar 5e16 ($2,000) to 5.5e17 ($182).
-    uint256 public constant EQMU_HYPE_MIN_RATE_E18 = 400_000;
-    uint256 public constant EQMU_HYPE_MAX_RATE_E18 = 100_000_000;
-    uint256 public constant EQMU_USDC_MIN_RATE_E18 = 5e16;
-    uint256 public constant EQMU_USDC_MAX_RATE_E18 = 55e16;
+    // UBTC (8 dec): HYPE spot ~= 145,493 [-27.8%, +29.2%]; USDC spot ~= 2.334e15 [-29.3%, +28.5%].
+    uint256 public constant UBTC_HYPE_MIN_RATE_E18 = 105_000;
+    uint256 public constant UBTC_HYPE_MAX_RATE_E18 = 188_000;
+    uint256 public constant UBTC_USDC_MIN_RATE_E18 = 165e13;
+    uint256 public constant UBTC_USDC_MAX_RATE_E18 = 300e13;
+    // KNTQ (18 dec): HYPE spot ~= 375.97 ether [-28.2%, +29.0%]; USDC spot ~= 6.032e30 [-28.7%, +29.3%].
+    uint256 public constant KNTQ_HYPE_MIN_RATE_E18 = 270 ether;
+    uint256 public constant KNTQ_HYPE_MAX_RATE_E18 = 485 ether;
+    uint256 public constant KNTQ_USDC_MIN_RATE_E18 = 43e29;
+    uint256 public constant KNTQ_USDC_MAX_RATE_E18 = 78e29;
+    // kHYPE (18 dec): HYPE spot ~= 0.9724 ether [-28.0%, +28.6%]; USDC spot ~= 1.560e28 [-29.5%, +28.2%].
+    uint256 public constant KHYPE_HYPE_MIN_RATE_E18 = 0.7 ether;
+    uint256 public constant KHYPE_HYPE_MAX_RATE_E18 = 1.25 ether;
+    uint256 public constant KHYPE_USDC_MIN_RATE_E18 = 11e27;
+    uint256 public constant KHYPE_USDC_MAX_RATE_E18 = 20e27;
+    // wNVDAx (18 dec): HYPE spot ~= 0.5187 ether [-28.7%, +29.2%]; USDC spot ~= 8.321e27 [-27.9%, +28.6%].
+    uint256 public constant WNVDAX_HYPE_MIN_RATE_E18 = 0.37 ether;
+    uint256 public constant WNVDAX_HYPE_MAX_RATE_E18 = 0.67 ether;
+    uint256 public constant WNVDAX_USDC_MIN_RATE_E18 = 6e27;
+    uint256 public constant WNVDAX_USDC_MAX_RATE_E18 = 107e26;
+    // EQSPCX (8 dec): HYPE spot ~= 42,609,971 [-29.6%, +29.1%]; USDC spot ~= 6.836e17 [-28.3%, +28.7%].
+    uint256 public constant EQSPCX_HYPE_MIN_RATE_E18 = 30_000_000;
+    uint256 public constant EQSPCX_HYPE_MAX_RATE_E18 = 55_000_000;
+    uint256 public constant EQSPCX_USDC_MIN_RATE_E18 = 49e16;
+    uint256 public constant EQSPCX_USDC_MAX_RATE_E18 = 88e16;
+    // wSPYx (18 dec): HYPE spot ~= 0.08977 ether [-28.7%, +29.2%]; USDC spot ~= 1.440e27 [-29.2%, +29.1%].
+    uint256 public constant WSPYX_HYPE_MIN_RATE_E18 = 0.064 ether;
+    uint256 public constant WSPYX_HYPE_MAX_RATE_E18 = 0.116 ether;
+    uint256 public constant WSPYX_USDC_MIN_RATE_E18 = 102e25;
+    uint256 public constant WSPYX_USDC_MAX_RATE_E18 = 186e25;
+    // EQTSLA (8 dec): HYPE spot ~= 17,164,752 [-28.9%, +28.2%]; USDC spot ~= 2.754e17 [-29.2%, +28.9%].
+    uint256 public constant EQTSLA_HYPE_MIN_RATE_E18 = 12_200_000;
+    uint256 public constant EQTSLA_HYPE_MAX_RATE_E18 = 22_000_000;
+    uint256 public constant EQTSLA_USDC_MIN_RATE_E18 = 195e15;
+    uint256 public constant EQTSLA_USDC_MAX_RATE_E18 = 355e15;
+    // wQQQx (18 dec): HYPE spot ~= 0.09839 ether [-28.9%, +29.1%]; USDC spot ~= 1.579e27 [-29.0%, +29.9%].
+    uint256 public constant WQQQX_HYPE_MIN_RATE_E18 = 0.07 ether;
+    uint256 public constant WQQQX_HYPE_MAX_RATE_E18 = 0.127 ether;
+    uint256 public constant WQQQX_USDC_MIN_RATE_E18 = 112e25;
+    uint256 public constant WQQQX_USDC_MAX_RATE_E18 = 205e25;
+    // EQAAPL (8 dec): HYPE spot ~= 19,008,874 [-29.0%, +28.9%]; USDC spot ~= 3.050e17 [-29.5%, +29.5%].
+    uint256 public constant EQAAPL_HYPE_MIN_RATE_E18 = 13_500_000;
+    uint256 public constant EQAAPL_HYPE_MAX_RATE_E18 = 24_500_000;
+    uint256 public constant EQAAPL_USDC_MIN_RATE_E18 = 215e15;
+    uint256 public constant EQAAPL_USDC_MAX_RATE_E18 = 395e15;
+    // EQAMZN (8 dec): HYPE spot ~= 24,929,644 [-28.6%, +28.4%]; USDC spot ~= 4.000e17 [-28.7%, +28.8%].
+    uint256 public constant EQAMZN_HYPE_MIN_RATE_E18 = 17_800_000;
+    uint256 public constant EQAMZN_HYPE_MAX_RATE_E18 = 32_000_000;
+    uint256 public constant EQAMZN_USDC_MIN_RATE_E18 = 285e15;
+    uint256 public constant EQAMZN_USDC_MAX_RATE_E18 = 515e15;
+    // EQGOOG (8 dec): HYPE spot ~= 23,567,288 [-28.7%, +29.4%]; USDC spot ~= 3.781e17 [-28.6%, +29.6%].
+    uint256 public constant EQGOOG_HYPE_MIN_RATE_E18 = 16_800_000;
+    uint256 public constant EQGOOG_HYPE_MAX_RATE_E18 = 30_500_000;
+    uint256 public constant EQGOOG_USDC_MIN_RATE_E18 = 27e16;
+    uint256 public constant EQGOOG_USDC_MAX_RATE_E18 = 49e16;
+    // EQMETA (8 dec): HYPE spot ~= 9,336,888 [-28.2%, +28.5%]; USDC spot ~= 1.498e17 [-29.2%, +29.5%].
+    uint256 public constant EQMETA_HYPE_MIN_RATE_E18 = 6_700_000;
+    uint256 public constant EQMETA_HYPE_MAX_RATE_E18 = 12_000_000;
+    uint256 public constant EQMETA_USDC_MIN_RATE_E18 = 106e15;
+    uint256 public constant EQMETA_USDC_MAX_RATE_E18 = 194e15;
+    // EQMSFT (8 dec): HYPE spot ~= 14,645,948 [-28.3%, +29.7%]; USDC spot ~= 2.350e17 [-28.5%, +29.8%].
+    uint256 public constant EQMSFT_HYPE_MIN_RATE_E18 = 10_500_000;
+    uint256 public constant EQMSFT_HYPE_MAX_RATE_E18 = 19_000_000;
+    uint256 public constant EQMSFT_USDC_MIN_RATE_E18 = 168e15;
+    uint256 public constant EQMSFT_USDC_MAX_RATE_E18 = 305e15;
+    // EQMU (8 dec): HYPE spot ~= 7,951,347 [-28.3%, +29.5%]; USDC spot ~= 1.276e17 [-28.7%, +29.3%].
+    uint256 public constant EQMU_HYPE_MIN_RATE_E18 = 5_700_000;
+    uint256 public constant EQMU_HYPE_MAX_RATE_E18 = 10_300_000;
+    uint256 public constant EQMU_USDC_MIN_RATE_E18 = 91e15;
+    uint256 public constant EQMU_USDC_MAX_RATE_E18 = 165e15;
 
     uint128 public constant DEFAULT_POUR_BUYBACK_MAX_CLIP_HYPE = 50 ether;
     uint32 public constant DEFAULT_POUR_BUYBACK_COOLDOWN = 300;
@@ -264,6 +239,7 @@ contract DeployPour is Script {
         address saltSigner;
         address poolManager;
         address swapRouter02;
+        address v3Factory;
         address whype;
         address montraRegistry;
         address montraDirectory;
@@ -282,6 +258,7 @@ contract DeployPour is Script {
         address saltSigner;
         address poolManager;
         address swapRouter02;
+        address v3Factory;
         address whype;
         address montraRegistry;
         uint128 pourBuybackMaxClipHype;
@@ -336,7 +313,7 @@ contract DeployPour is Script {
 
     function _deployAndConfigure(DeployConfig memory cfg) internal returns (DeployedAddresses memory deployed) {
         // 1. Deploy independent core contracts and vaults.
-        AssetRegistry registry = new AssetRegistry(cfg.governance, cfg.poolManager);
+        AssetRegistry registry = new AssetRegistry(cfg.governance, cfg.poolManager, cfg.v3Factory, cfg.whype);
         MemeToken memeImpl = new MemeToken();
         ReferralVault referralVault = new ReferralVault();
         SocialFeeVault socialFeeVault = new SocialFeeVault(cfg.governance, cfg.oauthAttestor);
@@ -438,6 +415,7 @@ contract DeployPour is Script {
         input.pourBuybackCooldownSeconds =
             uint32(vm.envOr("POUR_BUYBACK_COOLDOWN", uint256(DEFAULT_POUR_BUYBACK_COOLDOWN)));
         input.saltSigner = vm.envOr("POUR_SALT_SIGNER", address(0));
+        input.v3Factory = vm.envOr("POUR_V3_FACTORY", address(0));
         input.requireSafe = vm.envOr("POUR_REQUIRE_SAFE", false);
 
         if (block.chainid == ELYSIUM_MAINNET_CHAIN_ID) {
@@ -489,6 +467,7 @@ contract DeployPour is Script {
             cfg.oauthAttestor = input.oauthAttestor;
             cfg.poolManager = input.poolManager != address(0) ? input.poolManager : ELYSIUM_POOL_MANAGER;
             cfg.swapRouter02 = input.swapRouter02 != address(0) ? input.swapRouter02 : ELYSIUM_SWAP_ROUTER_02;
+            cfg.v3Factory = input.v3Factory != address(0) ? input.v3Factory : ISwapRouter02(cfg.swapRouter02).factory();
             cfg.whype = input.whype != address(0) ? input.whype : ELYSIUM_WHYPE;
             // Auto-deploy canonical MontraRegistryAdapter against Elysium's Montra Protocol Directory when unset.
             if (input.montraRegistry != address(0)) {
@@ -517,6 +496,9 @@ contract DeployPour is Script {
             cfg.oauthAttestor = input.oauthAttestor != address(0) ? input.oauthAttestor : deployer;
             cfg.poolManager = input.poolManager;
             cfg.swapRouter02 = input.swapRouter02;
+            cfg.v3Factory = input.v3Factory != address(0)
+                ? input.v3Factory
+                : (cfg.swapRouter02.code.length > 0 ? ISwapRouter02(cfg.swapRouter02).factory() : address(0));
             cfg.whype = input.whype;
             cfg.montraRegistry = input.montraRegistry;
         } else {
@@ -527,6 +509,7 @@ contract DeployPour is Script {
             cfg.oauthAttestor = input.oauthAttestor != address(0) ? input.oauthAttestor : deployer;
             cfg.poolManager = _resolveOrDeployLocalStub(input.poolManager);
             cfg.swapRouter02 = _resolveOrDeployLocalStub(input.swapRouter02);
+            cfg.v3Factory = _resolveOrDeployLocalStub(input.v3Factory);
             cfg.whype = _resolveOrDeployLocalStub(input.whype);
             cfg.montraRegistry = _resolveOrDeployLocalStub(input.montraRegistry);
         }
@@ -534,7 +517,7 @@ contract DeployPour is Script {
         if (
             cfg.governance == address(0) || cfg.treasury == address(0) || cfg.keeper == address(0)
                 || cfg.oauthAttestor == address(0) || cfg.poolManager.code.length == 0
-                || cfg.swapRouter02.code.length == 0 || cfg.whype.code.length == 0
+                || cfg.swapRouter02.code.length == 0 || cfg.v3Factory.code.length == 0 || cfg.whype.code.length == 0
                 || cfg.montraRegistry.code.length == 0
         ) {
             revert PourErrors.ZeroAddress();
