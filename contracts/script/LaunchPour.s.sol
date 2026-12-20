@@ -3,6 +3,7 @@ pragma solidity 0.8.28;
 
 import {Script} from "forge-std/Script.sol";
 import {console2} from "forge-std/console2.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {FixedPoint96} from "@uniswap/v4-core/src/libraries/FixedPoint96.sol";
@@ -11,7 +12,7 @@ import {SqrtPriceMath} from "@uniswap/v4-core/src/libraries/SqrtPriceMath.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {Currency, CurrencyLibrary} from "@uniswap/v4-core/src/types/Currency.sol";
-import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
+import {PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {LaunchFactory} from "../src/LaunchFactory.sol";
 import {LaunchHook} from "../src/LaunchHook.sol";
@@ -85,9 +86,10 @@ contract LaunchPour is Script {
         bool confirmLaunch;
     }
 
-    /// @notice Dry-run and broadcast slippage quote for an optional HYPE-funded `$POUR` dev buy.
+    /// @notice Dry-run and broadcast slippage quote for an atomic HYPE-funded `$POUR` dev buy.
     struct DevBuyEstimate {
         uint256 expectedKntq;
+        uint256 minKntqOut;
         uint256 expectedPour;
         uint256 minPourOut;
     }
@@ -210,17 +212,34 @@ contract LaunchPour is Script {
         revert("POUR_LAUNCH:VANITY_SALT_NOT_FOUND");
     }
 
-    /// @notice Estimates expected KNTQ, expected `$POUR`, and slippage-protected `minPourOut` for a HYPE dev buy.
+    /// @notice Estimates Step (a) `HYPE -> KNTQ` and Step (b) atomic `launch()` `$POUR` dev buy bounds.
     function estimateDevBuy(ValidatedConfig memory cfg, address predictedToken)
         public
         view
         returns (DevBuyEstimate memory est)
     {
-        if (cfg.devBuyHype == 0) {
+        if (cfg.devBuyHype == 0 && cfg.devBuyQuote == 0) {
             return est;
         }
 
         LaunchFactory factory = LaunchFactory(payable(cfg.factory));
+        AssetConfig memory qCfg = factory.assetRegistry().getAssetConfig(cfg.quoteAsset);
+
+        if (cfg.devBuyHype == 0) {
+            est.expectedKntq = cfg.devBuyQuote;
+            est.minKntqOut = cfg.devBuyQuote;
+            uint256 netDirect =
+                FullMath.mulDiv(cfg.devBuyQuote, BPS_DENOMINATOR - uint256(cfg.totalFeeBps), BPS_DENOMINATOR);
+            est.expectedPour =
+                _estimateSingleSidedBuyOut(qCfg, factory.FIXED_SUPPLY(), predictedToken < cfg.quoteAsset, netDirect);
+            require(est.expectedPour > 0, "POUR_LAUNCH:ZERO_EXPECTED_POUR");
+            uint256 directMin =
+                FullMath.mulDiv(est.expectedPour, BPS_DENOMINATOR - uint256(cfg.devBuySlippageBps), BPS_DENOMINATOR);
+            est.minPourOut = cfg.minDevTokensOut > 0 ? cfg.minDevTokensOut : directMin;
+            require(est.minPourOut > 0, "POUR_LAUNCH:ZERO_MIN_POUR_OUT");
+            return est;
+        }
+
         IPoolManager pm = factory.poolManager();
         PoolKey memory hypeKntqKey = PoolKey({
             currency0: CurrencyLibrary.ADDRESS_ZERO,
@@ -246,14 +265,21 @@ contract LaunchPour is Script {
         }
         require(est.expectedKntq > 0, "POUR_LAUNCH:ZERO_EXPECTED_KNTQ");
 
+        est.minKntqOut =
+            FullMath.mulDiv(est.expectedKntq, BPS_DENOMINATOR - uint256(cfg.devBuySlippageBps), BPS_DENOMINATOR);
+        require(est.minKntqOut > 0, "POUR_LAUNCH:ZERO_MIN_KNTQ_OUT");
+
         uint256 netKntq = FullMath.mulDiv(est.expectedKntq, BPS_DENOMINATOR - uint256(cfg.totalFeeBps), BPS_DENOMINATOR);
-        AssetConfig memory qCfg = factory.assetRegistry().getAssetConfig(cfg.quoteAsset);
         est.expectedPour =
             _estimateSingleSidedBuyOut(qCfg, factory.FIXED_SUPPLY(), predictedToken < cfg.quoteAsset, netKntq);
         require(est.expectedPour > 0, "POUR_LAUNCH:ZERO_EXPECTED_POUR");
 
-        uint256 computedMin =
-            FullMath.mulDiv(est.expectedPour, BPS_DENOMINATOR - uint256(cfg.devBuySlippageBps), BPS_DENOMINATOR);
+        // Compute `minPourOut` from worst-case `minKntqOut` so Step (a) HYPE -> KNTQ slippage is built in.
+        uint256 netMinKntq =
+            FullMath.mulDiv(est.minKntqOut, BPS_DENOMINATOR - uint256(cfg.totalFeeBps), BPS_DENOMINATOR);
+        uint256 pourAtMinKntq =
+            _estimateSingleSidedBuyOut(qCfg, factory.FIXED_SUPPLY(), predictedToken < cfg.quoteAsset, netMinKntq);
+        uint256 computedMin = FullMath.mulDiv(pourAtMinKntq, BPS_DENOMINATOR - 10, BPS_DENOMINATOR);
         est.minPourOut = cfg.minDevTokensOut > 0 ? cfg.minDevTokensOut : computedMin;
         require(est.minPourOut > 0, "POUR_LAUNCH:ZERO_MIN_POUR_OUT");
     }
@@ -308,6 +334,24 @@ contract LaunchPour is Script {
             vm.startBroadcast(cfg.launcher);
         }
 
+        // Step (a): Pre-launch HYPE -> KNTQ swap before `$POUR` exists so nothing can be sniped.
+        uint256 atomicDevBuyKntq = cfg.devBuyQuote;
+        if (cfg.devBuyHype > 0) {
+            address zapRouterAddr = LaunchHook(payable(cfg.hook)).zapRouter();
+            // Broadcast deadline window tolerates minor validator timestamp drift.
+            // forge-lint: disable-next-line(block-timestamp)
+            atomicDevBuyKntq = ZapRouter(payable(zapRouterAddr)).swapExactHypeToQuote{value: cfg.devBuyHype}(
+                cfg.quoteAsset, devEst.minKntqOut, HYPE_KNTQ_V4_FEE, block.timestamp + 300
+            );
+        }
+
+        // Step (b): Approve KNTQ and execute `launch()` with atomic `devBuyQuote` in the same tx as pool creation.
+        if (atomicDevBuyKntq > 0) {
+            IERC20(cfg.quoteAsset).approve(cfg.factory, atomicDevBuyKntq);
+            params.devBuyQuote = atomicDevBuyKntq;
+            params.minDevTokensOut = devEst.minPourOut;
+        }
+
         (token, poolId) = LaunchFactory(payable(cfg.factory)).launch(params);
         require(token == predictedToken, "POUR_LAUNCH:PREDICTED_TOKEN_MISMATCH");
         require(
@@ -315,19 +359,7 @@ contract LaunchPour is Script {
             "POUR_LAUNCH:INVALID_VANITY_SALT"
         );
 
-        uint256 devPourReceived;
-        if (cfg.devBuyHype > 0) {
-            LaunchHook hook = LaunchHook(payable(cfg.hook));
-            (Currency c0, Currency c1, uint24 fee, int24 tickSpacing, IHooks hooks_) =
-                hook.poolKeys(PoolId.wrap(poolId));
-            PoolKey memory poolKey =
-                PoolKey({currency0: c0, currency1: c1, fee: fee, tickSpacing: tickSpacing, hooks: hooks_});
-            // Broadcast deadline window tolerates minor validator timestamp drift.
-            // forge-lint: disable-next-line(block-timestamp)
-            devPourReceived = ZapRouter(payable(hook.zapRouter())).buyExactHype{value: cfg.devBuyHype}(
-                poolKey, devEst.minPourOut, address(0), HYPE_KNTQ_V4_FEE, block.timestamp + 300
-            );
-        }
+        uint256 devPourReceived = atomicDevBuyKntq > 0 ? IERC20(token).balanceOf(cfg.launcher) : 0;
 
         if (cfg.lockFee) {
             LaunchHook(payable(cfg.hook)).lockFeePermanently(poolId);
@@ -338,8 +370,9 @@ contract LaunchPour is Script {
         console2.log("Status:   LAUNCHED");
         console2.log("Token:   ", token);
         console2.log("PoolId:  ", vm.toString(poolId));
-        if (cfg.devBuyHype > 0) {
-            console2.log("Dev buy $POUR received:", devPourReceived);
+        if (atomicDevBuyKntq > 0) {
+            console2.log("Step (a) KNTQ acquired:", atomicDevBuyKntq);
+            console2.log("Step (b) Atomic dev buy $POUR:", devPourReceived);
         }
         return (token, poolId, true);
     }
@@ -456,10 +489,13 @@ contract LaunchPour is Script {
         console2.log("Quote asset (KNTQ):   ", cfg.quoteAsset);
         console2.log("Dividend asset (KNTQ):", cfg.quoteAsset);
         console2.log("Anti-sniper:          ", cfg.antiSniperEnabled);
-        console2.log("POUR_DEV_BUY_HYPE:    ", cfg.devBuyHype);
-        console2.log("Expected KNTQ out:    ", devEst.expectedKntq);
-        console2.log("Expected $POUR out:   ", devEst.expectedPour);
-        console2.log("Min $POUR out:        ", devEst.minPourOut);
+        console2.log("Step (a) HYPE -> KNTQ:");
+        console2.log("  POUR_DEV_BUY_HYPE:  ", cfg.devBuyHype);
+        console2.log("  Expected KNTQ out:  ", devEst.expectedKntq);
+        console2.log("  Min KNTQ out:       ", devEst.minKntqOut);
+        console2.log("Step (b) Atomic launch() devBuyQuote:");
+        console2.log("  Expected $POUR out: ", devEst.expectedPour);
+        console2.log("  Min $POUR out:      ", devEst.minPourOut);
         console2.log("Dev buy slippage bps: ", uint256(cfg.devBuySlippageBps));
         console2.log("Marketing wallet:     ", cfg.marketingWallet, "(1500 bps)");
         console2.log("Treasury wallet:      ", cfg.treasuryWallet, "(1500 bps)");

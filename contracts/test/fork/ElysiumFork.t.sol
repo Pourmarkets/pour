@@ -145,7 +145,7 @@ contract ElysiumForkTest is Test {
     using StateLibrary for IPoolManager;
 
     uint256 internal constant ELYSIUM_MAINNET_CHAIN_ID = 99_901;
-    uint256 internal constant PINNED_FORK_BLOCK = 28_086_546;
+    uint256 internal constant PINNED_FORK_BLOCK = 28_327_506;
 
     uint160 internal constant HOOK_FLAGS = Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.AFTER_SWAP_FLAG
         | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG | Hooks.AFTER_SWAP_RETURNS_DELTA_FLAG;
@@ -1929,6 +1929,114 @@ contract ElysiumForkTest is Test {
         console2.log("referrerPrizeHype:    ", refPrize);
         console2.log("surplusRolledHype:    ", rolledSurplus);
         console2.log("winnerPourBurned:     ", winnerPourBurned);
+    }
+
+    /// @notice Proves H-1 on-chain price floors reject manipulated live Elysium HYPE/KNTQ swaps on `DailyArena`,
+    ///         `PourBuybackVault`, and `HardAssetDividendVault`, and proves M-1 permissionless 24h winner buyback
+    ///         fallback dispatches cleanly at fair spot.
+    function test_fork_h1ManipulatedV4PoolRevertsAndM1PermissionlessWinnerBuybackWorks() public {
+        ForkStack memory s = _deployForkStack();
+        ForkDirectQuoteSwapper directSwapper = new ForkDirectQuoteSwapper(IPoolManager(POOL_MANAGER));
+
+        // 1. Launch $POUR/KNTQ (Mode 5) and a HYPE/KNTQ dividend token (Mode 0).
+        ArenaPairPool memory pourPool = _launchPourKntqPool(s, 5_100_000);
+        (address divToken, bytes32 divRawPoolId) =
+            _launchForkPool(s, VaultMode.HARD_ASSET_DIVIDEND, KNTQ, new SplitRecipient[](0), 5_400_000);
+        PoolId divPoolId = PoolId.wrap(divRawPoolId);
+        (Currency dc0, Currency dc1, uint24 dfee, int24 dts, IHooks dhooks) = s.hook.poolKeys(divPoolId);
+        PoolKey memory divKey = PoolKey({currency0: dc0, currency1: dc1, fee: dfee, tickSpacing: dts, hooks: dhooks});
+
+        // 2. Lock $POUR/KNTQ in PourBuybackVault and accrue HYPE in PourBuybackVault & HardAssetDividendVault.
+        vm.prank(governance);
+        s.pourBuybackVault.proposePourPool(pourPool.token, PoolId.unwrap(pourPool.poolId));
+        vm.warp(vm.getBlockTimestamp() + s.pourBuybackVault.CONFIG_TIMELOCK() + 1);
+        vm.prank(governance);
+        s.pourBuybackVault.executePourPool();
+
+        vm.deal(trader, 100 ether);
+        vm.prank(trader, trader);
+        assertGt(s.zapRouter.buyExactHype{value: 20 ether}(divKey, 1, address(0), 0, vm.getBlockTimestamp() + 60), 0);
+        if (s.hook.pendingPoolCreatorFees(divPoolId) > 0) s.hook.flushPoolCreatorFees(divPoolId);
+        if (s.hook.pendingPourFees(address(0)) > 0) s.hook.flushProtocolFees(address(0));
+        vm.deal(address(this), 5 ether);
+        s.pourBuybackVault.accrueFee{value: 2 ether}(address(0), 2 ether);
+
+        // 3. Qualify $POUR in the active Arena epoch, convert KNTQ pot -> HYPE, finalize epoch to queue winner buyback.
+        uint256 epoch = s.dailyArena.currentEpoch();
+        for (uint256 i; i < 15; ++i) {
+            address buyer = makeAddr(string.concat("h1Buyer_", vm.toString(i)));
+            vm.deal(buyer, 1 ether);
+            vm.prank(buyer, buyer);
+            assertGt(
+                s.zapRouter.buyExactHype{value: 0.5 ether}(
+                    pourPool.key, 1, referrer, 3000, vm.getBlockTimestamp() + 60
+                ),
+                0
+            );
+        }
+        assertGt(_directBuyQuote(directSwapper, pourPool, KNTQ, 55_000 ether, referrer), 0);
+        _flushArenaAssetPots(s.hook);
+        vm.txGasPrice(0.5 gwei);
+        uint256 kntqPot = s.dailyArena.pendingAssetPot(KNTQ);
+        _keeperConvertArenaAsset(s.dailyArena, epoch, KNTQ, kntqPot);
+
+        uint256 epochEnd = (epoch + 1) * s.dailyArena.EPOCH_DURATION();
+        vm.warp(epochEnd + 1);
+        vm.prank(keeper);
+        s.dailyArena.proposeTokenWinner(epoch, pourPool.token);
+        vm.warp(epochEnd + s.dailyArena.CHALLENGE_WINDOW() + 1);
+        s.dailyArena.finalizeEpoch(epoch);
+
+        uint256 queuedWinnerHype = s.dailyArena.pendingWinnerBuybackHype(pourPool.token);
+        assertGt(queuedWinnerHype, 0, "KNTQ winner buyback must be queued");
+
+        // 4. Snapshot fair state, then heavily manipulate the live Elysium HYPE/KNTQ V4 pool downward.
+        uint256 fairSnap = vm.snapshotState();
+        address attacker = makeAddr("v4Manipulator");
+        vm.deal(attacker, 5000 ether);
+        vm.prank(attacker);
+        s.zapRouter.swapExactHypeToQuote{value: 4000 ether}(KNTQ, 1, 3000, vm.getBlockTimestamp() + 60);
+
+        uint256 buybackPendingBefore = s.pourBuybackVault.pendingHype();
+        (,,,, uint256 divPendingBefore,,,,,) = s.dividendVault.tokenStates(divToken);
+        assertGe(divPendingBefore, s.registry.getAssetConfig(address(0)).minConvertAmount);
+
+        // Even with weak minOut = 1, all three HYPE -> KNTQ swaps MUST revert SlippageExceeded and preserve funds!
+        vm.prank(keeper);
+        vm.expectRevert(PourErrors.SlippageExceeded.selector);
+        s.dailyArena.dispatchWinnerBuyback(pourPool.token, queuedWinnerHype, 1, vm.getBlockTimestamp() + 60);
+        assertEq(s.dailyArena.pendingWinnerBuybackHype(pourPool.token), queuedWinnerHype);
+
+        vm.prank(keeper);
+        vm.expectRevert(PourErrors.SlippageExceeded.selector);
+        s.pourBuybackVault.convertHypeToPourQuote(1 ether, 1, vm.getBlockTimestamp() + 60);
+        assertEq(s.pourBuybackVault.pendingHype(), buybackPendingBefore);
+
+        vm.prank(keeper);
+        vm.expectRevert(PourErrors.SlippageExceeded.selector);
+        s.dividendVault.convertAndDistribute(divToken, divPendingBefore, 1, vm.getBlockTimestamp() + 60);
+        (,,,, uint256 divPendingAfter,,,,,) = s.dividendVault.tokenStates(divToken);
+        assertEq(divPendingAfter, divPendingBefore);
+
+        // 5. Revert to fair live pool price, warp 24h, and prove M-1 permissionless winner buyback fallback succeeds.
+        vm.revertToState(fairSnap);
+        address stranger = makeAddr("permissionlessDispatcher");
+        vm.prank(stranger);
+        vm.expectRevert(PourErrors.EmergencyNotReady.selector);
+        s.dailyArena.emergencyDispatchWinnerBuyback(pourPool.token);
+
+        vm.warp(vm.getBlockTimestamp() + s.dailyArena.EMERGENCY_CONVERT_DELAY() + 1);
+        uint256 hookBuybackBefore = s.hook.tokenBuybackPending(pourPool.token, KNTQ);
+        vm.prank(stranger);
+        s.dailyArena.emergencyDispatchWinnerBuyback(pourPool.token);
+
+        assertEq(s.dailyArena.pendingWinnerBuybackHype(pourPool.token), 0, "queued winner HYPE must drain");
+        assertEq(s.dailyArena.winnerBuybackPendingSince(pourPool.token), 0, "pendingSince must clear");
+        assertGt(
+            s.hook.tokenBuybackPending(pourPool.token, KNTQ),
+            hookBuybackBefore,
+            "permissionless winner dispatch must credit KNTQ buyback on LaunchHook"
+        );
     }
 
     function _launchPourKntqPool(ForkStack memory s, uint256 saltStart) internal returns (ArenaPairPool memory p) {
