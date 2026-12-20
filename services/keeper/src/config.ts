@@ -7,6 +7,7 @@ import {
 import { type Address, type Hex, getAddress, parseEther, parseGwei, zeroAddress } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { z } from 'zod';
+import { DEFAULT_ARENA_ASSET_STALL_ALERT_SECONDS } from './arenaAssetLoop.js';
 import {
   DEFAULT_FILLER_RATE_MAX_AGE,
   DEFAULT_FILLER_RATE_MOVE_BPS,
@@ -110,6 +111,12 @@ const RawKeeperEnvSchema = z.object({
     .min(60)
     .max(604_800)
     .default(DEFAULT_KEEPER_STALL_ALERT_SECONDS),
+  ARENA_ASSET_STALL_ALERT_SECONDS: z.coerce
+    .number()
+    .int()
+    .min(60)
+    .max(604_800)
+    .default(DEFAULT_ARENA_ASSET_STALL_ALERT_SECONDS),
   TELEGRAM_OPS_BOT_TOKEN: z.string().optional(),
   TELEGRAM_OPS_CHAT_ID: z.string().optional(),
   TELEGRAM_BOT_TOKEN: z.string().optional(),
@@ -156,6 +163,7 @@ export interface KeeperConfig {
   readonly fillerRateMoveBps: number;
   readonly fillerLowStockDays: number;
   readonly stallAlertSeconds: number;
+  readonly arenaAssetStallAlertSeconds: number;
   readonly telegramBotToken: string | null;
   readonly telegramChatId: string | null;
   readonly contracts: KeeperContractAddresses;
@@ -275,6 +283,7 @@ export function loadKeeperConfig(env: NodeJS.ProcessEnv = process.env): KeeperCo
     fillerRateMoveBps: parsed.FILLER_RATE_MOVE_BPS,
     fillerLowStockDays: parsed.FILLER_LOW_STOCK_DAYS,
     stallAlertSeconds: parsed.KEEPER_STALL_ALERT_SECONDS,
+    arenaAssetStallAlertSeconds: parsed.ARENA_ASSET_STALL_ALERT_SECONDS,
     telegramBotToken,
     telegramChatId,
     contracts,

@@ -260,11 +260,12 @@ describe('runBuybackLoop & KeeperRunner', () => {
       { poolId: `0x${'03'.repeat(32)}`, quoteAsset: ELYSIUM_ADDRESSES.KNTQ },
       { poolId: `0x${'04'.repeat(32)}`, quoteAsset: ELYSIUM_ADDRESSES.USDC },
     ]);
-    // Mode 1, 2, 3 ERC-20 tokens included; Mode 0 ERC-20 excluded
+    // All tokens across every quote asset are included so non-HYPE Arena winners also execute token buybacks
     expect(snapshot.buybackCandidates).toEqual([
       { token: TOK_M1, quoteAsset: ELYSIUM_ADDRESSES.USDC },
       { token: TOK_M2, quoteAsset: ELYSIUM_ADDRESSES.UBTC },
       { token: TOK_M3, quoteAsset: ELYSIUM_ADDRESSES.KNTQ },
+      { token: '0x400000000000000000000000000000000000901d', quoteAsset: ELYSIUM_ADDRESSES.USDC },
     ]);
     expect(snapshot.referralTargets).toEqual([{ referrer: REF_A, quoteAsset: ELYSIUM_ADDRESSES.USDC }]);
   });

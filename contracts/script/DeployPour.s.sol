@@ -1340,7 +1340,7 @@ contract DeployPour is Script {
     /// @notice Exposes the canonical Elysium 22-asset registry configuration for fork route verification.
     function canonicalElysiumAssetConfigs()
         external
-        pure
+        view
         returns (address[] memory assets, AssetConfig[] memory configs)
     {
         return _canonicalElysiumAssetConfigs();
@@ -1348,7 +1348,7 @@ contract DeployPour is Script {
 
     function _canonicalElysiumAssetConfigs()
         internal
-        pure
+        view
         returns (address[] memory assets, AssetConfig[] memory configs)
     {
         assets = new address[](22);
@@ -1363,8 +1363,11 @@ contract DeployPour is Script {
         assets[1] = ELYSIUM_KNTQ; // KNTQ (18 dec): startTick 112_200 ~= 13,410 KNTQ (~$2,801 FDV); V4 fee 3000, ts 60
         configs[1] = _quoteAndRewardCfg(112_200, 49_600, 30 ether, 10_000 ether, 3000);
 
-        assets[2] = ELYSIUM_USDC; // USDC (6 dec): startTick 403_400 ~= $3,030 FDV; V4 fee 3000 + V3 fee 500 fallback
+        assets[2] = ELYSIUM_USDC; // USDC (6 dec): startTick 403_400 ~= $3,030 FDV; V4 fee 3000 + V3 fee 500 TWAP
         configs[2] = _quoteAndRewardCfg(403_400, 49_600, 5e6, 2500e6, 500);
+        if (ELYSIUM_V3_WHYPE_USDC_500.code.length > 0) {
+            configs[2].twapPool = ELYSIUM_V3_WHYPE_USDC_500;
+        }
 
         assets[3] = ELYSIUM_KHYPE; // kHYPE (18 dec): startTick 170_000 ~= 41.43 kHYPE (~$2,826 FDV); V4 fee 100, ts 1
         configs[3] = _quoteAndRewardCfg(170_000, 49_600, 0.1 ether, 50 ether, 100);

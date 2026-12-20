@@ -35,6 +35,7 @@ import {
 } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import type { ArenaEpochOnChainState, ArenaLoopGateway } from './arenaLoop.js';
+import type { ArenaAssetLoopGateway } from './arenaAssetLoop.js';
 import type { BuybackLoopGateway, PourBuybackOnChainState } from './buybackLoop.js';
 import type { KeeperConfig } from './config.js';
 import type {
@@ -70,7 +71,9 @@ export interface KeeperQuoteProvider {
     readonly clipAmount: bigint;
   }): Promise<bigint>;
   quoteErc20ToHypeOut(asset: Address, clipAmount: bigint): Promise<bigint>;
+  quoteHypeToErc20Out?(asset: Address, clipAmount: bigint): Promise<bigint>;
   quoteHypeToPourOut(pourToken: Address, clipAmount: bigint): Promise<bigint>;
+  quoteQuoteToPourOut?(pourToken: Address, quoteAsset: Address, clipAmount: bigint): Promise<bigint>;
 }
 
 /** Conservative fail-closed quote provider returning 0n until an external or on-chain quoter is plugged in. */
@@ -85,7 +88,13 @@ export function createZeroQuoteProvider(): KeeperQuoteProvider {
     quoteErc20ToHypeOut(): Promise<bigint> {
       return Promise.resolve(0n);
     },
+    quoteHypeToErc20Out(): Promise<bigint> {
+      return Promise.resolve(0n);
+    },
     quoteHypeToPourOut(): Promise<bigint> {
+      return Promise.resolve(0n);
+    },
+    quoteQuoteToPourOut(): Promise<bigint> {
       return Promise.resolve(0n);
     },
   };
@@ -97,6 +106,7 @@ export interface ViemKeeperGatewayBundle {
   readonly dividendGateway: DividendLoopGateway;
   readonly hookGateway: HookLoopGateway;
   readonly arenaGateway: ArenaLoopGateway;
+  readonly arenaAssetGateway: ArenaAssetLoopGateway;
   readonly buybackGateway: BuybackLoopGateway;
   readonly fillerGateway: FillerLoopGateway;
 }
@@ -639,10 +649,223 @@ export function createViemKeeperGateway(
       ),
   };
 
+  const arenaAssetGateway: ArenaAssetLoopGateway = {
+    getPendingHookArenaAssetPot: (asset) =>
+      config.contracts.launchHook !== zeroAddress
+        ? boundedRead(() =>
+            publicClient.readContract({
+              address: config.contracts.launchHook,
+              abi: LAUNCH_HOOK_ABI,
+              functionName: 'pendingArenaAssetPot',
+              args: [getAddress(asset)],
+            }),
+          )
+        : Promise.resolve(0n),
+    getPendingArenaAssetPot: (asset) =>
+      config.contracts.dailyArena !== zeroAddress
+        ? boundedRead(() =>
+            publicClient.readContract({
+              address: config.contracts.dailyArena,
+              abi: DAILY_ARENA_ABI,
+              functionName: 'pendingAssetPot',
+              args: [getAddress(asset)],
+            }),
+          )
+        : Promise.resolve(0n),
+    async getArenaAssetConfig(asset) {
+      const cfg = await boundedRead(() =>
+        publicClient.readContract({
+          address: config.contracts.dailyArena,
+          abi: DAILY_ARENA_ABI,
+          functionName: 'getArenaAssetConfig',
+          args: [getAddress(asset)],
+        }),
+      );
+      return {
+        minBatchHype: cfg.minBatchHype,
+        maxGasShareBps: Number(cfg.maxGasShareBps),
+        maxImpactBps: Number(cfg.maxImpactBps),
+      };
+    },
+    getQuoteAssetConfig,
+    getPairRoute,
+    async quoteSafeAssetToHypeMinOut(asset, clipAmount) {
+      const res = await boundedRead(() =>
+        publicClient.readContract({
+          address: config.contracts.dailyArena,
+          abi: DAILY_ARENA_ABI,
+          functionName: 'quoteSafeAssetToHypeMinOut',
+          args: [getAddress(asset), clipAmount],
+        }),
+      );
+      return { safeMinHypeOut: res[0], spotHypeOut: res[1] };
+    },
+    quoteErc20ToHypeOut: (asset, clipAmount) => resolvedQuoteProvider.quoteErc20ToHypeOut(asset, clipAmount),
+    getGasPrice: () => boundedRead(() => publicClient.getGasPrice()),
+    estimateConvertAssetGas: (params) =>
+      boundedRead(() =>
+        publicClient.estimateContractGas({
+          account: account?.address ?? config.keeperAddress ?? undefined,
+          address: config.contracts.dailyArena,
+          abi: DAILY_ARENA_ABI,
+          functionName: 'convertAssetToHype',
+          args: [getAddress(params.asset), params.clipAmount, params.minHypeOut, params.deadline],
+        }),
+      ),
+    async simulateConvertAssetToHype(params) {
+      await boundedRead(() =>
+        publicClient.simulateContract({
+          account: account ?? config.keeperAddress ?? undefined,
+          address: config.contracts.dailyArena,
+          abi: DAILY_ARENA_ABI,
+          functionName: 'convertAssetToHype',
+          args: [getAddress(params.asset), params.clipAmount, params.minHypeOut, params.deadline],
+        }),
+      );
+    },
+    sendFlushArenaAssetPot: (asset) =>
+      sendTx(
+        async (client, tx) => {
+          const { request } = await publicClient.simulateContract({
+            account: account!,
+            address: config.contracts.launchHook,
+            abi: LAUNCH_HOOK_ABI,
+            functionName: 'flushArenaAssetPot',
+            args: [getAddress(asset)],
+            nonce: tx.nonce,
+            gasPrice: tx.gasPrice,
+          });
+          return client.writeContract(request);
+        },
+        'arena',
+        `flushArenaAssetPot:${getAddress(asset)}`,
+      ),
+    async sendConvertAssetToHype(params) {
+      const potBefore = await boundedRead(() =>
+        publicClient.readContract({
+          address: config.contracts.dailyArena,
+          abi: DAILY_ARENA_ABI,
+          functionName: 'currentEpoch',
+        }),
+      ).then((epoch) =>
+        boundedRead(() =>
+          publicClient.readContract({
+            address: config.contracts.dailyArena,
+            abi: DAILY_ARENA_ABI,
+            functionName: 'epochPot',
+            args: [epoch],
+          }),
+        ),
+      );
+      const txHash = await sendTx(
+        async (client, tx) => {
+          const { request } = await publicClient.simulateContract({
+            account: account!,
+            address: config.contracts.dailyArena,
+            abi: DAILY_ARENA_ABI,
+            functionName: 'convertAssetToHype',
+            args: [getAddress(params.asset), params.clipAmount, params.minHypeOut, params.deadline],
+            nonce: tx.nonce,
+            gasPrice: tx.gasPrice,
+          });
+          return client.writeContract(request);
+        },
+        'arena',
+        `convertArenaAsset:${getAddress(params.asset)}`,
+      );
+      let gasUsed = 0n;
+      let hypeOut = params.minHypeOut;
+      try {
+        const receipt = await publicClient.getTransactionReceipt({ hash: txHash });
+        gasUsed = receipt.gasUsed;
+        const epochNow = await boundedRead(() =>
+          publicClient.readContract({
+            address: config.contracts.dailyArena,
+            abi: DAILY_ARENA_ABI,
+            functionName: 'currentEpoch',
+          }),
+        );
+        const potAfter = await boundedRead(() =>
+          publicClient.readContract({
+            address: config.contracts.dailyArena,
+            abi: DAILY_ARENA_ABI,
+            functionName: 'epochPot',
+            args: [epochNow],
+          }),
+        );
+        if (potAfter > potBefore) {
+          hypeOut = potAfter - potBefore;
+        }
+      } catch {
+        // Fallback to minHypeOut when receipt/pot delta read transiently fails
+      }
+      return { txHash, hypeOut, gasUsed };
+    },
+    getPendingWinnerBuybackHype: (winner) =>
+      boundedRead(() =>
+        publicClient.readContract({
+          address: config.contracts.dailyArena,
+          abi: DAILY_ARENA_ABI,
+          functionName: 'pendingWinnerBuybackHype',
+          args: [getAddress(winner)],
+        }),
+      ),
+    getTokenQuoteAsset: (winner) =>
+      boundedRead(() =>
+        publicClient.readContract({
+          address: config.contracts.dailyArena,
+          abi: DAILY_ARENA_ABI,
+          functionName: 'tokenQuoteAsset',
+          args: [getAddress(winner)],
+        }),
+      ).then((addr) => getAddress(addr)),
+    quoteHypeToErc20Out: (asset, clipAmount) =>
+      resolvedQuoteProvider.quoteHypeToErc20Out
+        ? resolvedQuoteProvider.quoteHypeToErc20Out(asset, clipAmount)
+        : Promise.resolve(0n),
+    async simulateDispatchWinnerBuyback(params) {
+      await boundedRead(() =>
+        publicClient.simulateContract({
+          account: account ?? config.keeperAddress ?? undefined,
+          address: config.contracts.dailyArena,
+          abi: DAILY_ARENA_ABI,
+          functionName: 'dispatchWinnerBuyback',
+          args: [getAddress(params.winner), params.clipAmount, params.minQuoteOut, params.deadline],
+        }),
+      );
+    },
+    sendDispatchWinnerBuyback: (params) =>
+      sendTx(
+        async (client, tx) => {
+          const { request } = await publicClient.simulateContract({
+            account: account!,
+            address: config.contracts.dailyArena,
+            abi: DAILY_ARENA_ABI,
+            functionName: 'dispatchWinnerBuyback',
+            args: [getAddress(params.winner), params.clipAmount, params.minQuoteOut, params.deadline],
+            nonce: tx.nonce,
+            gasPrice: tx.gasPrice,
+          });
+          return client.writeContract(request);
+        },
+        'arena',
+        `dispatchWinnerBuyback:${getAddress(params.winner)}`,
+      ),
+  };
+
   const buybackGateway: BuybackLoopGateway = {
     async getVaultState(): Promise<PourBuybackOnChainState> {
-      const [configLocked, pourToken, pourPoolId, pendingHype, maxClipHype, cooldownSeconds, lastBurnAt, whype] =
-        await Promise.all([
+      const [
+        configLocked,
+        pourToken,
+        pourPoolId,
+        pourQuoteAsset,
+        pendingHype,
+        maxClipHype,
+        cooldownSeconds,
+        lastBurnAt,
+        whype,
+      ] = await Promise.all([
           boundedRead(() =>
             publicClient.readContract({
               address: config.contracts.pourBuybackVault,
@@ -662,6 +885,13 @@ export function createViemKeeperGateway(
               address: config.contracts.pourBuybackVault,
               abi: POUR_BUYBACK_VAULT_ABI,
               functionName: 'pourPoolId',
+            }),
+          ),
+          boundedRead(() =>
+            publicClient.readContract({
+              address: config.contracts.pourBuybackVault,
+              abi: POUR_BUYBACK_VAULT_ABI,
+              functionName: 'pourQuoteAsset',
             }),
           ),
           boundedRead(() =>
@@ -704,6 +934,7 @@ export function createViemKeeperGateway(
         configLocked,
         pourToken: getAddress(pourToken),
         pourPoolId,
+        pourQuoteAsset: getAddress(pourQuoteAsset),
         pendingHype,
         maxClipHype,
         cooldownSeconds: Number(cooldownSeconds),
@@ -736,8 +967,16 @@ export function createViemKeeperGateway(
     getQuoteAssetConfig,
     getPairRoute,
     quoteErc20ToHypeOut: (asset, clipAmount) => resolvedQuoteProvider.quoteErc20ToHypeOut(asset, clipAmount),
+    quoteHypeToErc20Out: (asset, clipAmount) =>
+      resolvedQuoteProvider.quoteHypeToErc20Out
+        ? resolvedQuoteProvider.quoteHypeToErc20Out(asset, clipAmount)
+        : Promise.resolve(0n),
     quoteHypeToPourOut: (pourToken, clipAmount) =>
       resolvedQuoteProvider.quoteHypeToPourOut(pourToken, clipAmount),
+    quoteQuoteToPourOut: (pourToken, quoteAsset, clipAmount) =>
+      resolvedQuoteProvider.quoteQuoteToPourOut
+        ? resolvedQuoteProvider.quoteQuoteToPourOut(pourToken, quoteAsset, clipAmount)
+        : resolvedQuoteProvider.quoteHypeToPourOut(pourToken, clipAmount),
     sendConvertErc20ToHype: (params) =>
       sendTx(
         async (client, tx) => {
@@ -754,6 +993,23 @@ export function createViemKeeperGateway(
         },
         'routine',
         'convertErc20ToHype',
+      ),
+    sendConvertHypeToPourQuote: (params) =>
+      sendTx(
+        async (client, tx) => {
+          const { request } = await publicClient.simulateContract({
+            account: account!,
+            address: config.contracts.pourBuybackVault,
+            abi: POUR_BUYBACK_VAULT_ABI,
+            functionName: 'convertHypeToPourQuote',
+            args: [params.clipAmount, params.minQuoteOut, params.deadline],
+            nonce: tx.nonce,
+            gasPrice: tx.gasPrice,
+          });
+          return client.writeContract(request);
+        },
+        'routine',
+        'convertHypeToPourQuote',
       ),
     sendExecuteBuybackBurn: (params) =>
       sendTx(
@@ -881,6 +1137,7 @@ export function createViemKeeperGateway(
     dividendGateway,
     hookGateway,
     arenaGateway,
+    arenaAssetGateway,
     buybackGateway,
     fillerGateway,
   };
@@ -960,10 +1217,8 @@ export class PostgresKeeperTargetsProvider<TQueryResult extends PgQueryResultHKT
       if (row.vaultMode === 0 || row.vaultMode === 2 || row.vaultMode === 5) {
         dividendTokens.push(tokenAddr);
       }
-      // Include Mode 1/2 (expired SocialFeeVault sweeps), Mode 3 (buyback-burn), and HYPE-quoted Arena winners
-      if (row.vaultMode === 1 || row.vaultMode === 2 || row.vaultMode === 3 || quoteAddr === zeroAddress) {
-        buybackCandidates.push({ token: tokenAddr, quoteAsset: quoteAddr });
-      }
+      // Include Mode 1/2 (expired SocialFeeVault sweeps), Mode 3 (buyback-burn), and any Arena winner (all quote assets)
+      buybackCandidates.push({ token: tokenAddr, quoteAsset: quoteAddr });
     }
 
     const recentRefSwaps = await this.db

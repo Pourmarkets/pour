@@ -29,6 +29,7 @@ export * from './dividendLoop.js';
 export * from './fillerLoop.js';
 export * from './hookLoop.js';
 export * from './arenaLoop.js';
+export * from './arenaAssetLoop.js';
 export * from './buybackLoop.js';
 export * from './quoter.js';
 export * from './runner.js';
@@ -54,6 +55,7 @@ export interface KeeperStartupSelfCheckOptions {
   readonly lowGasAlerter: LowGasAlerter;
   readonly getLastProcessedBlock?: () => Promise<bigint | null>;
   readonly getPendingConversionsCount?: () => Promise<number>;
+  readonly getPendingArenaAssets?: () => Promise<ReadonlyArray<{ readonly asset: Address; readonly pending: bigint }>>;
   readonly logger?: { info(message: string): void; warn(message: string): void };
 }
 
@@ -61,9 +63,10 @@ export interface KeeperStartupSelfCheckResult {
   readonly balanceWei: bigint | null;
   readonly lastProcessedBlock: bigint | null;
   readonly pendingConversions: number;
+  readonly pendingArenaAssets: ReadonlyArray<{ readonly asset: Address; readonly pending: bigint }>;
 }
 
-/** Logs keeper wallet balance, last processed block, and pending dividend conversions without aborting startup on read failures. */
+/** Logs keeper wallet balance, last processed block, pending dividend conversions, and pending non-HYPE Arena balances. */
 export async function runKeeperStartupSelfCheck(
   options: KeeperStartupSelfCheckOptions,
 ): Promise<KeeperStartupSelfCheckResult> {
@@ -71,6 +74,7 @@ export async function runKeeperStartupSelfCheck(
   let balanceWei: bigint | null = null;
   let lastProcessedBlock: bigint | null = null;
   let pendingConversions = 0;
+  let pendingArenaAssets: ReadonlyArray<{ readonly asset: Address; readonly pending: bigint }> = [];
 
   if (options.keeperAddress) {
     try {
@@ -97,14 +101,26 @@ export async function runKeeperStartupSelfCheck(
     }
   }
 
+  if (options.getPendingArenaAssets) {
+    try {
+      pendingArenaAssets = await options.getPendingArenaAssets();
+    } catch (error: unknown) {
+      logger.warn(`[keeper][startup] pendingArenaAssets check failed: ${sanitizeErrorMessage(error)}`);
+    }
+  }
+
   const addrLabel = options.keeperAddress ?? 'none';
   const balanceLabel = balanceWei !== null ? formatEther(balanceWei) : 'unknown';
   const blockLabel = lastProcessedBlock !== null ? lastProcessedBlock.toString() : 'unknown';
+  const arenaLabel =
+    pendingArenaAssets.length > 0
+      ? pendingArenaAssets.map((entry) => `${entry.asset}:${entry.pending.toString()}`).join(',')
+      : 'none';
   logger.info(
-    `[keeper][startup] address=${addrLabel} balance=${balanceLabel} HYPE lastProcessedBlock=${blockLabel} pendingConversions=${pendingConversions} dryRun=${options.dryRun}`,
+    `[keeper][startup] address=${addrLabel} balance=${balanceLabel} HYPE lastProcessedBlock=${blockLabel} pendingConversions=${pendingConversions} pendingArenaAssets=${arenaLabel} dryRun=${options.dryRun}`,
   );
 
-  return { balanceWei, lastProcessedBlock, pendingConversions };
+  return { balanceWei, lastProcessedBlock, pendingConversions, pendingArenaAssets };
 }
 
 /** Boots the POUR keeper service with bounded-concurrency RPC, serialized tx queue, and low-gas ops alerts. */
@@ -201,6 +217,8 @@ export async function startKeeperService(
     hookGateway: gateways.hookGateway,
     dividendGateway: gateways.dividendGateway,
     arenaGateway: gateways.arenaGateway,
+    arenaAssetGateway: config.contracts.dailyArena !== zeroAddress ? gateways.arenaAssetGateway : null,
+    arenaAssetStallAlertSeconds: config.arenaAssetStallAlertSeconds,
     buybackGateway: gateways.buybackGateway,
     fillerGateway: config.contracts.hardAssetFiller !== zeroAddress ? gateways.fillerGateway : null,
     fillerRateMaxAge: config.fillerRateMaxAge,
@@ -255,6 +273,22 @@ export async function startKeeperService(
         }
       }
       return pending;
+    },
+    getPendingArenaAssets: async () => {
+      if (config.contracts.dailyArena === zeroAddress) return [];
+      const targets = await targetsProvider.getTargets(Math.floor(Date.now() / 1000));
+      const items: Array<{ readonly asset: Address; readonly pending: bigint }> = [];
+      for (const asset of targets.erc20QuoteAssets) {
+        const [hookPending, arenaPending] = await Promise.all([
+          gateways.arenaAssetGateway.getPendingHookArenaAssetPot(asset),
+          gateways.arenaAssetGateway.getPendingArenaAssetPot(asset),
+        ]);
+        const total = hookPending + arenaPending;
+        if (total > 0n) {
+          items.push({ asset, pending: total });
+        }
+      }
+      return items;
     },
   });
 

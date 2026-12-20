@@ -1829,7 +1829,15 @@ contract ElysiumForkTest is Test {
         s.dailyArena.convertAssetToHype(KNTQ, kntqSmall, 1, vm.getBlockTimestamp() + 60);
         assertEq(s.dailyArena.pendingAssetPot(KNTQ), kntqSmall, "below-min KNTQ pot must stay untouched");
 
-        // 3. No safe price floor (default DeployPour USDC has neither collar nor TWAP) -> EmergencyFallbackUnavailable.
+        // 3. Verify DeployPour seeds canonical V3 WHYPE/USDC TWAP on USDC; temporarily clear it to prove fail-closed
+        //    EmergencyFallbackUnavailable when an asset has neither collar nor TWAP, then restore it.
+        AssetConfig memory usdcCfg = s.registry.getAssetConfig(USDC);
+        address origUsdcTwap = usdcCfg.twapPool;
+        assertEq(origUsdcTwap, (new DeployPour()).ELYSIUM_V3_WHYPE_USDC_500(), "USDC TWAP must be seeded");
+        usdcCfg.twapPool = address(0);
+        vm.prank(governance);
+        s.registry.setAssetConfig(USDC, usdcCfg);
+
         vm.expectRevert(PourErrors.EmergencyFallbackUnavailable.selector);
         s.dailyArena.quoteSafeAssetToHypeMinOut(USDC, usdcSmall);
         vm.prank(keeper);
@@ -1837,8 +1845,9 @@ contract ElysiumForkTest is Test {
         s.dailyArena.convertAssetToHype(USDC, usdcSmall, 1, vm.getBlockTimestamp() + 60);
         assertEq(s.dailyArena.pendingAssetPot(USDC), usdcSmall, "uncollared USDC pot must stay untouched");
 
-        // Configure canonical live V3 WHYPE/USDC TWAP pool on USDC so safe USDC->HYPE conversions are enabled.
-        _configureUsdcTwapPool(s.registry);
+        usdcCfg.twapPool = origUsdcTwap;
+        vm.prank(governance);
+        s.registry.setAssetConfig(USDC, usdcCfg);
 
         // 4. Push wNVDAx above 0.05 HYPE now so its 24h emergency conversion clock starts ticking.
         assertGt(_directBuyQuote(directSwapper, nvdaPool, WNVDAX, 90 ether, referrer), 0);
@@ -1994,14 +2003,6 @@ contract ElysiumForkTest is Test {
             key: PoolKey({currency0: c0, currency1: c1, fee: fee, tickSpacing: tickSpacing, hooks: hooks_}),
             tokenIsCurrency0: tokenIsCurrency0
         });
-    }
-
-    function _configureUsdcTwapPool(AssetRegistry registry) internal {
-        DeployPour deploy = new DeployPour();
-        AssetConfig memory usdcCfg = registry.getAssetConfig(USDC);
-        usdcCfg.twapPool = deploy.ELYSIUM_V3_WHYPE_USDC_500();
-        vm.prank(governance);
-        registry.setAssetConfig(USDC, usdcCfg);
     }
 
     function _directBuyQuote(

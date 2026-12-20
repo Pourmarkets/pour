@@ -146,10 +146,22 @@ describe('POUR protocol economics & DailyArena math', () => {
       if (!c.hasReferrer) {
         expect(split.actualRefCut).toBe(0n);
       }
-      if (!c.isNativeHype) {
-        expect(split.arenaTotal).toBe(0n);
-      }
+      // Both HYPE and non-HYPE pairs route the Arena share (6 bps + unreferred 5 bps) to arenaTotal,
+      // while sniperExcess routes 50/50 on HYPE and 100% to $POUR burn on non-HYPE pairs.
+      expect(split.arenaTotal).toBeGreaterThan(0n);
     }
+
+    // Exact 2% non-HYPE swap (e.g. KNTQ/USDC) without referrer: 6 + 5 bps Arena, 14 + 5 bps burn, 100% sniper excess -> burn
+    const nonHypeWithSniper = computeFeeSplits({
+      totalFee: 990_000_000_000_000_000n,
+      effectiveFeeBps: 9_900n,
+      baseFeeBps: 100n,
+      isNativeHype: false,
+      hasReferrer: false,
+    });
+    expect(nonHypeWithSniper.sniperExcess).toBe(980_000_000_000_000_000n);
+    expect(nonHypeWithSniper.arenaTotal).toBe(1_100_000_000_000_000n); // 6 + 5 bps only (0% sniper excess)
+    expect(nonHypeWithSniper.pourCut).toBe(981_900_000_000_000_000n); // 14 + 5 bps + 100% sniper excess
 
     // Exact 2% HYPE swap (1 HYPE gross -> 0.02 HYPE total fee) with referrer
     const exactWithRef = computeFeeSplits({
