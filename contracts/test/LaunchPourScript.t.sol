@@ -28,6 +28,7 @@ import {PourErrors} from "../src/libraries/PourErrors.sol";
 import {VanityCloneLib} from "../src/libraries/VanityCloneLib.sol";
 import {DeployPour} from "../script/DeployPour.s.sol";
 import {LaunchPour} from "../script/LaunchPour.s.sol";
+import {SetPourPool} from "../script/SetPourPool.s.sol";
 import {VerifyPourLaunch} from "../script/VerifyPourLaunch.s.sol";
 
 /// @notice Minimal stand-in exposing only the getters read by `LaunchPour.validateConfig` for offline unit tests.
@@ -134,7 +135,7 @@ contract DirectQuoteSwapper is IUnlockCallback {
 /// @notice Unit guard tests and pinned Elysium mainnet fork test for `LaunchPour` and `VerifyPourLaunch`.
 contract LaunchPourScriptTest is Test {
     uint256 internal constant ELYSIUM_MAINNET_CHAIN_ID = 99_901;
-    uint256 internal constant PINNED_FORK_BLOCK = 28_327_506;
+    uint256 internal constant PINNED_FORK_BLOCK = 28_580_439;
 
     address internal constant POOL_MANAGER = 0xE2e105d3F7209A9DA11f83cCf3E7398a753823F1;
     address internal constant SWAP_ROUTER_02 = 0x2d01411773c8C24805306E89A41F7855C3c4Fe65;
@@ -460,6 +461,7 @@ contract LaunchPourScriptTest is Test {
 
         // Instantiate scripts on the selected fork (state created in setUp() lives on the pre-fork EVM).
         LaunchPour forkLaunch = new LaunchPour();
+        SetPourPool forkSetPool = new SetPourPool();
         VerifyPourLaunch forkVerify = new VerifyPourLaunch();
 
         // Verify dry-run does not deploy or mutate LaunchFactory and computes a non-zero HYPE dev buy quote.
@@ -517,20 +519,68 @@ contract LaunchPourScriptTest is Test {
         // Re-start log recording for post-launch trades, keeping launch-tx fee totals from `launchLogs`.
         vm.recordLogs();
 
-        // Verify full on-chain post-launch invariants via VerifyPourLaunch.
+        // VerifyPourLaunch MUST fail before SetPourPool locks PourBuybackVault.
         VerifyPourLaunch.VerifyPourLaunchInput memory verifyInput = VerifyPourLaunch.VerifyPourLaunchInput({
             factory: address(factory),
             token: token,
             marketingWallet: marketing,
             treasuryWallet: pourTreasury,
             expectedFeeBps: 100,
-            expectedFeeLocked: true
+            expectedFeeLocked: true,
+            pourBuybackVault: address(buybackVault),
+            expectedBuybackCooldown: 15
         });
+        vm.expectRevert(bytes("POUR_VERIFY:FAILED"));
         forkVerify.verifyWithInput(verifyInput);
 
-        // Confirm VerifyPourLaunch reverts loudly when expected fee lock state mismatches.
+        // SetPourPool reverts for non-governance callers and does NOT lock in dry-run mode.
+        SetPourPool.SetPourPoolInput memory setInput = SetPourPool.SetPourPoolInput({
+            governancePk: FORK_LAUNCHER_PK,
+            governanceCaller: launcher,
+            pourBuybackVault: address(buybackVault),
+            launchHook: address(hook),
+            launchFactory: address(factory),
+            assetRegistry: d.assetRegistry,
+            pourToken: token,
+            expectedPoolId: rawPoolId,
+            confirmSet: false
+        });
+        vm.expectRevert(bytes("SET_POUR_POOL:CALLER_NOT_GOVERNANCE"));
+        forkSetPool.validateConfig(setInput);
+
+        setInput.governancePk = FORK_DEPLOYER_PK;
+        setInput.governanceCaller = governance;
+        (bytes32 drySetPoolId, bool drySetExecuted) = forkSetPool.executeSetPourPool(setInput);
+        assertEq(drySetPoolId, rawPoolId, "dry-run SetPourPool must resolve exact poolId");
+        assertFalse(drySetExecuted, "dry-run SetPourPool must not broadcast");
+        assertFalse(buybackVault.configLocked(), "dry-run SetPourPool must leave vault unlocked");
+
+        // Next tx from governance locks $POUR/KNTQ immediately (zero 48h timelock).
+        setInput.confirmSet = true;
+        (bytes32 lockedPoolId, bool setExecuted) = forkSetPool.executeSetPourPool(setInput);
+        assertTrue(setExecuted, "confirmed SetPourPool must execute");
+        assertEq(lockedPoolId, rawPoolId, "locked poolId mismatch");
+        assertTrue(buybackVault.configLocked(), "buybackVault must be locked immediately");
+        assertEq(buybackVault.pourToken(), token, "buybackVault pourToken mismatch");
+        assertEq(buybackVault.pourPoolId(), rawPoolId, "buybackVault pourPoolId mismatch");
+        assertEq(buybackVault.pourQuoteAsset(), kntq, "buybackVault pourQuoteAsset must lock to KNTQ");
+        assertEq(buybackVault.cooldownSeconds(), 15, "default cooldownSeconds must be 15s");
+
+        // Second SetPourPool call reverts because configLocked is already true.
+        vm.expectRevert(bytes("SET_POUR_POOL:ALREADY_LOCKED"));
+        forkSetPool.validateConfig(setInput);
+
+        // Verify full on-chain post-launch invariants via VerifyPourLaunch (configLocked == true, cooldown == 15).
+        forkVerify.verifyWithInput(verifyInput);
+
+        // Confirm VerifyPourLaunch reverts loudly when expected fee lock state or cooldown mismatches.
         VerifyPourLaunch.VerifyPourLaunchInput memory badVerifyInput = verifyInput;
         badVerifyInput.expectedFeeLocked = false;
+        vm.expectRevert(bytes("POUR_VERIFY:FAILED"));
+        forkVerify.verifyWithInput(badVerifyInput);
+
+        badVerifyInput = verifyInput;
+        badVerifyInput.expectedBuybackCooldown = 300;
         vm.expectRevert(bytes("POUR_VERIFY:FAILED"));
         forkVerify.verifyWithInput(badVerifyInput);
 
@@ -636,36 +686,53 @@ contract LaunchPourScriptTest is Test {
             IERC20(kntq).balanceOf(launcher) - launcherKntqBefore, launcherClaimable, "launcher KNTQ claim mismatch"
         );
 
-        // 15% marketing + 15% treasury claimable as exact KNTQ via claimTeamFees(KNTQ).
+        // 15% marketing + 15% treasury pushed as exact KNTQ by a permissionless third party via pushTeamFees.
+        address teamPusher = makeAddr("forkTeamFeePusher");
         uint256 marketingKntqBefore = IERC20(kntq).balanceOf(marketing);
-        vm.prank(marketing);
-        hook.claimTeamFees(kntq);
-        assertEq(
-            IERC20(kntq).balanceOf(marketing) - marketingKntqBefore, exactMarketingCut, "marketing KNTQ claim mismatch"
-        );
-
         uint256 treasuryKntqBefore = IERC20(kntq).balanceOf(pourTreasury);
-        vm.prank(pourTreasury);
-        hook.claimTeamFees(kntq);
+        uint256 pusherKntqBefore = IERC20(kntq).balanceOf(teamPusher);
+
+        vm.startPrank(teamPusher);
+        hook.pushTeamFees(marketing, kntq);
+        hook.pushTeamFees(pourTreasury, kntq);
+        vm.stopPrank();
+
         assertEq(
-            IERC20(kntq).balanceOf(pourTreasury) - treasuryKntqBefore, exactTreasuryCut, "treasury KNTQ claim mismatch"
+            IERC20(kntq).balanceOf(marketing) - marketingKntqBefore, exactMarketingCut, "marketing KNTQ push mismatch"
         );
+        assertEq(
+            IERC20(kntq).balanceOf(pourTreasury) - treasuryKntqBefore, exactTreasuryCut, "treasury KNTQ push mismatch"
+        );
+        assertEq(IERC20(kntq).balanceOf(teamPusher), pusherKntqBefore, "pusher must receive zero KNTQ");
+        assertEq(hook.teamClaimable(marketing, kntq), 0, "marketing claimable must be zeroed");
+        assertEq(hook.teamClaimable(pourTreasury, kntq), 0, "treasury claimable must be zeroed");
 
-        // 50% burn + protocol burn in PourBuybackVault.pendingErc20[KNTQ]: lock pool after 48h and burn real $POUR.
-        vm.prank(governance);
-        buybackVault.proposePourPool(token, rawPoolId);
-        vm.warp(vm.getBlockTimestamp() + buybackVault.CONFIG_TIMELOCK());
-        vm.prank(governance);
-        buybackVault.executePourPool();
-        assertEq(buybackVault.pourQuoteAsset(), kntq, "buybackVault pourQuoteAsset must lock to KNTQ");
-
+        // 50% burn + protocol burn in PourBuybackVault.pendingErc20[KNTQ]: burn immediately + prove 15s cooldown.
         uint256 maxClip = AssetRegistry(d.assetRegistry).getAssetConfig(kntq).maxClipQuote;
-        uint256 burnClip = actualBuybackKntq > maxClip ? maxClip : actualBuybackKntq;
+        uint256 cappedPending = actualBuybackKntq > maxClip ? maxClip : actualBuybackKntq;
+        uint256 clip1 = cappedPending / 2;
+        uint256 clip2 = cappedPending - clip1;
+        assertGt(clip1, 0, "clip1 must be > 0");
+        assertGt(clip2, 0, "clip2 must be > 0");
+
+        uint256 tBurn1 = vm.getBlockTimestamp();
         uint256 deadBefore = IERC20(token).balanceOf(buybackVault.DEAD_ADDRESS());
         vm.prank(keeper);
-        buybackVault.executeBuybackBurn(burnClip, 1, vm.getBlockTimestamp() + 60);
+        buybackVault.executeBuybackBurn(clip1, 1, tBurn1 + 60);
+        uint256 pourBurned1 = IERC20(token).balanceOf(buybackVault.DEAD_ADDRESS()) - deadBefore;
+        assertGt(pourBurned1, 0, "first executeBuybackBurn must burn real $POUR to DEAD_ADDRESS");
+
+        // Inside 15s cooldown reverts CooldownActive; at +15s second clip burns more $POUR to DEAD_ADDRESS.
+        vm.warp(tBurn1 + 14);
+        vm.prank(keeper);
+        vm.expectRevert(PourErrors.CooldownActive.selector);
+        buybackVault.executeBuybackBurn(clip2, 1, tBurn1 + 120);
+
+        vm.warp(tBurn1 + 15);
+        vm.prank(keeper);
+        buybackVault.executeBuybackBurn(clip2, 1, tBurn1 + 120);
         uint256 pourBurned = IERC20(token).balanceOf(buybackVault.DEAD_ADDRESS()) - deadBefore;
-        assertGt(pourBurned, 0, "executeBuybackBurn must burn real $POUR to DEAD_ADDRESS");
+        assertGt(pourBurned, pourBurned1, "second executeBuybackBurn after 15s cooldown must burn additional $POUR");
         assertEq(buybackVault.totalPourBurned(), pourBurned, "totalPourBurned mismatch");
 
         // Prove Mode 5 reverts on LaunchFactory with HYPE quote and USDC quote, while Modes 0-4 stay unchanged.

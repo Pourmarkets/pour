@@ -205,7 +205,7 @@ contract DeployPour is Script {
     uint256 public constant EQMU_USDC_MAX_RATE_E18 = 160e15;
 
     uint128 public constant DEFAULT_POUR_BUYBACK_MAX_CLIP_HYPE = 50 ether;
-    uint32 public constant DEFAULT_POUR_BUYBACK_COOLDOWN = 300;
+    uint32 public constant DEFAULT_POUR_BUYBACK_COOLDOWN = 15;
 
     // Per-route maxClipQuote caps keeping single-clip price impact under 1% on Elysium 99901 (block 26,010,736).
     // HYPE -> asset (1-hop V4):
@@ -692,7 +692,7 @@ contract DeployPour is Script {
                 address(registry)
             );
             console2.log(
-                "  2. Once $POUR launches, call proposePourPool(pourToken, poolId) and then executePourPool() after 48 hours on",
+                "  2. Once $POUR launches, call setPourPoolOnce(pourToken, poolId) (via SetPourPool.s.sol) on",
                 address(pourBuybackVault)
             );
             console2.log(

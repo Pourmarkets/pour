@@ -249,6 +249,8 @@ contract MockLaunchHook is ILaunchHook {
         launchFactory = factory_;
     }
 
+    function pushTeamFees(address, address) external override {}
+
     function setZapRouterOnce(address router_) external override {
         zapRouter = router_;
     }
@@ -704,23 +706,18 @@ contract DailyArenaAndPourBuybackTest is Test {
         vm.expectRevert(PourErrors.PoolNotAuthorized.selector);
         vault.executeBuybackBurn(10 ether, 1 ether, block.timestamp + 100);
 
-        // Propose authorized POUR pool, warp 48h, and lock permanently.
-        uint256 tLockStart = vm.getBlockTimestamp();
-        uint256 tLocked = tLockStart + vault.CONFIG_TIMELOCK();
+        // Lock authorized POUR pool immediately in one governance call (no 48h timelock).
+        uint256 tLocked = vm.getBlockTimestamp();
         vm.prank(governance);
-        vault.proposePourPool(address(pourToken), pourPoolId);
-
-        vm.warp(tLocked);
-        vm.prank(governance);
-        vault.executePourPool();
+        vault.setPourPoolOnce(address(pourToken), pourPoolId);
         assertTrue(vault.configLocked());
         assertEq(vault.pourToken(), address(pourToken));
         assertEq(vault.pourPoolId(), pourPoolId);
 
-        // Second proposePourPool MUST revert ConfigLocked.
+        // Second setPourPoolOnce MUST revert ConfigLocked.
         vm.prank(governance);
         vm.expectRevert(PourErrors.ConfigLocked.selector);
-        vault.proposePourPool(makeAddr("otherToken"), keccak256("OTHER"));
+        vault.setPourPoolOnce(makeAddr("otherToken"), keccak256("OTHER"));
 
         // Non-keeper cannot execute burn.
         vm.prank(stranger);
@@ -769,14 +766,10 @@ contract DailyArenaAndPourBuybackTest is Test {
     //////////////////////////////////////////////////////////////*/
 
     function test_pour_buyback_converts_erc20_fees_and_burns_to_dead_address() public {
-        // Lock POUR pool after 48h timelock.
-        uint256 tStart = vm.getBlockTimestamp();
+        // Lock POUR pool immediately in one governance call.
+        uint256 tReady = vm.getBlockTimestamp();
         vm.prank(governance);
-        vault.proposePourPool(address(pourToken), pourPoolId);
-        uint256 tReady = tStart + vault.CONFIG_TIMELOCK();
-        vm.warp(tReady);
-        vm.prank(governance);
-        vault.executePourPool();
+        vault.setPourPoolOnce(address(pourToken), pourPoolId);
 
         // Accrue 5 HYPE native + 2,000 USDC (6 decimals).
         vault.accrueFee{value: 5 ether}(address(0), 5 ether);
@@ -1003,10 +996,10 @@ contract DailyArenaAndPourBuybackTest is Test {
     }
 
     function test_pourBuyback_erc20_conversion_cooldown_and_eoa_lock_rejection() public {
-        // EOA typos for pourToken MUST revert ZeroAddress before proposal.
+        // EOA typos for pourToken MUST revert ZeroAddress.
         vm.prank(governance);
         vm.expectRevert(PourErrors.ZeroAddress.selector);
-        vault.proposePourPool(makeAddr("eoaPourToken"), pourPoolId);
+        vault.setPourPoolOnce(makeAddr("eoaPourToken"), pourPoolId);
 
         // Accrue 4,000 USDC (configured cooldownSeconds = 300 in setUp).
         usdc.mint(address(this), 4000e6);
@@ -1127,12 +1120,8 @@ contract DailyArenaAndPourBuybackTest is Test {
         vault.accrueFee{value: 1 wei}(address(usdc), 100e6);
 
         // PourBuybackVault.executeBuybackBurn clip > pendingHype reverts ExceedsPending.
-        uint256 tStart = vm.getBlockTimestamp();
         vm.prank(governance);
-        vault.proposePourPool(address(pourToken), pourPoolId);
-        vm.warp(tStart + vault.CONFIG_TIMELOCK());
-        vm.prank(governance);
-        vault.executePourPool();
+        vault.setPourPoolOnce(address(pourToken), pourPoolId);
 
         vault.accrueFee{value: 1 ether}(address(0), 1 ether);
         vm.prank(keeper);

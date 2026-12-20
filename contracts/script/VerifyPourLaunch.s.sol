@@ -12,6 +12,7 @@ import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {LaunchFactory} from "../src/LaunchFactory.sol";
 import {LaunchHook} from "../src/LaunchHook.sol";
+import {PourBuybackVault} from "../src/PourBuybackVault.sol";
 import {AssetConfig, SplitRecipient, VaultMode} from "../src/interfaces/IPourInterfaces.sol";
 import {LaunchHookMath} from "../src/libraries/LaunchHookMath.sol";
 import {PourErrors} from "../src/libraries/PourErrors.sol";
@@ -26,6 +27,9 @@ contract VerifyPourLaunch is Script {
     uint160 private constant EXPECTED_HOOK_FLAGS = Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_SWAP_FLAG
         | Hooks.AFTER_SWAP_FLAG | Hooks.BEFORE_SWAP_RETURNS_DELTA_FLAG | Hooks.AFTER_SWAP_RETURNS_DELTA_FLAG;
 
+    /// @notice Default `PourBuybackVault` cooldown enforced post-launch (`15` seconds).
+    uint32 public constant DEFAULT_EXPECTED_BUYBACK_COOLDOWN = 15;
+
     /// @notice Injectable verification inputs allowing deterministic testing without mutating process env vars.
     struct VerifyPourLaunchInput {
         address factory;
@@ -34,12 +38,21 @@ contract VerifyPourLaunch is Script {
         address treasuryWallet;
         uint16 expectedFeeBps;
         bool expectedFeeLocked;
+        address pourBuybackVault;
+        uint32 expectedBuybackCooldown;
     }
 
     /// @notice Loads verification targets from environment variables and reverts loudly if any check fails.
     function run() external view {
         uint256 feeBpsRaw = vm.envOr("POUR_LAUNCH_FEE_BPS", uint256(100));
         require(feeBpsRaw <= type(uint16).max, "POUR_VERIFY:INVALID_FEE_BPS");
+        uint256 cooldownRaw = vm.envOr("POUR_BUYBACK_COOLDOWN", uint256(DEFAULT_EXPECTED_BUYBACK_COOLDOWN));
+        require(cooldownRaw > 0 && cooldownRaw <= type(uint32).max, "POUR_VERIFY:INVALID_COOLDOWN");
+
+        address buybackVault = vm.envOr("POUR_BUYBACK_VAULT", address(0));
+        if (buybackVault == address(0)) {
+            buybackVault = vm.envOr("POUR_POUR_BUYBACK_VAULT", address(0));
+        }
 
         VerifyPourLaunchInput memory input = VerifyPourLaunchInput({
             factory: vm.envAddress("POUR_LAUNCH_FACTORY"),
@@ -49,7 +62,11 @@ contract VerifyPourLaunch is Script {
             // Bounded by `feeBpsRaw <= type(uint16).max` above.
             // forge-lint: disable-next-line(unsafe-typecast)
             expectedFeeBps: uint16(feeBpsRaw),
-            expectedFeeLocked: vm.envOr("POUR_EXPECT_FEE_LOCKED", true)
+            expectedFeeLocked: vm.envOr("POUR_EXPECT_FEE_LOCKED", true),
+            pourBuybackVault: buybackVault,
+            // Bounded by `cooldownRaw <= type(uint32).max` above.
+            // forge-lint: disable-next-line(unsafe-typecast)
+            expectedBuybackCooldown: uint32(cooldownRaw)
         });
         verifyWithInput(input);
     }
@@ -118,6 +135,28 @@ contract VerifyPourLaunch is Script {
         allPassed = _report(
             "totalFeeBps == expectedFeeBps & feeLocked == expectedFeeLocked",
             totalFeeBps == input.expectedFeeBps && feeLocked == input.expectedFeeLocked
+        ) && allPassed;
+
+        address hookBuybackVault = address(hook.pourBuybackVault());
+        address buybackVaultAddr = input.pourBuybackVault != address(0) ? input.pourBuybackVault : hookBuybackVault;
+        uint32 expectedCooldown =
+            input.expectedBuybackCooldown != 0 ? input.expectedBuybackCooldown : DEFAULT_EXPECTED_BUYBACK_COOLDOWN;
+        PourBuybackVault buybackVault = PourBuybackVault(payable(buybackVaultAddr));
+
+        console2.log("Buyback: ", buybackVaultAddr);
+        allPassed = _report(
+            "PourBuybackVault matches LaunchHook.pourBuybackVault",
+            buybackVaultAddr != address(0) && buybackVaultAddr == hookBuybackVault
+        ) && allPassed;
+
+        allPassed = _report(
+            "PourBuybackVault.configLocked == true & locked to expected $POUR pool",
+            buybackVault.configLocked() && buybackVault.pourToken() == input.token
+                && buybackVault.pourPoolId() == PoolId.unwrap(poolId) && buybackVault.pourQuoteAsset() == expectedQuote
+        ) && allPassed;
+
+        allPassed = _report(
+            "PourBuybackVault.cooldownSeconds == expectedCooldown", buybackVault.cooldownSeconds() == expectedCooldown
         ) && allPassed;
 
         require(allPassed, "POUR_VERIFY:FAILED");

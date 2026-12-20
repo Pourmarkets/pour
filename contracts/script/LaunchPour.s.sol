@@ -12,7 +12,7 @@ import {SqrtPriceMath} from "@uniswap/v4-core/src/libraries/SqrtPriceMath.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {Currency, CurrencyLibrary} from "@uniswap/v4-core/src/types/Currency.sol";
-import {PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
+import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {LaunchFactory} from "../src/LaunchFactory.sol";
 import {LaunchHook} from "../src/LaunchHook.sol";
@@ -32,6 +32,7 @@ contract LaunchPour is Script {
     uint16 public constant DEFAULT_DEV_BUY_SLIPPAGE_BPS = 200;
     uint24 private constant HYPE_KNTQ_V4_FEE = 3000;
     int24 private constant HYPE_KNTQ_V4_TICK_SPACING = 60;
+    int24 private constant POUR_POOL_TICK_SPACING = 200;
     uint256 private constant V4_FEE_DENOMINATOR = 1_000_000;
     uint256 private constant MAX_SALT_NONCES = 500_000;
     bytes32 private constant CONFIRM_YES_HASH = keccak256("yes");
@@ -320,8 +321,9 @@ contract LaunchPour is Script {
     function executeLaunch(LaunchPourInput memory input) public returns (address token, bytes32 poolId, bool launched) {
         (ValidatedConfig memory cfg, LaunchParams memory params, bytes32 userSalt, address predictedToken) =
             prepareLaunch(input);
+        bytes32 predictedPoolId = _predictPoolId(cfg.hook, cfg.quoteAsset, predictedToken);
         DevBuyEstimate memory devEst = estimateDevBuy(cfg, predictedToken);
-        _logSummary(cfg, devEst, userSalt, predictedToken);
+        _logSummary(cfg, devEst, userSalt, predictedToken, predictedPoolId);
 
         if (!cfg.confirmLaunch) {
             console2.log("Status: DRY RUN ONLY (set CONFIRM_POUR_LAUNCH=yes to broadcast)");
@@ -354,6 +356,7 @@ contract LaunchPour is Script {
 
         (token, poolId) = LaunchFactory(payable(cfg.factory)).launch(params);
         require(token == predictedToken, "POUR_LAUNCH:PREDICTED_TOKEN_MISMATCH");
+        require(poolId == predictedPoolId, "POUR_LAUNCH:PREDICTED_POOL_ID_MISMATCH");
         require(
             VanityCloneLib.hasSuffix(token, VanityCloneLib.DEFAULT_VANITY_SUFFIX, VanityCloneLib.DEFAULT_VANITY_MASK),
             "POUR_LAUNCH:INVALID_VANITY_SALT"
@@ -374,6 +377,8 @@ contract LaunchPour is Script {
             console2.log("Step (a) KNTQ acquired:", atomicDevBuyKntq);
             console2.log("Step (b) Atomic dev buy $POUR:", devPourReceived);
         }
+        address buybackVault = address(LaunchHook(payable(cfg.hook)).pourBuybackVault());
+        _logSetPourPoolNextStep(buybackVault, token, poolId);
         return (token, poolId, true);
     }
 
@@ -473,11 +478,41 @@ contract LaunchPour is Script {
         return fallbackAddr;
     }
 
+    function _predictPoolId(address hook, address quoteAsset, address token) internal pure returns (bytes32) {
+        bool tokenIsCurrency0 = token < quoteAsset;
+        PoolKey memory key = PoolKey({
+            currency0: Currency.wrap(tokenIsCurrency0 ? token : quoteAsset),
+            currency1: Currency.wrap(tokenIsCurrency0 ? quoteAsset : token),
+            fee: 0,
+            tickSpacing: POUR_POOL_TICK_SPACING,
+            hooks: IHooks(hook)
+        });
+        return PoolId.unwrap(key.toId());
+    }
+
+    function _logSetPourPoolNextStep(address buybackVault, address pourToken, bytes32 poolId) internal pure {
+        console2.log("=== Next Step (Governance/Deployer Wallet): Lock $POUR Pool Immediately ===");
+        if (buybackVault != address(0)) {
+            console2.log("PourBuybackVault:     ", buybackVault);
+        }
+        console2.log("Call:                  PourBuybackVault.setPourPoolOnce(pourToken, poolId)");
+        console2.log("  pourToken:          ", pourToken);
+        console2.log("  poolId:             ", vm.toString(poolId));
+        console2.log(
+            string.concat(
+                "Command:               POUR_TOKEN_ADDRESS=",
+                vm.toString(pourToken),
+                " CONFIRM_SET_POUR_POOL=yes forge script script/SetPourPool.s.sol:SetPourPool --rpc-url $ELYSIUM_RPC_URL --broadcast"
+            )
+        );
+    }
+
     function _logSummary(
         ValidatedConfig memory cfg,
         DevBuyEstimate memory devEst,
         bytes32 userSalt,
-        address predictedToken
+        address predictedToken,
+        bytes32 predictedPoolId
     ) internal pure {
         console2.log("=== POUR_SPLIT Launch Summary ===");
         console2.log("Factory:              ", cfg.factory);
@@ -504,5 +539,7 @@ contract LaunchPour is Script {
         console2.log("Lock fee permanently: ", cfg.lockFee);
         console2.log("User salt:            ", vm.toString(userSalt));
         console2.log("Predicted token:      ", predictedToken);
+        console2.log("Predicted poolId:     ", vm.toString(predictedPoolId));
+        _logSetPourPoolNextStep(address(0), predictedToken, predictedPoolId);
     }
 }

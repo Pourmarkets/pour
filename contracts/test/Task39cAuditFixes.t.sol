@@ -435,12 +435,9 @@ contract Task39cAuditFixesTest is Test {
     function test_H1_manipulatedV4SpotRevertsOnWinnerBuybackPourBuybackAndDividendSwaps() public {
         (address pourToken, bytes32 pourPoolId) = _launchPourKntq();
 
-        // Lock $POUR/KNTQ in PourBuybackVault.
+        // Lock $POUR/KNTQ in PourBuybackVault immediately.
         vm.prank(governance);
-        buybackVault.proposePourPool(pourToken, pourPoolId);
-        skip(buybackVault.CONFIG_TIMELOCK() + 1);
-        vm.prank(governance);
-        buybackVault.executePourPool();
+        buybackVault.setPourPoolOnce(pourToken, pourPoolId);
 
         // Accrue 2 HYPE in PourBuybackVault.
         vm.deal(address(this), 10 ether);
