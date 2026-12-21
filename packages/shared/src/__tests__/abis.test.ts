@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
-  encodeFunctionData,
+  decodeErrorResult,
+  decodeEventLog,
   encodeAbiParameters,
+  encodeErrorResult,
+  encodeFunctionData,
   keccak256,
   toBytes,
   toEventSelector,
   toFunctionSelector,
-  decodeEventLog,
   zeroAddress,
   zeroHash,
 } from 'viem';
@@ -198,5 +200,24 @@ describe('POUR typed contract ABIs', () => {
     expect(
       ZAP_ROUTER_ABI.some((item) => item.type === 'function' && item.name === 'buyExactHype'),
     ).toBe(true);
+
+    // ERC-20 and ZapRouter custom errors decode cleanly for wallet revert reporting
+    const invalidSpenderData = encodeErrorResult({
+      abi: ERC20_ABI,
+      errorName: 'ERC20InvalidSpender',
+      args: [zeroAddress],
+    });
+    expect(invalidSpenderData.startsWith('0x94280d62')).toBe(true);
+    expect(decodeErrorResult({ abi: ERC20_ABI, data: invalidSpenderData }).errorName).toBe(
+      'ERC20InvalidSpender',
+    );
+
+    const slippageData = encodeErrorResult({
+      abi: ZAP_ROUTER_ABI,
+      errorName: 'SlippageExceeded',
+    });
+    expect(decodeErrorResult({ abi: ZAP_ROUTER_ABI, data: slippageData }).errorName).toBe(
+      'SlippageExceeded',
+    );
   });
 });
