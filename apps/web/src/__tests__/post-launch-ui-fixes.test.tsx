@@ -397,15 +397,15 @@ describe('Part 2 — Approve button visibility and allowance refetch', () => {
     );
 
     await waitFor(() => {
-      expect(wagmiMock.refetchAllowance).toHaveBeenCalledTimes(1);
+      expect(wagmiMock.refetchAllowance).toHaveBeenCalledTimes(2);
     });
     expect(screen.queryByRole('button', { name: /Approve \$WINK/i })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Sell $WINK' })).toBeEnabled();
 
     // Execute full sell and confirm -> allowance drops to 0, balance drops to 0
     await waitFor(() => {
       expect(screen.getByTestId('zap-estimated-out')).toHaveTextContent(/0\.099 HYPE/i);
     });
+    expect(screen.getByRole('button', { name: 'Sell $WINK' })).toBeEnabled();
     fireEvent.click(screen.getByRole('button', { name: 'Sell $WINK' }));
     await waitFor(() => {
       expect(wagmiMock.writeContractAsync).toHaveBeenCalledTimes(2);
@@ -421,7 +421,7 @@ describe('Part 2 — Approve button visibility and allowance refetch', () => {
     );
 
     await waitFor(() => {
-      expect(wagmiMock.refetchAllowance).toHaveBeenCalledTimes(2);
+      expect(wagmiMock.refetchAllowance).toHaveBeenCalledTimes(3);
     });
     expect(screen.queryByRole('button', { name: /Approve \$WINK/i })).not.toBeInTheDocument();
     expect(screen.queryByText('Approval confirmed!')).not.toBeInTheDocument();

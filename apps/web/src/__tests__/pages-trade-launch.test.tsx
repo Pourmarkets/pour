@@ -432,35 +432,61 @@ describe('CandleChart', () => {
 
 describe('ZapTradePanel', () => {
   it('switches Buy/Sell tabs, applies HYPE presets & keepQuote toggle, shows active ?ref= badge, and renders mobile dock', () => {
-    const refAddr = getAddress('0x3333000000000000000000000000000000000003');
-    window.history.replaceState({}, '', `/token/${PREVIEW_TOKENS[3]!.address}?ref=${refAddr}`);
+    const prevEnv = {
+      NEXT_PUBLIC_LAUNCH_FACTORY_ADDRESS: process.env.NEXT_PUBLIC_LAUNCH_FACTORY_ADDRESS,
+      NEXT_PUBLIC_LAUNCH_HOOK_ADDRESS: process.env.NEXT_PUBLIC_LAUNCH_HOOK_ADDRESS,
+      NEXT_PUBLIC_ZAP_ROUTER_ADDRESS: process.env.NEXT_PUBLIC_ZAP_ROUTER_ADDRESS,
+      NEXT_PUBLIC_DIVIDEND_VAULT_ADDRESS: process.env.NEXT_PUBLIC_DIVIDEND_VAULT_ADDRESS,
+      NEXT_PUBLIC_SOCIAL_FEE_VAULT_ADDRESS: process.env.NEXT_PUBLIC_SOCIAL_FEE_VAULT_ADDRESS,
+      NEXT_PUBLIC_REFERRAL_VAULT_ADDRESS: process.env.NEXT_PUBLIC_REFERRAL_VAULT_ADDRESS,
+      NEXT_PUBLIC_DAILY_ARENA_ADDRESS: process.env.NEXT_PUBLIC_DAILY_ARENA_ADDRESS,
+      NEXT_PUBLIC_POUR_LENS_ADDRESS: process.env.NEXT_PUBLIC_POUR_LENS_ADDRESS,
+    };
+    process.env.NEXT_PUBLIC_LAUNCH_FACTORY_ADDRESS = '0x1111000000000000000000000000000000000001';
+    process.env.NEXT_PUBLIC_LAUNCH_HOOK_ADDRESS = '0x1111000000000000000000000000000000000002';
+    process.env.NEXT_PUBLIC_ZAP_ROUTER_ADDRESS = '0x1111000000000000000000000000000000000003';
+    process.env.NEXT_PUBLIC_DIVIDEND_VAULT_ADDRESS = '0x1111000000000000000000000000000000000004';
+    process.env.NEXT_PUBLIC_SOCIAL_FEE_VAULT_ADDRESS = '0x1111000000000000000000000000000000000005';
+    process.env.NEXT_PUBLIC_REFERRAL_VAULT_ADDRESS = '0x1111000000000000000000000000000000000006';
+    process.env.NEXT_PUBLIC_DAILY_ARENA_ADDRESS = '0x1111000000000000000000000000000000000007';
+    process.env.NEXT_PUBLIC_POUR_LENS_ADDRESS = '0x1111000000000000000000000000000000000008';
 
-    // PREVIEW_TOKENS[3] = Silver Crucible (USDC quoteAsset)
-    const usdcToken = PREVIEW_TOKENS[3]!;
-    renderWithProviders(<ZapTradePanel token={usdcToken} />);
+    try {
+      const refAddr = getAddress('0x3333000000000000000000000000000000000003');
+      window.history.replaceState({}, '', `/token/${PREVIEW_TOKENS[3]!.address}?ref=${refAddr}`);
 
-    // Active ?ref= kickback badge
-    expect(screen.getByText(/0\.10% of every trade \(25% of the protocol fee\) in USDC/i)).toBeInTheDocument();
+      // PREVIEW_TOKENS[3] = Silver Crucible (USDC quoteAsset)
+      const usdcToken = PREVIEW_TOKENS[3]!;
+      renderWithProviders(<ZapTradePanel token={usdcToken} />);
 
-    // Buy tab active with HYPE presets
-    const buyTab = screen.getByRole('tab', { name: /Buy/i });
-    expect(buyTab).toHaveAttribute('aria-selected', 'true');
-    fireEvent.click(screen.getByRole('button', { name: '0.5 HYPE' }));
-    expect(screen.getByLabelText(/You pay \(HYPE\)/i)).toHaveValue('0.5');
+      // Active ?ref= kickback badge
+      expect(screen.getByText(/0\.10% of every trade \(25% of the protocol fee\) in USDC/i)).toBeInTheDocument();
 
-    // Slippage preset
-    fireEvent.click(screen.getByRole('button', { name: '2%' }));
-    expect(screen.getByRole('button', { name: '2%' })).toHaveAttribute('aria-pressed', 'true');
+      // Buy tab active with HYPE presets
+      const buyTab = screen.getByRole('tab', { name: /Buy/i });
+      expect(buyTab).toHaveAttribute('aria-selected', 'true');
+      fireEvent.click(screen.getByRole('button', { name: '0.5 HYPE' }));
+      expect(screen.getByLabelText(/You pay \(HYPE\)/i)).toHaveValue('0.5');
 
-    // Switch to Sell tab and toggle Keep Quote Asset (keepQuote)
-    fireEvent.click(screen.getByRole('tab', { name: /Sell/i }));
-    const keepQuoteToggle = screen.getByRole('switch', { name: /Keep Quote Asset/i });
-    expect(keepQuoteToggle).toHaveAttribute('aria-checked', 'false');
-    fireEvent.click(keepQuoteToggle);
-    expect(keepQuoteToggle).toHaveAttribute('aria-checked', 'true');
+      // Slippage preset
+      fireEvent.click(screen.getByRole('button', { name: '2%' }));
+      expect(screen.getByRole('button', { name: '2%' })).toHaveAttribute('aria-pressed', 'true');
 
-    // Mobile 390px quick-trade dock buttons exist
-    expect(screen.getByRole('button', { name: /Quick Buy HYPE/i })).toBeInTheDocument();
+      // Switch to Sell tab and toggle Keep Quote Asset (keepQuote)
+      fireEvent.click(screen.getByRole('tab', { name: /Sell/i }));
+      const keepQuoteToggle = screen.getByRole('switch', { name: /Keep Quote Asset/i });
+      expect(keepQuoteToggle).toHaveAttribute('aria-checked', 'false');
+      fireEvent.click(keepQuoteToggle);
+      expect(keepQuoteToggle).toHaveAttribute('aria-checked', 'true');
+
+      // Mobile 390px quick-trade dock buttons exist
+      expect(screen.getByRole('button', { name: /Quick Buy HYPE/i })).toBeInTheDocument();
+    } finally {
+      for (const [k, v] of Object.entries(prevEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
   });
 });
 

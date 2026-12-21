@@ -953,10 +953,14 @@ describe('Whole-branch audit regressions', () => {
         });
 
         let currentAllowance = 0n;
-        const allowanceRefetch = vi.fn(() => { return new Promise((resolve) => { resolve((() => {
-          currentAllowance = parseEther('1000');
-          return { data: currentAllowance };
-        })()); }); });
+        const allowanceRefetch = vi.fn(() => {
+          return Promise.resolve().then(() => {
+            if (wagmiMock.writeContractAsync.mock.calls.length > 0) {
+              currentAllowance = parseEther('1000');
+            }
+            return { data: currentAllowance };
+          });
+        });
 
         wagmiMock.readContractHandler = ({ functionName }) => {
           if (functionName === 'balanceOf') return { data: parseEther('5000') };
@@ -985,7 +989,7 @@ describe('Whole-branch audit regressions', () => {
         });
 
         await waitFor(() => {
-          expect(allowanceRefetch).toHaveBeenCalledTimes(1);
+          expect(allowanceRefetch).toHaveBeenCalledTimes(2);
         });
 
         expect(screen.getByText(/Approval confirmed!/i)).toBeInTheDocument();
@@ -1504,11 +1508,13 @@ describe('Whole-branch audit regressions', () => {
         wagmiMock.readContractData = undefined; // slot0 not loaded
 
         renderWithProviders(<ZapTradePanel token={unpricedToken} />);
-        fireEvent.click(screen.getByRole('button', { name: /Buy \$AURE/i }));
+        const buyBtn = screen.getByRole('button', { name: /Buy \$AURE/i });
 
         await waitFor(() => {
-          expect(screen.getByRole('alert')).toHaveTextContent(/quote unavailable/i);
+          expect(screen.getByTestId('zap-quote-error')).toHaveTextContent(/quote unavailable/i);
         });
+        expect(buyBtn).toBeDisabled();
+        fireEvent.click(buyBtn);
         expect(wagmiMock.writeContractAsync).not.toHaveBeenCalled();
       });
     });
@@ -1635,7 +1641,7 @@ describe('Whole-branch audit regressions', () => {
           { shortMessage: 'Execution reverted: SlippageExceeded\nDetails: raw trace' },
           'Fallback',
         ),
-      ).toBe('Execution reverted: SlippageExceeded');
+      ).toBe('Price moved past your max slippage. Increase slippage or try again.');
 
       expect(
         formatWalletError(new Error('Insufficient funds\nRequest Arguments:\n  from: 0x...'), 'Fallback'),

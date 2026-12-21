@@ -167,7 +167,7 @@ export function ArenaView() {
             <h1>Daily HYPE Buyback Arena</h1>
           </div>
           <p>
-            Every native HYPE swap feeds today&apos;s pot. After UTC midnight, anyone can propose
+            Every swap, on every pair, feeds today&apos;s pot. After UTC midnight, anyone can propose
             top contenders during the 15-minute challenge window and finalize payouts on-chain.
           </p>
         </header>
@@ -187,7 +187,7 @@ export function ArenaView() {
             <h1>Daily HYPE Buyback Arena</h1>
           </div>
           <p>
-            Every native HYPE swap feeds today&apos;s pot. After UTC midnight, anyone can propose
+            Every swap, on every pair, feeds today&apos;s pot. After UTC midnight, anyone can propose
             top contenders during the 15-minute challenge window and finalize payouts on-chain.
           </p>
         </header>

@@ -189,7 +189,7 @@ export function ArenaTokenTable({
 
       {arena.tokens.length === 0 ? (
         <div className="py-10 text-center text-sm text-ink-secondary">
-          No qualifying HYPE swaps recorded for Epoch #{arena.epoch} yet.
+          No qualifying swaps recorded for Epoch #{arena.epoch} yet.
         </div>
       ) : (
         <div className="pour-dtable mt-4">

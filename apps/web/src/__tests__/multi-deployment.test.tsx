@@ -662,7 +662,11 @@ describe('TokenDetailView multi-deployment routing & CTO gating', () => {
       ).toBe(true);
 
       // Buy writes to gen-a zapRouter
-      fireEvent.click(screen.getByRole('button', { name: /Buy \$ALPH/i }));
+      const buyAlphBtn = screen.getByRole('button', { name: /Buy \$ALPH/i });
+      await waitFor(() => {
+        expect(buyAlphBtn).toBeEnabled();
+      });
+      fireEvent.click(buyAlphBtn);
       await waitFor(() => {
         expect(wagmiMock.writeContractAsync).toHaveBeenCalledWith(
           expect.objectContaining({
@@ -701,6 +705,9 @@ describe('TokenDetailView multi-deployment routing & CTO gating', () => {
         </Providers>,
       );
       const sellBtn = await screen.findByRole('button', { name: /Sell \$ALPH/i });
+      await waitFor(() => {
+        expect(sellBtn).toBeEnabled();
+      });
       fireEvent.click(sellBtn);
       await waitFor(() => {
         expect(wagmiMock.writeContractAsync).toHaveBeenCalledWith(
@@ -804,7 +811,11 @@ describe('TokenDetailView multi-deployment routing & CTO gating', () => {
       ).toBe(DEPLOYMENT_V4.contracts.launchHook);
 
       // Buy on v4 writes to v4 zapRouter
-      fireEvent.click(screen.getByRole('button', { name: /Buy \$OMEG/i }));
+      const buyOmegBtn = screen.getByRole('button', { name: /Buy \$OMEG/i });
+      await waitFor(() => {
+        expect(buyOmegBtn).toBeEnabled();
+      });
+      fireEvent.click(buyOmegBtn);
       await waitFor(() => {
         expect(wagmiMock.writeContractAsync).toHaveBeenCalledWith(
           expect.objectContaining({

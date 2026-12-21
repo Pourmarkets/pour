@@ -573,26 +573,62 @@ export async function simulateZapBuy(params: {
       functionName: 'buyExactHype',
       args: [params.poolKey, 1n, referrer, params.v3FeeTier, SIMULATION_DEADLINE],
     });
-    const res = await params.publicClient.call({
-      account: buyer,
-      to: zapRouter,
-      data,
-      value: amountInWei,
-      stateOverride: [
-        {
-          address: buyer,
-          balance: amountInWei + SIMULATION_GAS_BUFFER_WEI,
-        },
-      ],
-    });
-    if (!res.data || res.data === '0x') {
-      return 0n;
+    const decodeOut = (raw: Hex | undefined): bigint => {
+      if (!raw || raw === '0x') {
+        return 0n;
+      }
+      return decodeFunctionResult({
+        abi: ZAP_ROUTER_ABI,
+        functionName: 'buyExactHype',
+        data: raw,
+      });
+    };
+
+    let primaryError: unknown = null;
+    try {
+      const res = await params.publicClient.call({
+        account: buyer,
+        to: zapRouter,
+        data,
+        value: amountInWei,
+        stateOverride: [
+          {
+            address: buyer,
+            balance: amountInWei + SIMULATION_GAS_BUFFER_WEI,
+          },
+        ],
+      });
+      const out = decodeOut(res.data);
+      if (out > 0n) {
+        return out;
+      }
+    } catch (error) {
+      primaryError = error;
     }
-    return decodeFunctionResult({
-      abi: ZAP_ROUTER_ABI,
-      functionName: 'buyExactHype',
-      data: res.data,
-    });
+
+    // Retry once without stateOverride in case an RPC backend node rejects or drops state overrides.
+    try {
+      const fallbackRes = await params.publicClient.call({
+        account: buyer,
+        to: zapRouter,
+        data,
+        value: amountInWei,
+      });
+      const fallbackOut = decodeOut(fallbackRes.data);
+      if (fallbackOut > 0n) {
+        return fallbackOut;
+      }
+    } catch (fallbackError) {
+      if (primaryError !== null) {
+        throw primaryError;
+      }
+      throw fallbackError;
+    }
+
+    if (primaryError !== null) {
+      throw primaryError;
+    }
+    throw new Error('Buy quote returned zero output.');
   };
 
   const scaledRef = params.hypeInWei / 1_000n;
@@ -674,13 +710,17 @@ export async function simulateZapSell(params: {
       }),
     });
     if (!res.data || res.data === '0x') {
-      return 0n;
+      throw new Error('Sell quote returned zero output.');
     }
-    return decodeFunctionResult({
+    const out = decodeFunctionResult({
       abi: ZAP_ROUTER_ABI,
       functionName: 'sellExactMeme',
       data: res.data,
     });
+    if (out <= 0n) {
+      throw new Error('Sell quote returned zero output.');
+    }
+    return out;
   };
 
   const refIn = params.memeInWei >= 200n ? params.memeInWei / 200n : 0n;
