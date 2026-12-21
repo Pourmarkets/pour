@@ -15,13 +15,14 @@ import {
   useAccount,
   useChainId,
   useReadContract,
-  useWaitForTransactionReceipt,
   useWriteContract,
 } from 'wagmi';
 import type { ArenaEpochStatus } from '@/components/arena/ArenaOverview';
 import { CopyAddress } from '@/components/ui/CopyAddress';
+import { useDocumentVisible } from '@/hooks/useDocumentVisible';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
+import { useWalletFirstReceipt } from '@/hooks/useWalletFirstReceipt';
 import { getWebConfig } from '@/lib/config';
 import { formatHypeFromWei } from '@/lib/format';
 import { formatWalletError } from '@/lib/walletError';
@@ -50,6 +51,7 @@ export function ArenaReferrerTable({
   className = '',
 }: ArenaReferrerTableProps) {
   const mounted = useMounted();
+  const isVisible = useDocumentVisible();
   const queryClient = useQueryClient();
   const { address, isConnected, chainId: accountChainId } = useAccount();
   const fallbackChainId = useChainId();
@@ -60,6 +62,7 @@ export function ArenaReferrerTable({
   const onConfiguredChain = chainId === webConfig.chainId;
 
   const hasLensClaimable = lensClaimablePrize !== undefined;
+  const claimableEnabled = !hasLensClaimable && mounted && isConnected && Boolean(address) && contractsReady;
   const { data: claimableData, refetch } = useReadContract({
     address: dailyArenaAddress,
     abi: DAILY_ARENA_ABI,
@@ -67,14 +70,19 @@ export function ArenaReferrerTable({
     args: address ? [address] : undefined,
     chainId: webConfig.chainId,
     query: {
-      enabled: !hasLensClaimable && mounted && isConnected && Boolean(address) && contractsReady,
+      enabled: claimableEnabled,
       placeholderData: keepPreviousData,
+      refetchInterval: claimableEnabled && isVisible ? 20_000 : false,
+      refetchIntervalInBackground: false,
+      refetchOnWindowFocus: false,
+      retry: false,
     },
   });
 
   const { writeContractAsync, data: txHash, isPending: isWriting } = useWriteContract();
-  const { isLoading: isConfirming, isSuccess: isConfirmed } = useWaitForTransactionReceipt({
+  const { isLoading: isConfirming, isSuccess: isConfirmed } = useWalletFirstReceipt({
     hash: txHash,
+    chainId: webConfig.chainId,
   });
 
   const [claimError, setClaimError] = useState<string | null>(null);

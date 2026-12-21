@@ -101,6 +101,7 @@ export interface KeeperRunnerOptions {
   readonly logger?: { warn(message: string): void };
   readonly now?: () => number;
   readonly getChainTimestamp?: () => Promise<number>;
+  readonly onBeginTick?: () => void;
   readonly onTickComplete?: (report: KeeperTickReport) => void;
 }
 
@@ -191,6 +192,7 @@ export class KeeperRunner {
   }
 
   private async executeTick(): Promise<KeeperTickReport> {
+    this.options.onBeginTick?.();
     const startedAt = await this.resolveTickNowSeconds();
     if (this.lastTxSentAtSeconds === null) {
       this.lastTxSentAtSeconds = startedAt;

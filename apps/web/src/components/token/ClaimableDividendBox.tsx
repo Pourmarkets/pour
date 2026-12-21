@@ -20,12 +20,13 @@ import {
   useChainId,
   useReadContract,
   useReadContracts,
-  useWaitForTransactionReceipt,
   useWriteContract,
 } from 'wagmi';
 import { resolveAssetMeta } from '@/components/ui/AssetBadge';
+import { useDocumentVisible } from '@/hooks/useDocumentVisible';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
+import { useWalletFirstReceipt } from '@/hooks/useWalletFirstReceipt';
 import { getWebConfig, hasCoreContracts, resolveWebDeployment } from '@/lib/config';
 import { formatTokenAmount, formatUsd } from '@/lib/format';
 import {
@@ -132,6 +133,7 @@ export function ClaimableDividendBox({
 }: ClaimableDividendBoxProps) {
   const clipId = useId();
   const mounted = useMounted();
+  const isVisible = useDocumentVisible();
   const queryClient = useQueryClient();
   const { address, isConnected, chainId: accountChainId } = useAccount();
   const fallbackChainId = useChainId();
@@ -155,6 +157,11 @@ export function ClaimableDividendBox({
     query: {
       enabled: mounted && contractsReady && needsConversion,
       placeholderData: keepPreviousData,
+      staleTime: Infinity,
+      refetchInterval: false,
+      refetchOnWindowFocus: false,
+      retry: false,
+      meta: { skipBlockRefresh: true },
     },
   });
 
@@ -174,6 +181,11 @@ export function ClaimableDividendBox({
     query: {
       enabled: mounted && contractsReady && needsConversion && Boolean(resolvedRegistryAddress),
       placeholderData: keepPreviousData,
+      staleTime: Infinity,
+      refetchInterval: false,
+      refetchOnWindowFocus: false,
+      retry: false,
+      meta: { skipBlockRefresh: true },
     },
   });
 
@@ -186,6 +198,8 @@ export function ClaimableDividendBox({
       : isFillerOnlyDividendAsset(normalizedReward) || latestUsedFiller);
 
   const hasLensPending = lensPendingReward !== undefined;
+  const pendingEnabled =
+    !hasLensPending && mounted && isConnected && Boolean(address) && contractsReady && supportsDividends;
   const { data: pendingData, refetch } = useReadContract({
     address: dividendVaultAddress,
     abi: HARD_ASSET_DIVIDEND_VAULT_ABI,
@@ -193,14 +207,12 @@ export function ClaimableDividendBox({
     args: address ? [getAddress(token.address), address] : undefined,
     chainId: webConfig.chainId,
     query: {
-      enabled:
-        !hasLensPending &&
-        mounted &&
-        isConnected &&
-        Boolean(address) &&
-        contractsReady &&
-        supportsDividends,
+      enabled: pendingEnabled,
       placeholderData: keepPreviousData,
+      refetchInterval: pendingEnabled && isVisible ? 20_000 : false,
+      refetchIntervalInBackground: false,
+      refetchOnWindowFocus: false,
+      retry: false,
     },
   });
 
@@ -212,6 +224,11 @@ export function ClaimableDividendBox({
     query: {
       enabled: mounted && contractsReady && (isFillerPaid || onChainPairRoute?.venue === 2),
       placeholderData: keepPreviousData,
+      staleTime: Infinity,
+      refetchInterval: false,
+      refetchOnWindowFocus: false,
+      retry: false,
+      meta: { skipBlockRefresh: true },
     },
   });
 
@@ -265,6 +282,11 @@ export function ClaimableDividendBox({
     query: {
       enabled: mounted && contractsReady && v4HealthContracts.length > 0,
       placeholderData: keepPreviousData,
+      staleTime: Infinity,
+      refetchInterval: false,
+      refetchOnWindowFocus: false,
+      retry: false,
+      meta: { skipBlockRefresh: true },
     },
   });
 
@@ -308,12 +330,18 @@ export function ClaimableDividendBox({
     query: {
       enabled: mounted && contractsReady && isFillerPaid && Boolean(resolvedFillerAddress),
       placeholderData: keepPreviousData,
+      staleTime: Infinity,
+      refetchInterval: false,
+      refetchOnWindowFocus: false,
+      retry: false,
+      meta: { skipBlockRefresh: true },
     },
   });
 
   const { writeContractAsync, data: txHash, isPending: isWriting } = useWriteContract();
-  const { isLoading: isConfirming, isSuccess: isConfirmed } = useWaitForTransactionReceipt({
+  const { isLoading: isConfirming, isSuccess: isConfirmed } = useWalletFirstReceipt({
     hash: txHash,
+    chainId: webConfig.chainId,
   });
 
   const [claimError, setClaimError] = useState<string | null>(null);

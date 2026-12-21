@@ -30,7 +30,6 @@ import {
   useChainId,
   useReadContract,
   useReadContracts,
-  useWaitForTransactionReceipt,
   useWriteContract,
 } from 'wagmi';
 import { WalletModal } from '@/components/layout/WalletModal';
@@ -38,9 +37,11 @@ import { AssetBadge, resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { CopyAddress } from '@/components/ui/CopyAddress';
 import { FreshnessPill } from '@/components/ui/FreshnessPill';
 import { TokenAvatar } from '@/components/ui/TokenAvatar';
+import { useDocumentVisible } from '@/hooks/useDocumentVisible';
 import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { useOnChainHypeUsdSlot0 } from '@/hooks/usePourLens';
+import { useWalletFirstReceipt } from '@/hooks/useWalletFirstReceipt';
 import { fetchClaims, fetchStats, fetchTokens } from '@/lib/api';
 import {
   type WebDeploymentConfig,
@@ -75,6 +76,7 @@ function claimFractionDigits(decimals: number): number {
 /** Dedicated Portfolio dashboard for wallet balances, token holdings, dividends, referrals, arena prizes, and team fees. */
 export function PortfolioView() {
   const mounted = useMounted();
+  const isVisible = useDocumentVisible();
   const queryClient = useQueryClient();
   const { address, isConnected, chainId: accountChainId } = useAccount();
   const fallbackChainId = useChainId();
@@ -106,7 +108,8 @@ export function PortfolioView() {
     queryFn: () => fetchTokens({ filter: 'all', sort: 'trending', limit: 24 }),
     retry: false,
     placeholderData: keepPreviousData,
-    refetchInterval: 15_000,
+    refetchInterval: isVisible ? 20_000 : false,
+    refetchIntervalInBackground: false,
   });
   const tokensResult = tokensQuery.data;
 
@@ -116,7 +119,8 @@ export function PortfolioView() {
     enabled: showConnected && Boolean(address) && webConfig.appLive,
     retry: false,
     placeholderData: keepPreviousData,
-    refetchInterval: streamConnected ? false : 15_000,
+    refetchInterval: isVisible && !streamConnected ? 20_000 : false,
+    refetchIntervalInBackground: false,
   });
 
   const statsQuery = useQuery({
@@ -124,9 +128,13 @@ export function PortfolioView() {
     queryFn: fetchStats,
     retry: false,
     placeholderData: keepPreviousData,
-    refetchInterval: 15_000,
+    refetchInterval: isVisible ? 20_000 : false,
+    refetchIntervalInBackground: false,
   });
-  const { sqrtPriceX96: onChainHypeSqrtPriceX96 } = useOnChainHypeUsdSlot0(showConnected);
+  const needsPriceChainFallback = !webConfig.apiUrl || statsQuery.isError;
+  const { sqrtPriceX96: onChainHypeSqrtPriceX96 } = useOnChainHypeUsdSlot0(
+    showConnected && needsPriceChainFallback,
+  );
   const livePrice = resolveEffectiveLiveHypeUsd({
     stats: statsQuery.data?.data ?? null,
     onChainSqrtPriceX96: onChainHypeSqrtPriceX96,
@@ -138,6 +146,7 @@ export function PortfolioView() {
     [indexedTokens],
   );
 
+  const singlePortfolioEnabled = !isMultiDeployment && showConnected && Boolean(address) && lensReady;
   const { data: singlePortfolioData, refetch: refetchSinglePortfolio } = useReadContract({
     address: pourLensAddress,
     abi: POUR_LENS_ABI,
@@ -145,8 +154,12 @@ export function PortfolioView() {
     args: address ? [address, candidateTokenAddresses, LENS_QUOTE_ASSETS] : undefined,
     chainId: webConfig.chainId,
     query: {
-      enabled: !isMultiDeployment && showConnected && Boolean(address) && lensReady,
+      enabled: singlePortfolioEnabled,
       placeholderData: keepPreviousData,
+      refetchInterval: singlePortfolioEnabled && isVisible ? 20_000 : false,
+      refetchIntervalInBackground: false,
+      refetchOnWindowFocus: false,
+      retry: false,
     },
   });
 
@@ -318,11 +331,17 @@ export function PortfolioView() {
     return { calls, descriptors };
   }, [address, indexedTokens, isMultiDeployment, webConfig]);
 
+  const multiPortfolioEnabled =
+    isMultiDeployment && showConnected && Boolean(address) && multiPortfolioSpec.calls.length > 0;
   const { data: multiPortfolioRaw, refetch: refetchMultiPortfolios } = useReadContracts({
     contracts: multiPortfolioSpec.calls as never,
     query: {
-      enabled: isMultiDeployment && showConnected && Boolean(address) && multiPortfolioSpec.calls.length > 0,
+      enabled: multiPortfolioEnabled,
       placeholderData: keepPreviousData,
+      refetchInterval: multiPortfolioEnabled && isVisible ? 20_000 : false,
+      refetchIntervalInBackground: false,
+      refetchOnWindowFocus: false,
+      retry: false,
     },
   });
 
@@ -332,8 +351,10 @@ export function PortfolioView() {
     isPending: isClaimWriting,
     reset: resetWrite,
   } = useWriteContract();
-  const { isLoading: isClaimConfirming, isSuccess: isClaimConfirmed } =
-    useWaitForTransactionReceipt({ hash: claimTxHash });
+  const { isLoading: isClaimConfirming, isSuccess: isClaimConfirmed } = useWalletFirstReceipt({
+    hash: claimTxHash,
+    chainId: webConfig.chainId,
+  });
 
   useEffect(() => {
     if (!isClaimConfirmed) return;

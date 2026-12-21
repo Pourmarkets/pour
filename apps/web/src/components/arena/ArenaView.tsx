@@ -11,6 +11,7 @@ import {
 } from '@/components/arena/ArenaOverview';
 import { ArenaReferrerTable } from '@/components/arena/ArenaReferrerTable';
 import { ArenaTokenTable } from '@/components/arena/ArenaTokenTable';
+import { useDocumentVisible } from '@/hooks/useDocumentVisible';
 import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { fetchArenaLeaderboard, fetchStats } from '@/lib/api';
@@ -27,6 +28,7 @@ import {
 export function ArenaView() {
   useLiveStream({ subscribeArena: true, subscribeClaims: true });
   const mounted = useMounted();
+  const isVisible = useDocumentVisible();
   const { address: account, isConnected } = useAccount();
   const webConfig = getWebConfig();
   const pourLensAddress = webConfig.contracts.pourLens;
@@ -51,7 +53,8 @@ export function ArenaView() {
     queryFn: () => fetchArenaLeaderboard(),
     retry: false,
     placeholderData: keepPreviousData,
-    refetchInterval: 15_000,
+    refetchInterval: isVisible ? 15_000 : false,
+    refetchIntervalInBackground: false,
   });
 
   const activeQuery = useQuery({
@@ -59,7 +62,8 @@ export function ArenaView() {
     queryFn: () => fetchArenaLeaderboard(selectedEpoch),
     retry: false,
     placeholderData: keepPreviousData,
-    refetchInterval: 15_000,
+    refetchInterval: isVisible ? 15_000 : false,
+    refetchIntervalInBackground: false,
   });
 
   const statsQuery = useQuery({
@@ -67,7 +71,8 @@ export function ArenaView() {
     queryFn: fetchStats,
     retry: false,
     placeholderData: keepPreviousData,
-    refetchInterval: 15_000,
+    refetchInterval: isVisible ? 15_000 : false,
+    refetchIntervalInBackground: false,
   });
 
   const effectiveNow = nowSeconds ?? Math.floor(Date.now() / 1000);
@@ -82,30 +87,42 @@ export function ArenaView() {
     [activeQuery.data],
   );
 
-  const lensContracts = useMemo(() => {
-    if (!lensConfigured) return [];
+  const needsArenaChainFallback = !webConfig.apiUrl || activeQuery.isError;
+  const walletConnected = mounted && isConnected && Boolean(account);
+
+  const { lensContracts, snapshotCallIndex, slot0CallIndex, portfolioCallIndex } = useMemo(() => {
+    if (!lensConfigured) {
+      return { lensContracts: [], snapshotCallIndex: -1, slot0CallIndex: -1, portfolioCallIndex: -1 };
+    }
     const calls: Array<{
       readonly address: Address;
       readonly abi: readonly unknown[];
       readonly functionName: string;
       readonly args?: readonly unknown[];
       readonly chainId: number;
-    }> = [
-      {
+    }> = [];
+    let snapshotIdx = -1;
+    let slot0Idx = -1;
+    let portfolioIdx = -1;
+    if (needsArenaChainFallback) {
+      snapshotIdx = calls.length;
+      calls.push({
         address: pourLensAddress,
         abi: POUR_LENS_ABI,
         functionName: 'getArenaSnapshot',
         args: [BigInt(targetEpoch), candidateTokens, candidateReferrers],
         chainId: webConfig.chainId,
-      },
-      {
+      });
+      slot0Idx = calls.length;
+      calls.push({
         address: ELYSIUM_V3_WHYPE_USDC_500,
         abi: V3_SLOT0_ABI,
         functionName: 'slot0',
         chainId: webConfig.chainId,
-      },
-    ];
-    if (mounted && isConnected && account) {
+      });
+    }
+    if (walletConnected && account) {
+      portfolioIdx = calls.length;
       calls.push({
         address: pourLensAddress,
         abi: POUR_LENS_ABI,
@@ -114,43 +131,53 @@ export function ArenaView() {
         chainId: webConfig.chainId,
       });
     }
-    return calls;
+    return {
+      lensContracts: calls,
+      snapshotCallIndex: snapshotIdx,
+      slot0CallIndex: slot0Idx,
+      portfolioCallIndex: portfolioIdx,
+    };
   }, [
     account,
     candidateReferrers,
     candidateTokens,
-    isConnected,
     lensConfigured,
-    mounted,
+    needsArenaChainFallback,
     pourLensAddress,
     targetEpoch,
+    walletConnected,
     webConfig.chainId,
   ]);
 
   const lensQuery = useReadContracts({
     contracts: lensContracts as never,
     query: {
-      enabled: mounted && lensConfigured,
+      enabled: mounted && lensConfigured && lensContracts.length > 0,
       placeholderData: keepPreviousData,
+      refetchInterval: walletConnected && isVisible ? 20_000 : false,
+      refetchIntervalInBackground: false,
+      refetchOnWindowFocus: false,
+      retry: false,
     },
   });
 
   const lensBatch = lensQuery.data as
     | readonly { readonly status?: string; readonly result?: unknown }[]
     | undefined;
+  const lensBatchAligned = lensBatch !== undefined && lensBatch.length === lensContracts.length;
   const lensSnapshot =
-    lensBatch?.[0]?.status === 'success'
-      ? (lensBatch[0].result as PourLensArenaSnapshot)
+    lensBatchAligned && snapshotCallIndex >= 0 && lensBatch[snapshotCallIndex]?.status === 'success'
+      ? (lensBatch[snapshotCallIndex].result as PourLensArenaSnapshot)
       : undefined;
   const onChainSlot0 =
-    lensBatch?.[1]?.status === 'success'
-      ? (lensBatch[1].result as readonly [bigint, ...unknown[]])
+    lensBatchAligned && slot0CallIndex >= 0 && lensBatch[slot0CallIndex]?.status === 'success'
+      ? (lensBatch[slot0CallIndex].result as readonly [bigint, ...unknown[]])
       : undefined;
   const onChainHypeSqrtPriceX96 =
     onChainSlot0 && typeof onChainSlot0[0] === 'bigint' ? onChainSlot0[0] : null;
   const lensPortfolio =
-    lensBatch?.[2]?.status === 'success'
-      ? (lensBatch[2].result as PourLensAccountPortfolio)
+    lensBatchAligned && portfolioCallIndex >= 0 && lensBatch[portfolioCallIndex]?.status === 'success'
+      ? (lensBatch[portfolioCallIndex].result as PourLensAccountPortfolio)
       : undefined;
 
   const indexerArena = activeQuery.data?.data ?? null;

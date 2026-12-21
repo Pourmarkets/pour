@@ -14,6 +14,7 @@ import {
   XClaimModal,
 } from '@/components/claim/XClaimModal';
 import { SegmentedPill } from '@/components/motion/MotionPrimitives';
+import { useDocumentVisible } from '@/hooks/useDocumentVisible';
 import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { useOnChainHypeUsdSlot0 } from '@/hooks/usePourLens';
@@ -126,16 +127,21 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
     setModalOpen(true);
   }, [mounted]);
 
+  const isVisible = useDocumentVisible();
+  const webConfig = getWebConfig();
+
   const statsQuery = useQuery({
     queryKey: pourQueryKeys.stats(),
     queryFn: fetchStats,
     retry: false,
     placeholderData: keepPreviousData,
-    refetchInterval: 15_000,
+    refetchInterval: isVisible ? 20_000 : false,
+    refetchIntervalInBackground: false,
   });
 
   const stats = statsQuery.data?.data ?? null;
-  const { sqrtPriceX96: onChainSqrtPriceX96 } = useOnChainHypeUsdSlot0(true);
+  const needsPriceChainFallback = !webConfig.apiUrl || statsQuery.isError;
+  const { sqrtPriceX96: onChainSqrtPriceX96 } = useOnChainHypeUsdSlot0(needsPriceChainFallback);
   const livePrice = resolveEffectiveLiveHypeUsd({
     stats,
     onChainSqrtPriceX96,
@@ -170,7 +176,8 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
       lastPage.data.hasMore ? (lastPage.data.nextCursor ?? undefined) : undefined,
     retry: false,
     placeholderData: keepPreviousData,
-    refetchInterval: 15_000,
+    refetchInterval: isVisible ? 20_000 : false,
+    refetchIntervalInBackground: false,
   });
 
   const rawVaults = useMemo(
@@ -178,7 +185,6 @@ export function ClaimDirectory({ className = '' }: ClaimDirectoryProps) {
     [data],
   );
 
-  const webConfig = getWebConfig();
   const isMultiDeployment = webConfig.deployments.length > 1;
   const pourLensAddress = webConfig.contracts.pourLens;
   const lensReady = pourLensAddress !== zeroAddress;

@@ -26,6 +26,8 @@ import { privateKeyToAccount } from 'viem/accounts';
 import { LowGasAlerter } from './alerts.js';
 import { loadKeeperConfig } from './config.js';
 import {
+  KEEPER_HTTP_RETRY,
+  KEEPER_MULTICALL_BATCH,
   PostgresKeeperTargetsProvider,
   createKeeperDbHandle,
   createViemKeeperGateway,
@@ -57,7 +59,10 @@ export interface KeeperServiceHandle {
 
 export interface StartKeeperServiceOptions {
   readonly dbHandle?: IndexerDbHandle;
+  /** Multicall-batched read client; when omitted, created with `batch: { multicall: { batchSize: 1024, wait: 32 } }`. */
   readonly publicClient?: PublicClient;
+  /** Plain, non-batched client used for tx sends and simulations. */
+  readonly sendPublicClient?: PublicClient;
   readonly skipChainIdCheck?: boolean;
 }
 
@@ -209,7 +214,15 @@ export async function startKeeperService(
   const ownsDb = !options.dbHandle;
   const dbHandle = options.dbHandle ?? (config.databaseUrl ? createKeeperDbHandle(config.databaseUrl) : null);
   const chain = config.chainId === 99801 ? ELYSIUM_TESTNET : ELYSIUM_MAINNET;
-  const publicClient =
+  const readPublicClient =
+    options.publicClient ??
+    createPublicClient({
+      chain,
+      batch: { multicall: KEEPER_MULTICALL_BATCH },
+      transport: http(config.rpcUrl, { timeout: 15_000, ...KEEPER_HTTP_RETRY }),
+    });
+  const sendPublicClient =
+    options.sendPublicClient ??
     options.publicClient ??
     createPublicClient({
       chain,
@@ -217,7 +230,7 @@ export async function startKeeperService(
     });
   if (!options.skipChainIdCheck) {
     try {
-      await assertRpcChainId(publicClient, config.chainId, 'keeper');
+      await assertRpcChainId(readPublicClient, config.chainId, 'keeper');
     } catch (error) {
       if (ownsDb && dbHandle) {
         await dbHandle.close();
@@ -247,7 +260,7 @@ export async function startKeeperService(
     ? createViemKeeperTxManager({
         accountAddress: sharedAccount.address,
         maxFeePerGasWei: config.maxFeePerGasWei,
-        publicClient,
+        publicClient: sendPublicClient,
         alerter: lowGasAlerter,
       })
     : null;
@@ -264,11 +277,12 @@ export async function startKeeperService(
       dbHandle
         ? (windowStart) => queryRecentFillerFillsSummary(dbHandle.db, windowStart, deployment.id)
         : undefined,
-      publicClient,
+      readPublicClient,
       lowGasAlerter,
       {
         txManager: sharedTxManager,
         walletClient: sharedWalletClient,
+        sendPublicClient,
         contracts: deployment.contracts,
         deploymentId: deployment.id,
       },
@@ -279,6 +293,7 @@ export async function startKeeperService(
       keeperAddress: config.keeperAddress,
       getKeeperBalance: gateways.getKeeperBalance,
       getChainTimestamp: gateways.getChainTimestamp,
+      onBeginTick: gateways.beginTick,
       lowGasAlerter,
       targetsProvider,
       hookGateway: gateways.hookGateway,
@@ -338,11 +353,11 @@ export async function startKeeperService(
               if (rows[0]?.lastIndexedBlock !== undefined) {
                 return rows[0].lastIndexedBlock;
               }
-              return publicClient.getBlockNumber();
+              return readPublicClient.getBlockNumber();
             }
             return null;
           }
-          return publicClient.getBlockNumber();
+          return readPublicClient.getBlockNumber();
         },
         getPendingConversionsCount: async () => {
           const targets = await targetsProvider.getTargets(Math.floor(Date.now() / 1000));

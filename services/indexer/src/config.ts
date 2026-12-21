@@ -30,6 +30,7 @@ const RawEnvSchema = z.object({
       message: 'CHAIN_ID must be 99901 (mainnet) or 99801 (testnet)',
     })
     .default(ELYSIUM_MAINNET.id as 99901),
+  RPC_URL: z.string().url().optional(),
   ELYSIUM_RPC_URL: z.string().url().optional(),
   ELYSIUM_TESTNET_RPC_URL: z.string().url().optional(),
   ALLOW_PUBLIC_RPC: z.enum(['true', 'false']).optional(),
@@ -133,12 +134,13 @@ export function loadIndexerConfig(env: NodeJS.ProcessEnv = process.env): Indexer
   const parsed = RawEnvSchema.parse(env);
 
   const selectedRpc =
-    parsed.CHAIN_ID === 99801
+    parsed.RPC_URL ??
+    (parsed.CHAIN_ID === 99801
       ? (parsed.ELYSIUM_TESTNET_RPC_URL ?? parsed.ELYSIUM_RPC_URL)
-      : parsed.ELYSIUM_RPC_URL;
+      : parsed.ELYSIUM_RPC_URL);
 
   if (!selectedRpc) {
-    const keyName = parsed.CHAIN_ID === 99801 ? 'ELYSIUM_TESTNET_RPC_URL' : 'ELYSIUM_RPC_URL';
+    const keyName = parsed.CHAIN_ID === 99801 ? 'RPC_URL / ELYSIUM_TESTNET_RPC_URL' : 'RPC_URL / ELYSIUM_RPC_URL';
     throw new Error(`Missing required RPC URL (${keyName}) for chainId ${parsed.CHAIN_ID}`);
   }
 

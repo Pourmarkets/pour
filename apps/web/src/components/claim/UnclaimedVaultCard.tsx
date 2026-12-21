@@ -9,13 +9,13 @@ import { type Address, type Hex, getAddress, zeroAddress } from 'viem';
 import {
   useAccount,
   useChainId,
-  useWaitForTransactionReceipt,
   useWriteContract,
 } from 'wagmi';
 import { resolveAssetMeta } from '@/components/ui/AssetBadge';
 import { CopyAddress } from '@/components/ui/CopyAddress';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
+import { useWalletFirstReceipt } from '@/hooks/useWalletFirstReceipt';
 import { getWebConfig, hasCoreContracts, resolveWebDeployment } from '@/lib/config';
 import {
   formatTokenAmount,
@@ -128,7 +128,7 @@ export function UnclaimedVaultCard({
   const fallbackChainId = useChainId();
   const chainId = accountChainId ?? fallbackChainId;
   const { writeContractAsync, data: txHash, isPending: isWriting } = useWriteContract();
-  const { isLoading: isConfirming, isSuccess: isConfirmed } = useWaitForTransactionReceipt({
+  const { isLoading: isConfirming, isSuccess: isConfirmed } = useWalletFirstReceipt({
     hash: txHash,
   });
   const [boundError, setBoundError] = useState<string | null>(null);

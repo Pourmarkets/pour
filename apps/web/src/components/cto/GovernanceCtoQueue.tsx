@@ -30,10 +30,10 @@ import { type Address, type Hex, getAddress, isAddress, zeroAddress } from 'viem
 import {
   useReadContracts,
   useSignMessage,
-  useWaitForTransactionReceipt,
   useWriteContract,
 } from 'wagmi';
 import { CopyAddress } from '@/components/ui/CopyAddress';
+import { useWalletFirstReceipt } from '@/hooks/useWalletFirstReceipt';
 import { ApiClientError, listCtoApplications, rejectCtoApplication } from '@/lib/api';
 import { getWebConfig } from '@/lib/config';
 import { formatCountdown, shortenAddress } from '@/lib/format';
@@ -230,10 +230,10 @@ export function GovernanceCtoQueue({
   const [localNowSeconds, setLocalNowSeconds] = useState(() => Math.floor(Date.now() / 1000));
   const handledConfirmedHashRef = useRef<Hex | null>(null);
 
-  const txReceipt = useWaitForTransactionReceipt({
+  const txReceipt = useWalletFirstReceipt({
     hash: pendingTx?.hash,
     chainId: webConfig.chainId,
-    query: { enabled: Boolean(pendingTx?.hash) },
+    enabled: Boolean(pendingTx?.hash),
   });
 
   const pendingTxReverted = txReceipt.data?.status === 'reverted';
