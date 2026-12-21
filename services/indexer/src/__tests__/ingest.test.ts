@@ -704,4 +704,75 @@ describe('ElysiumIndexer (~100 ms blocks adaptive ingester & reorg rollback)', (
     expect(cachedMap[ELYSIUM_ADDRESSES.KHYPE]).toBe('63');
     expect(cachedMap[ELYSIUM_ADDRESSES.UBTC]).toBe('90000');
   });
+
+  it('halves getLogs batchSize on -32017 and limit errors (floor 50 blocks) and retries on the next tick', async () => {
+    expect(isLogLimitError(Object.assign(new Error('range limit'), { code: -32017 }))).toBe(true);
+    expect(isLogLimitError(new Error('Request is being rate limited'))).toBe(true);
+    expect(isLogLimitError({ status: 429, message: 'Too Many Requests' })).toBe(true);
+
+    const config = makeConfig({ START_BLOCK: '100', INDEXER_BATCH_SIZE: '200' });
+    const store = new InMemoryIndexerStore();
+    const queriedRanges: Array<[bigint, bigint]> = [];
+    let failCount = 0;
+
+    const rpc: IndexerRpcClient = {
+      getBlockNumber() {
+        return Promise.resolve(500n);
+      },
+      getLogs({ fromBlock, toBlock }) {
+        queriedRanges.push([fromBlock, toBlock]);
+        // Fail first 3 ticks with -32017 so batchSize halves 200 -> 100 -> 50 -> stays floored at 50
+        if (failCount < 3) {
+          failCount += 1;
+          return Promise.reject(
+            Object.assign(new Error('getLogs query range exceeds limit'), { code: -32017 }),
+          );
+        }
+        return Promise.resolve([]);
+      },
+      getBlock({ blockNumber }) {
+        return Promise.resolve({
+          number: blockNumber,
+          hash: hashFor(`b-${blockNumber}`),
+          parentHash: hashFor(`b-${blockNumber - 1n}`),
+          timestamp: 1_700_000_000 + Number(blockNumber - 100n),
+        });
+      },
+    };
+
+    const indexer = new ElysiumIndexer({
+      config,
+      rpc,
+      store,
+      retryOptions: { maxAttempts: 1, baseDelayMs: 1, maxDelayMs: 2 },
+    });
+
+    // Tick 1: 200 blocks -> -32017 -> halves to 100 and defers retry to next tick (only 1 getLogs call!)
+    await expect(indexer.syncOnce()).rejects.toThrow(/limit/i);
+    expect(queriedRanges).toEqual([[100n, 299n]]);
+    expect(indexer.currentBatchSize).toBe(100n);
+
+    // Tick 2: 100 blocks -> -32017 -> halves to 50 and defers to next tick
+    await expect(indexer.syncOnce()).rejects.toThrow(/limit/i);
+    expect(queriedRanges).toEqual([
+      [100n, 299n],
+      [100n, 199n],
+    ]);
+    expect(indexer.currentBatchSize).toBe(50n);
+
+    // Tick 3: 50 blocks -> -32017 -> floor remains 50 blocks, defers to next tick
+    await expect(indexer.syncOnce()).rejects.toThrow(/limit/i);
+    expect(queriedRanges).toEqual([
+      [100n, 299n],
+      [100n, 199n],
+      [100n, 149n],
+    ]);
+    expect(indexer.currentBatchSize).toBe(50n);
+
+    // Tick 4: succeeds with 50-block range [100..149]
+    const res = await indexer.syncOnce();
+    expect(res.status).toBe('synced');
+    expect(res.fromBlock).toBe(100n);
+    expect(res.toBlock).toBe(149n);
+  });
 });

@@ -29,6 +29,7 @@ import type { BlockRecord, IndexerStore, TokenMetadataInput } from './store.js';
 
 const MAX_REORG_RETRIES_PER_CYCLE = 4;
 const BATCH_RECOVERY_SUCCESS_THRESHOLD = 2;
+export const MIN_LOG_LIMIT_BATCH_SIZE = 50n;
 export const MAX_ERROR_BACKOFF_MS = 15_000;
 export const PRICE_REFRESH_INTERVAL_MS = 10_000;
 
@@ -182,7 +183,7 @@ export function classifyFreshness(
   return 'stale';
 }
 
-/** Detects RPC `-32005` / 10k-log-limit errors across nested error causes so the ingester halves `batchSize`. */
+/** Detects RPC `-32017` / `-32005` / HTTP 429 / any `limit` errors across nested causes so the ingester halves `batchSize`. */
 export function isLogLimitError(error: unknown, seen: Set<unknown> = new Set()): boolean {
   if (typeof error !== 'object' || error === null || seen.has(error)) {
     return false;
@@ -190,24 +191,39 @@ export function isLogLimitError(error: unknown, seen: Set<unknown> = new Set()):
   seen.add(error);
 
   const record = error as Record<string, unknown>;
-  if (record.code === -32005 || record.code === '-32005') {
+  if (
+    record.code === -32005 ||
+    record.code === '-32005' ||
+    record.code === -32017 ||
+    record.code === '-32017' ||
+    record.code === 429 ||
+    record.status === 429 ||
+    record.statusCode === 429
+  ) {
     return true;
   }
 
-  if (error instanceof Error) {
-    const msg = error.message.toLowerCase();
+  for (const text of [
+    error instanceof Error ? error.message : undefined,
+    typeof record.shortMessage === 'string' ? record.shortMessage : undefined,
+    typeof record.details === 'string' ? record.details : undefined,
+  ]) {
+    if (typeof text !== 'string') continue;
+    const msg = text.toLowerCase();
     if (
       msg.includes('-32005') ||
+      msg.includes('-32017') ||
       msg.includes('10000') ||
       msg.includes('10,000') ||
       msg.includes('query returned more') ||
       msg.includes('too many logs') ||
       msg.includes('too many results') ||
+      msg.includes('too many requests') ||
       msg.includes('exceeds max') ||
       msg.includes('block range is too wide') ||
       msg.includes('exceeds max block range') ||
-      msg.includes('block range limit') ||
-      msg.includes('max block range')
+      msg.includes('max block range') ||
+      msg.includes('limit')
     ) {
       return true;
     }
@@ -215,6 +231,44 @@ export function isLogLimitError(error: unknown, seen: Set<unknown> = new Set()):
 
   if (record.cause !== undefined) {
     return isLogLimitError(record.cause, seen);
+  }
+  return false;
+}
+
+function isNextTickLimitError(error: unknown, seen: Set<unknown> = new Set()): boolean {
+  if (typeof error !== 'object' || error === null || seen.has(error)) {
+    return false;
+  }
+  seen.add(error);
+
+  const record = error as Record<string, unknown>;
+  if (
+    record.code === -32017 ||
+    record.code === '-32017' ||
+    record.code === 429 ||
+    record.status === 429 ||
+    record.statusCode === 429
+  ) {
+    return true;
+  }
+  for (const text of [
+    error instanceof Error ? error.message : undefined,
+    typeof record.shortMessage === 'string' ? record.shortMessage : undefined,
+    typeof record.details === 'string' ? record.details : undefined,
+  ]) {
+    if (typeof text !== 'string') continue;
+    const msg = text.toLowerCase();
+    if (
+      msg.includes('-32017') ||
+      msg.includes('rate limit') ||
+      msg.includes('too many requests') ||
+      msg.includes('exceeds defined limit')
+    ) {
+      return true;
+    }
+  }
+  if (record.cause !== undefined) {
+    return isNextTickLimitError(record.cause, seen);
   }
   return false;
 }
@@ -766,6 +820,13 @@ export class ElysiumIndexer {
         return { toBlock, logs };
       } catch (error) {
         if (isLogLimitError(error)) {
+          if (isNextTickLimitError(error)) {
+            const halved = span / 2n;
+            this.batchSize = halved >= MIN_LOG_LIMIT_BATCH_SIZE ? halved : MIN_LOG_LIMIT_BATCH_SIZE;
+            this.consecutiveSuccesses = 0;
+            // Defer retry to the next poll tick so rate/range-limited RPCs are never tight-looped.
+            throw error;
+          }
           if (span <= 1n) {
             const msg = error instanceof Error ? error.message : String(error);
             throw new Error(`RPC log limit exceeded for single block ${fromBlock}: ${msg}`);

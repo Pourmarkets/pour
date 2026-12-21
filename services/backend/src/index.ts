@@ -10,6 +10,8 @@ import {
 } from '@pour/indexer';
 import { type IndexerDbHandle, createIndexerDb } from '@pour/indexer/db';
 import {
+  KEEPER_HTTP_RETRY,
+  KEEPER_MULTICALL_BATCH,
   type KeeperServiceHandle,
   LowGasAlerter,
   type StartKeeperServiceOptions,
@@ -54,14 +56,16 @@ function resolveRpcConfig(env: NodeJS.ProcessEnv): { readonly chainId: 99901 | 9
 
 export interface SharedRpcClientCache {
   getClient(chainId: 99901 | 99801, rpcUrl: string): PublicClient;
+  getMulticallClient?(chainId: 99901 | 99801, rpcUrl: string): PublicClient;
   readonly size: number;
 }
 
-/** Caches one viem `PublicClient` per `(chainId, rpcUrl)` so combined services share HTTP pooling. */
+/** Caches one plain `PublicClient` and one multicall-batched read `PublicClient` per `(chainId, rpcUrl)`. */
 export function createSharedRpcClientCache(
   factory?: (chainId: 99901 | 99801, rpcUrl: string) => PublicClient,
 ): SharedRpcClientCache {
   const clients = new Map<string, PublicClient>();
+  const multicallClients = new Map<string, PublicClient>();
   return {
     getClient(chainId: 99901 | 99801, rpcUrl: string): PublicClient {
       const normalizedUrl = rpcUrl.trim();
@@ -75,6 +79,21 @@ export function createSharedRpcClientCache(
             transport: http(normalizedUrl, { timeout: 15_000 }),
           });
       clients.set(key, created);
+      return created;
+    },
+    getMulticallClient(chainId: 99901 | 99801, rpcUrl: string): PublicClient {
+      const normalizedUrl = rpcUrl.trim();
+      const key = `${chainId}:${normalizedUrl}`;
+      const existing = multicallClients.get(key);
+      if (existing) return existing;
+      const created = factory
+        ? factory(chainId, normalizedUrl)
+        : createPublicClient({
+            chain: chainId === 99801 ? ELYSIUM_TESTNET : ELYSIUM_MAINNET,
+            batch: { multicall: KEEPER_MULTICALL_BATCH },
+            transport: http(normalizedUrl, { timeout: 15_000, ...KEEPER_HTTP_RETRY }),
+          });
+      multicallClients.set(key, created);
       return created;
     },
     get size(): number {
@@ -217,9 +236,12 @@ export async function startBackendService(
       });
     }
     if (toggles.runKeeper) {
+      const keeperReadClient =
+        rpcCache.getMulticallClient?.(chainId, rpcUrl) ?? sharedPublicClient;
       keeper = await keeperStarter(env, {
         dbHandle: dbHandle ?? undefined,
-        publicClient: sharedPublicClient,
+        publicClient: keeperReadClient,
+        sendPublicClient: sharedPublicClient,
         skipChainIdCheck: true,
       });
     }
