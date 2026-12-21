@@ -66,6 +66,36 @@ const HYPE_PRESETS = ['0.1', '0.5', '1', '5'] as const;
 const SELL_PERCENT_PRESETS = [25, 50, 75, 100] as const;
 const QUOTE_DEBOUNCE_MS = 250;
 const HIGH_PRICE_IMPACT_PCT = 5;
+const FRESH_BLOCK_POLL_MS = 400;
+const FRESH_BLOCK_TIMEOUT_MS = 2_400;
+
+async function waitForFreshBlock(
+  client: { getBlockNumber?: () => Promise<bigint> } | null | undefined,
+): Promise<void> {
+  if (!client || typeof client.getBlockNumber !== 'function') {
+    await new Promise((resolve) => setTimeout(resolve, FRESH_BLOCK_POLL_MS));
+    return;
+  }
+  let initialBlock: bigint;
+  try {
+    initialBlock = await client.getBlockNumber();
+  } catch {
+    await new Promise((resolve) => setTimeout(resolve, FRESH_BLOCK_POLL_MS));
+    return;
+  }
+  const deadline = Date.now() + FRESH_BLOCK_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, FRESH_BLOCK_POLL_MS));
+    try {
+      const nextBlock = await client.getBlockNumber();
+      if (nextBlock > initialBlock) {
+        return;
+      }
+    } catch {
+      // Keep polling until timeout
+    }
+  }
+}
 
 const SLIPPAGE_PRESETS = [
   { label: '0.5%', bps: 50 },
@@ -288,6 +318,7 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
     writeContractAsync: writeSwapAsync,
     data: swapTxHash,
     isPending: isWriting,
+    reset: resetSwap,
   } = useWriteContract();
   const { isLoading: isConfirming, isSuccess: isConfirmed } = useWaitForTransactionReceipt({
     hash: swapTxHash,
@@ -429,6 +460,7 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
       resolvedPoolKey.currency0,
       resolvedPoolKey.currency1,
       resolvedPoolKey.hooks,
+      address ?? 'anon',
       side,
       debouncedWei.toString(),
       effectiveKeepQuote,
@@ -443,7 +475,8 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
       debouncedWei > 0n &&
       !pairHasNoMarket &&
       !noSellBalance,
-    retry: false,
+    retry: 1,
+    retryDelay: 600,
     staleTime: 10_000,
     queryFn: async () => {
       if (!publicClient) {
@@ -475,13 +508,16 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
 
   const isDebouncing = activeInputWei !== debouncedWei;
   const quoteLoading = activeInputWei > 0n && (isDebouncing || quoteQuery.isFetching);
-  const quoteFailed = activeInputWei > 0n && !quoteLoading && quoteQuery.isError;
   const quotedOut =
     activeInputWei > 0n && !isDebouncing && !quoteQuery.isError
       ? (quoteQuery.data?.amountOut ?? 0n)
       : 0n;
+  const quoteFailed =
+    activeInputWei > 0n &&
+    !quoteLoading &&
+    (quoteQuery.isError || (quoteQuery.isFetched && quotedOut <= 0n));
   const priceImpactPct =
-    activeInputWei > 0n && !isDebouncing && !quoteQuery.isError
+    activeInputWei > 0n && !isDebouncing && !quoteFailed
       ? (quoteQuery.data?.priceImpactPct ?? null)
       : null;
 
@@ -489,6 +525,13 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
   const estimatedSellOut = side === 'sell' ? quotedOut : 0n;
   const minBuyOut = estimatedMemeOut > 0n ? applySlippageMinOut(estimatedMemeOut, slippageBps) : 0n;
   const minSellOut = estimatedSellOut > 0n ? applySlippageMinOut(estimatedSellOut, slippageBps) : 0n;
+  const buyQuoteUnavailable =
+    side === 'buy' && (hypeInWei <= 0n || quoteLoading || quoteFailed || estimatedMemeOut <= 0n || minBuyOut <= 0n);
+  const sellQuoteUnavailable =
+    side === 'sell' &&
+    !noSellBalance &&
+    memeSellWei > 0n &&
+    (quoteLoading || quoteFailed || estimatedSellOut <= 0n || minSellOut <= 0n);
   const highPriceImpact = priceImpactPct !== null && priceImpactPct > HIGH_PRICE_IMPACT_PCT;
 
   const allowanceLoaded = typeof allowanceData === 'bigint';
@@ -526,9 +569,19 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
   const isSwapping = isWriting || isConfirming;
   const txBusy = isApproving || isSwapping || isSimulating;
 
+  function clearTransientFeedback(): void {
+    setFeedback(null);
+    if (!isApproveWriting && !isApproveConfirming && typeof resetApprove === 'function') {
+      resetApprove();
+    }
+    if (!isWriting && !isConfirming && typeof resetSwap === 'function') {
+      resetSwap();
+    }
+  }
+
   function focusTradePanel(targetSide: 'buy' | 'sell'): void {
     setSide(targetSide);
-    setFeedback(null);
+    clearTransientFeedback();
     const panel = document.getElementById('trade-panel');
     panel?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     setTimeout(() => {
@@ -537,6 +590,7 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
   }
 
   function applySellPercent(percent: number): void {
+    clearTransientFeedback();
     if (tokenBalanceWei <= 0n) {
       setExactSellWei(null);
       setSellAmountInput('');
@@ -548,9 +602,57 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
   }
 
   async function handleApprove(): Promise<void> {
-    setFeedback(null);
-    if (!contractsReady || !isConnected || !address || memeSellWei <= 0n) return;
+    if (submittingRef.current || txBusy) return;
+    clearTransientFeedback();
+    if (
+      !contractsReady ||
+      !isConnected ||
+      !address ||
+      memeSellWei <= 0n ||
+      zapRouterAddress === zeroAddress
+    ) {
+      return;
+    }
+    submittingRef.current = true;
+    setIsSimulating(true);
     try {
+      // Wait for any in-flight swap receipt so approval simulation reads post-swap state.
+      if (
+        swapTxHash &&
+        isConfirming &&
+        publicClient &&
+        typeof publicClient.waitForTransactionReceipt === 'function'
+      ) {
+        await publicClient.waitForTransactionReceipt({ hash: swapTxHash }).catch(() => undefined);
+      }
+
+      const refreshed = await refetchAllowance();
+      if (typeof refreshed?.data === 'bigint' && refreshed.data >= memeSellWei) {
+        return;
+      }
+
+      if (publicClient && typeof publicClient.simulateContract === 'function') {
+        const simulateApprove = () =>
+          publicClient.simulateContract({
+            account: address,
+            address: tokenAddress,
+            abi: ERC20_ABI,
+            functionName: 'approve',
+            args: [zapRouterAddress, memeSellWei],
+          });
+        try {
+          await simulateApprove();
+        } catch {
+          // Retry simulation once after a fresh block to ride out lagging RPC state after a recent tx.
+          await waitForFreshBlock(publicClient);
+          const rechecked = await refetchAllowance();
+          if (typeof rechecked?.data === 'bigint' && rechecked.data >= memeSellWei) {
+            return;
+          }
+          await simulateApprove();
+        }
+      }
+
       await writeApproveAsync({
         address: tokenAddress,
         abi: ERC20_ABI,
@@ -559,12 +661,15 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
       });
     } catch (error) {
       setFeedback(formatWalletError(error, 'Token approval failed.'));
+    } finally {
+      submittingRef.current = false;
+      setIsSimulating(false);
     }
   }
 
   async function handleExecuteTrade(): Promise<void> {
     if (submittingRef.current || txBusy) return;
-    setFeedback(null);
+    clearTransientFeedback();
     if (!walletReady) {
       setWalletOpen(true);
       return;
@@ -688,6 +793,29 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
 
   const showActiveReferral = mounted && referrer !== null && effectiveReferrer !== zeroAddress;
 
+  if (!contractsReady) {
+    return (
+      <section
+        id="trade-panel"
+        aria-label={`Trade ${token.symbol}`}
+        data-testid="zap-contracts-unavailable"
+        role="alert"
+        className={`pour-box pour-tbox min-w-0 space-y-3 ${className}`.trim()}
+      >
+        <div className="flex items-start gap-2.5 text-sm font-semibold text-[var(--pour-negative)]">
+          <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <div className="space-y-1">
+            <p>Trading is temporarily unavailable for ${token.symbol}.</p>
+            <p className="text-xs font-normal text-[var(--ink2)]">
+              Required protocol contract addresses are not configured for this market. Please refresh
+              or try again shortly.
+            </p>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
   return (
     <>
       <section
@@ -708,7 +836,7 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
             aria-selected={side === 'buy'}
             onClick={() => {
               setSide('buy');
-              setFeedback(null);
+              clearTransientFeedback();
             }}
           >
             Buy
@@ -719,7 +847,7 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
             aria-selected={side === 'sell'}
             onClick={() => {
               setSide('sell');
-              setFeedback(null);
+              clearTransientFeedback();
             }}
           >
             Sell
@@ -774,7 +902,10 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
                 type="text"
                 inputMode="decimal"
                 value={buyAmountInput}
-                onChange={(event) => setBuyAmountInput(event.target.value)}
+                onChange={(event) => {
+                  clearTransientFeedback();
+                  setBuyAmountInput(event.target.value);
+                }}
                 placeholder="0.5"
               />
 
@@ -784,7 +915,10 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
                     key={preset}
                     type="button"
                     aria-label={`${preset} HYPE`}
-                    onClick={() => setBuyAmountInput(preset)}
+                    onClick={() => {
+                      clearTransientFeedback();
+                      setBuyAmountInput(preset);
+                    }}
                     className={`cursor-pointer rounded-full border py-1 font-mono text-[11px] font-bold transition-colors ${
                       buyAmountInput === preset
                         ? 'border-[var(--ink)] bg-[var(--ink)] text-[var(--paper)]'
@@ -812,7 +946,18 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
                 {quoteLoading ? (
                   <span data-testid="zap-quote-loading">Quoting…</span>
                 ) : quoteFailed ? (
-                  <span data-testid="zap-quote-error">Quote unavailable</span>
+                  <span data-testid="zap-quote-error" className="inline-flex items-center gap-2">
+                    <span>Quote unavailable</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void quoteQuery.refetch();
+                      }}
+                      className="cursor-pointer font-semibold text-[var(--ink)] underline"
+                    >
+                      Retry
+                    </button>
+                  </span>
                 ) : (
                   <>
                     You get about{' '}
@@ -861,6 +1006,7 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
                 inputMode="decimal"
                 value={sellAmountInput}
                 onChange={(event) => {
+                  clearTransientFeedback();
                   setExactSellWei(null);
                   setSellAmountInput(event.target.value);
                 }}
@@ -907,7 +1053,10 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
                   role="switch"
                   aria-checked={keepQuote}
                   aria-label="Keep Quote Asset"
-                  onClick={() => setKeepQuote((prev) => !prev)}
+                  onClick={() => {
+                    clearTransientFeedback();
+                    setKeepQuote((prev) => !prev);
+                  }}
                   className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors ${
                     keepQuote
                       ? 'border-[var(--ink)] bg-[var(--ink)]'
@@ -932,7 +1081,18 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
                     {quoteLoading ? (
                       <span data-testid="zap-quote-loading">Quoting…</span>
                     ) : quoteFailed ? (
-                      <span data-testid="zap-quote-error">Quote unavailable</span>
+                      <span data-testid="zap-quote-error" className="inline-flex items-center gap-2">
+                        <span>Quote unavailable</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void quoteQuery.refetch();
+                          }}
+                          className="cursor-pointer font-semibold text-[var(--ink)] underline"
+                        >
+                          Retry
+                        </button>
+                      </span>
                     ) : (
                       <>
                         You get about{' '}
@@ -977,7 +1137,10 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
                   key={preset.bps}
                   type="button"
                   aria-pressed={active}
-                  onClick={() => setSlippageBps(preset.bps)}
+                  onClick={() => {
+                    clearTransientFeedback();
+                    setSlippageBps(preset.bps);
+                  }}
                   className={`cursor-pointer rounded-full px-2.5 py-1 font-mono text-[11px] font-bold transition-colors ${
                     active
                       ? 'bg-[var(--ink)] text-[var(--paper)]'
@@ -1095,7 +1258,9 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
                 noSellBalance ||
                 checkingSellAllowance ||
                 insufficientBuyBalance ||
-                insufficientSellBalance))
+                insufficientSellBalance ||
+                buyQuoteUnavailable ||
+                sellQuoteUnavailable))
           }
           onClick={() => {
             void handleExecuteTrade();

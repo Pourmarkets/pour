@@ -218,54 +218,80 @@ describe('MarketsPage (/markets) and LiveStatusPill', () => {
 
 describe('Token page trade box wallet states & flashing trade rows', () => {
   it('gates ZapTradePanel CTA across Connect wallet to trade, Switch to Elysium to trade, and Buy/Sell $TICK', async () => {
-    const usdcToken = PREVIEW_TOKENS[3]!;
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const prevEnv = {
+      NEXT_PUBLIC_LAUNCH_FACTORY_ADDRESS: process.env.NEXT_PUBLIC_LAUNCH_FACTORY_ADDRESS,
+      NEXT_PUBLIC_LAUNCH_HOOK_ADDRESS: process.env.NEXT_PUBLIC_LAUNCH_HOOK_ADDRESS,
+      NEXT_PUBLIC_ZAP_ROUTER_ADDRESS: process.env.NEXT_PUBLIC_ZAP_ROUTER_ADDRESS,
+      NEXT_PUBLIC_DIVIDEND_VAULT_ADDRESS: process.env.NEXT_PUBLIC_DIVIDEND_VAULT_ADDRESS,
+      NEXT_PUBLIC_SOCIAL_FEE_VAULT_ADDRESS: process.env.NEXT_PUBLIC_SOCIAL_FEE_VAULT_ADDRESS,
+      NEXT_PUBLIC_REFERRAL_VAULT_ADDRESS: process.env.NEXT_PUBLIC_REFERRAL_VAULT_ADDRESS,
+      NEXT_PUBLIC_DAILY_ARENA_ADDRESS: process.env.NEXT_PUBLIC_DAILY_ARENA_ADDRESS,
+      NEXT_PUBLIC_POUR_LENS_ADDRESS: process.env.NEXT_PUBLIC_POUR_LENS_ADDRESS,
+    };
+    process.env.NEXT_PUBLIC_LAUNCH_FACTORY_ADDRESS = '0x1111000000000000000000000000000000000001';
+    process.env.NEXT_PUBLIC_LAUNCH_HOOK_ADDRESS = '0x1111000000000000000000000000000000000002';
+    process.env.NEXT_PUBLIC_ZAP_ROUTER_ADDRESS = '0x1111000000000000000000000000000000000003';
+    process.env.NEXT_PUBLIC_DIVIDEND_VAULT_ADDRESS = '0x1111000000000000000000000000000000000004';
+    process.env.NEXT_PUBLIC_SOCIAL_FEE_VAULT_ADDRESS = '0x1111000000000000000000000000000000000005';
+    process.env.NEXT_PUBLIC_REFERRAL_VAULT_ADDRESS = '0x1111000000000000000000000000000000000006';
+    process.env.NEXT_PUBLIC_DAILY_ARENA_ADDRESS = '0x1111000000000000000000000000000000000007';
+    process.env.NEXT_PUBLIC_POUR_LENS_ADDRESS = '0x1111000000000000000000000000000000000008';
 
-    const { rerender } = render(
-      <Providers queryClient={qc}>
-        <ZapTradePanel token={usdcToken} />
-      </Providers>,
-    );
+    try {
+      const usdcToken = PREVIEW_TOKENS[3]!;
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
-    // Non-HYPE swap explanation copy
-    expect(
-      screen.getByText(
-        `Your HYPE is swapped into USDC first, then into $${usdcToken.symbol}, in one transaction.`,
-      ),
-    ).toBeInTheDocument();
+      const { rerender } = render(
+        <Providers queryClient={qc}>
+          <ZapTradePanel token={usdcToken} />
+        </Providers>,
+      );
 
-    // Disconnected -> opens WalletModal
-    const connectBtn = screen.getByRole('button', { name: 'Connect wallet to trade' });
-    fireEvent.click(connectBtn);
-    expect(screen.getByRole('heading', { name: 'Connect a wallet' })).toBeInTheDocument();
+      // Non-HYPE swap explanation copy
+      expect(
+        screen.getByText(
+          `Your HYPE is swapped into USDC first, then into $${usdcToken.symbol}, in one transaction.`,
+        ),
+      ).toBeInTheDocument();
 
-    // Wrong network -> calls switchChainAsync
-    wagmiMock.isConnected = true;
-    wagmiMock.address = getAddress('0x8888000000000000000000000000000000000001');
-    wagmiMock.accountChainId = 1;
-    wagmiMock.switchChainAsync.mockResolvedValueOnce(undefined);
+      // Disconnected -> opens WalletModal
+      const connectBtn = screen.getByRole('button', { name: 'Connect wallet to trade' });
+      fireEvent.click(connectBtn);
+      expect(screen.getByRole('heading', { name: 'Connect a wallet' })).toBeInTheDocument();
 
-    rerender(
-      <Providers queryClient={qc}>
-        <ZapTradePanel token={usdcToken} />
-      </Providers>,
-    );
-    const switchBtn = screen.getByRole('button', { name: 'Switch to Elysium to trade' });
-    fireEvent.click(switchBtn);
-    await waitFor(() => {
-      expect(wagmiMock.switchChainAsync).toHaveBeenCalledWith({ chainId: 99901 });
-    });
+      // Wrong network -> calls switchChainAsync
+      wagmiMock.isConnected = true;
+      wagmiMock.address = getAddress('0x8888000000000000000000000000000000000001');
+      wagmiMock.accountChainId = 1;
+      wagmiMock.switchChainAsync.mockResolvedValueOnce(undefined);
 
-    // Connected on Elysium -> Buy $TICK / Sell $TICK
-    wagmiMock.accountChainId = 99901;
-    rerender(
-      <Providers queryClient={qc}>
-        <ZapTradePanel token={usdcToken} />
-      </Providers>,
-    );
-    expect(screen.getByRole('button', { name: `Buy $${usdcToken.symbol}` })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('tab', { name: 'Sell' }));
-    expect(screen.getByRole('button', { name: `Sell $${usdcToken.symbol}` })).toBeInTheDocument();
+      rerender(
+        <Providers queryClient={qc}>
+          <ZapTradePanel token={usdcToken} />
+        </Providers>,
+      );
+      const switchBtn = screen.getByRole('button', { name: 'Switch to Elysium to trade' });
+      fireEvent.click(switchBtn);
+      await waitFor(() => {
+        expect(wagmiMock.switchChainAsync).toHaveBeenCalledWith({ chainId: 99901 });
+      });
+
+      // Connected on Elysium -> Buy $TICK / Sell $TICK
+      wagmiMock.accountChainId = 99901;
+      rerender(
+        <Providers queryClient={qc}>
+          <ZapTradePanel token={usdcToken} />
+        </Providers>,
+      );
+      expect(screen.getByRole('button', { name: `Buy $${usdcToken.symbol}` })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('tab', { name: 'Sell' }));
+      expect(screen.getByRole('button', { name: `Sell $${usdcToken.symbol}` })).toBeInTheDocument();
+    } finally {
+      for (const [k, v] of Object.entries(prevEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
   });
 
   it('flashes newly arrived live swaps in TradeAndDividendFeed and clears after 1s', () => {

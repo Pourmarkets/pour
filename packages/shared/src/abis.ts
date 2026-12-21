@@ -171,6 +171,15 @@ export const ZAP_ROUTER_ABI = [
   {"type":"function","name":"whype","inputs":[],"outputs":[{"name":"","type":"address"}],"stateMutability":"view"},
   {"type":"event","name":"ZapBuy","inputs":[{"name":"poolId","type":"bytes32","indexed":true},{"name":"buyer","type":"address","indexed":true},{"name":"token","type":"address","indexed":true},{"name":"quoteAsset","type":"address","indexed":false},{"name":"hypeIn","type":"uint256","indexed":false},{"name":"memeOut","type":"uint256","indexed":false},{"name":"referrer","type":"address","indexed":false}],"anonymous":false},
   {"type":"event","name":"ZapSell","inputs":[{"name":"poolId","type":"bytes32","indexed":true},{"name":"seller","type":"address","indexed":true},{"name":"token","type":"address","indexed":true},{"name":"quoteAsset","type":"address","indexed":false},{"name":"memeIn","type":"uint256","indexed":false},{"name":"amountOut","type":"uint256","indexed":false},{"name":"keepQuote","type":"bool","indexed":false},{"name":"referrer","type":"address","indexed":false}],"anonymous":false},
+  {"type":"error","name":"InsufficientLiquidity","inputs":[]},
+  {"type":"error","name":"InvalidRoute","inputs":[]},
+  {"type":"error","name":"NativeTransferFailed","inputs":[]},
+  {"type":"error","name":"PoolNotAuthorized","inputs":[]},
+  {"type":"error","name":"SignatureExpired","inputs":[]},
+  {"type":"error","name":"SlippageExceeded","inputs":[]},
+  {"type":"error","name":"Unauthorized","inputs":[]},
+  {"type":"error","name":"ZeroAddress","inputs":[]},
+  {"type":"error","name":"ZeroAmount","inputs":[]},
 ] as const;
 
 export const ASSET_REGISTRY_ABI = [
@@ -221,6 +230,10 @@ export const MEME_TOKEN_ABI = [
   {"type":"function","name":"transferFrom","inputs":[{"name":"from","type":"address"},{"name":"to","type":"address"},{"name":"value","type":"uint256"}],"outputs":[{"name":"","type":"bool"}],"stateMutability":"nonpayable"},
   {"type":"event","name":"Approval","inputs":[{"name":"owner","type":"address","indexed":true},{"name":"spender","type":"address","indexed":true},{"name":"value","type":"uint256","indexed":false}],"anonymous":false},
   {"type":"event","name":"Transfer","inputs":[{"name":"from","type":"address","indexed":true},{"name":"to","type":"address","indexed":true},{"name":"value","type":"uint256","indexed":false}],"anonymous":false},
+  {"type":"error","name":"ERC20InsufficientAllowance","inputs":[{"name":"spender","type":"address"},{"name":"allowance","type":"uint256"},{"name":"needed","type":"uint256"}]},
+  {"type":"error","name":"ERC20InsufficientBalance","inputs":[{"name":"sender","type":"address"},{"name":"balance","type":"uint256"},{"name":"needed","type":"uint256"}]},
+  {"type":"error","name":"ERC20InvalidApprover","inputs":[{"name":"approver","type":"address"}]},
+  {"type":"error","name":"ERC20InvalidSpender","inputs":[{"name":"spender","type":"address"}]},
 ] as const;
 
 export const HARD_ASSET_DIVIDEND_VAULT_ABI = [
@@ -642,6 +655,10 @@ export const ERC20_ABI = [
   {"type":"function","name":"approve","stateMutability":"nonpayable","inputs":[{"name":"spender","type":"address"},{"name":"value","type":"uint256"}],"outputs":[{"name":"","type":"bool"}]},
   {"type":"function","name":"transfer","stateMutability":"nonpayable","inputs":[{"name":"to","type":"address"},{"name":"value","type":"uint256"}],"outputs":[{"name":"","type":"bool"}]},
   {"type":"function","name":"transferFrom","stateMutability":"nonpayable","inputs":[{"name":"from","type":"address"},{"name":"to","type":"address"},{"name":"value","type":"uint256"}],"outputs":[{"name":"","type":"bool"}]},
+  {"type":"error","name":"ERC20InsufficientAllowance","inputs":[{"name":"spender","type":"address"},{"name":"allowance","type":"uint256"},{"name":"needed","type":"uint256"}]},
+  {"type":"error","name":"ERC20InsufficientBalance","inputs":[{"name":"sender","type":"address"},{"name":"balance","type":"uint256"},{"name":"needed","type":"uint256"}]},
+  {"type":"error","name":"ERC20InvalidApprover","inputs":[{"name":"approver","type":"address"}]},
+  {"type":"error","name":"ERC20InvalidSpender","inputs":[{"name":"spender","type":"address"}]},
 ] as const;
 
 export const V4_QUOTER_ABI = [

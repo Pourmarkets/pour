@@ -724,16 +724,18 @@ describe('Brutal Audit Waves 2 & 3 regressions', () => {
       );
       expect(screen.getByRole('button', { name: 'Sell $WINK' })).toBeDisabled();
 
-      // Double-click lock on Buy while simulation is in flight
+      // Double-click lock on Buy while submission is in flight
       wagmiMock.nativeBalanceWei = parseEther('5');
-      const simResolvers: Array<(value: { data: `0x${string}` }) => void> = [];
-      wagmiMock.publicClientCall.mockImplementation(
+      wagmiMock.publicClientCall.mockResolvedValue({
+        data: encodeAbiParameters([{ type: 'uint256' }], [parseEther('500')]),
+      });
+      let resolveWrite: ((hash: `0x${string}`) => void) | undefined;
+      wagmiMock.writeContractAsync.mockImplementation(
         () =>
-          new Promise<{ data: `0x${string}` }>((resolve) => {
-            simResolvers.push(resolve);
+          new Promise<`0x${string}`>((resolve) => {
+            resolveWrite = resolve;
           }),
       );
-      wagmiMock.writeContractAsync.mockResolvedValue(`0x${'ab'.repeat(32)}`);
 
       rerender(
         <Providers queryClient={queryClient}>
@@ -742,18 +744,17 @@ describe('Brutal Audit Waves 2 & 3 regressions', () => {
       );
       fireEvent.click(screen.getByRole('tab', { name: 'Buy' }));
       const buyBtn = screen.getByRole('button', { name: 'Buy $WINK' });
+      await waitFor(() => {
+        expect(buyBtn).toBeEnabled();
+      });
       fireEvent.click(buyBtn);
       fireEvent.click(buyBtn); // Second rapid click must be ignored by lock
 
       await waitFor(() => {
-        expect(simResolvers.length).toBeGreaterThan(0);
+        expect(wagmiMock.writeContractAsync).toHaveBeenCalledTimes(1);
       });
       act(() => {
-        while (simResolvers.length > 0) {
-          simResolvers.shift()!({
-            data: encodeAbiParameters([{ type: 'uint256' }], [parseEther('500')]),
-          });
-        }
+        resolveWrite?.(`0x${'ab'.repeat(32)}`);
       });
       await waitFor(() => {
         expect(wagmiMock.writeContractAsync).toHaveBeenCalledTimes(1);
