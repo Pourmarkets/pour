@@ -5,10 +5,12 @@ import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-qu
 import { useEffect, useMemo, useState } from 'react';
 import { MarketListHeader, MarketTokenRow } from '@/components/markets/MarketTokenRow';
 import { FreshnessPill } from '@/components/ui/FreshnessPill';
+import { useDocumentVisible } from '@/hooks/useDocumentVisible';
 import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { useOnChainHypeUsdSlot0, useProtocolSnapshot } from '@/hooks/usePourLens';
 import { fetchStats, fetchTokens } from '@/lib/api';
+import { getWebConfig } from '@/lib/config';
 import { formatHypeFromWei, formatUsd } from '@/lib/format';
 import { resolveEffectiveLiveHypeUsd } from '@/lib/lens';
 import { formatPriceAge } from '@/lib/pool';
@@ -218,6 +220,8 @@ export function LiveStatusPill({
 /** Full /markets directory with live stats, debounced search, filter chips, 5 sorts, WS live pill, and in-place row patching. */
 export function MarketsDirectory() {
   const mounted = useMounted();
+  const isVisible = useDocumentVisible();
+  const webConfig = getWebConfig();
   const { connected, status, lastDataAtMs: wsLastDataAtMs } = useLiveStream({
     subscribeArena: true,
     subscribeTrades: true,
@@ -248,7 +252,8 @@ export function MarketsDirectory() {
     queryFn: fetchStats,
     retry: false,
     placeholderData: keepPreviousData,
-    refetchInterval: connected ? 10_000 : 15_000,
+    refetchInterval: isVisible ? (connected ? 20_000 : 15_000) : false,
+    refetchIntervalInBackground: false,
   });
 
   const apiSort =
@@ -283,7 +288,8 @@ export function MarketsDirectory() {
       lastPage.data.hasMore ? (lastPage.data.nextCursor ?? undefined) : undefined,
     retry: false,
     placeholderData: keepPreviousData,
-    refetchInterval: connected ? 10_000 : 15_000,
+    refetchInterval: isVisible ? (connected ? 20_000 : 15_000) : false,
+    refetchIntervalInBackground: false,
   });
 
   const lastDataAtMs =
@@ -294,8 +300,9 @@ export function MarketsDirectory() {
     ) || null;
 
   const stats = statsQuery.data?.data ?? null;
-  const { snapshot: protocolSnapshot } = useProtocolSnapshot(true);
-  const { sqrtPriceX96: onChainSqrtPriceX96 } = useOnChainHypeUsdSlot0(true);
+  const needsMarketChainFallback = !webConfig.apiUrl || statsQuery.isError;
+  const { snapshot: protocolSnapshot } = useProtocolSnapshot(needsMarketChainFallback);
+  const { sqrtPriceX96: onChainSqrtPriceX96 } = useOnChainHypeUsdSlot0(needsMarketChainFallback);
   const effectiveNow = nowSeconds > 0 ? nowSeconds : Math.floor(Date.now() / 1000);
   const livePrice = resolveEffectiveLiveHypeUsd({
     stats,

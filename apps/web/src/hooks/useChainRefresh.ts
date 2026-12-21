@@ -5,9 +5,11 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 import { useBlockNumber } from 'wagmi';
 import { getWebConfig } from '@/lib/config';
+import { WEB_POLLING_INTERVAL_MS } from '@/lib/wagmi';
+import { useDocumentVisible } from './useDocumentVisible';
 import { useMounted } from './useMounted';
 
-export const CHAIN_REFRESH_THROTTLE_MS = 2_000;
+export const CHAIN_REFRESH_THROTTLE_MS = WEB_POLLING_INTERVAL_MS;
 
 const ON_CHAIN_QUERY_ROOTS = new Set<string>([
   'readContract',
@@ -15,18 +17,16 @@ const ON_CHAIN_QUERY_ROOTS = new Set<string>([
   'balance',
   'token',
   'call',
-  'simulateContract',
-  'zap-quote',
 ]);
 
-/** Returns true for wagmi / on-chain contract read queries, excluding indexer API queries and blockNumber itself. */
+/** Returns true for wagmi / on-chain contract read queries, excluding indexer API, quote, and blockNumber keys. */
 export function isOnChainQueryKey(queryKey: QueryKey): boolean {
   if (!Array.isArray(queryKey) || queryKey.length === 0) return false;
   const root = queryKey[0];
   return typeof root === 'string' && ON_CHAIN_QUERY_ROOTS.has(root);
 }
 
-/** Invalidates active on-chain read queries for the current view without disturbing indexer or static-config queries. */
+/** Invalidates active on-chain read queries for the current view without disturbing indexer, quote, or static-config queries. */
 export function invalidateOnChainQueries(queryClient: QueryClient): Promise<void> {
   return queryClient.invalidateQueries({
     type: 'active',
@@ -39,19 +39,25 @@ export interface UseBlockChainRefreshOptions {
   readonly throttleMs?: number;
 }
 
-/** Watches new blocks on chain and invalidates active wagmi / PourLens queries at most once per throttle window. */
+/**
+ * Watches new blocks on chain only when explicitly enabled (e.g. while a tx is pending) and tab is visible,
+ * invalidating active wallet queries at most once per throttle window (>= 6 s). Never mounted globally.
+ */
 export function useBlockChainRefresh(options: UseBlockChainRefreshOptions = {}): void {
   const mounted = useMounted();
+  const isVisible = useDocumentVisible();
   const queryClient = useQueryClient();
   const cfg = getWebConfig();
-  const throttleMs = options.throttleMs ?? CHAIN_REFRESH_THROTTLE_MS;
-  const enabled = mounted && cfg.appLive && (options.enabled ?? true);
+  const throttleMs = Math.max(WEB_POLLING_INTERVAL_MS, options.throttleMs ?? CHAIN_REFRESH_THROTTLE_MS);
+  const enabled = mounted && isVisible && cfg.appLive && (options.enabled ?? false);
 
   const { data: blockNumber } = useBlockNumber({
     watch: enabled,
     chainId: cfg.chainId,
     query: {
       enabled,
+      refetchInterval: enabled ? WEB_POLLING_INTERVAL_MS : false,
+      refetchIntervalInBackground: false,
     },
   });
 

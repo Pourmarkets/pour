@@ -3,6 +3,7 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
 import { FreshnessPill } from '@/components/ui/FreshnessPill';
+import { useDocumentVisible } from '@/hooks/useDocumentVisible';
 import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
 import { useOnChainHypeUsdSlot0, useProtocolSnapshot } from '@/hooks/usePourLens';
 import { useUtcCountdown } from '@/hooks/useUtcCountdown';
@@ -19,18 +20,22 @@ export interface TopLiveStripProps {
 
 /** Slim live market ticker tape pairing real Elysium markets with Daily Buyback Pot telemetry. */
 export function TopLiveStrip({ className = '' }: TopLiveStripProps) {
-  const { appLive } = getWebConfig();
+  const webConfig = getWebConfig();
+  const { appLive } = webConfig;
+  const isVisible = useDocumentVisible();
   useLiveStream({ enabled: appLive });
   const countdown = useUtcCountdown();
 
-  const { data: statsResult } = useQuery({
+  const statsQuery = useQuery({
     queryKey: pourQueryKeys.stats(),
     queryFn: fetchStats,
     enabled: appLive,
     retry: false,
     placeholderData: keepPreviousData,
-    refetchInterval: 15_000,
+    refetchInterval: isVisible ? 20_000 : false,
+    refetchIntervalInBackground: false,
   });
+  const statsResult = statsQuery.data;
 
   const { data: tickerResult } = useQuery({
     queryKey: pourQueryKeys.tokens({ filter: 'all', sort: 'trending', limit: 8 }),
@@ -38,11 +43,15 @@ export function TopLiveStrip({ className = '' }: TopLiveStripProps) {
     enabled: appLive,
     retry: false,
     placeholderData: keepPreviousData,
-    refetchInterval: 15_000,
+    refetchInterval: isVisible ? 20_000 : false,
+    refetchIntervalInBackground: false,
   });
 
-  const { snapshot: protocolSnapshot } = useProtocolSnapshot(appLive);
-  const { sqrtPriceX96: onChainSqrtPriceX96 } = useOnChainHypeUsdSlot0(appLive);
+  const needsStripChainFallback = !webConfig.apiUrl || statsQuery.isError;
+  const { snapshot: protocolSnapshot } = useProtocolSnapshot(appLive && needsStripChainFallback);
+  const { sqrtPriceX96: onChainSqrtPriceX96 } = useOnChainHypeUsdSlot0(
+    appLive && needsStripChainFallback,
+  );
 
   const stats = statsResult?.data ?? null;
   if (!appLive || (!stats && !protocolSnapshot)) {

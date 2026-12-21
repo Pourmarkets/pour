@@ -19,7 +19,6 @@ import {
   useAccount,
   useChainId,
   useReadContracts,
-  useWaitForTransactionReceipt,
   useWriteContract,
 } from 'wagmi';
 import { PourMark } from '@/components/brand/PourMark';
@@ -34,8 +33,10 @@ import { AssetBadge, getCtoBadgeTag, resolveAssetMeta } from '@/components/ui/As
 import { CopyAddress } from '@/components/ui/CopyAddress';
 import { FreshnessPill } from '@/components/ui/FreshnessPill';
 import { TokenAvatar } from '@/components/ui/TokenAvatar';
+import { useDocumentVisible } from '@/hooks/useDocumentVisible';
 import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
+import { useWalletFirstReceipt } from '@/hooks/useWalletFirstReceipt';
 import { fetchStats, fetchTokenCandles, fetchTokenDetail } from '@/lib/api';
 import { getWebConfig, resolveWebDeployment } from '@/lib/config';
 import { formatBps, formatCountdown, formatDaysHours, formatUsd } from '@/lib/format';
@@ -162,6 +163,7 @@ export interface TokenDetailViewProps {
 /** Restyled Token page using PourLens as on-chain source of truth and merging indexer history on top. */
 export function TokenDetailView({ address, className = '' }: TokenDetailViewProps) {
   const mounted = useMounted();
+  const isVisible = useDocumentVisible();
   const queryClient = useQueryClient();
   const { address: account, isConnected, chainId: accountChainId } = useAccount();
   const fallbackChainId = useChainId();
@@ -185,7 +187,8 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
     enabled: normalizedAddress !== null,
     retry: false,
     placeholderData: keepPreviousData,
-    refetchInterval: 15_000,
+    refetchInterval: isVisible ? 15_000 : false,
+    refetchIntervalInBackground: false,
   });
 
   const indexerDetail = detailQuery.data?.data ?? null;
@@ -277,10 +280,10 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
   } = useWriteContract();
   const resetVetoWriteRef = useRef(resetVetoWrite);
   resetVetoWriteRef.current = resetVetoWrite;
-  const vetoReceipt = useWaitForTransactionReceipt({
+  const vetoReceipt = useWalletFirstReceipt({
     hash: vetoTxHash,
     chainId: webConfig.chainId,
-    query: { enabled: Boolean(vetoTxHash) },
+    enabled: Boolean(vetoTxHash),
   });
   const vetoReverted = vetoReceipt.data?.status === 'reverted';
   const vetoConfirmed = vetoReceipt.isSuccess && !vetoReverted;
@@ -300,9 +303,28 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
     enabled: normalizedAddress !== null,
   });
 
-  const { lensContracts, pendingCtoCallIndex } = useMemo(() => {
+  const needsMarketChainFallback = !webConfig.apiUrl || detailQuery.isError;
+  const walletConnected = mounted && isConnected && Boolean(account);
+
+  const {
+    lensContracts,
+    overviewCallIndex,
+    nameCallIndex,
+    symbolCallIndex,
+    slot0CallIndex,
+    portfolioCallIndex,
+    pendingCtoCallIndex,
+  } = useMemo(() => {
     if (!normalizedAddress) {
-      return { lensContracts: [], pendingCtoCallIndex: -1 };
+      return {
+        lensContracts: [],
+        overviewCallIndex: -1,
+        nameCallIndex: -1,
+        symbolCallIndex: -1,
+        slot0CallIndex: -1,
+        portfolioCallIndex: -1,
+        pendingCtoCallIndex: -1,
+      };
     }
     const calls: Array<{
       readonly address: Address;
@@ -311,35 +333,45 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
       readonly args?: readonly unknown[];
       readonly chainId: number;
     }> = [];
+    let overviewIdx = -1;
+    let nameIdx = -1;
+    let symbolIdx = -1;
+    let slot0Idx = -1;
+    let portfolioIdx = -1;
     if (lensConfigured) {
-      calls.push(
-        {
+      if (needsMarketChainFallback) {
+        overviewIdx = calls.length;
+        calls.push({
           address: pourLensAddress,
           abi: POUR_LENS_ABI,
           functionName: 'getTokenOverview',
           args: [normalizedAddress],
           chainId: webConfig.chainId,
-        },
-        {
+        });
+        nameIdx = calls.length;
+        calls.push({
           address: normalizedAddress,
           abi: ERC20_ABI,
           functionName: 'name',
           chainId: webConfig.chainId,
-        },
-        {
+        });
+        symbolIdx = calls.length;
+        calls.push({
           address: normalizedAddress,
           abi: ERC20_ABI,
           functionName: 'symbol',
           chainId: webConfig.chainId,
-        },
-        {
+        });
+        slot0Idx = calls.length;
+        calls.push({
           address: ELYSIUM_V3_WHYPE_USDC_500,
           abi: V3_SLOT0_ABI,
           functionName: 'slot0',
           chainId: webConfig.chainId,
-        },
-      );
-      if (mounted && isConnected && account) {
+        });
+      }
+      if (walletConnected && account) {
+        portfolioIdx = calls.length;
         calls.push({
           address: pourLensAddress,
           abi: POUR_LENS_ABI,
@@ -350,7 +382,7 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
       }
     }
     let ctoIndex = -1;
-    if (hookConfigured && supportsCto) {
+    if (hookConfigured && supportsCto && (needsMarketChainFallback || walletConnected)) {
       ctoIndex = calls.length;
       calls.push({
         address: launchHookAddress,
@@ -360,17 +392,25 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
         chainId: webConfig.chainId,
       });
     }
-    return { lensContracts: calls, pendingCtoCallIndex: ctoIndex };
+    return {
+      lensContracts: calls,
+      overviewCallIndex: overviewIdx,
+      nameCallIndex: nameIdx,
+      symbolCallIndex: symbolIdx,
+      slot0CallIndex: slot0Idx,
+      portfolioCallIndex: portfolioIdx,
+      pendingCtoCallIndex: ctoIndex,
+    };
   }, [
     account,
     hookConfigured,
-    isConnected,
     launchHookAddress,
     lensConfigured,
-    mounted,
+    needsMarketChainFallback,
     normalizedAddress,
     pourLensAddress,
     supportsCto,
+    walletConnected,
     webConfig.chainId,
   ]);
 
@@ -383,6 +423,10 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
         !waitingForDeploymentResolution &&
         lensContracts.length > 0,
       placeholderData: keepPreviousData,
+      refetchInterval: walletConnected && isVisible ? 20_000 : false,
+      refetchIntervalInBackground: false,
+      refetchOnWindowFocus: false,
+      retry: false,
     },
   });
 
@@ -392,7 +436,8 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
     enabled: normalizedAddress !== null,
     retry: false,
     placeholderData: keepPreviousData,
-    refetchInterval: 15_000,
+    refetchInterval: isVisible ? 15_000 : false,
+    refetchIntervalInBackground: false,
   });
 
   const statsQuery = useQuery({
@@ -401,7 +446,8 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
     enabled: normalizedAddress !== null,
     retry: false,
     placeholderData: keepPreviousData,
-    refetchInterval: 15_000,
+    refetchInterval: isVisible ? 15_000 : false,
+    refetchIntervalInBackground: false,
   });
 
   const lensBatchData = lensBatchQuery.data as
@@ -471,37 +517,41 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
     );
   }
 
-  // Indices 0..3 (overview, name, symbol, slot0) never shift when connecting a wallet;
-  // only index 4+ (portfolio / pending CTO) shifts, so gate only index 4+ on lensBatchAligned.
   const lensOverview =
-    lensConfigured && lensBatchData?.[0]?.status === 'success'
-      ? (lensBatchData[0].result as PourLensTokenOverview)
+    lensConfigured &&
+    overviewCallIndex >= 0 &&
+    lensBatchData?.[overviewCallIndex]?.status === 'success'
+      ? (lensBatchData[overviewCallIndex].result as PourLensTokenOverview)
       : undefined;
   const onChainName =
     lensConfigured &&
-    lensBatchData?.[1]?.status === 'success' &&
-    typeof lensBatchData[1].result === 'string'
-      ? lensBatchData[1].result
+    nameCallIndex >= 0 &&
+    lensBatchData?.[nameCallIndex]?.status === 'success' &&
+    typeof lensBatchData[nameCallIndex].result === 'string'
+      ? lensBatchData[nameCallIndex].result
       : null;
   const onChainSymbol =
     lensConfigured &&
-    lensBatchData?.[2]?.status === 'success' &&
-    typeof lensBatchData[2].result === 'string'
-      ? lensBatchData[2].result
+    symbolCallIndex >= 0 &&
+    lensBatchData?.[symbolCallIndex]?.status === 'success' &&
+    typeof lensBatchData[symbolCallIndex].result === 'string'
+      ? lensBatchData[symbolCallIndex].result
       : null;
   const onChainSlot0 =
-    lensConfigured && lensBatchData?.[3]?.status === 'success'
-      ? (lensBatchData[3].result as readonly [bigint, ...unknown[]])
+    lensConfigured &&
+    slot0CallIndex >= 0 &&
+    lensBatchData?.[slot0CallIndex]?.status === 'success'
+      ? (lensBatchData[slot0CallIndex].result as readonly [bigint, ...unknown[]])
       : undefined;
   const onChainHypeSqrtPriceX96 =
     onChainSlot0 && typeof onChainSlot0[0] === 'bigint' ? onChainSlot0[0] : null;
   const lensPortfolio =
     lensConfigured &&
     lensBatchAligned &&
-    pendingCtoCallIndex !== 4 &&
-    lensBatchData[4]?.status === 'success' &&
-    isPourLensAccountPortfolio(lensBatchData[4].result)
-      ? lensBatchData[4].result
+    portfolioCallIndex >= 0 &&
+    lensBatchData[portfolioCallIndex]?.status === 'success' &&
+    isPourLensAccountPortfolio(lensBatchData[portfolioCallIndex].result)
+      ? lensBatchData[portfolioCallIndex].result
       : undefined;
 
   const lensConfirmedExists = lensOverview?.exists === true;

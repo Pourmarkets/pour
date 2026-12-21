@@ -642,13 +642,13 @@ describe('TokenDetailView multi-deployment routing & CTO gating', () => {
       // Zero forbidden deployment / legacy words anywhere in DOM
       expect(collectVisibleAndAriaText(genARender.container)).not.toMatch(FORBIDDEN_DEPLOYMENT_WORDS);
 
-      // PourLens read targeted gen-a pourLens and did NOT call getPendingCtoTakeover
+      // PourLens wallet portfolio read targeted gen-a pourLens and did NOT call getPendingCtoTakeover
       const genABatch = wagmiMock.readContractsCalls.find((batch) =>
-        batch.some((c) => c.functionName === 'getTokenOverview'),
+        batch.some((c) => c.functionName === 'getAccountPortfolio'),
       );
       expect(genABatch).toBeDefined();
       expect(
-        genABatch?.find((c) => c.functionName === 'getTokenOverview')?.address,
+        genABatch?.find((c) => c.functionName === 'getAccountPortfolio')?.address,
       ).toBe(DEPLOYMENT_GEN_A.contracts.pourLens);
       expect(genABatch?.some((c) => c.functionName === 'getPendingCtoTakeover')).toBe(false);
 
@@ -801,10 +801,10 @@ describe('TokenDetailView multi-deployment routing & CTO gating', () => {
       expect(collectVisibleAndAriaText(v4Render.container)).not.toMatch(FORBIDDEN_DEPLOYMENT_WORDS);
 
       const v4Batch = wagmiMock.readContractsCalls.find((batch) =>
-        batch.some((c) => c.functionName === 'getTokenOverview'),
+        batch.some((c) => c.functionName === 'getAccountPortfolio'),
       );
       expect(
-        v4Batch?.find((c) => c.functionName === 'getTokenOverview')?.address,
+        v4Batch?.find((c) => c.functionName === 'getAccountPortfolio')?.address,
       ).toBe(DEPLOYMENT_V4.contracts.pourLens);
       expect(
         v4Batch?.find((c) => c.functionName === 'getPendingCtoTakeover')?.address,

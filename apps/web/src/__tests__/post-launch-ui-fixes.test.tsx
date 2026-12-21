@@ -397,7 +397,7 @@ describe('Part 2 — Approve button visibility and allowance refetch', () => {
     );
 
     await waitFor(() => {
-      expect(wagmiMock.refetchAllowance).toHaveBeenCalledTimes(2);
+      expect(wagmiMock.refetchAllowance).toHaveBeenCalledTimes(1);
     });
     expect(screen.queryByRole('button', { name: /Approve \$WINK/i })).not.toBeInTheDocument();
 
@@ -421,7 +421,7 @@ describe('Part 2 — Approve button visibility and allowance refetch', () => {
     );
 
     await waitFor(() => {
-      expect(wagmiMock.refetchAllowance).toHaveBeenCalledTimes(3);
+      expect(wagmiMock.refetchAllowance).toHaveBeenCalledTimes(2);
     });
     expect(screen.queryByRole('button', { name: /Approve \$WINK/i })).not.toBeInTheDocument();
     expect(screen.queryByText('Approval confirmed!')).not.toBeInTheDocument();

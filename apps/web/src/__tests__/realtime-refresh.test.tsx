@@ -97,7 +97,7 @@ describe('Block-driven chain refresh and dividend/claim WS topics (M2)', () => {
     expect(isOnChainQueryKey(['readContract', { functionName: 'getAccountPortfolio' }])).toBe(true);
     expect(isOnChainQueryKey(['readContracts', { contracts: [] }])).toBe(true);
     expect(isOnChainQueryKey(['balance', { address: HOLDER }])).toBe(true);
-    expect(isOnChainQueryKey(['zap-quote', TOKEN_A])).toBe(true);
+    expect(isOnChainQueryKey(['zap-quote', TOKEN_A])).toBe(false);
     expect(isOnChainQueryKey(['blockNumber', { chainId: 99901 }])).toBe(false);
     expect(isOnChainQueryKey(pourQueryKeys.stats())).toBe(false);
     expect(isOnChainQueryKey(pourQueryKeys.claimsAll())).toBe(false);
@@ -114,7 +114,7 @@ describe('Block-driven chain refresh and dividend/claim WS topics (M2)', () => {
     const indexerFetch = vi.fn(() => Promise.resolve('indexer-ok'));
 
     function Harness() {
-      useBlockChainRefresh();
+      useBlockChainRefresh({ enabled: true });
       useQuery({
         queryKey: ['readContract', { functionName: 'getAccountPortfolio' }],
         queryFn: onChainFetch,
@@ -306,6 +306,8 @@ describe('Block-driven chain refresh and dividend/claim WS topics (M2)', () => {
       shortMessage: 'Request exceeds defined limit.',
       cause: { code: -32005, message: 'Request exceeds defined limit.' },
     });
-    expect(formatWalletError(rpcErr, 'Launch transaction failed.')).toMatch(/rate limit/i);
+    expect(formatWalletError(rpcErr, 'Launch transaction failed.')).toBe(
+      'The network is busy. Wait a moment and try again.',
+    );
   });
 });

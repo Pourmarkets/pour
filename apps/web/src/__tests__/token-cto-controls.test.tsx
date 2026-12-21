@@ -451,9 +451,9 @@ describe('TokenDetailView 48h CTO challenge banner, single multicall, and creato
       expect(screen.queryByRole('button', { name: "I'm still active: Veto CTO" })).not.toBeInTheDocument();
       expect(screen.queryByRole('link', { name: /Apply for CTO/i })).not.toBeInTheDocument();
 
-      // Single multicall includes both PourLens.getTokenOverview and LaunchHook.getPendingCtoTakeover
+      // Single multicall includes both PourLens.getAccountPortfolio and LaunchHook.getPendingCtoTakeover
       const combinedBatch = wagmiMock.readContractsCalls.find((batch) =>
-        batch.some((c) => c.functionName === 'getTokenOverview'),
+        batch.some((c) => c.functionName === 'getAccountPortfolio'),
       );
       expect(combinedBatch?.some((c) => c.functionName === 'getPendingCtoTakeover')).toBe(true);
     });
@@ -653,7 +653,7 @@ describe('TokenDetailView 48h CTO challenge banner, single multicall, and creato
   it('does not crash when connecting a wallet shifts lensContracts while keepPreviousData still returns the 5-item disconnected batch', async () => {
     const token = makeToken({ vaultMode: 4 });
     const executableAt = Math.floor(Date.now() / 1000) + 3600;
-    installTokenApiMock({ token, metadata: null, recentSwaps: [], recentConversions: [] });
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('indexer unavailable'));
 
     const staleFiveItemBatch: readonly { status: 'success' | 'failure'; result?: unknown }[] = [
       { status: 'success', result: makeLensOverview(token) },

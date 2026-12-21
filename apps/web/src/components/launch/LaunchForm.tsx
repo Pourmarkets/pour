@@ -46,7 +46,6 @@ import {
   useReadContracts,
   useSignMessage,
   useSwitchChain,
-  useWaitForTransactionReceipt,
   useWriteContract,
 } from 'wagmi';
 import {
@@ -55,8 +54,10 @@ import {
 } from '@/components/launch/VanitySaltCard';
 import { VaultModeSelector } from '@/components/launch/VaultModeSelector';
 import { WalletModal, switchOrAddElysiumChain } from '@/components/layout/WalletModal';
+import { useDocumentVisible } from '@/hooks/useDocumentVisible';
 import { pourQueryKeys, prependLaunchedTokenToCache } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
+import { useWalletFirstReceipt } from '@/hooks/useWalletFirstReceipt';
 import { ApiClientError, updateTokenMetadata, uploadTokenImage } from '@/lib/api';
 import { getWebConfig } from '@/lib/config';
 import { shortenAddress, splitVanityAddress } from '@/lib/format';
@@ -131,6 +132,7 @@ export interface LaunchFormProps {
 /** Single-page reference-matched Launch form with AssetRegistry multicall, sticky live preview, and atomic V4 launch flow. */
 export function LaunchForm({ className = '' }: LaunchFormProps) {
   const mounted = useMounted();
+  const isVisible = useDocumentVisible();
   const queryClient = useQueryClient();
   const searchParams = useSearchParams();
   const { address, isConnected, chainId: accountChainId, connector: activeConnector } = useAccount();
@@ -405,7 +407,10 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     query: {
       enabled: mounted && contractsReady && Boolean(assetRegistryAddress) && Boolean(fillerAddress),
       staleTime: 30_000,
-      refetchInterval: 30_000,
+      refetchInterval: isVisible ? 30_000 : false,
+      refetchIntervalInBackground: false,
+      refetchOnWindowFocus: false,
+      retry: false,
       meta: { skipBlockRefresh: true },
     },
   });
@@ -916,8 +921,10 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     isPending: isApproveWriting,
     reset: resetApprove,
   } = useWriteContract();
-  const { isLoading: isApproveConfirming, isSuccess: isApproveConfirmed } =
-    useWaitForTransactionReceipt({ hash: approveTxHash });
+  const { isLoading: isApproveConfirming, isSuccess: isApproveConfirmed } = useWalletFirstReceipt({
+    hash: approveTxHash,
+    chainId: webConfig.chainId,
+  });
 
   const resetApproveRef = useRef(resetApprove);
   useEffect(() => {
@@ -948,7 +955,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     data: receipt,
     isLoading: isConfirming,
     isSuccess: isConfirmed,
-  } = useWaitForTransactionReceipt({ hash: launchTxHash });
+  } = useWalletFirstReceipt({ hash: launchTxHash, chainId: webConfig.chainId });
   const { signMessageAsync, isPending: isSigningImage } = useSignMessage();
 
   const launchedEventData = useMemo(() => {

@@ -989,7 +989,7 @@ describe('Whole-branch audit regressions', () => {
         });
 
         await waitFor(() => {
-          expect(allowanceRefetch).toHaveBeenCalledTimes(2);
+          expect(allowanceRefetch).toHaveBeenCalledTimes(1);
         });
 
         expect(screen.getByText(/Approval confirmed!/i)).toBeInTheDocument();
@@ -1002,20 +1002,30 @@ describe('Whole-branch audit regressions', () => {
         const lowLiqToken = {
           ...PREVIEW_TOKENS[0]!,
           antiSniperEnabled: false,
+          totalFeeBps: 100,
+          priceUsd: '0.00000297',
         };
 
-        // 5 HYPE delivers 80M vs 100M linear spot => 20.00% impact (> 5% warning triggers)
+        // 5 HYPE * $60 * 0.99 / $0.00000297 = 100M expected at spot; 80M actual => 20.00% impact (> 5% warning triggers)
         wagmiMock.publicClientCall.mockImplementation((req: { value?: bigint }) => { return new Promise((resolve) => { resolve((() => {
           const out =
             req.value === parseEther('5')
               ? parseEther('80000000')
-              : req.value === parseEther('0.005')
-                ? parseEther('100000')
-                : parseEther('9900000');
+              : parseEther('9900000');
           return { data: encodeAbiParameters([{ type: 'uint256' }], [out]) };
         })()); }); });
 
-        renderWithProviders(<ZapTradePanel token={lowLiqToken} />);
+        renderWithProviders(
+          <ZapTradePanel
+            token={lowLiqToken}
+            livePrice={{
+              priceUsd: 60,
+              asOf: Math.floor(Date.now() / 1000),
+              ageSeconds: 1,
+              isFresh: true,
+            }}
+          />,
+        );
 
         fireEvent.click(screen.getByRole('button', { name: '5 HYPE' }));
         await waitFor(() => {

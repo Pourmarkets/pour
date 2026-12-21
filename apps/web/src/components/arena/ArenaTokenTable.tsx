@@ -11,13 +11,14 @@ import { CheckCircle2, ExternalLink, Gavel, Trophy } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { type Address, zeroAddress } from 'viem';
-import { useAccount, useChainId, useWaitForTransactionReceipt, useWriteContract } from 'wagmi';
+import { useAccount, useChainId, useWriteContract } from 'wagmi';
 import type { ArenaEpochStatus } from '@/components/arena/ArenaOverview';
 import { PourMark } from '@/components/brand/PourMark';
 import { AssetBadge } from '@/components/ui/AssetBadge';
 import { CopyAddress } from '@/components/ui/CopyAddress';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
+import { useWalletFirstReceipt } from '@/hooks/useWalletFirstReceipt';
 import { getWebConfig } from '@/lib/config';
 import { formatHypeFromWei, formatTokenAmount } from '@/lib/format';
 import { formatWalletError } from '@/lib/walletError';
@@ -44,7 +45,7 @@ export function ArenaTokenTable({
   const fallbackChainId = useChainId();
   const chainId = accountChainId ?? fallbackChainId;
   const { writeContractAsync, data: txHash, isPending: isWriting } = useWriteContract();
-  const { isLoading: isConfirming, isSuccess: isConfirmed } = useWaitForTransactionReceipt({
+  const { isLoading: isConfirming, isSuccess: isConfirmed } = useWalletFirstReceipt({
     hash: txHash,
   });
 

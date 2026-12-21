@@ -75,7 +75,6 @@ export const SIMULATION_SELLER: Address = getAddress(DEAD_ADDRESS);
 
 const SIMULATION_DEADLINE = (1n << 64n) - 1n;
 const SIMULATION_GAS_BUFFER_WEI = 10n * 10n ** 18n;
-const MIN_BUY_REF_HYPE_WEI = 10n ** 15n; // 0.001 HYPE
 
 export const MONTRA_REGISTRY_ABI = [
   {
@@ -547,7 +546,89 @@ export function formatPriceImpact(priceImpactPct: number | null): string {
   return `${priceImpactPct.toFixed(2)}%`;
 }
 
-/** Simulates `ZapRouter.buyExactHype` via `eth_call` with a native balance override, returning exact output and price impact. */
+function parsePositiveNumber(value: string | number | null | undefined): number | null {
+  if (value === null || value === undefined) return null;
+  const parsed = typeof value === 'number' ? value : Number.parseFloat(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
+/**
+ * Computes off-chain buy price impact (%) from a single quoter `amountOut` and off-chain USD spot prices,
+ * eliminating the extra spot-probe `eth_call`.
+ */
+export function computeOffChainBuyPriceImpactPct(params: {
+  readonly hypeInWei: bigint;
+  readonly amountOut: bigint;
+  readonly tokenPriceUsd?: string | number | null;
+  readonly hypeUsdPrice?: string | number | null;
+  readonly effectiveFeeBps?: number;
+}): number | null {
+  if (params.hypeInWei <= 0n || params.amountOut <= 0n) {
+    return null;
+  }
+  const tokenUsd = parsePositiveNumber(params.tokenPriceUsd);
+  const hypeUsd = parsePositiveNumber(params.hypeUsdPrice);
+  if (tokenUsd === null || hypeUsd === null) {
+    return null;
+  }
+  const inHype = Number(params.hypeInWei) / 1e18;
+  const outTokens = Number(params.amountOut) / 1e18;
+  if (!Number.isFinite(inHype) || !Number.isFinite(outTokens) || inHype <= 0 || outTokens <= 0) {
+    return null;
+  }
+  const feeBps = Math.min(9_900, Math.max(0, params.effectiveFeeBps ?? 100));
+  const netUsdIn = inHype * hypeUsd * (1 - feeBps / 10_000);
+  const expectedOutAtSpot = netUsdIn / tokenUsd;
+  if (!Number.isFinite(expectedOutAtSpot) || expectedOutAtSpot <= 0) {
+    return null;
+  }
+  if (outTokens >= expectedOutAtSpot) {
+    return 0;
+  }
+  const pct = ((expectedOutAtSpot - outTokens) / expectedOutAtSpot) * 100;
+  return Math.min(100, Math.max(0, pct));
+}
+
+/**
+ * Computes off-chain sell price impact (%) from a single quoter `amountOut` and off-chain USD spot prices,
+ * eliminating the extra spot-probe `eth_call`.
+ */
+export function computeOffChainSellPriceImpactPct(params: {
+  readonly memeInWei: bigint;
+  readonly amountOut: bigint;
+  readonly outputDecimals?: number;
+  readonly tokenPriceUsd?: string | number | null;
+  readonly outputAssetUsdPrice?: string | number | null;
+  readonly effectiveFeeBps?: number;
+}): number | null {
+  if (params.memeInWei <= 0n || params.amountOut < 1_000n) {
+    return null;
+  }
+  const tokenUsd = parsePositiveNumber(params.tokenPriceUsd);
+  const outUsd = parsePositiveNumber(params.outputAssetUsdPrice);
+  if (tokenUsd === null || outUsd === null) {
+    return null;
+  }
+  const decimals = params.outputDecimals ?? 18;
+  const inTokens = Number(params.memeInWei) / 1e18;
+  const outUnits = Number(params.amountOut) / 10 ** decimals;
+  if (!Number.isFinite(inTokens) || !Number.isFinite(outUnits) || inTokens <= 0 || outUnits <= 0) {
+    return null;
+  }
+  const feeBps = Math.min(9_900, Math.max(0, params.effectiveFeeBps ?? 100));
+  const netUsdIn = inTokens * tokenUsd * (1 - feeBps / 10_000);
+  const expectedOutAtSpot = netUsdIn / outUsd;
+  if (!Number.isFinite(expectedOutAtSpot) || expectedOutAtSpot <= 0) {
+    return null;
+  }
+  if (outUnits >= expectedOutAtSpot) {
+    return 0;
+  }
+  const pct = ((expectedOutAtSpot - outUnits) / expectedOutAtSpot) * 100;
+  return Math.min(100, Math.max(0, pct));
+}
+
+/** Simulates `ZapRouter.buyExactHype` via a single `eth_call` with native balance override and off-chain price impact. */
 export async function simulateZapBuy(params: {
   readonly publicClient: EthCallClient;
   readonly zapRouter: Address;
@@ -556,6 +637,9 @@ export async function simulateZapBuy(params: {
   readonly referrer: Address;
   readonly v3FeeTier: number;
   readonly account?: Address;
+  readonly tokenPriceUsd?: string | number | null;
+  readonly hypeUsdPrice?: string | number | null;
+  readonly effectiveFeeBps?: number;
 }): Promise<ZapQuoteResult> {
   if (params.hypeInWei <= 0n || params.zapRouter === zeroAddress) {
     return { amountOut: 0n, priceImpactPct: null };
@@ -567,101 +651,51 @@ export async function simulateZapBuy(params: {
   const referrer =
     params.referrer.toLowerCase() === buyer.toLowerCase() ? zeroAddress : getAddress(params.referrer);
 
-  const runBuyCall = async (amountInWei: bigint): Promise<bigint> => {
-    const data = encodeFunctionData({
-      abi: ZAP_ROUTER_ABI,
-      functionName: 'buyExactHype',
-      args: [params.poolKey, 1n, referrer, params.v3FeeTier, SIMULATION_DEADLINE],
-    });
-    const decodeOut = (raw: Hex | undefined): bigint => {
-      if (!raw || raw === '0x') {
-        return 0n;
-      }
-      return decodeFunctionResult({
-        abi: ZAP_ROUTER_ABI,
-        functionName: 'buyExactHype',
-        data: raw,
-      });
-    };
+  const data = encodeFunctionData({
+    abi: ZAP_ROUTER_ABI,
+    functionName: 'buyExactHype',
+    args: [params.poolKey, 1n, referrer, params.v3FeeTier, SIMULATION_DEADLINE],
+  });
 
-    let primaryError: unknown = null;
-    try {
-      const res = await params.publicClient.call({
-        account: buyer,
-        to: zapRouter,
-        data,
-        value: amountInWei,
-        stateOverride: [
-          {
-            address: buyer,
-            balance: amountInWei + SIMULATION_GAS_BUFFER_WEI,
-          },
-        ],
-      });
-      const out = decodeOut(res.data);
-      if (out > 0n) {
-        return out;
-      }
-    } catch (error) {
-      primaryError = error;
-    }
+  const res = await params.publicClient.call({
+    account: buyer,
+    to: zapRouter,
+    data,
+    value: params.hypeInWei,
+    stateOverride: [
+      {
+        address: buyer,
+        balance: params.hypeInWei + SIMULATION_GAS_BUFFER_WEI,
+      },
+    ],
+  });
 
-    // Retry once without stateOverride in case an RPC backend node rejects or drops state overrides.
-    try {
-      const fallbackRes = await params.publicClient.call({
-        account: buyer,
-        to: zapRouter,
-        data,
-        value: amountInWei,
-      });
-      const fallbackOut = decodeOut(fallbackRes.data);
-      if (fallbackOut > 0n) {
-        return fallbackOut;
-      }
-    } catch (fallbackError) {
-      if (primaryError !== null) {
-        throw primaryError;
-      }
-      throw fallbackError;
-    }
-
-    if (primaryError !== null) {
-      throw primaryError;
-    }
+  if (!res.data || res.data === '0x') {
     throw new Error('Buy quote returned zero output.');
-  };
-
-  const scaledRef = params.hypeInWei / 1_000n;
-  const refIn =
-    params.hypeInWei > MIN_BUY_REF_HYPE_WEI
-      ? scaledRef > MIN_BUY_REF_HYPE_WEI
-        ? scaledRef
-        : MIN_BUY_REF_HYPE_WEI
-      : 0n;
-
-  const [amountOut, refOut] = await Promise.all([
-    runBuyCall(params.hypeInWei),
-    refIn > 0n && refIn < params.hypeInWei ? runBuyCall(refIn).catch(() => 0n) : Promise.resolve(0n),
-  ]);
-
-  if (amountOut <= 0n) {
-    return { amountOut: 0n, priceImpactPct: null };
   }
 
-  const priceImpactPct =
-    refIn > 0n && refOut > 0n
-      ? computePriceImpactPct({
-          amountIn: params.hypeInWei,
-          actualOut: amountOut,
-          refAmountIn: refIn,
-          refOut,
-        })
-      : 0;
+  const amountOut = decodeFunctionResult({
+    abi: ZAP_ROUTER_ABI,
+    functionName: 'buyExactHype',
+    data: res.data,
+  });
+
+  if (amountOut <= 0n) {
+    throw new Error('Buy quote returned zero output.');
+  }
+
+  const priceImpactPct = computeOffChainBuyPriceImpactPct({
+    hypeInWei: params.hypeInWei,
+    amountOut,
+    tokenPriceUsd: params.tokenPriceUsd,
+    hypeUsdPrice: params.hypeUsdPrice,
+    effectiveFeeBps: params.effectiveFeeBps,
+  });
 
   return { amountOut, priceImpactPct };
 }
 
-/** Simulates `ZapRouter.sellExactMeme` via `eth_call` using a `MemeToken` balance/allowance state override, returning exact proceeds and price impact. */
+/** Simulates `ZapRouter.sellExactMeme` via a single `eth_call` with ERC-20 state override and off-chain price impact. */
 export async function simulateZapSell(params: {
   readonly publicClient: EthCallClient;
   readonly zapRouter: Address;
@@ -671,6 +705,10 @@ export async function simulateZapSell(params: {
   readonly referrer: Address;
   readonly keepQuote: boolean;
   readonly v3FeeTier: number;
+  readonly outputDecimals?: number;
+  readonly tokenPriceUsd?: string | number | null;
+  readonly outputAssetUsdPrice?: string | number | null;
+  readonly effectiveFeeBps?: number;
 }): Promise<ZapQuoteResult> {
   if (params.memeInWei <= 0n || params.zapRouter === zeroAddress) {
     return { amountOut: 0n, priceImpactPct: null };
@@ -684,66 +722,54 @@ export async function simulateZapSell(params: {
       ? zeroAddress
       : getAddress(params.referrer);
 
-  const runSellCall = async (amountInWei: bigint, minOut: bigint): Promise<bigint> => {
-    const data = encodeFunctionData({
-      abi: ZAP_ROUTER_ABI,
-      functionName: 'sellExactMeme',
-      args: [
-        params.poolKey,
-        amountInWei,
-        minOut,
-        referrer,
-        params.keepQuote,
-        params.v3FeeTier,
-        SIMULATION_DEADLINE,
-      ],
-    });
-    const res = await params.publicClient.call({
-      account: seller,
-      to: zapRouter,
-      data,
-      stateOverride: buildMemeTokenSellStateOverride({
-        tokenAddress,
-        seller,
-        zapRouter,
-        amountWei: amountInWei,
-      }),
-    });
-    if (!res.data || res.data === '0x') {
-      throw new Error('Sell quote returned zero output.');
-    }
-    const out = decodeFunctionResult({
-      abi: ZAP_ROUTER_ABI,
-      functionName: 'sellExactMeme',
-      data: res.data,
-    });
-    if (out <= 0n) {
-      throw new Error('Sell quote returned zero output.');
-    }
-    return out;
-  };
+  const data = encodeFunctionData({
+    abi: ZAP_ROUTER_ABI,
+    functionName: 'sellExactMeme',
+    args: [
+      params.poolKey,
+      params.memeInWei,
+      1n,
+      referrer,
+      params.keepQuote,
+      params.v3FeeTier,
+      SIMULATION_DEADLINE,
+    ],
+  });
 
-  const refIn = params.memeInWei >= 200n ? params.memeInWei / 200n : 0n;
+  const res = await params.publicClient.call({
+    account: seller,
+    to: zapRouter,
+    data,
+    stateOverride: buildMemeTokenSellStateOverride({
+      tokenAddress,
+      seller,
+      zapRouter,
+      amountWei: params.memeInWei,
+    }),
+  });
 
-  const [amountOut, refOut] = await Promise.all([
-    runSellCall(params.memeInWei, 1n),
-    refIn > 0n && refIn < params.memeInWei ? runSellCall(refIn, 0n).catch(() => 0n) : Promise.resolve(0n),
-  ]);
-
-  if (amountOut <= 0n) {
-    return { amountOut: 0n, priceImpactPct: null };
+  if (!res.data || res.data === '0x') {
+    throw new Error('Sell quote returned zero output.');
   }
 
-  // Guard tiny 6d/8d keepQuote outputs where refIn = memeIn / 200 suffers severe integer truncation.
-  const priceImpactPct =
-    amountOut >= 1_000n && refIn > 0n && refOut > 0n
-      ? computePriceImpactPct({
-          amountIn: params.memeInWei,
-          actualOut: amountOut,
-          refAmountIn: refIn,
-          refOut,
-        })
-      : null;
+  const amountOut = decodeFunctionResult({
+    abi: ZAP_ROUTER_ABI,
+    functionName: 'sellExactMeme',
+    data: res.data,
+  });
+
+  if (amountOut <= 0n) {
+    throw new Error('Sell quote returned zero output.');
+  }
+
+  const priceImpactPct = computeOffChainSellPriceImpactPct({
+    memeInWei: params.memeInWei,
+    amountOut,
+    outputDecimals: params.outputDecimals,
+    tokenPriceUsd: params.tokenPriceUsd,
+    outputAssetUsdPrice: params.outputAssetUsdPrice,
+    effectiveFeeBps: params.effectiveFeeBps,
+  });
 
   return { amountOut, priceImpactPct };
 }

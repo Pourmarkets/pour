@@ -9,11 +9,12 @@ import {
   useAccount,
   useChainId,
   useReadContract,
-  useWaitForTransactionReceipt,
   useWriteContract,
 } from 'wagmi';
 import { resolveAssetMeta } from '@/components/ui/AssetBadge';
+import { useDocumentVisible } from '@/hooks/useDocumentVisible';
 import { useMounted } from '@/hooks/useMounted';
+import { useWalletFirstReceipt } from '@/hooks/useWalletFirstReceipt';
 import { getWebConfig, hasCoreContracts, resolveWebDeployment } from '@/lib/config';
 import { formatHypeFromWei, formatTokenAmount } from '@/lib/format';
 import { getAssetDecimals } from '@/lib/pool';
@@ -41,6 +42,7 @@ export function ReferralShareBox({
   className = '',
 }: ReferralShareBoxProps) {
   const mounted = useMounted();
+  const isVisible = useDocumentVisible();
   const { address, isConnected, chainId: accountChainId } = useAccount();
   const fallbackChainId = useChainId();
   const chainId = accountChainId ?? fallbackChainId;
@@ -72,6 +74,7 @@ export function ReferralShareBox({
   const hasLensNative = lensNativeClaimable !== undefined;
   const hasLensQuote = lensQuoteClaimable !== undefined;
 
+  const nativeRefEnabled = !hasLensNative && mounted && isConnected && Boolean(address) && contractsReady;
   const { data: claimableData, refetch: refetchNative } = useReadContract({
     address: referralVaultAddress,
     abi: REFERRAL_VAULT_ABI,
@@ -79,11 +82,22 @@ export function ReferralShareBox({
     args: address ? [address, zeroAddress] : undefined,
     chainId: webConfig.chainId,
     query: {
-      enabled: !hasLensNative && mounted && isConnected && Boolean(address) && contractsReady,
+      enabled: nativeRefEnabled,
       placeholderData: keepPreviousData,
+      refetchInterval: nativeRefEnabled && isVisible ? 20_000 : false,
+      refetchIntervalInBackground: false,
+      refetchOnWindowFocus: false,
+      retry: false,
     },
   });
 
+  const quoteRefEnabled =
+    !hasLensQuote &&
+    mounted &&
+    isConnected &&
+    Boolean(address) &&
+    contractsReady &&
+    hasNonNativeQuote;
   const { data: quoteClaimableData, refetch: refetchQuote } = useReadContract({
     address: referralVaultAddress,
     abi: REFERRAL_VAULT_ABI,
@@ -91,20 +105,19 @@ export function ReferralShareBox({
     args: address ? [address, normalizedQuoteAsset] : undefined,
     chainId: webConfig.chainId,
     query: {
-      enabled:
-        !hasLensQuote &&
-        mounted &&
-        isConnected &&
-        Boolean(address) &&
-        contractsReady &&
-        hasNonNativeQuote,
+      enabled: quoteRefEnabled,
       placeholderData: keepPreviousData,
+      refetchInterval: quoteRefEnabled && isVisible ? 20_000 : false,
+      refetchIntervalInBackground: false,
+      refetchOnWindowFocus: false,
+      retry: false,
     },
   });
 
   const { writeContractAsync, data: txHash, isPending: isWriting } = useWriteContract();
-  const { isLoading: isConfirming, isSuccess: isConfirmed } = useWaitForTransactionReceipt({
+  const { isLoading: isConfirming, isSuccess: isConfirmed } = useWalletFirstReceipt({
     hash: txHash,
+    chainId: webConfig.chainId,
   });
 
   useEffect(() => {

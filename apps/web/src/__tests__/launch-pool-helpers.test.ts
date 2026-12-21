@@ -148,14 +148,13 @@ describe('Solidity-parity PoolKey & quoting helpers', () => {
     const derived = derivePoolKey({ tokenAddress: lowToken, quoteAsset: zeroAddress, launchHook });
 
     const mockBuyClient = {
-      call: vi.fn((req: { value?: bigint }) => {
-        const out =
-          req.value === parseEther('10')
-            ? 191_216_581n * 10n ** 18n
-            : 231_834n * 10n ** 18n;
-        return Promise.resolve({ data: encodeAbiParameters([{ type: 'uint256' }], [out]) });
-      }),
+      call: vi.fn(() =>
+        Promise.resolve({
+          data: encodeAbiParameters([{ type: 'uint256' }], [191_216_581n * 10n ** 18n]),
+        }),
+      ),
     };
+    // 10 HYPE * $60 * 0.99 = $594 net; at $0.00000256218 spot => ~231,834,000 tokens expected vs 191,216,581 actual => 17.52% impact
     const buyQuote = await simulateZapBuy({
       publicClient: mockBuyClient,
       zapRouter,
@@ -163,7 +162,11 @@ describe('Solidity-parity PoolKey & quoting helpers', () => {
       hypeInWei: parseEther('10'),
       referrer: zeroAddress,
       v3FeeTier: 0,
+      tokenPriceUsd: '0.00000256218',
+      hypeUsdPrice: 60,
+      effectiveFeeBps: 100,
     });
+    expect(mockBuyClient.call).toHaveBeenCalledTimes(1);
     expect(buyQuote.amountOut).toBe(191_216_581n * 10n ** 18n);
     expect(buyQuote.priceImpactPct).toBeCloseTo(17.52, 1);
 

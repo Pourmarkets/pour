@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react';
 import { MarketListHeader, MarketTokenRow } from '@/components/markets/MarketTokenRow';
 import { LiveStatusPill } from '@/components/markets/MarketsDirectory';
 import { WordReveal } from '@/components/motion/MotionPrimitives';
+import { useDocumentVisible } from '@/hooks/useDocumentVisible';
 import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { useOnChainHypeUsdSlot0 } from '@/hooks/usePourLens';
@@ -19,8 +20,10 @@ const HOME_MARKETS_QUERY = { filter: 'all', sort: 'trending', limit: 5 } as cons
 
 /** Top 5 trending tokens on the home page, sharing MarketTokenRow with /markets. */
 export function PouringNowSection() {
-  const { appLive } = getWebConfig();
+  const webConfig = getWebConfig();
+  const { appLive } = webConfig;
   const mounted = useMounted();
+  const isVisible = useDocumentVisible();
   const { connected, status, lastDataAtMs: wsLastDataAtMs } = useLiveStream({
     subscribeArena: false,
     subscribeTrades: true,
@@ -40,7 +43,8 @@ export function PouringNowSection() {
     enabled: appLive,
     retry: false,
     placeholderData: keepPreviousData,
-    refetchInterval: connected ? 10_000 : 15_000,
+    refetchInterval: isVisible ? (connected ? 20_000 : 15_000) : false,
+    refetchIntervalInBackground: false,
   });
 
   const statsQuery = useQuery({
@@ -49,10 +53,14 @@ export function PouringNowSection() {
     enabled: appLive,
     retry: false,
     placeholderData: keepPreviousData,
-    refetchInterval: connected ? 10_000 : 15_000,
+    refetchInterval: isVisible ? (connected ? 20_000 : 15_000) : false,
+    refetchIntervalInBackground: false,
   });
 
-  const { sqrtPriceX96: onChainSqrtPriceX96 } = useOnChainHypeUsdSlot0(appLive);
+  const needsPriceChainFallback = !webConfig.apiUrl || statsQuery.isError;
+  const { sqrtPriceX96: onChainSqrtPriceX96 } = useOnChainHypeUsdSlot0(
+    appLive && needsPriceChainFallback,
+  );
 
   useEffect(() => {
     if (!mounted) return;

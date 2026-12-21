@@ -216,17 +216,14 @@ describe('Task 42: v5 trade panel hotfix + decoded errors + Arena copy', () => {
     process.env = { ...originalEnv };
   });
 
-  it('quotes non-zero buy output for a v5 KNTQ-pair token and falls back cleanly when stateOverride call drops', async () => {
-    // 1. Direct unit check: if stateOverride eth_call returns empty 0x, simulateZapBuy retries without stateOverride
+  it('quotes non-zero buy output for a v5 KNTQ-pair token via a single eth_call with off-chain price impact', async () => {
     let calls = 0;
     const client = {
-      call: vi.fn((args: { value?: bigint; stateOverride?: unknown }) => {
+      call: vi.fn(() => {
         calls += 1;
-        if (args.stateOverride) {
-          return Promise.resolve({ data: '0x' as Hex });
-        }
-        const out = args.value === parseEther('0.5') ? parseEther('11829258') : parseEther('23918');
-        return Promise.resolve({ data: encodeAbiParameters([{ type: 'uint256' }], [out]) });
+        return Promise.resolve({
+          data: encodeAbiParameters([{ type: 'uint256' }], [parseEther('11829258')]),
+        });
       }),
     };
     const quote = await simulateZapBuy({
@@ -243,18 +240,30 @@ describe('Task 42: v5 trade panel hotfix + decoded errors + Arena copy', () => {
       referrer: zeroAddress,
       v3FeeTier: 3_000,
       account: TRADER,
+      tokenPriceUsd: V5_KNTQ_TOKEN.priceUsd,
+      hypeUsdPrice: 66.8,
+      effectiveFeeBps: V5_KNTQ_TOKEN.totalFeeBps,
     });
-    expect(calls).toBeGreaterThanOrEqual(2);
+    expect(calls).toBe(1);
     expect(quote.amountOut).toBe(parseEther('11829258'));
     expect(quote.priceImpactPct).not.toBeNull();
 
     // 2. Rendered ZapTradePanel on v5 KNTQ-pair token displays non-zero quote and enables Buy
-    wagmiState.publicClientCall.mockImplementation((args: { value?: bigint }) => {
-      const out = args.value === parseEther('0.5') ? parseEther('11829258') : parseEther('23918');
-      return Promise.resolve({ data: encodeAbiParameters([{ type: 'uint256' }], [out]) });
+    wagmiState.publicClientCall.mockResolvedValue({
+      data: encodeAbiParameters([{ type: 'uint256' }], [parseEther('11829258')]),
     });
 
-    renderWithQc(<ZapTradePanel token={V5_KNTQ_TOKEN} />);
+    renderWithQc(
+      <ZapTradePanel
+        token={V5_KNTQ_TOKEN}
+        livePrice={{
+          priceUsd: 66.8,
+          asOf: 1_790_000_000,
+          ageSeconds: 1,
+          isFresh: true,
+        }}
+      />,
+    );
 
     await waitFor(() => {
       expect(screen.getByTestId('zap-estimated-out')).toHaveTextContent(/11,829,258/);
@@ -288,26 +297,11 @@ describe('Task 42: v5 trade panel hotfix + decoded errors + Arena copy', () => {
     expect(screen.getByRole('button', { name: 'Buy $CONTENT' })).toBeDisabled();
   });
 
-  it('approves the v5 zapRouter, retries approve simulation once after a fresh block, and clears stale Swap confirmed feedback', async () => {
+  it('approves the v5 zapRouter directly without public-RPC pre-simulation and clears stale Swap confirmed feedback', async () => {
     wagmiState.swapTxHash = `0x${'de'.repeat(32)}`;
     wagmiState.swapConfirmed = true;
     wagmiState.publicClientCall.mockResolvedValue({
       data: encodeAbiParameters([{ type: 'uint256' }], [parseEther('0.05')]),
-    });
-
-    let blockNum = 28_620_000n;
-    wagmiState.getBlockNumber.mockImplementation(() => {
-      blockNum += 1n;
-      return Promise.resolve(blockNum);
-    });
-
-    let simAttempts = 0;
-    wagmiState.simulateContract.mockImplementation(() => {
-      simAttempts += 1;
-      if (simAttempts === 1) {
-        return Promise.reject(new Error('stale RPC node state'));
-      }
-      return Promise.resolve({ request: {} });
     });
 
     renderWithQc(<ZapTradePanel token={V5_KNTQ_TOKEN} />);
@@ -331,8 +325,7 @@ describe('Task 42: v5 trade panel hotfix + decoded errors + Arena copy', () => {
       expect(wagmiState.writeApproveAsync).toHaveBeenCalledTimes(1);
     });
 
-    expect(simAttempts).toBe(2);
-    expect(wagmiState.refetchAllowance).toHaveBeenCalled();
+    expect(wagmiState.simulateContract).not.toHaveBeenCalled();
     expect(wagmiState.writeApproveAsync).toHaveBeenCalledWith(
       expect.objectContaining({
         address: V5_KNTQ_TOKEN.address,

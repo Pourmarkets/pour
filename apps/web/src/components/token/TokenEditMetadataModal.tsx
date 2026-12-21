@@ -25,12 +25,12 @@ import { zeroAddress } from 'viem';
 import {
   useChainId,
   useSignMessage,
-  useWaitForTransactionReceipt,
   useWriteContract,
 } from 'wagmi';
 import { EditorialModal } from '@/components/motion/MotionPrimitives';
 import { resolveSafeTokenImageUrl } from '@/components/ui/TokenAvatar';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
+import { useWalletFirstReceipt } from '@/hooks/useWalletFirstReceipt';
 import {
   ApiClientError,
   type ApiReadResult,
@@ -109,10 +109,10 @@ export function TokenEditMetadataModal({
   resetFeeWriteRef.current = resetFeeWrite;
   const webConfig = getWebConfig();
   const tokenDeployment = resolveWebDeployment(webConfig, deployment);
-  const feeReceipt = useWaitForTransactionReceipt({
+  const feeReceipt = useWalletFirstReceipt({
     hash: feeTxHash,
     chainId: webConfig.chainId,
-    query: { enabled: Boolean(feeTxHash) },
+    enabled: Boolean(feeTxHash),
   });
   const feeReverted = feeReceipt.data?.status === 'reverted';
   const feeConfirmed = feeReceipt.isSuccess && !feeReverted;

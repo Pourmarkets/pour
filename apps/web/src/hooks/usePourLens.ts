@@ -26,6 +26,9 @@ export function useOnChainHypeUsdSlot0(enabled: boolean = true) {
     query: {
       enabled: isEnabled,
       placeholderData: keepPreviousData,
+      refetchInterval: false,
+      refetchOnWindowFocus: false,
+      retry: false,
     },
   });
 
@@ -58,6 +61,9 @@ export function useProtocolSnapshot(
     query: {
       enabled: isEnabled,
       placeholderData: keepPreviousData,
+      refetchInterval: false,
+      refetchOnWindowFocus: false,
+      retry: false,
     },
   });
 

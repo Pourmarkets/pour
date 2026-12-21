@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatUnits } from 'viem';
 import { GoldWaveTop } from '@/components/home/GoldWaveTop';
 import { WordReveal } from '@/components/motion/MotionPrimitives';
+import { useDocumentVisible } from '@/hooks/useDocumentVisible';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useProtocolSnapshot } from '@/hooks/usePourLens';
 import { useUtcCountdown } from '@/hooks/useUtcCountdown';
@@ -41,7 +42,9 @@ function prefersReducedMotion(): boolean {
 
 /** Gold Daily Arena spotlight with live pot, UTC midnight countdown, bobbing winner cat, and /arena CTA. */
 export function HomeArenaSection() {
-  const { appLive } = getWebConfig();
+  const webConfig = getWebConfig();
+  const { appLive } = webConfig;
+  const isVisible = useDocumentVisible();
   const potRef = useRef<HTMLParagraphElement | null>(null);
   const rolledRef = useRef(false);
 
@@ -51,7 +54,8 @@ export function HomeArenaSection() {
     enabled: appLive,
     retry: false,
     placeholderData: keepPreviousData,
-    refetchInterval: 15_000,
+    refetchInterval: isVisible ? 15_000 : false,
+    refetchIntervalInBackground: false,
   });
 
   const statsQuery = useQuery({
@@ -60,10 +64,14 @@ export function HomeArenaSection() {
     enabled: appLive,
     retry: false,
     placeholderData: keepPreviousData,
-    refetchInterval: 15_000,
+    refetchInterval: isVisible ? 15_000 : false,
+    refetchIntervalInBackground: false,
   });
 
-  const { snapshot: protocolSnapshot, isPending: protocolPending } = useProtocolSnapshot(appLive);
+  const needsArenaChainFallback = !webConfig.apiUrl || (arenaQuery.isError && statsQuery.isError);
+  const { snapshot: protocolSnapshot, isPending: protocolPending } = useProtocolSnapshot(
+    appLive && needsArenaChainFallback,
+  );
 
   const isLoading = arenaQuery.isPending && statsQuery.isPending && protocolPending;
   const hasData = Boolean(

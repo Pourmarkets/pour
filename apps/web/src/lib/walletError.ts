@@ -3,6 +3,8 @@ import { type Hex, decodeErrorResult } from 'viem';
 
 const TRADE_DECODE_ABI = [...ERC20_ABI, ...ZAP_ROUTER_ABI, ...POUR_ERRORS_ABI] as const;
 
+export const RATE_LIMIT_ERROR_MESSAGE = 'The network is busy. Wait a moment and try again.';
+
 const KNOWN_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   ERC20InvalidSpender: 'Invalid approval spender address. Refresh the page and try again.',
   ERC20InvalidApprover: 'Invalid wallet address for token approval. Reconnect your wallet and try again.',
@@ -21,6 +23,8 @@ const KNOWN_ERROR_MESSAGES: Readonly<Record<string, string>> = {
 };
 
 const RAW_HEX_ERROR_RE = /\b(0x[0-9a-fA-F]{8,})\b/;
+const RATE_LIMIT_TEXT_RE =
+  /rate[\s-]*limit|too\s+many\s+requests|request\s+exceeds\s+defined\s+limit|\bhttp\s*429\b|\bstatus[:\s]+429\b|-32005|-32017/i;
 
 /** Extracts numeric EIP-1193 / JSON-RPC error codes from nested viem/wagmi error causes. */
 export function getWalletErrorCode(error: unknown): number | undefined {
@@ -32,6 +36,49 @@ export function getWalletErrorCode(error: unknown): number | undefined {
     return getWalletErrorCode((error as { cause?: unknown }).cause);
   }
   return undefined;
+}
+
+/** Returns true when the error represents an RPC rate-limit / throttle response (HTTP 429, -32005, -32017, or "rate limit"). */
+export function isRateLimitError(error: unknown, depth: number = 0): boolean {
+  if (depth > 8 || error === null || error === undefined) {
+    return false;
+  }
+  if (typeof error === 'string') {
+    return RATE_LIMIT_TEXT_RE.test(error);
+  }
+  if (typeof error !== 'object') {
+    return false;
+  }
+  const record = error as {
+    code?: unknown;
+    status?: unknown;
+    statusCode?: unknown;
+    message?: unknown;
+    shortMessage?: unknown;
+    details?: unknown;
+    reason?: unknown;
+    cause?: unknown;
+  };
+  if (
+    record.status === 429 ||
+    record.statusCode === 429 ||
+    record.code === 429 ||
+    record.code === -32005 ||
+    record.code === '-32005' ||
+    record.code === -32017 ||
+    record.code === '-32017'
+  ) {
+    return true;
+  }
+  for (const field of [record.shortMessage, record.message, record.details, record.reason]) {
+    if (typeof field === 'string' && RATE_LIMIT_TEXT_RE.test(field)) {
+      return true;
+    }
+  }
+  if (record.cause && record.cause !== error) {
+    return isRateLimitError(record.cause, depth + 1);
+  }
+  return false;
 }
 
 /** Returns true when the user rejected or cancelled the wallet request (EIP-1193 code 4001). */
@@ -121,31 +168,34 @@ function formatConciseMessage(raw: string, fallback: string): string {
   return first;
 }
 
-/** Normalizes viem/wagmi wallet errors into decoded, human-readable messages without stack dumps or truncated revert reasons. */
+/** Converts wagmi/viem/EIP-1193 wallet errors into concise, user-safe feedback strings. */
 export function formatWalletError(error: unknown, fallback: string): string {
   if (isUserRejectedError(error)) {
-    return 'Request was cancelled in your wallet.';
+    return 'Transaction cancelled in your wallet.';
   }
-  if (getWalletErrorCode(error) === -32002) {
-    return 'A request is already open in your wallet extension. Click its icon in your browser toolbar to approve it.';
+  if (isRateLimitError(error)) {
+    return RATE_LIMIT_ERROR_MESSAGE;
   }
-  if (getWalletErrorCode(error) === -32005) {
-    return 'Elysium RPC rate limit reached. Wait a few seconds and try again.';
+  const code = getWalletErrorCode(error);
+  if (code === -32002) {
+    return 'A wallet request is already open. Check your wallet extension to continue.';
   }
 
   const decodedName = extractDecodedErrorName(error);
-  if (decodedName && KNOWN_ERROR_MESSAGES[decodedName]) {
-    return KNOWN_ERROR_MESSAGES[decodedName];
+  if (decodedName) {
+    return KNOWN_ERROR_MESSAGES[decodedName] ?? `Transaction reverted (${decodedName}).`;
   }
 
-  if (typeof error === 'object' && error !== null && 'shortMessage' in error) {
+  if (typeof error === 'object' && error !== null) {
     const shortMessage = (error as { shortMessage?: unknown }).shortMessage;
     if (typeof shortMessage === 'string' && shortMessage.trim().length > 0) {
       return formatConciseMessage(shortMessage, fallback);
     }
   }
+
   if (error instanceof Error && error.message.trim().length > 0) {
     return formatConciseMessage(error.message, fallback);
   }
+
   return fallback;
 }
