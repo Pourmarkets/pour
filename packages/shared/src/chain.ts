@@ -86,6 +86,11 @@ export const ELYSIUM_TESTNET: Chain = defineChain({
       url: 'https://testnet.elysium.kinetiq.xyz',
     },
   },
+  contracts: {
+    multicall3: {
+      address: ELYSIUM_ADDRESSES.Multicall3,
+    },
+  },
   testnet: true,
 });
 
