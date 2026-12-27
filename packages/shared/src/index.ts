@@ -11,3 +11,4 @@ export * from './priceChange.js';
 export * from './metadata.js';
 export * from './cto.js';
 export * from './deployments.js';
+export * from './predict.js';
