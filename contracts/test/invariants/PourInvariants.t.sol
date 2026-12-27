@@ -7,7 +7,11 @@ import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {IUnlockCallback} from "@uniswap/v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
+import {SafeCast} from "@uniswap/v4-core/src/libraries/SafeCast.sol";
+import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
+import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
@@ -96,6 +100,63 @@ contract InvariantHookCreate2Deployer {
     }
 }
 
+contract InvariantDirectQuoteSwapper is IUnlockCallback {
+    IPoolManager public immutable poolManager;
+
+    constructor(IPoolManager poolManager_) {
+        poolManager = poolManager_;
+    }
+
+    function swapExactQuoteForToken(
+        PoolKey calldata key,
+        address quoteAsset,
+        address token,
+        bool tokenIsCurrency0,
+        uint256 quoteIn,
+        address recipient
+    ) external returns (uint256 tokenOut) {
+        require(IERC20(quoteAsset).transferFrom(msg.sender, address(this), quoteIn), "XFER_IN_FAIL");
+        bytes memory res = poolManager.unlock(abi.encode(key, quoteAsset, token, tokenIsCurrency0, quoteIn, recipient));
+        tokenOut = abi.decode(res, (uint256));
+    }
+
+    function unlockCallback(bytes calldata data) external override returns (bytes memory) {
+        require(msg.sender == address(poolManager), "ONLY_PM");
+        (
+            PoolKey memory key,
+            address quoteAsset,
+            address token,
+            bool tokenIsCurrency0,
+            uint256 quoteIn,
+            address recipient
+        ) = abi.decode(data, (PoolKey, address, address, bool, uint256, address));
+
+        Currency quoteCurrency = Currency.wrap(quoteAsset);
+        poolManager.sync(quoteCurrency);
+        require(IERC20(quoteAsset).transfer(address(poolManager), quoteIn), "SETTLE_XFER_FAIL");
+        require(poolManager.settle() == quoteIn, "SETTLE_MISMATCH");
+
+        bool zeroForOne = !tokenIsCurrency0;
+        BalanceDelta delta = poolManager.swap(
+            key,
+            IPoolManager.SwapParams({
+                zeroForOne: zeroForOne,
+                amountSpecified: -SafeCast.toInt256(quoteIn),
+                sqrtPriceLimitX96: zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
+            }),
+            ""
+        );
+
+        int128 outDelta = zeroForOne ? delta.amount1() : delta.amount0();
+        require(outDelta > 0, "ZERO_OUT");
+        // Verified `outDelta > 0` immediately above.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        uint256 tokenOut = uint256(int256(outDelta));
+        poolManager.take(Currency.wrap(token), recipient, tokenOut);
+        return abi.encode(tokenOut);
+    }
+}
+
 /// @notice Bounded multi-actor stateful fuzz handler driving swaps, transfers, dividend clips, claims, and arena epochs.
 contract PourHandler is Test {
     uint256 internal constant REWARD_RATE_E18 = 25e6; // 1 HYPE -> 25.000000 6-decimal XAUT0/USDC units
@@ -110,13 +171,24 @@ contract PourHandler is Test {
     HardAssetFiller public immutable filler;
     HardAssetDividendVault public immutable dividendVault;
     ReferralVault public immutable referralVault;
+    SocialFeeVault public immutable socialFeeVault;
     DailyArena public immutable dailyArena;
+    PourBuybackVault public immutable pourBuybackVault;
+    InvariantDirectQuoteSwapper public immutable directSwapper;
 
     address public immutable memeToken;
     address public immutable rewardToken;
+    address public immutable quoteToken;
+    address public immutable socialToken;
     address public immutable keeper;
+    address public immutable treasury;
+    bytes32 public immutable socialHandleHash;
+    uint256 internal immutable oauthAttestorPk;
     PoolId public immutable poolId;
     PoolKey internal _poolKey;
+    PoolId public immutable socialPoolId;
+    PoolKey internal _socialPoolKey;
+    bool public immutable socialTokenIsCurrency0;
 
     address[] public actors;
     address[] public referrers;
@@ -135,39 +207,63 @@ contract PourHandler is Test {
     uint256 public ghostArenaPrizeClaims;
     uint256 public ghostArenaSettlements;
     uint256 public ghostQualifyingArenaSettlements;
+    uint256 public ghostSocialQuoteBuys;
+    uint256 public ghostSocialClaims;
+    uint256 public ghostTeamFeePushes;
 
-    constructor(
-        IPoolManager poolManager_,
-        AssetRegistry registry_,
-        LaunchHook hook_,
-        LaunchFactory factory_,
-        ZapRouter zapRouter_,
-        HardAssetFiller filler_,
-        HardAssetDividendVault dividendVault_,
-        ReferralVault referralVault_,
-        DailyArena dailyArena_,
-        address memeToken_,
-        address rewardToken_,
-        address keeper_,
-        PoolId poolId_,
-        PoolKey memory poolKey_,
-        address[] memory actors_,
-        address[] memory referrers_
-    ) {
-        poolManager = poolManager_;
-        registry = registry_;
-        hook = hook_;
-        factory = factory_;
-        zapRouter = zapRouter_;
-        filler = filler_;
-        dividendVault = dividendVault_;
-        referralVault = referralVault_;
-        dailyArena = dailyArena_;
-        memeToken = memeToken_;
-        rewardToken = rewardToken_;
-        keeper = keeper_;
-        poolId = poolId_;
-        _poolKey = poolKey_;
+    struct HandlerConfig {
+        IPoolManager poolManager;
+        AssetRegistry registry;
+        LaunchHook hook;
+        LaunchFactory factory;
+        ZapRouter zapRouter;
+        HardAssetFiller filler;
+        HardAssetDividendVault dividendVault;
+        ReferralVault referralVault;
+        SocialFeeVault socialFeeVault;
+        DailyArena dailyArena;
+        PourBuybackVault pourBuybackVault;
+        InvariantDirectQuoteSwapper directSwapper;
+        address memeToken;
+        address rewardToken;
+        address quoteToken;
+        address socialToken;
+        address keeper;
+        address treasury;
+        bytes32 socialHandleHash;
+        uint256 oauthAttestorPk;
+        PoolId poolId;
+        PoolKey poolKey;
+        PoolId socialPoolId;
+        PoolKey socialPoolKey;
+    }
+
+    constructor(HandlerConfig memory cfg, address[] memory actors_, address[] memory referrers_) {
+        poolManager = cfg.poolManager;
+        registry = cfg.registry;
+        hook = cfg.hook;
+        factory = cfg.factory;
+        zapRouter = cfg.zapRouter;
+        filler = cfg.filler;
+        dividendVault = cfg.dividendVault;
+        referralVault = cfg.referralVault;
+        socialFeeVault = cfg.socialFeeVault;
+        dailyArena = cfg.dailyArena;
+        pourBuybackVault = cfg.pourBuybackVault;
+        directSwapper = cfg.directSwapper;
+        memeToken = cfg.memeToken;
+        rewardToken = cfg.rewardToken;
+        quoteToken = cfg.quoteToken;
+        socialToken = cfg.socialToken;
+        keeper = cfg.keeper;
+        treasury = cfg.treasury;
+        socialHandleHash = cfg.socialHandleHash;
+        oauthAttestorPk = cfg.oauthAttestorPk;
+        poolId = cfg.poolId;
+        _poolKey = cfg.poolKey;
+        socialPoolId = cfg.socialPoolId;
+        _socialPoolKey = cfg.socialPoolKey;
+        socialTokenIsCurrency0 = cfg.socialToken < cfg.quoteToken;
 
         uint256 actorLen = actors_.length;
         for (uint256 i; i < actorLen; ++i) {
@@ -374,6 +470,92 @@ contract PourHandler is Test {
         }
     }
 
+    function buySocialQuote(uint256 actorSeed, uint256 amountSeed) external {
+        address actor = actors[actorSeed % actors.length];
+        uint256 amount = bound(amountSeed, 1 ether, 50 ether);
+
+        InvariantMockRewardERC20(quoteToken).mint(actor, amount);
+        vm.startPrank(actor, actor);
+        IERC20(quoteToken).approve(address(directSwapper), amount);
+        directSwapper.swapExactQuoteForToken(
+            _socialPoolKey, quoteToken, socialToken, socialTokenIsCurrency0, amount, actor
+        );
+        vm.stopPrank();
+
+        if (hook.pendingPoolCreatorFees(socialPoolId) > 0) {
+            hook.flushPoolCreatorFees(socialPoolId);
+        }
+        if (hook.pendingPourFees(quoteToken) > 0 || hook.pendingTreasuryFees(quoteToken) > 0) {
+            hook.flushProtocolFees(quoteToken);
+        }
+        if (hook.pendingPourFees(address(0)) > 0 || hook.pendingTreasuryFees(address(0)) > 0) {
+            hook.flushProtocolFees(address(0));
+        }
+        if (hook.pendingArenaAssetPot(quoteToken) > 0) {
+            hook.flushArenaAssetPot(quoteToken);
+        }
+
+        unchecked {
+            ++ghostSocialQuoteBuys;
+        }
+    }
+
+    function claimSocialAndTeamFees(uint256 modeSeed) external {
+        uint256 mode = modeSeed % 3;
+        if (mode == 0) {
+            if (socialFeeVault.unclaimed(socialToken, socialHandleHash, quoteToken) == 0) return;
+            address bound = socialFeeVault.boundWallet(socialHandleHash);
+            if (bound == address(0)) {
+                address recipient = actors[0];
+                uint256 nonce = socialFeeVault.nonces(socialHandleHash);
+                uint256 deadline = block.timestamp + 120;
+                bytes32 structHash = keccak256(
+                    abi.encode(
+                        socialFeeVault.CLAIM_TYPEHASH(),
+                        socialToken,
+                        socialHandleHash,
+                        uint256(4242),
+                        quoteToken,
+                        recipient,
+                        nonce,
+                        deadline
+                    )
+                );
+                bytes32 digest = keccak256(abi.encodePacked("\x19\x01", socialFeeVault.domainSeparator(), structHash));
+                (uint8 v, bytes32 r, bytes32 s) = vm.sign(oauthAttestorPk, digest);
+                socialFeeVault.claimWithAttestation(
+                    socialToken, socialHandleHash, 4242, quoteToken, recipient, deadline, abi.encodePacked(r, s, v)
+                );
+            } else {
+                vm.prank(bound);
+                socialFeeVault.claimBound(socialToken, socialHandleHash, quoteToken);
+            }
+            unchecked {
+                ++ghostSocialClaims;
+            }
+        } else if (mode == 1) {
+            if (hook.pendingPourFees(address(0)) > 0 || hook.pendingTreasuryFees(address(0)) > 0) {
+                hook.flushProtocolFees(address(0));
+            }
+            if (hook.teamClaimable(treasury, address(0)) > 0) {
+                hook.pushTeamFees(treasury, address(0));
+                unchecked {
+                    ++ghostTeamFeePushes;
+                }
+            }
+        } else {
+            if (hook.pendingPourFees(quoteToken) > 0 || hook.pendingTreasuryFees(quoteToken) > 0) {
+                hook.flushProtocolFees(quoteToken);
+            }
+            if (hook.teamClaimable(treasury, quoteToken) > 0) {
+                hook.pushTeamFees(treasury, quoteToken);
+                unchecked {
+                    ++ghostTeamFeePushes;
+                }
+            }
+        }
+    }
+
     function warpAndSettleArena() external {
         uint256 epoch = dailyArena.currentEpoch();
 
@@ -490,14 +672,20 @@ contract PourInvariantsTest is StdInvariant, Test {
     InvariantMockSwapRouter02 internal v3Router;
     InvariantMockMontraRegistry internal montraRegistry;
     InvariantMockRewardERC20 internal rewardToken;
+    InvariantMockRewardERC20 internal quoteToken;
+    InvariantDirectQuoteSwapper internal directSwapper;
 
     PourHandler internal handler;
     address internal memeToken;
+    address internal socialToken;
+
+    uint256 internal constant OAUTH_ATTESTOR_PK = 0xA77E5701;
+    bytes32 internal constant SOCIAL_HANDLE_HASH = keccak256("pour_invariant_creator");
 
     address internal governance = makeAddr("governance");
     address internal keeper = makeAddr("keeper");
     address internal treasury = makeAddr("treasury");
-    address internal oauthAttestor = makeAddr("oauthAttestor");
+    address internal oauthAttestor = vm.addr(OAUTH_ATTESTOR_PK);
     address internal creator = makeAddr("creator");
 
     function setUp() public {
@@ -508,6 +696,8 @@ contract PourInvariantsTest is StdInvariant, Test {
         v3Router = new InvariantMockSwapRouter02();
         montraRegistry = new InvariantMockMontraRegistry();
         rewardToken = new InvariantMockRewardERC20("Tether Gold", "XAUT0", 6);
+        quoteToken = new InvariantMockRewardERC20("Invariant KNTQ", "IKNTQ", 18);
+        directSwapper = new InvariantDirectQuoteSwapper(poolManager);
 
         registry = new AssetRegistry(governance, address(poolManager), makeAddr("v3Factory"), makeAddr("whype"));
         referralVault = new ReferralVault();
@@ -586,6 +776,7 @@ contract PourInvariantsTest is StdInvariant, Test {
         socialFeeVault.setHookOnce(address(hook));
         dividendVault.setFactoryAndHookOnce(address(factory), address(hook));
         dailyArena.setHookOnce(address(hook));
+        pourBuybackVault.setHookOnce(address(hook));
         filler.setDividendVaultOnce(address(dividendVault));
 
         vm.startPrank(governance);
@@ -617,6 +808,21 @@ contract PourInvariantsTest is StdInvariant, Test {
                 maxClipQuote: 10_000e6,
                 twapPool: address(0),
                 v3FeeTier: 0
+            })
+        );
+        registry.setAssetConfig(
+            address(quoteToken),
+            AssetConfig({
+                directQuoteEnabled: true,
+                dividendRewardEnabled: true,
+                startTick: 60_000,
+                lpRangeTicks: 60_000,
+                maxImpactBps: 300,
+                cooldownSeconds: 300,
+                minConvertAmount: 1 ether,
+                maxClipQuote: 10_000 ether,
+                twapPool: address(0),
+                v3FeeTier: 3000
             })
         );
         filler.setRateBounds(address(0), address(rewardToken), 1e4, 1e10);
@@ -656,6 +862,35 @@ contract PourInvariantsTest is StdInvariant, Test {
         PoolKey memory poolKey =
             PoolKey({currency0: c0, currency1: c1, fee: fee, tickSpacing: tickSpacing, hooks: hooks_});
 
+        // Launch a second ERC-20-quoted X_HANDLE_SOCIAL pool so SocialFeeVault, PourBuybackVault ERC-20,
+        // LaunchHook teamClaimable, and DailyArena pendingAssetPot are all non-vacuously exercised.
+        (bytes32 socialSalt,) = _mineClientSalt(creator, uint256(userSalt) + 1);
+        vm.prank(creator);
+        bytes32 rawSocialPoolId;
+        (socialToken, rawSocialPoolId) = factory.launch(
+            LaunchParams({
+                name: "Invariant Social",
+                symbol: "ISOC",
+                quoteAsset: address(quoteToken),
+                totalFeeBps: 200,
+                antiSniperEnabled: false,
+                vaultMode: VaultMode.X_HANDLE_SOCIAL,
+                dividendRewardAsset: address(0),
+                xHandleHash: SOCIAL_HANDLE_HASH,
+                teamSplits: new SplitRecipient[](0),
+                ctoOriginAddress: address(0),
+                userSalt: socialSalt,
+                saltSig: "",
+                saltDeadline: 0,
+                devBuyQuote: 0,
+                minDevTokensOut: 0
+            })
+        );
+        PoolId socialPoolId = PoolId.wrap(rawSocialPoolId);
+        (Currency sc0, Currency sc1, uint24 sFee, int24 sTickSpacing, IHooks sHooks) = hook.poolKeys(socialPoolId);
+        PoolKey memory socialPoolKey =
+            PoolKey({currency0: sc0, currency1: sc1, fee: sFee, tickSpacing: sTickSpacing, hooks: sHooks});
+
         address[] memory actors = new address[](19);
         actors[0] = creator;
         vm.deal(creator, 10_000 ether);
@@ -670,25 +905,37 @@ contract PourInvariantsTest is StdInvariant, Test {
         }
 
         handler = new PourHandler(
-            poolManager,
-            registry,
-            hook,
-            factory,
-            zapRouter,
-            filler,
-            dividendVault,
-            referralVault,
-            dailyArena,
-            memeToken,
-            address(rewardToken),
-            keeper,
-            poolId,
-            poolKey,
+            PourHandler.HandlerConfig({
+                poolManager: poolManager,
+                registry: registry,
+                hook: hook,
+                factory: factory,
+                zapRouter: zapRouter,
+                filler: filler,
+                dividendVault: dividendVault,
+                referralVault: referralVault,
+                socialFeeVault: socialFeeVault,
+                dailyArena: dailyArena,
+                pourBuybackVault: pourBuybackVault,
+                directSwapper: directSwapper,
+                memeToken: memeToken,
+                rewardToken: address(rewardToken),
+                quoteToken: address(quoteToken),
+                socialToken: socialToken,
+                keeper: keeper,
+                treasury: treasury,
+                socialHandleHash: SOCIAL_HANDLE_HASH,
+                oauthAttestorPk: OAUTH_ATTESTOR_PK,
+                poolId: poolId,
+                poolKey: poolKey,
+                socialPoolId: socialPoolId,
+                socialPoolKey: socialPoolKey
+            }),
             actors,
             referrers
         );
 
-        bytes4[] memory selectors = new bytes4[](9);
+        bytes4[] memory selectors = new bytes4[](11);
         selectors[0] = PourHandler.buyHype.selector;
         selectors[1] = PourHandler.runQualifyingEpochBurst.selector;
         selectors[2] = PourHandler.sellMeme.selector;
@@ -698,6 +945,8 @@ contract PourInvariantsTest is StdInvariant, Test {
         selectors[6] = PourHandler.claimReferrals.selector;
         selectors[7] = PourHandler.warpAndSettleArena.selector;
         selectors[8] = PourHandler.claimArenaPrizes.selector;
+        selectors[9] = PourHandler.buySocialQuote.selector;
+        selectors[10] = PourHandler.claimSocialAndTeamFees.selector;
 
         targetContract(address(handler));
         targetSelector(FuzzSelector({addr: address(handler), selectors: selectors}));
@@ -729,7 +978,7 @@ contract PourInvariantsTest is StdInvariant, Test {
     }
 
     /*//////////////////////////////////////////////////////////////
-                       5 STRICT PROTOCOL INVARIANTS
+                       8 STRICT PROTOCOL INVARIANTS
     //////////////////////////////////////////////////////////////*/
 
     function invariant_dividendVaultSolvencyAndExclusions() public view {
@@ -770,8 +1019,53 @@ contract PourInvariantsTest is StdInvariant, Test {
         uint256 currentEpochPot = dailyArena.epochPot(dailyArena.currentEpoch());
         assertGe(
             address(dailyArena).balance,
-            dailyArena.totalClaimablePrizes() + currentEpochPot,
-            "daily arena HYPE balance below totalClaimablePrizes + currentEpochPot"
+            dailyArena.totalClaimablePrizes() + currentEpochPot + dailyArena.totalPendingWinnerBuybacks(),
+            "daily arena HYPE balance below liabilities"
+        );
+        assertGe(
+            quoteToken.balanceOf(address(dailyArena)),
+            dailyArena.pendingAssetPot(address(quoteToken)),
+            "daily arena ERC20 balance below pendingAssetPot"
+        );
+    }
+
+    function invariant_socialFeeVaultSolvency() public view {
+        assertGe(
+            address(socialFeeVault).balance,
+            socialFeeVault.unclaimed(socialToken, SOCIAL_HANDLE_HASH, address(0)),
+            "social fee vault HYPE balance below unclaimed"
+        );
+        assertGe(
+            quoteToken.balanceOf(address(socialFeeVault)),
+            socialFeeVault.unclaimed(socialToken, SOCIAL_HANDLE_HASH, address(quoteToken)),
+            "social fee vault ERC20 balance below unclaimed"
+        );
+    }
+
+    function invariant_pourBuybackVaultSolvency() public view {
+        assertGe(
+            address(pourBuybackVault).balance,
+            pourBuybackVault.pendingHype(),
+            "pour buyback vault HYPE balance below pendingHype"
+        );
+        assertGe(
+            quoteToken.balanceOf(address(pourBuybackVault)),
+            pourBuybackVault.pendingErc20(address(quoteToken)),
+            "pour buyback vault ERC20 balance below pendingErc20"
+        );
+    }
+
+    function invariant_launchHookSolvency() public view {
+        assertGe(
+            address(hook).balance,
+            hook.teamClaimable(treasury, address(0)) + hook.tokenBuybackPending(memeToken, address(0)),
+            "launch hook HYPE balance below teamClaimable + tokenBuybackPending"
+        );
+        assertGe(
+            quoteToken.balanceOf(address(hook)),
+            hook.teamClaimable(treasury, address(quoteToken))
+                + hook.tokenBuybackPending(socialToken, address(quoteToken)),
+            "launch hook ERC20 balance below teamClaimable + tokenBuybackPending"
         );
     }
 
@@ -798,6 +1092,22 @@ contract PourInvariantsTest is StdInvariant, Test {
         handler.claimReferrals(0);
         handler.warpAndSettleArena();
         handler.claimArenaPrizes(0);
+        handler.buySocialQuote(0, 20 ether);
+
+        assertGt(
+            socialFeeVault.unclaimed(socialToken, SOCIAL_HANDLE_HASH, address(quoteToken)),
+            0,
+            "expected social fee accrual > 0"
+        );
+        assertGt(pourBuybackVault.pendingHype(), 0, "expected buyback vault HYPE accrual > 0");
+        assertGt(pourBuybackVault.pendingErc20(address(quoteToken)), 0, "expected buyback vault ERC20 accrual > 0");
+        assertGt(dailyArena.pendingAssetPot(address(quoteToken)), 0, "expected arena ERC20 pendingAssetPot > 0");
+        assertGt(hook.teamClaimable(treasury, address(0)), 0, "expected hook HYPE teamClaimable > 0");
+        assertGt(hook.teamClaimable(treasury, address(quoteToken)), 0, "expected hook ERC20 teamClaimable > 0");
+
+        handler.claimSocialAndTeamFees(0);
+        handler.claimSocialAndTeamFees(1);
+        handler.claimSocialAndTeamFees(2);
 
         assertGt(handler.ghostBuys(), 0, "expected buys > 0");
         assertGt(handler.ghostSells(), 0, "expected sells > 0");
@@ -810,11 +1120,17 @@ contract PourInvariantsTest is StdInvariant, Test {
         assertGt(handler.ghostArenaSettlements(), 0, "expected arena settlements > 0");
         assertGt(handler.ghostQualifyingArenaSettlements(), 0, "expected qualifying arena settlements > 0");
         assertGt(handler.ghostArenaPrizeClaims(), 0, "expected arena prize claims > 0");
+        assertGt(handler.ghostSocialQuoteBuys(), 0, "expected social quote buys > 0");
+        assertGt(handler.ghostSocialClaims(), 0, "expected social claims > 0");
+        assertGt(handler.ghostTeamFeePushes(), 0, "expected team fee pushes > 0");
         assertGt(hook.tokenBuybackPending(memeToken, address(0)), 0, "expected arena buyback routed to LaunchHook");
 
         invariant_dividendVaultSolvencyAndExclusions();
         invariant_referralVaultSolvency();
         invariant_dailyArenaSolvency();
+        invariant_socialFeeVaultSolvency();
+        invariant_pourBuybackVaultSolvency();
+        invariant_launchHookSolvency();
         invariant_factoryAndRouterHoldZeroStrandedAssets();
         invariant_memeTokenFixedSupplyConserved();
     }
