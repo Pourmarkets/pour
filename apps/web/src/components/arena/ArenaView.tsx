@@ -5,6 +5,7 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useState } from 'react';
 import { type Address, getAddress, zeroAddress } from 'viem';
 import { useAccount, useReadContracts } from 'wagmi';
+import { ArenaBattlesTab } from '@/components/arena/ArenaBattlesTab';
 import {
   ArenaOverview,
   resolveArenaEpochStatus,
@@ -32,7 +33,11 @@ export function ArenaView() {
   const { address: account, isConnected } = useAccount();
   const webConfig = getWebConfig();
   const pourLensAddress = webConfig.contracts.pourLens;
+  const hasPredictBattles = webConfig.deployments.some(
+    (dep) => dep.contracts.pourPredict !== zeroAddress,
+  );
   const lensConfigured = pourLensAddress !== zeroAddress;
+  const [arenaTab, setArenaTab] = useState<'daily' | 'battles'>('daily');
   const [selectedEpoch, setSelectedEpoch] = useState<number | undefined>(undefined);
   const [nowSeconds, setNowSeconds] = useState<number | null>(null);
 
@@ -188,9 +193,50 @@ export function ArenaView() {
     (lensConfigured && !hasLens && lensQuery.isPending && activeQuery.isPending) ||
     (!lensConfigured && activeQuery.isPending);
 
+  const effectiveTab = hasPredictBattles ? arenaTab : 'daily';
+
+  const tabSwitcher = hasPredictBattles ? (
+    <div className="flex items-center justify-start">
+      <div
+        className="pour-seg w-full max-w-xs border border-[var(--line)]"
+        data-v={effectiveTab === 'battles' ? 'sell' : 'buy'}
+        role="tablist"
+        aria-label="Arena mode"
+      >
+        <i aria-hidden="true" />
+        <button
+          type="button"
+          role="tab"
+          aria-selected={effectiveTab === 'daily'}
+          onClick={() => setArenaTab('daily')}
+        >
+          Daily Arena
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={effectiveTab === 'battles'}
+          onClick={() => setArenaTab('battles')}
+        >
+          Token Battles
+        </button>
+      </div>
+    </div>
+  ) : null;
+
+  if (effectiveTab === 'battles') {
+    return (
+      <div className="space-y-8">
+        {tabSwitcher}
+        <ArenaBattlesTab />
+      </div>
+    );
+  }
+
   if (isLoading) {
     return (
       <div className="space-y-8">
+        {tabSwitcher}
         <header className="pour-ph">
           <div>
             <h1>Daily HYPE Buyback Arena</h1>
@@ -211,6 +257,7 @@ export function ArenaView() {
   if (!hasLens && (activeQuery.isError || !indexerArena)) {
     return (
       <div className="space-y-8">
+        {tabSwitcher}
         <header className="pour-ph">
           <div>
             <h1>Daily HYPE Buyback Arena</h1>
@@ -276,6 +323,7 @@ export function ArenaView() {
 
   return (
     <div className="space-y-8">
+      {tabSwitcher}
       {historyUnavailable && (
         <div
           role="status"

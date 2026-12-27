@@ -6,6 +6,7 @@ import {
   HARD_ASSET_DIVIDEND_VAULT_ABI,
   LAUNCH_HOOK_ABI,
   POUR_LENS_ABI,
+  POUR_PREDICT_ABI,
   REFERRAL_VAULT_ABI,
   getExplorerTxUrl,
 } from '@pour/shared';
@@ -18,6 +19,7 @@ import {
   ExternalLink,
   Gift,
   Rocket,
+  Target,
   Trophy,
   Users,
   Wallet,
@@ -57,6 +59,11 @@ import {
   resolveEffectiveLiveHypeUsd,
 } from '@/lib/lens';
 import { formatUsdForAsset, getAssetDecimals } from '@/lib/pool';
+import {
+  type EnrichedPredictMarketSummary,
+  usePredictMarkets,
+  useUserPredictPositions,
+} from '@/lib/predict';
 import { buildReferralUrl } from '@/lib/referral';
 import type { ClaimKind } from '@/lib/schemas';
 import { formatWalletError } from '@/lib/walletError';
@@ -122,6 +129,29 @@ export function PortfolioView() {
     refetchInterval: isVisible && !streamConnected ? 20_000 : false,
     refetchIntervalInBackground: false,
   });
+
+  const predictPositionsQuery = useUserPredictPositions(address, {
+    enabled: showConnected && Boolean(address) && webConfig.appLive,
+  });
+  const predictPositions = useMemo(
+    () => predictPositionsQuery.data?.positions ?? [],
+    [predictPositionsQuery.data],
+  );
+  const predictMarketsMetaQuery = usePredictMarkets(
+    { status: 'all', limit: 100 },
+    {
+      enabled:
+        showConnected && Boolean(address) && webConfig.appLive && predictPositions.length > 0,
+    },
+  );
+  const predictMarketByKey = useMemo(() => {
+    const map = new Map<string, EnrichedPredictMarketSummary>();
+    for (const m of predictMarketsMetaQuery.data?.markets ?? []) {
+      map.set(m.id, m);
+      map.set(`${m.deployment}:${m.marketId}`, m);
+    }
+    return map;
+  }, [predictMarketsMetaQuery.data]);
 
   const statsQuery = useQuery({
     queryKey: pourQueryKeys.stats(),
@@ -369,6 +399,7 @@ export function PortfolioView() {
       void refetchSinglePortfolio();
     }
     void queryClient.invalidateQueries({ queryKey: pourQueryKeys.claimsAll() });
+    void queryClient.invalidateQueries({ queryKey: pourQueryKeys.predictAll() });
   }, [
     isClaimConfirmed,
     isMultiDeployment,
@@ -568,31 +599,43 @@ export function PortfolioView() {
   }
 
   async function handleClaim(
-    kind: 'referral' | 'arena' | 'team' | 'dividend',
+    kind: 'referral' | 'arena' | 'team' | 'dividend' | 'predict',
     assetAddress: Address = zeroAddress,
     targetDeployment: WebDeploymentConfig = defaultDeployment,
+    predictMarketId?: bigint,
   ): Promise<void> {
     resetWrite?.();
     setClaimError(null);
-    if (!showConnected || !contractsReady) return;
+    if (!showConnected) return;
+    if (kind !== 'predict' && !contractsReady) return;
     if (!onConfiguredChain) {
       setClaimError(`Switch your wallet to ${webConfig.chain.name} (${webConfig.chainId}) to claim.`);
       return;
     }
     const targetAddress =
-      kind === 'dividend'
-        ? targetDeployment.contracts.dividendVault
-        : kind === 'referral'
-          ? targetDeployment.contracts.referralVault
-          : kind === 'arena'
-            ? targetDeployment.contracts.dailyArena
-            : targetDeployment.contracts.launchHook;
+      kind === 'predict'
+        ? targetDeployment.contracts.pourPredict
+        : kind === 'dividend'
+          ? targetDeployment.contracts.dividendVault
+          : kind === 'referral'
+            ? targetDeployment.contracts.referralVault
+            : kind === 'arena'
+              ? targetDeployment.contracts.dailyArena
+              : targetDeployment.contracts.launchHook;
     if (targetAddress === zeroAddress) {
       setClaimError('Claim contract is not configured for this deployment.');
       return;
     }
     try {
-      if (kind === 'dividend') {
+      if (kind === 'predict') {
+        if (predictMarketId === undefined) return;
+        await writeContractAsync({
+          address: targetAddress,
+          abi: POUR_PREDICT_ABI,
+          functionName: 'claim',
+          args: [predictMarketId],
+        });
+      } else if (kind === 'dividend') {
         await writeContractAsync({
           address: targetAddress,
           abi: HARD_ASSET_DIVIDEND_VAULT_ABI,
@@ -1070,6 +1113,126 @@ export function PortfolioView() {
                 </div>
               )}
             </section>
+
+            {/* Predict Claims (PourPredict payouts & refunds) */}
+            {predictPositions.length > 0 && (
+              <section
+                aria-label="Predict Claims"
+                data-testid="portfolio-predict-claims"
+                className="space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Target className="h-4 w-4 text-[var(--pour-accent-text)]" aria-hidden="true" />
+                    <h2 className="font-display text-2xl text-[var(--ink)]">Predict Claims</h2>
+                  </div>
+                  <Link
+                    href="/arena"
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--ink2)] hover:text-[var(--ink)]"
+                  >
+                    <span>Arena Battles</span>
+                    <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  </Link>
+                </div>
+
+                <div className="pour-dtable">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Market</th>
+                        <th>Your Stake</th>
+                        <th>Status</th>
+                        <th>Claimable KNTQ</th>
+                        <th className="text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {predictPositions.map((pos) => {
+                        const dep = resolveWebDeployment(webConfig, pos.deployment);
+                        const rowKey = pos.marketKey ?? `${dep.id}:${pos.marketId}`;
+                        const meta = predictMarketByKey.get(rowKey);
+                        const yesWei = BigInt(pos.yesStakeKntq);
+                        const noWei = BigInt(pos.noStakeKntq);
+                        const claimableWei = BigInt(pos.claimableKntq);
+                        const canClaim =
+                          claimableWei > 0n &&
+                          !pos.claimed &&
+                          dep.contracts.pourPredict !== zeroAddress;
+                        const label = meta
+                          ? meta.kind === 'deathmatch'
+                            ? `Battle #${pos.marketId} · $${meta.tokenASymbol ?? 'A'} vs $${meta.tokenBSymbol ?? 'B'}`
+                            : `Milestone #${pos.marketId} · $${meta.tokenASymbol ?? 'Token'}`
+                          : `Market #${pos.marketId}`;
+                        const statusLabel = pos.claimed
+                          ? 'Claimed'
+                          : pos.outcome === 'unresolved'
+                            ? 'Active'
+                            : pos.outcome === 'refund'
+                              ? 'Refund ready'
+                              : claimableWei > 0n
+                                ? `Won (${pos.outcome.toUpperCase()})`
+                                : `Settled (${pos.outcome.toUpperCase()})`;
+
+                        return (
+                          <tr key={rowKey}>
+                            <td className="text-xs font-semibold text-[var(--ink)]">{label}</td>
+                            <td className="font-mono text-xs tabular-nums text-[var(--ink2)]">
+                              {yesWei > 0n ? `YES ${formatTokenAmount(yesWei, 18, 2)}` : ''}
+                              {yesWei > 0n && noWei > 0n ? ' · ' : ''}
+                              {noWei > 0n ? `NO ${formatTokenAmount(noWei, 18, 2)}` : ''}
+                              {' KNTQ'}
+                            </td>
+                            <td className="font-mono text-xs font-semibold">
+                              <span
+                                className={
+                                  pos.claimed
+                                    ? 'text-[var(--ink2)]'
+                                    : claimableWei > 0n
+                                      ? 'text-[var(--up)]'
+                                      : 'text-[var(--ink2)]'
+                                }
+                              >
+                                {statusLabel}
+                              </span>
+                            </td>
+                            <td className="font-mono text-xs font-bold tabular-nums text-[var(--up)]">
+                              {formatTokenAmount(claimableWei, 18, 2)} KNTQ
+                            </td>
+                            <td className="text-right">
+                              <button
+                                type="button"
+                                data-testid={`predict-claim-btn-${rowKey}`}
+                                disabled={
+                                  !canClaim ||
+                                  isClaimWriting ||
+                                  isClaimConfirming ||
+                                  !onConfiguredChain
+                                }
+                                onClick={() => {
+                                  void handleClaim(
+                                    'predict',
+                                    zeroAddress,
+                                    dep,
+                                    BigInt(pos.marketId),
+                                  );
+                                }}
+                                className="pour-btn pour-btn-solid pour-btn-sm text-xs disabled:cursor-not-allowed disabled:opacity-45"
+                              >
+                                {pos.claimed
+                                  ? 'Claimed'
+                                  : claimableWei > 0n
+                                    ? 'Claim KNTQ'
+                                    : 'Pending'}
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            )}
 
             {/* Quick Access to Pools & Dividends */}
             <section aria-label="Your pools and dividends" className="space-y-3">

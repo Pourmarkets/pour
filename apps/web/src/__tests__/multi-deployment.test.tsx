@@ -492,7 +492,10 @@ describe('Multi-deployment Web Config', () => {
     });
 
     expect(cfg.deployments).toHaveLength(3);
-    expect(cfg.contracts).toEqual(DEPLOYMENT_V4.contracts);
+    expect(cfg.contracts).toEqual({
+      ...DEPLOYMENT_V4.contracts,
+      pourPredict: zeroAddress,
+    });
     expect(cfg.contractsConfigured).toBe(true);
 
     const genA = resolveWebDeployment(cfg, 'gen-a');

@@ -20,6 +20,7 @@ export interface WebContractAddresses {
   readonly dailyArena: Address;
   readonly montraRegistry: Address;
   readonly pourLens: Address;
+  readonly pourPredict: Address;
 }
 
 export interface WebDeploymentConfig {
@@ -60,6 +61,7 @@ export interface WebEnvInput {
   readonly NEXT_PUBLIC_DAILY_ARENA_ADDRESS?: string;
   readonly NEXT_PUBLIC_MONTRA_REGISTRY_ADDRESS?: string;
   readonly NEXT_PUBLIC_POUR_LENS_ADDRESS?: string;
+  readonly NEXT_PUBLIC_POUR_PREDICT_ADDRESS?: string;
 }
 
 const DEFAULT_SITE_URL = 'https://pourmarkets.xyz';
@@ -83,6 +85,7 @@ function readProcessWebEnv(): WebEnvInput {
     NEXT_PUBLIC_DAILY_ARENA_ADDRESS: process.env.NEXT_PUBLIC_DAILY_ARENA_ADDRESS,
     NEXT_PUBLIC_MONTRA_REGISTRY_ADDRESS: process.env.NEXT_PUBLIC_MONTRA_REGISTRY_ADDRESS,
     NEXT_PUBLIC_POUR_LENS_ADDRESS: process.env.NEXT_PUBLIC_POUR_LENS_ADDRESS,
+    NEXT_PUBLIC_POUR_PREDICT_ADDRESS: process.env.NEXT_PUBLIC_POUR_PREDICT_ADDRESS,
   };
 }
 
@@ -181,6 +184,7 @@ function buildFallbackEnvContracts(source: WebEnvInput): WebContractAddresses {
     dailyArena: parseOptionalAddress(source.NEXT_PUBLIC_DAILY_ARENA_ADDRESS),
     montraRegistry: parseOptionalAddress(source.NEXT_PUBLIC_MONTRA_REGISTRY_ADDRESS),
     pourLens: parseOptionalAddress(source.NEXT_PUBLIC_POUR_LENS_ADDRESS),
+    pourPredict: parseOptionalAddress(source.NEXT_PUBLIC_POUR_PREDICT_ADDRESS),
   };
 }
 
@@ -204,6 +208,11 @@ function resolveDeployments(source: WebEnvInput): readonly WebDeploymentConfig[]
           dailyArena: entry.contracts.dailyArena,
           montraRegistry: entry.contracts.montraRegistry ?? zeroAddress,
           pourLens: entry.contracts.pourLens ?? zeroAddress,
+          pourPredict:
+            entry.contracts.pourPredict ??
+            (entry.isDefault
+              ? parseOptionalAddress(source.NEXT_PUBLIC_POUR_PREDICT_ADDRESS)
+              : zeroAddress),
         },
       }));
     } catch {

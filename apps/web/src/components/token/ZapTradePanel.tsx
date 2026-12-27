@@ -47,6 +47,7 @@ import { useReferral } from '@/hooks/useReferral';
 import { useWalletFirstReceipt } from '@/hooks/useWalletFirstReceipt';
 import { getWebConfig, hasCoreContracts, resolveWebDeployment } from '@/lib/config';
 import { formatBps, formatTokenAmount, formatUsd, shortenAddress } from '@/lib/format';
+import type { EnrichedPredictMarketSummary } from '@/lib/predict';
 import {
   type LiveHypeUsdStatus,
   type V4PoolKey,
@@ -63,6 +64,7 @@ import {
 } from '@/lib/pool';
 import type { TokenSummary } from '@/lib/schemas';
 import { RATE_LIMIT_ERROR_MESSAGE, formatWalletError, isRateLimitError } from '@/lib/walletError';
+import { PredictMarketTab } from './PredictMarketTab';
 
 const HYPE_PRESETS = ['0.1', '0.5', '1', '5'] as const;
 const SELL_PERCENT_PRESETS = [25, 50, 75, 100] as const;
@@ -98,11 +100,17 @@ export function formatEditableTokenAmount(amountWei: bigint, decimals: number = 
 export interface ZapTradePanelProps {
   readonly token: TokenSummary;
   readonly livePrice?: LiveHypeUsdStatus;
+  readonly activePredictMarket?: EnrichedPredictMarketSummary | null;
   readonly className?: string;
 }
 
-/** 1-Click HYPE Zap Buy/Sell panel with eth_call router simulation, price impact, keepQuote, and mobile quick-trade dock. */
-export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePanelProps) {
+/** 1-Click HYPE Zap Buy/Sell panel with optional PourPredict 3rd tab, eth_call simulation, price impact, keepQuote, and mobile quick-trade dock. */
+export function ZapTradePanel({
+  token,
+  livePrice,
+  activePredictMarket,
+  className = '',
+}: ZapTradePanelProps) {
   const mounted = useMounted();
   const isVisible = useDocumentVisible();
   const queryClient = useQueryClient();
@@ -114,7 +122,7 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
 
   const [walletOpen, setWalletOpen] = useState(false);
 
-  const [side, setSide] = useState<'buy' | 'sell'>('buy');
+  const [side, setSide] = useState<'buy' | 'sell' | 'predict'>('buy');
   const [buyAmountInput, setBuyAmountInput] = useState('0.5');
   const [sellAmountInput, setSellAmountInput] = useState('');
   const [exactSellWei, setExactSellWei] = useState<bigint | null>(null);
@@ -161,6 +169,10 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
   const publicClient = usePublicClient({ chainId: webConfig.chainId });
   const zapRouterAddress = tokenDeployment.contracts.zapRouter;
   const launchHookAddress = tokenDeployment.contracts.launchHook;
+  const pourPredictAddress = tokenDeployment.contracts.pourPredict;
+  const hasPredict = pourPredictAddress !== zeroAddress;
+  const effectiveSide: 'buy' | 'sell' | 'predict' =
+    side === 'predict' && !hasPredict ? 'buy' : side;
   const contractsReady =
     hasCoreContracts(tokenDeployment.contracts) &&
     zapRouterAddress !== zeroAddress &&
@@ -331,8 +343,8 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
     chainId: webConfig.chainId,
   });
 
-  const sideRef = useRef<'buy' | 'sell'>(side);
-  sideRef.current = side;
+  const sideRef = useRef<'buy' | 'sell' | 'predict'>(effectiveSide);
+  sideRef.current = effectiveSide;
 
   useEffect(() => {
     if (!isConfirmed || !swapTxHash || handledSwapHashRef.current === swapTxHash) {
@@ -505,6 +517,7 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
     enabled:
       mounted &&
       contractsReady &&
+      effectiveSide !== 'predict' &&
       Boolean(publicClient) &&
       Boolean(resolvedPoolKey) &&
       debouncedWei > 0n &&
@@ -813,8 +826,8 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
         className={`pour-box pour-tbox min-w-0 space-y-4 ${className}`.trim()}
       >
         <div
-          className="pour-seg"
-          data-v={side}
+          className={hasPredict ? 'pour-seg pour-seg-3' : 'pour-seg'}
+          data-v={effectiveSide}
           role="tablist"
           aria-label="Trade side"
         >
@@ -822,7 +835,7 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
           <button
             type="button"
             role="tab"
-            aria-selected={side === 'buy'}
+            aria-selected={effectiveSide === 'buy'}
             onClick={() => {
               setSide('buy');
               clearTransientFeedback();
@@ -833,7 +846,7 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
           <button
             type="button"
             role="tab"
-            aria-selected={side === 'sell'}
+            aria-selected={effectiveSide === 'sell'}
             onClick={() => {
               setSide('sell');
               clearTransientFeedback();
@@ -841,7 +854,31 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
           >
             Sell
           </button>
+          {hasPredict && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={effectiveSide === 'predict'}
+              onClick={() => {
+                setSide('predict');
+                clearTransientFeedback();
+              }}
+            >
+              Predict
+            </button>
+          )}
         </div>
+
+        {hasPredict && effectiveSide === 'predict' ? (
+          <PredictMarketTab
+            token={token}
+            pourPredictAddress={pourPredictAddress}
+            deploymentId={tokenDeployment.id}
+            activeMarket={activePredictMarket}
+            onSwitchToBuy={() => focusTradePanel('buy')}
+          />
+        ) : (
+          <>
 
         {showActiveReferral && (
           <div className="flex items-center justify-between gap-2 rounded-[14px] border border-[var(--m1)]/35 bg-[color-mix(in_srgb,var(--m1)_12%,var(--paper))] px-3 py-2 text-[11px] font-semibold text-[var(--ink)]">
@@ -1320,6 +1357,8 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
                         : `Sell $${token.symbol}`}
           </span>
         </button>
+          </>
+        )}
       </section>
 
       {/* Mobile 390px fixed bottom quick-trade dock */}

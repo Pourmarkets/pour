@@ -1,7 +1,12 @@
-import { ERC20_ABI, POUR_ERRORS_ABI, ZAP_ROUTER_ABI } from '@pour/shared';
+import { ERC20_ABI, POUR_ERRORS_ABI, POUR_PREDICT_ABI, ZAP_ROUTER_ABI } from '@pour/shared';
 import { type Hex, decodeErrorResult } from 'viem';
 
-const TRADE_DECODE_ABI = [...ERC20_ABI, ...ZAP_ROUTER_ABI, ...POUR_ERRORS_ABI] as const;
+const TRADE_DECODE_ABI = [
+  ...ERC20_ABI,
+  ...ZAP_ROUTER_ABI,
+  ...POUR_ERRORS_ABI,
+  ...POUR_PREDICT_ABI,
+] as const;
 
 export const RATE_LIMIT_ERROR_MESSAGE = 'The network is busy. Wait a moment and try again.';
 
@@ -20,6 +25,18 @@ const KNOWN_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   ZeroAddress: 'Missing required contract address. Refresh the page and try again.',
   Unauthorized: 'This action is not authorized for your wallet.',
   CooldownActive: 'Cooldown is still active. Wait a moment and try again.',
+  BettingClosed: 'Betting cutoff has passed for this prediction market.',
+  BetBelowMinimum: 'Stake is below the minimum bet size for this market.',
+  PotCapExceeded: 'Stake exceeds the remaining LP-depth safety cap for this market.',
+  AlreadyClaimed: 'This prediction payout has already been claimed.',
+  NothingToClaim: 'No claimable KNTQ payout is available for this market.',
+  MarketNotResolved: 'This prediction market has not resolved yet.',
+  MarketAlreadyResolved: 'This prediction market is already resolved.',
+  InvalidSide: 'Select a valid YES or NO side before submitting.',
+  CreationPaused: 'Prediction market creation is currently paused.',
+  InsufficientPoolDepth: 'Pool depth is too low for this prediction market.',
+  CheckpointCooldown: 'Checkpoint cooldown is still active. Wait 60 seconds between checks.',
+  CheckpointWindowClosed: 'The checkpoint window for this market has closed.',
 };
 
 const RAW_HEX_ERROR_RE = /\b(0x[0-9a-fA-F]{8,})\b/;

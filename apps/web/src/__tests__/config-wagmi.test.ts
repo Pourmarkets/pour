@@ -27,6 +27,7 @@ describe('getWebConfig and contract helpers', () => {
       dailyArena: zeroAddress,
       montraRegistry: zeroAddress,
       pourLens: zeroAddress,
+      pourPredict: zeroAddress,
     });
   });
 

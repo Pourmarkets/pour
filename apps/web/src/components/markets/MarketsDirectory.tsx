@@ -2,6 +2,7 @@
 
 import { ELYSIUM_ADDRESSES, HARD_ASSET_CATALOG } from '@pour/shared';
 import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { ChevronDown } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { MarketListHeader, MarketTokenRow } from '@/components/markets/MarketTokenRow';
 import { FreshnessPill } from '@/components/ui/FreshnessPill';
@@ -419,19 +420,25 @@ export function MarketsDirectory() {
           <label className="sr-only" htmlFor="markets-sort">
             Sort by
           </label>
-          <select
-            id="markets-sort"
-            aria-label="Sort by"
-            value={sort}
-            onChange={(event) => setSort(event.target.value as MarketsSortId)}
-            className="appearance-none"
-          >
-            {MARKETS_SORTS.map((option) => (
-              <option key={option.id} value={option.id}>
-                {option.label}
-              </option>
-            ))}
-          </select>
+          <div className="relative inline-flex items-center">
+            <select
+              id="markets-sort"
+              aria-label="Sort by"
+              value={sort}
+              onChange={(event) => setSort(event.target.value as MarketsSortId)}
+              className="appearance-none bg-none"
+            >
+              {MARKETS_SORTS.map((option) => (
+                <option key={option.id} value={option.id}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+            <ChevronDown
+              aria-hidden="true"
+              className="pointer-events-none absolute right-3.5 h-3.5 w-3.5 text-[var(--ink2)]"
+            />
+          </div>
         </div>
 
         <div className="mt-3 flex min-h-[30px] flex-wrap items-center gap-3">

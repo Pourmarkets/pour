@@ -25,6 +25,9 @@ export interface CandleChartProps {
   readonly symbol: string;
   readonly isLoading?: boolean;
   readonly className?: string;
+  readonly milestoneTargetPriceUsd?: number | null;
+  readonly milestoneTargetLabel?: string | null;
+  readonly checkpointHitCount?: number | null;
 }
 
 /** Gold line (#D99116, 2.5px) and area-fade chart with 1m/5m/15m/1h intervals and interactive hover readout. */
@@ -33,6 +36,9 @@ export function CandleChart({
   symbol,
   isLoading = false,
   className = '',
+  milestoneTargetPriceUsd = null,
+  milestoneTargetLabel = null,
+  checkpointHitCount = null,
 }: CandleChartProps) {
   const gradId = useId();
   const [timeframe, setTimeframe] = useState<ChartTimeframe>('1m');
@@ -83,6 +89,14 @@ export function CandleChart({
       if (bar.low < rawMin) rawMin = bar.low;
       if (bar.high > rawMax) rawMax = bar.high;
     }
+    if (
+      milestoneTargetPriceUsd !== null &&
+      Number.isFinite(milestoneTargetPriceUsd) &&
+      milestoneTargetPriceUsd > 0
+    ) {
+      if (milestoneTargetPriceUsd < rawMin) rawMin = milestoneTargetPriceUsd;
+      if (milestoneTargetPriceUsd > rawMax) rawMax = milestoneTargetPriceUsd;
+    }
 
     const baseSpan = rawMax - rawMin;
     const pad = baseSpan > 0 ? baseSpan * 0.14 : rawMax > 0 ? rawMax * 0.08 : 1e-9;
@@ -92,7 +106,7 @@ export function CandleChart({
     const ticks = [0, 0.33, 0.66, 1].map((t) => maxPrice - t * span);
 
     return { minPrice, maxPrice, ticks };
-  }, [bars]);
+  }, [bars, milestoneTargetPriceUsd]);
 
   const priceToY = useCallback(
     (price: number): number => {
@@ -140,6 +154,19 @@ export function CandleChart({
         ? PAD_LEFT + PLOT_WIDTH / 2
         : PAD_LEFT + (safeHoverIdx / (bars.length - 1)) * PLOT_WIDTH
       : null;
+
+  const hasMilestoneTarget =
+    milestoneTargetPriceUsd !== null &&
+    Number.isFinite(milestoneTargetPriceUsd) &&
+    milestoneTargetPriceUsd > 0;
+  const milestoneTargetY = hasMilestoneTarget ? priceToY(milestoneTargetPriceUsd) : null;
+  const milestonePillText = hasMilestoneTarget
+    ? `${milestoneTargetLabel ?? 'Target'}${
+        checkpointHitCount !== null && checkpointHitCount !== undefined
+          ? ` · ${checkpointHitCount}/3 checks`
+          : ''
+      }`
+    : null;
 
   return (
     <section aria-label={`${symbol} price chart`} className={`min-w-0 ${className}`.trim()}>
@@ -250,6 +277,44 @@ export function CandleChart({
               strokeLinejoin="round"
               strokeLinecap="round"
             />
+
+            {hasMilestoneTarget && milestoneTargetY !== null && milestonePillText && (
+              <g>
+                <line
+                  data-testid="milestone-target-line"
+                  x1={PAD_LEFT}
+                  y1={milestoneTargetY}
+                  x2={SVG_WIDTH - PAD_RIGHT}
+                  y2={milestoneTargetY}
+                  stroke="#F0A81C"
+                  strokeWidth={1.75}
+                  strokeDasharray="6 4"
+                />
+                <rect
+                  x={SVG_WIDTH - PAD_RIGHT - 184}
+                  y={Math.max(PAD_TOP, milestoneTargetY - 22)}
+                  width={180}
+                  height={18}
+                  rx={6}
+                  fill="var(--raise)"
+                  stroke="#F0A81C"
+                  strokeOpacity={0.75}
+                  strokeWidth={1}
+                />
+                <text
+                  data-testid="milestone-target-label"
+                  x={SVG_WIDTH - PAD_RIGHT - 94}
+                  y={Math.max(PAD_TOP, milestoneTargetY - 22) + 12.5}
+                  textAnchor="middle"
+                  fill="#D99116"
+                  fontSize={10}
+                  fontWeight={700}
+                  fontFamily="var(--font-mono), monospace"
+                >
+                  {milestonePillText}
+                </text>
+              </g>
+            )}
 
             {activeX !== null && activeBar && (
               <>
