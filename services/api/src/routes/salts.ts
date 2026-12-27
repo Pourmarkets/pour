@@ -36,7 +36,9 @@ export const SALT_RESERVATION_CLOCK_SKEW_BUFFER_SECONDS = 15;
 export const SALT_RESERVATION_DEADLINE_SECONDS =
   SALT_RESERVATION_TTL_SECONDS - SALT_RESERVATION_CLOCK_SKEW_BUFFER_SECONDS;
 export const SALT_RESERVATION_MIN_REUSE_REMAINING_SECONDS = 60;
+export const MAX_ACTIVE_SALT_RESERVATIONS_PER_IP = 3;
 
+const MAX_TRACKED_SALT_IPS = 10_000;
 const MAX_MINING_ITERATIONS = 2_000_000;
 const MINING_YIELD_CHUNK = 2_048;
 const MAX_POOL_CLAIM_ATTEMPTS = 8;
@@ -83,6 +85,7 @@ export interface SaltRouteDeps {
   readonly now: () => number;
   readonly miningLimiter?: ConcurrencyLimiter;
   readonly usedSaltChecker?: UsedSaltChecker | null;
+  readonly maxActivePerIp?: number;
 }
 
 export interface SaltReservationResponse {
@@ -157,7 +160,63 @@ function isSaltValidForFactory(params: {
 export function registerSaltRoutes(app: FastifyInstance, deps: SaltRouteDeps): void {
   const miningLimiter =
     deps.miningLimiter ?? createConcurrencyLimiter(MAX_MINING_CONCURRENCY, MAX_MINING_QUEUE);
+  const maxActivePerIp = deps.maxActivePerIp ?? MAX_ACTIVE_SALT_RESERVATIONS_PER_IP;
   const inFlightByCreator = new Map<Address, Promise<SaltReservationResponse>>();
+  const activeReservationsByIp = new Map<string, Map<Address, number>>();
+
+  function pruneIpReservations(ip: string, nowSeconds: number): Map<Address, number> {
+    let ipMap = activeReservationsByIp.get(ip);
+    if (!ipMap) {
+      if (activeReservationsByIp.size >= MAX_TRACKED_SALT_IPS) {
+        for (const [trackedIp, entries] of activeReservationsByIp.entries()) {
+          for (const [addr, exp] of entries.entries()) {
+            if (exp <= nowSeconds) entries.delete(addr);
+          }
+          if (entries.size === 0) activeReservationsByIp.delete(trackedIp);
+        }
+        if (activeReservationsByIp.size >= MAX_TRACKED_SALT_IPS) {
+          const oldestIp = activeReservationsByIp.keys().next().value;
+          if (oldestIp !== undefined) activeReservationsByIp.delete(oldestIp);
+        }
+      }
+      ipMap = new Map<Address, number>();
+      activeReservationsByIp.set(ip, ipMap);
+      return ipMap;
+    }
+    for (const [addr, exp] of ipMap.entries()) {
+      if (exp <= nowSeconds) {
+        ipMap.delete(addr);
+      }
+    }
+    return ipMap;
+  }
+
+  async function enforceIpReservationCap(ip: string, creator: Address, nowSeconds: number): Promise<void> {
+    if (maxActivePerIp <= 0) return;
+    const ipMap = pruneIpReservations(ip, nowSeconds);
+    if (ipMap.has(creator)) {
+      return;
+    }
+    if (ipMap.size >= maxActivePerIp) {
+      // Re-check against repo so salts already consumed on-chain immediately release their IP slot.
+      for (const trackedCreator of [...ipMap.keys()]) {
+        if (inFlightByCreator.has(trackedCreator)) continue;
+        const active = await deps.repo.getReservedSaltForCreator(trackedCreator, nowSeconds);
+        if (!active) {
+          ipMap.delete(trackedCreator);
+        }
+      }
+    }
+    if (ipMap.size >= maxActivePerIp) {
+      throw new ApiError(
+        429,
+        'SALT_IP_LIMIT_EXCEEDED',
+        `Maximum ${maxActivePerIp} active vanity salt reservations per IP`,
+      );
+    }
+    // Hold an in-flight placeholder so parallel bursts from the same IP cannot bypass the cap.
+    ipMap.set(creator, nowSeconds + SALT_RESERVATION_DEADLINE_SECONDS);
+  }
 
   async function isUsedOnChain(userSalt: Hex): Promise<boolean> {
     if (!deps.usedSaltChecker) return false;
@@ -308,6 +367,7 @@ export function registerSaltRoutes(app: FastifyInstance, deps: SaltRouteDeps): v
   app.post(
     '/v1/salts/reserve',
     {
+      bodyLimit: 4096,
       config: {
         rateLimit: {
           max: 10,
@@ -322,16 +382,29 @@ export function registerSaltRoutes(app: FastifyInstance, deps: SaltRouteDeps): v
         throw new ApiError(400, 'INVALID_CREATOR', 'Creator cannot be the zero address');
       }
 
+      const clientIp = request.ip?.trim() || 'unknown';
+      const nowSeconds = deps.now();
+
       const existingInFlight = inFlightByCreator.get(creator);
       if (existingInFlight) {
         return reply.code(200).send(await existingInFlight);
       }
 
+      const hadExistingIpSlot = activeReservationsByIp.get(clientIp)?.has(creator) ?? false;
+      await enforceIpReservationCap(clientIp, creator, nowSeconds);
+
       const pending = reserveForCreator(creator);
       inFlightByCreator.set(creator, pending);
       try {
         const result = await pending;
+        const ipMap = pruneIpReservations(clientIp, deps.now());
+        ipMap.set(creator, result.deadline);
         return reply.code(200).send(result);
+      } catch (error) {
+        if (!hadExistingIpSlot) {
+          activeReservationsByIp.get(clientIp)?.delete(creator);
+        }
+        throw error;
       } finally {
         if (inFlightByCreator.get(creator) === pending) {
           inFlightByCreator.delete(creator);

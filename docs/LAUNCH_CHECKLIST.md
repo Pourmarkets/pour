@@ -51,7 +51,7 @@ Mainnet deploys with three plain wallets by default (no Safe multisig required):
    forge script script/DeployPour.s.sol:DeployPour --rpc-url "$RPC_URL" -vvvv
    ```
 2. Broadcast on Testnet (`99801`) first, record all 12 deployed addresses (11 core contracts + `PourLens`, plus `MontraRegistryAdapter` on Mainnet), and run end-to-end launch, buy/sell zap, X claim, and arena smoke tests.
-3. Broadcast on Mainnet (`99901`) using the three-wallet configuration (`POUR_GOVERNANCE` = deployer wallet, `POUR_TREASURY` = treasury wallet, `POUR_KEEPER` = `POUR_OAUTH_ATTESTOR` = `POUR_SALT_SIGNER` = keeper wallet; omitting `POUR_MONTRA_REGISTRY` auto-deploys `MontraRegistryAdapter` and `POUR_REQUIRE_SAFE` defaults to `false`):
+3. Broadcast on Mainnet (`99901`) using your configured role wallets (`POUR_GOVERNANCE` = deployer wallet, `POUR_TREASURY` = treasury wallet, and dedicated operational wallets for `POUR_KEEPER`, `POUR_OAUTH_ATTESTOR`, and `POUR_SALT_SIGNER` as recommended in Section 1; a single shared operational hot wallet is acceptable only for minimal staging or initial three-wallet bring-up; omitting `POUR_MONTRA_REGISTRY` auto-deploys `MontraRegistryAdapter` and `POUR_REQUIRE_SAFE` defaults to `false`):
    ```bash
    forge script script/DeployPour.s.sol:DeployPour --rpc-url "$ELYSIUM_RPC_URL" --broadcast --slow -vvvv
    ```
@@ -62,11 +62,11 @@ Mainnet deploys with three plain wallets by default (no Safe multisig required):
    The script reads back every deployed contract's bytecode, `LaunchHook` permission flags, governance/keeper/treasury/attestor/salt-signer roles, cross-contract wiring, all 22 `AssetRegistry` configs (10 live V4 direct quotes + 12 reward-only assets), all 90 Uniswap V4 routes and their live pool liquidity, and all 40 `HardAssetFiller` rate bounds, failing loudly on any mismatch. Do not point services or the web app at the deployment until `VerifyDeployment` prints `=== POUR Deployment Verification PASSED ===`.
 5. **Governance Setup (Applied Automatically When `deployer == POUR_GOVERNANCE`):** When deploying with the three-wallet setup (`POUR_GOVERNANCE` = deployer), `DeployPour` executes all governance setup calls on-chain inside Step 3 with no follow-up transactions needed. Only if you deploy with a separate external governance wallet or Safe (`deployer != POUR_GOVERNANCE`) must you execute the printed setup transactions from `POUR_GOVERNANCE` (once `$POUR` launches through `LaunchFactory`, call `PourBuybackVault.setPourPoolOnce(pourToken, poolId)` once to immediately and permanently lock buybacks with the `15s` cooldown):
    - **Tx 1:** `AssetRegistry.setAssetConfigsBatch(assets, configs)`: seeds all **22** canonical Tier 1-3 Elysium assets (`HYPE`, `KNTQ`, `USDC`, `kHYPE`, `UBTC`, `wNVDAx`, `EQSPCX`, `wSPYx`, `EQTSLA`, `wQQQx`, `EQAAPL`, `EQAMZN`, `EQGOOG`, `EQMETA`, `EQMSFT`, `EQMU`, `XAUt0`, `UETH`, `EQNVDA`, `EQANT`, `EQSPY`, `EQQQQ`).
-   - **Tx 3-Tx 4:** `HardAssetFiller.setRateBounds` for `HYPE -> XAUt0` and `USDC -> XAUt0`.
-   - **Tx 5-Tx 9:** `HardAssetFiller.setRateBounds` for `HYPE -> UETH`, `HYPE -> EQNVDA`, `HYPE -> EQANT`, `HYPE -> EQSPY`, and `HYPE -> EQQQQ`.
-   - **Tx 10-Tx 14:** `HardAssetFiller.setRateBounds` for `USDC -> UETH`, `USDC -> EQNVDA`, `USDC -> EQANT`, `USDC -> EQSPY`, and `USDC -> EQQQQ`.
-   - **V4 Route Batches (5 batches of 18 = 90 routes):** `AssetRegistry.setPairRoutesBatch(quotes, rewards, routes)` configures all 90 live 1-hop and 2-hop Uniswap V4 conversion routes across the 10 live quote assets (`HYPE`, `USDC`, `kHYPE`, `KNTQ`, `UBTC`, `wNVDAx`, `EQSPCX`, `wSPYx`, `EQTSLA`, `wQQQx`) with per-route `<1%` impact `maxClipQuote` caps.
-   - **Tx 33-Tx 60:** `HardAssetFiller.setRateBounds` for Bitcoin (`UBTC`), core crypto (`KNTQ`, `kHYPE`), Tier-2 equities (`wNVDAx`, `EQSPCX`, `wSPYx`, `EQTSLA`, `wQQQx`), and Tier-3 equities (`EQAAPL`, `EQAMZN`, `EQGOOG`, `EQMETA`, `EQMSFT`, `EQMU`) from both `HYPE` and `USDC` (used for filler-only assets and optional V4 emergency fallback).
+   - **Tx 2-Tx 3:** `HardAssetFiller.setRateBounds` for `HYPE -> XAUt0` and `USDC -> XAUt0`.
+   - **Tx 4-Tx 8:** `HardAssetFiller.setRateBounds` for `HYPE -> UETH`, `HYPE -> EQNVDA`, `HYPE -> EQANT`, `HYPE -> EQSPY`, and `HYPE -> EQQQQ`.
+   - **Tx 9-Tx 13:** `HardAssetFiller.setRateBounds` for `USDC -> UETH`, `USDC -> EQNVDA`, `USDC -> EQANT`, `USDC -> EQSPY`, and `USDC -> EQQQQ`.
+   - **Tx 14-Tx 18 (5 batches of 18 = 90 routes):** `AssetRegistry.setPairRoutesBatch(quotes, rewards, routes)` configures all 90 live 1-hop and 2-hop Uniswap V4 conversion routes across the 10 live quote assets (`HYPE`, `USDC`, `kHYPE`, `KNTQ`, `UBTC`, `wNVDAx`, `EQSPCX`, `wSPYx`, `EQTSLA`, `wQQQx`) with per-route `<1%` impact `maxClipQuote` caps.
+   - **Tx 19-Tx 46:** `HardAssetFiller.setRateBounds` for Bitcoin (`UBTC`), core crypto (`KNTQ`, `kHYPE`), Tier-2 equities (`wNVDAx`, `EQSPCX`, `wSPYx`, `EQTSLA`, `wQQQx`), and Tier-3 equities (`EQAAPL`, `EQAMZN`, `EQGOOG`, `EQMETA`, `EQMSFT`, `EQMU`) from both `HYPE` and `USDC` (used for filler-only assets and optional V4 emergency fallback).
 6. Configure any additional future Uniswap V4 or V3 routes via `AssetRegistry.setPairRoute(quote, reward, route)` if deep pools launch for additional pairs.
 7. Optionally fund `HardAssetFiller` with Treasury inventory (see **Section 2b** below) for filler-only assets (`UETH`, Tier-3 equities) or optional V4 emergency fallback; V4-routed assets (`kHYPE`, `KNTQ`, `USDC`, `wSPYx`, `wNVDAx`, `wQQQx`, `EQSPCX`, `EQTSLA`, `UBTC`) swap automatically through Uniswap V4 with zero filler inventory.
 
@@ -99,7 +99,7 @@ All contract verifications on Elysium Blockscout MUST use the exact compiler pro
 | Optimizer | `enabled = true`, `runs = 200` |
 | IR Pipeline | `via_ir = true` |
 
-Verify every deployed contract (`MontraRegistryAdapter`, `AssetRegistry`, `MemeToken`, `ReferralVault`, `SocialFeeVault`, `HardAssetFiller`, `HardAssetDividendVault`, `DailyArena`, `PourBuybackVault`, `LaunchHookFeeRouter`, `LaunchHook`, `LaunchFactory`, `ZapRouter`, `PourLens`):
+Verify every deployed contract (`MontraRegistryAdapter`, `AssetRegistry`, `MemeToken`, `ReferralVault`, `SocialFeeVault`, `HardAssetFiller`, `HardAssetDividendVault`, `DailyArenaLib`, `DailyArena`, `PourBuybackVault`, `LaunchHookFeeRouter`, `LaunchHook`, `LaunchFactory`, `ZapRouter`, `PourLens`):
 
 ```bash
 forge verify-contract \

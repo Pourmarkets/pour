@@ -333,7 +333,7 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
       { label: 'SocialFeeVault', address: webConfig.contracts.socialFeeVault },
       { label: 'ReferralVault', address: webConfig.contracts.referralVault },
       { label: 'DailyArena', address: webConfig.contracts.dailyArena },
-      { label: 'Migration registry', address: webConfig.contracts.montraRegistry },
+      { label: 'Migration adapter', address: webConfig.contracts.montraRegistry },
       { label: 'PourLens', address: webConfig.contracts.pourLens },
     ];
     return entries.filter((entry) => entry.address !== zeroAddress);

@@ -12,7 +12,7 @@ import {
   getExplorerTxUrl,
 } from '@pour/shared';
 import { keepPreviousData, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, ExternalLink } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ExternalLink } from 'lucide-react';
 import { useEffect, useId, useMemo, useState } from 'react';
 import { type Hex, getAddress, isAddress, zeroAddress } from 'viem';
 import {
@@ -338,8 +338,13 @@ export function ClaimableDividendBox({
     },
   });
 
-  const { writeContractAsync, data: txHash, isPending: isWriting } = useWriteContract();
-  const { isLoading: isConfirming, isSuccess: isConfirmed } = useWalletFirstReceipt({
+  const { writeContractAsync, data: txHash, isPending: isWriting, reset: resetWrite } = useWriteContract();
+  const {
+    isLoading: isConfirming,
+    isSuccess: isConfirmed,
+    isError: isReceiptError,
+    error: receiptError,
+  } = useWalletFirstReceipt({
     hash: txHash,
     chainId: webConfig.chainId,
   });
@@ -436,6 +441,7 @@ export function ClaimableDividendBox({
 
   async function handleClaimDividends(): Promise<void> {
     setClaimError(null);
+    resetWrite?.();
     if (!supportsDividends) {
       setClaimError('This pool routes creator fees without a hard-asset dividend vault.');
       return;
@@ -601,26 +607,46 @@ export function ClaimableDividendBox({
             </div>
           )}
 
-          {txHash && (
-            <div
-              role="status"
-              className="flex flex-wrap items-center justify-between gap-2 rounded-[14px] border border-[var(--up)]/30 bg-[color-mix(in_srgb,var(--up)_12%,var(--paper))] px-3.5 py-2.5 text-xs font-semibold text-[var(--up)]"
-            >
-              <span className="inline-flex items-center gap-1.5">
-                <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>{isConfirmed ? 'Dividends claimed!' : 'Claim pending...'}</span>
-              </span>
-              <a
-                href={getExplorerTxUrl(txHash, webConfig.chainId)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 font-mono underline"
+          {txHash &&
+            (isReceiptError ? (
+              <div
+                role="alert"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-[14px] border border-[var(--down)]/35 bg-[color-mix(in_srgb,var(--down)_12%,var(--paper))] px-3.5 py-2.5 text-xs font-semibold text-[var(--down)]"
               >
-                <span>Explorer</span>
-                <ExternalLink className="h-3 w-3" aria-hidden="true" />
-              </a>
-            </div>
-          )}
+                <span className="inline-flex items-center gap-1.5">
+                  <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>{receiptError?.message ?? 'Dividend claim failed on-chain.'}</span>
+                </span>
+                <a
+                  href={getExplorerTxUrl(txHash, webConfig.chainId)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 font-mono underline"
+                >
+                  <span>Explorer</span>
+                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                </a>
+              </div>
+            ) : (
+              <div
+                role="status"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-[14px] border border-[var(--up)]/30 bg-[color-mix(in_srgb,var(--up)_12%,var(--paper))] px-3.5 py-2.5 text-xs font-semibold text-[var(--up)]"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>{isConfirmed ? 'Dividends claimed!' : 'Claim pending...'}</span>
+                </span>
+                <a
+                  href={getExplorerTxUrl(txHash, webConfig.chainId)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 font-mono underline"
+                >
+                  <span>Explorer</span>
+                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                </a>
+              </div>
+            ))}
 
           <button
             type="button"

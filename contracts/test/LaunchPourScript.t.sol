@@ -4,6 +4,7 @@ pragma solidity 0.8.28;
 import {Test} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {console2} from "forge-std/console2.sol";
+import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
@@ -12,7 +13,7 @@ import {SafeCast} from "@uniswap/v4-core/src/libraries/SafeCast.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
 import {Currency, CurrencyLibrary} from "@uniswap/v4-core/src/types/Currency.sol";
-import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
+import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {AssetRegistry} from "../src/AssetRegistry.sol";
 import {DailyArena} from "../src/DailyArena.sol";
@@ -22,14 +23,80 @@ import {LaunchHook} from "../src/LaunchHook.sol";
 import {MemeToken} from "../src/MemeToken.sol";
 import {PourBuybackVault} from "../src/PourBuybackVault.sol";
 import {ZapRouter} from "../src/ZapRouter.sol";
-import {LaunchParams, SplitRecipient, VaultMode} from "../src/interfaces/IPourInterfaces.sol";
+import {
+    ArenaAssetConfig,
+    AssetConfig,
+    LaunchParams,
+    PoolConfig,
+    SplitRecipient,
+    VaultMode
+} from "../src/interfaces/IPourInterfaces.sol";
 import {LaunchHookMath} from "../src/libraries/LaunchHookMath.sol";
 import {PourErrors} from "../src/libraries/PourErrors.sol";
 import {VanityCloneLib} from "../src/libraries/VanityCloneLib.sol";
 import {DeployPour} from "../script/DeployPour.s.sol";
 import {LaunchPour} from "../script/LaunchPour.s.sol";
+import {PrePourGovTune} from "../script/PrePourGovTune.s.sol";
 import {SetPourPool} from "../script/SetPourPool.s.sol";
 import {VerifyPourLaunch} from "../script/VerifyPourLaunch.s.sol";
+
+contract MockErc20ForLaunchScript is ERC20 {
+    constructor(string memory name_, string memory symbol_) ERC20(name_, symbol_) {}
+
+    function mint(address to, uint256 amount) external {
+        _mint(to, amount);
+    }
+}
+
+contract MockPoolManagerForLaunchScript {
+    uint160 public sqrtPriceX96;
+
+    constructor(uint160 sqrtPriceX96_) {
+        sqrtPriceX96 = sqrtPriceX96_;
+    }
+
+    function setSqrtPriceX96(uint160 sqrtPriceX96_) external {
+        sqrtPriceX96 = sqrtPriceX96_;
+    }
+
+    function extsload(bytes32) external view returns (bytes32) {
+        return bytes32(uint256(sqrtPriceX96));
+    }
+}
+
+contract MockAssetRegistryForLaunchScript {
+    mapping(address asset => AssetConfig) private _configs;
+
+    function setAssetConfig(address asset, AssetConfig calldata cfg) external {
+        _configs[asset] = cfg;
+    }
+
+    function getAssetConfig(address asset) external view returns (AssetConfig memory) {
+        return _configs[asset];
+    }
+
+    function isDirectQuoteEnabled(address asset) external view returns (bool) {
+        return _configs[asset].directQuoteEnabled;
+    }
+}
+
+contract MockZapRouterForLaunchScript {
+    uint256 public swapOutputOverride;
+
+    function setSwapOutputOverride(uint256 amountOut) external {
+        swapOutputOverride = amountOut;
+    }
+
+    function swapExactHypeToQuote(address quoteAsset, uint256 minQuoteOut, uint24, uint256)
+        external
+        payable
+        returns (uint256 quoteOut)
+    {
+        quoteOut = swapOutputOverride > 0 ? swapOutputOverride : minQuoteOut;
+        require(quoteOut >= minQuoteOut, "MOCK_ZAP:SLIPPAGE");
+        MockErc20ForLaunchScript(quoteAsset).mint(msg.sender, quoteOut);
+    }
+}
 
 /// @notice Minimal stand-in exposing only the getters read by `LaunchPour.validateConfig` for offline unit tests.
 contract MockDividendVaultForLaunchScript {
@@ -42,18 +109,72 @@ contract MockDividendVaultForLaunchScript {
 
 contract MockHookForLaunchScript {
     address public dividendVault;
+    address public zapRouter;
+    address public launchFactory;
+    address public assetRegistry;
+    address public pourBuybackVault;
+    mapping(address token => PoolId) public tokenToPoolId;
+    mapping(PoolId poolId => bool) public poolAuthorized;
+    mapping(PoolId poolId => PoolConfig) public poolConfigs;
+    bytes32 public lastLockedPoolId;
 
     constructor(address dividendVault_) {
         dividendVault = dividendVault_;
     }
+
+    function setWiring(address zapRouter_, address launchFactory_, address assetRegistry_, address pourBuybackVault_)
+        external
+    {
+        zapRouter = zapRouter_;
+        launchFactory = launchFactory_;
+        assetRegistry = assetRegistry_;
+        pourBuybackVault = pourBuybackVault_;
+    }
+
+    function registerMockPool(address token, bytes32 rawPoolId, address quoteAsset) external {
+        PoolId id = PoolId.wrap(rawPoolId);
+        tokenToPoolId[token] = id;
+        poolAuthorized[id] = true;
+        poolConfigs[id] = PoolConfig({
+            token: token,
+            quoteAsset: quoteAsset,
+            creator: msg.sender,
+            launchedAt: 1,
+            totalFeeBps: 100,
+            feeLocked: false,
+            antiSniperEnabled: false,
+            isCto: false,
+            tokenIsCurrency0: token < quoteAsset,
+            vaultMode: VaultMode.POUR_SPLIT,
+            dividendRewardAsset: quoteAsset,
+            xHandleHash: bytes32(0)
+        });
+    }
+
+    function lockFeePermanently(bytes32 poolId) external {
+        lastLockedPoolId = poolId;
+    }
 }
 
 contract MockFactoryForLaunchScript {
+    using PoolIdLibrary for PoolKey;
+
+    uint256 public constant FIXED_SUPPLY = 1_000_000_000 ether;
+    uint256 public constant MAX_DEV_BUY_TOKENS = 100_000_000 ether;
+
     address public governance;
     address public launchHook;
     address public memeTokenImpl;
     address public pourQuoteAsset;
+    address public assetRegistry;
+    address public poolManager;
+    uint256 public vanitySuffix = VanityCloneLib.DEFAULT_VANITY_SUFFIX;
+    uint256 public vanityMask = VanityCloneLib.DEFAULT_VANITY_MASK;
+    mapping(bytes32 effectiveSalt => bool) public usedSalts;
     uint256 public launchCalls;
+    uint256 public lastDevBuyQuote;
+    uint256 public lastMinDevTokensOut;
+    uint256 public lastAllowanceObserved;
 
     constructor(address governance_, address launchHook_, address memeTokenImpl_, address pourQuoteAsset_) {
         governance = governance_;
@@ -62,9 +183,41 @@ contract MockFactoryForLaunchScript {
         pourQuoteAsset = pourQuoteAsset_;
     }
 
-    function launch(LaunchParams calldata) external payable returns (address, bytes32) {
+    function setDeps(address assetRegistry_, address poolManager_) external {
+        assetRegistry = assetRegistry_;
+        poolManager = poolManager_;
+    }
+
+    function setUsedSalt(bytes32 effectiveSalt, bool used) external {
+        usedSalts[effectiveSalt] = used;
+    }
+
+    function setVanityPattern(uint256 suffix_, uint256 mask_) external {
+        vanitySuffix = suffix_;
+        vanityMask = mask_;
+    }
+
+    function launch(LaunchParams calldata p) external payable returns (address token, bytes32 poolId) {
         ++launchCalls;
-        return (address(0), bytes32(0));
+        lastDevBuyQuote = p.devBuyQuote;
+        lastMinDevTokensOut = p.minDevTokensOut;
+        if (p.devBuyQuote > 0 && p.quoteAsset.code.length > 0) {
+            lastAllowanceObserved = IERC20(p.quoteAsset).allowance(msg.sender, address(this));
+            require(IERC20(p.quoteAsset).transferFrom(msg.sender, address(this), p.devBuyQuote), "MOCK_XFER_FAIL");
+        }
+        bytes32 effectiveSalt = keccak256(abi.encodePacked(msg.sender, p.userSalt));
+        require(!usedSalts[effectiveSalt], "MOCK_SALT_USED");
+        usedSalts[effectiveSalt] = true;
+        token = VanityCloneLib.deployVanityClone(memeTokenImpl, effectiveSalt, vanitySuffix, vanityMask);
+        bool tokenIsCurrency0 = token < p.quoteAsset;
+        PoolKey memory key = PoolKey({
+            currency0: Currency.wrap(tokenIsCurrency0 ? token : p.quoteAsset),
+            currency1: Currency.wrap(tokenIsCurrency0 ? p.quoteAsset : token),
+            fee: 0,
+            tickSpacing: 200,
+            hooks: IHooks(launchHook)
+        });
+        poolId = PoolId.unwrap(key.toId());
     }
 }
 
@@ -160,21 +313,51 @@ contract LaunchPourScriptTest is Test {
     MockDividendVaultForLaunchScript internal mockVault;
     MockHookForLaunchScript internal mockHook;
     MockFactoryForLaunchScript internal mockFactory;
+    MockAssetRegistryForLaunchScript internal mockRegistry;
+    MockPoolManagerForLaunchScript internal mockPoolManager;
+    MockZapRouterForLaunchScript internal mockZapRouter;
+    MockErc20ForLaunchScript internal mockKntq;
 
-    address internal unitGovernance = makeAddr("unitGovernance");
+    uint256 internal constant UNIT_LAUNCHER_PK = 0xA11CE01;
+    uint256 internal constant UNIT_GOV_PK = 0xA11CE02;
+
+    address internal unitGovernance = vm.addr(UNIT_GOV_PK);
     address internal unitKeeper = makeAddr("unitKeeper");
-    address internal unitLauncher = makeAddr("unitLauncher");
+    address internal unitLauncher = vm.addr(UNIT_LAUNCHER_PK);
     address internal unitMarketing = makeAddr("unitMarketing");
     address internal unitTreasury = makeAddr("unitTreasury");
-    address internal unitKntq = makeAddr("unitKntq");
+    address internal unitKntq;
     address internal unitMemeImpl = address(new MemeToken());
 
     function setUp() public {
         launchScript = new LaunchPour();
         verifyScript = new VerifyPourLaunch();
+        mockKntq = new MockErc20ForLaunchScript("Kinetiq", "KNTQ");
+        unitKntq = address(mockKntq);
+        // Spot ~300 KNTQ/HYPE -> sqrtPriceX96 = sqrt(300) * 2^96 ~= 17.3205 * 2^96.
+        mockPoolManager = new MockPoolManagerForLaunchScript(1_372_274_972_326_384_849_487_398_168_576);
+        mockRegistry = new MockAssetRegistryForLaunchScript();
+        mockRegistry.setAssetConfig(
+            unitKntq,
+            AssetConfig({
+                directQuoteEnabled: true,
+                dividendRewardEnabled: true,
+                startTick: 112_200,
+                lpRangeTicks: 200_000,
+                maxImpactBps: 300,
+                cooldownSeconds: 300,
+                minConvertAmount: 30 ether,
+                maxClipQuote: 10_000 ether,
+                twapPool: address(0),
+                v3FeeTier: 3000
+            })
+        );
+        mockZapRouter = new MockZapRouterForLaunchScript();
         mockVault = new MockDividendVaultForLaunchScript(unitKeeper);
         mockHook = new MockHookForLaunchScript(address(mockVault));
         mockFactory = new MockFactoryForLaunchScript(unitGovernance, address(mockHook), unitMemeImpl, unitKntq);
+        mockFactory.setDeps(address(mockRegistry), address(mockPoolManager));
+        mockHook.setWiring(address(mockZapRouter), address(mockFactory), address(mockRegistry), address(0));
     }
 
     function _baseUnitInput() internal view returns (LaunchPour.LaunchPourInput memory input) {
@@ -383,6 +566,153 @@ contract LaunchPourScriptTest is Test {
             VanityCloneLib.DEFAULT_VANITY_SUFFIX,
             "predicted token must end in 0x901d"
         );
+    }
+
+    function test_revertsWhenConflictingDevBuyEnvs() public {
+        LaunchPour.LaunchPourInput memory input = _baseUnitInput();
+        input.devBuyHype = 1 ether;
+        input.devBuyQuote = 100 ether;
+        vm.expectRevert(bytes("POUR_LAUNCH:CONFLICTING_DEV_BUY_ENVS"));
+        launchScript.validateConfig(input);
+    }
+
+    function test_revertsWhenExplicitSaltAlreadyUsed() public {
+        (bytes32 firstSalt,) = launchScript.mineOrVerifySalt(address(mockFactory), unitLauncher, bytes32(0));
+        bytes32 effectiveSalt = keccak256(abi.encodePacked(unitLauncher, firstSalt));
+        mockFactory.setUsedSalt(effectiveSalt, true);
+
+        vm.expectRevert(bytes("POUR_LAUNCH:SALT_ALREADY_USED"));
+        launchScript.mineOrVerifySalt(address(mockFactory), unitLauncher, firstSalt);
+    }
+
+    function test_mineOrVerifySaltSkipsUsedSaltAndHonorsCustomFactoryVanityPattern() public {
+        (bytes32 firstSalt,) = launchScript.mineOrVerifySalt(address(mockFactory), unitLauncher, bytes32(0));
+        mockFactory.setUsedSalt(keccak256(abi.encodePacked(unitLauncher, firstSalt)), true);
+
+        (bytes32 secondSalt, address secondPredicted) =
+            launchScript.mineOrVerifySalt(address(mockFactory), unitLauncher, bytes32(0));
+        assertTrue(secondSalt != firstSalt, "miner must skip already-used salts");
+        assertEq(
+            uint256(uint160(secondPredicted)) & mockFactory.vanityMask(),
+            mockFactory.vanitySuffix(),
+            "mined token must match factory vanity suffix"
+        );
+
+        // Verify custom factory vanity pattern (e.g. 0x...beef) is respected rather than hardcoded 0x901d.
+        mockFactory.setVanityPattern(0xbeef, 0xffff);
+        (, address customPredicted) = launchScript.mineOrVerifySalt(address(mockFactory), unitLauncher, bytes32(0));
+        assertEq(uint256(uint160(customPredicted)) & 0xffff, 0xbeef, "miner must read vanitySuffix/vanityMask");
+    }
+
+    function test_revertsWhenDirectDevBuyQuoteExceedsCap() public {
+        LaunchPour.LaunchPourInput memory input = _baseUnitInput();
+        // Huge KNTQ direct dev buy pushes expectedPour well above 10% MAX_DEV_BUY_TOKENS (100M).
+        input.devBuyQuote = 1_000_000 ether;
+        (LaunchPour.ValidatedConfig memory cfg,,, address predictedToken) = launchScript.prepareLaunch(input);
+        vm.expectRevert(bytes("POUR_LAUNCH:DEV_BUY_EXCEEDS_CAP"));
+        launchScript.estimateDevBuy(cfg, predictedToken);
+    }
+
+    function test_revertsWhenHypeDevBuyExceedsCap() public {
+        LaunchPour.LaunchPourInput memory input = _baseUnitInput();
+        // Huge HYPE dev buy (~300 KNTQ/HYPE -> 300,000 KNTQ) exceeds 10% supply cap.
+        input.devBuyHype = 1000 ether;
+        (LaunchPour.ValidatedConfig memory cfg,,, address predictedToken) = launchScript.prepareLaunch(input);
+        vm.expectRevert(bytes("POUR_LAUNCH:DEV_BUY_EXCEEDS_CAP"));
+        launchScript.estimateDevBuy(cfg, predictedToken);
+    }
+
+    function test_atomicHypeDevBuyUsesMinKntqOutInsteadOfSimulatedSwapOutput() public {
+        LaunchPour.LaunchPourInput memory input = _baseUnitInput();
+        input.launcherPk = UNIT_LAUNCHER_PK;
+        input.devBuyHype = 1 ether;
+        input.devBuySlippageBps = 200; // 2% slippage -> expectedKntq strictly > minKntqOut
+        input.confirmLaunch = true;
+
+        (LaunchPour.ValidatedConfig memory cfg,,, address predictedToken) = launchScript.prepareLaunch(input);
+        LaunchPour.DevBuyEstimate memory devEst = launchScript.estimateDevBuy(cfg, predictedToken);
+        assertGt(devEst.expectedKntq, devEst.minKntqOut, "expectedKntq must exceed minKntqOut");
+
+        // Simulate Step (a) returning `expectedKntq` (strictly greater than `minKntqOut`).
+        // Audit #3 fix: Tx 2 (`approve`) and Tx 3 (`launch`) MUST use `devEst.minKntqOut`, NOT `expectedKntq`.
+        mockZapRouter.setSwapOutputOverride(devEst.expectedKntq);
+        vm.deal(unitLauncher, 5 ether);
+
+        (address deployedToken, bytes32 poolId, bool launched) = launchScript.executeLaunch(input);
+        assertTrue(launched, "confirmed launch must succeed");
+        assertEq(deployedToken, predictedToken, "deployed token must match prediction");
+        assertTrue(poolId != bytes32(0), "poolId must be non-zero");
+        assertEq(
+            mockFactory.lastDevBuyQuote(),
+            devEst.minKntqOut,
+            "launch() devBuyQuote must equal guaranteed minKntqOut, not simulated swap return"
+        );
+        assertEq(
+            mockFactory.lastAllowanceObserved(), devEst.minKntqOut, "KNTQ approve() must equal guaranteed minKntqOut"
+        );
+        assertEq(
+            mockKntq.balanceOf(unitLauncher),
+            devEst.expectedKntq - devEst.minKntqOut,
+            "any positive swap surplus remains safely in launcher wallet"
+        );
+    }
+
+    function test_setPourPool_unitGuardsDryRunLockAndSecondCallRevert() public {
+        SetPourPool setScript = new SetPourPool();
+        PourBuybackVault buybackVault = new PourBuybackVault(
+            unitGovernance,
+            unitKeeper,
+            address(mockRegistry),
+            address(mockPoolManager),
+            makeAddr("swapRouter"),
+            makeAddr("whype"),
+            50 ether,
+            15
+        );
+        buybackVault.setHookOnce(address(mockHook));
+        mockHook.setWiring(address(mockZapRouter), address(mockFactory), address(mockRegistry), address(buybackVault));
+
+        address fakePourToken = address(new MockErc20ForLaunchScript("POUR", "POUR"));
+        bytes32 fakePoolId = keccak256("POUR_KNTQ_POOL");
+        mockHook.registerMockPool(fakePourToken, fakePoolId, unitKntq);
+
+        SetPourPool.SetPourPoolInput memory setInput = SetPourPool.SetPourPoolInput({
+            governancePk: UNIT_LAUNCHER_PK,
+            governanceCaller: unitLauncher,
+            pourBuybackVault: address(buybackVault),
+            launchHook: address(mockHook),
+            launchFactory: address(mockFactory),
+            assetRegistry: address(mockRegistry),
+            pourToken: fakePourToken,
+            expectedPoolId: fakePoolId,
+            confirmSet: false
+        });
+
+        // 1. Non-governance caller reverts.
+        vm.expectRevert(bytes("SET_POUR_POOL:CALLER_NOT_GOVERNANCE"));
+        setScript.validateConfig(setInput);
+
+        // 2. Dry-run from governance is a no-op.
+        setInput.governancePk = UNIT_GOV_PK;
+        setInput.governanceCaller = unitGovernance;
+        (bytes32 dryPoolId, bool dryExecuted) = setScript.executeSetPourPool(setInput);
+        assertEq(dryPoolId, fakePoolId, "dry-run must resolve exact poolId");
+        assertFalse(dryExecuted, "dry-run must not execute");
+        assertFalse(buybackVault.configLocked(), "dry-run must leave vault unlocked");
+
+        // 3. Confirmed execution locks permanently.
+        setInput.confirmSet = true;
+        (bytes32 lockedPoolId, bool lockedExecuted) = setScript.executeSetPourPool(setInput);
+        assertTrue(lockedExecuted, "confirmed call must execute");
+        assertEq(lockedPoolId, fakePoolId, "locked poolId mismatch");
+        assertTrue(buybackVault.configLocked(), "vault must be locked");
+        assertEq(buybackVault.pourToken(), fakePourToken, "pourToken mismatch");
+        assertEq(buybackVault.pourPoolId(), fakePoolId, "pourPoolId mismatch");
+        assertEq(buybackVault.pourQuoteAsset(), unitKntq, "pourQuoteAsset must lock to KNTQ");
+
+        // 4. Second call reverts cleanly.
+        vm.expectRevert(bytes("SET_POUR_POOL:ALREADY_LOCKED"));
+        setScript.executeSetPourPool(setInput);
     }
 
     function test_fork_launchPourScriptExecutesSplitsAndVerifies() public {
@@ -884,5 +1214,177 @@ contract LaunchPourScriptTest is Test {
             marketingCut += m;
             treasuryCut += t;
         }
+    }
+}
+
+/// @title PrePourGovTuneTest
+/// @notice Unit tests for `PrePourGovTune.s.sol` verifying dry-run safety, governance guards, and field preservation.
+contract PrePourGovTuneTest is Test {
+    uint256 internal constant GOV_PK = 0xB0B01;
+    uint256 internal constant NON_GOV_PK = 0xB0B02;
+
+    address internal gov = vm.addr(GOV_PK);
+    address internal nonGov = vm.addr(NON_GOV_PK);
+    address internal keeper = makeAddr("tuneKeeper");
+    address internal kntq = makeAddr("tuneKntq");
+    address internal usdc = makeAddr("tuneUsdc");
+
+    AssetRegistry internal registry;
+    DailyArena internal arena;
+    PrePourGovTune internal tuneScript;
+
+    function setUp() public {
+        vm.warp(1_700_000_000);
+        registry = new AssetRegistry(gov, makeAddr("pm"), makeAddr("v3Factory"), makeAddr("whype"));
+        arena = new DailyArena(gov, keeper, address(registry), makeAddr("pm"), makeAddr("filler"));
+        tuneScript = new PrePourGovTune();
+
+        vm.startPrank(gov);
+        registry.setAssetConfig(
+            kntq,
+            AssetConfig({
+                directQuoteEnabled: true,
+                dividendRewardEnabled: true,
+                startTick: 112_200,
+                lpRangeTicks: 49_600,
+                maxImpactBps: 300,
+                cooldownSeconds: 300,
+                minConvertAmount: 30 ether,
+                maxClipQuote: 10_000 ether,
+                twapPool: address(0),
+                v3FeeTier: 3000
+            })
+        );
+        // Seed live v5 initial collars for HYPE->KNTQ and USDC->KNTQ.
+        registry.setInitialCollarBounds(address(0), kntq, 220 ether, 391 ether);
+        registry.setInitialCollarBounds(usdc, kntq, 33e29, 586e28);
+        vm.stopPrank();
+
+        // Advance past the 24h collar cooldown from initial seeding.
+        vm.warp(block.timestamp + registry.COLLAR_RECENTER_COOLDOWN() + 1);
+    }
+
+    function _baseTuneInput() internal view returns (PrePourGovTune.PrePourGovTuneInput memory input) {
+        input.governancePk = GOV_PK;
+        input.governanceCaller = gov;
+        input.assetRegistry = address(registry);
+        input.dailyArena = address(arena);
+        input.kntq = kntq;
+        input.usdc = usdc;
+        input.targetKntqLpRangeTicks = 200_000;
+        // Shift both collars up by ~10% (within <=20% center move and strictly no band widening).
+        input.hypeKntqMinRateE18 = 242 ether;
+        input.hypeKntqMaxRateE18 = 430 ether;
+        input.usdcKntqMinRateE18 = 363e28;
+        input.usdcKntqMaxRateE18 = 644e28;
+        input.targetArenaKntqMaxImpactBps = 200;
+        input.confirmTune = false;
+    }
+
+    function test_dryRunIsNoOp() public {
+        PrePourGovTune.PrePourGovTuneInput memory input = _baseTuneInput();
+        bool executed = tuneScript.executeGovTune(input);
+
+        assertFalse(executed, "dry run must not execute");
+        assertEq(registry.getAssetConfig(kntq).lpRangeTicks, 49_600, "lpRangeTicks must remain unchanged");
+        (uint256 hMin, uint256 hMax,) = registry.getCollarBounds(address(0), kntq);
+        assertEq(hMin, 220 ether, "HYPE->KNTQ min collar must remain unchanged");
+        assertEq(hMax, 391 ether, "HYPE->KNTQ max collar must remain unchanged");
+        assertEq(arena.getArenaAssetConfig(kntq).maxImpactBps, 100, "DailyArena maxImpactBps must remain default 100");
+    }
+
+    function test_revertsWhenCallerIsNotGovernance() public {
+        PrePourGovTune.PrePourGovTuneInput memory input = _baseTuneInput();
+        input.governancePk = NON_GOV_PK;
+        input.governanceCaller = nonGov;
+
+        vm.expectRevert(bytes("PRE_POUR_TUNE:CALLER_NOT_REGISTRY_GOV"));
+        tuneScript.executeGovTune(input);
+    }
+
+    function test_revertsWhenArenaGovernanceMismatchesCaller() public {
+        address otherGov = makeAddr("otherGov");
+        vm.prank(gov);
+        arena.transferGovernance(otherGov);
+        vm.prank(otherGov);
+        arena.acceptGovernance();
+
+        PrePourGovTune.PrePourGovTuneInput memory input = _baseTuneInput();
+        vm.expectRevert(bytes("PRE_POUR_TUNE:CALLER_NOT_ARENA_GOV"));
+        tuneScript.executeGovTune(input);
+    }
+
+    function test_confirmedExecutionUpdatesAllThreeAndPreservesOtherFields() public {
+        AssetConfig memory beforeCfg = registry.getAssetConfig(kntq);
+        ArenaAssetConfig memory beforeArena = arena.getArenaAssetConfig(kntq);
+
+        PrePourGovTune.PrePourGovTuneInput memory input = _baseTuneInput();
+        input.confirmTune = true;
+        bool executed = tuneScript.executeGovTune(input);
+        assertTrue(executed, "confirmed tune must execute");
+
+        // (a) KNTQ lpRangeTicks widened to 200_000 while EVERY other field is preserved identically.
+        AssetConfig memory afterCfg = registry.getAssetConfig(kntq);
+        assertEq(afterCfg.lpRangeTicks, 200_000, "lpRangeTicks must update to 200_000");
+        assertEq(afterCfg.directQuoteEnabled, beforeCfg.directQuoteEnabled, "directQuoteEnabled changed");
+        assertEq(afterCfg.dividendRewardEnabled, beforeCfg.dividendRewardEnabled, "dividendRewardEnabled changed");
+        assertEq(afterCfg.startTick, beforeCfg.startTick, "startTick changed");
+        assertEq(afterCfg.maxImpactBps, beforeCfg.maxImpactBps, "maxImpactBps changed");
+        assertEq(afterCfg.cooldownSeconds, beforeCfg.cooldownSeconds, "cooldownSeconds changed");
+        assertEq(afterCfg.minConvertAmount, beforeCfg.minConvertAmount, "minConvertAmount changed");
+        assertEq(afterCfg.maxClipQuote, beforeCfg.maxClipQuote, "maxClipQuote changed");
+        assertEq(afterCfg.twapPool, beforeCfg.twapPool, "twapPool changed");
+        assertEq(afterCfg.v3FeeTier, beforeCfg.v3FeeTier, "v3FeeTier changed");
+
+        // (b) Both KNTQ collars recentered accurately.
+        (uint256 hMin, uint256 hMax,) = registry.getCollarBounds(address(0), kntq);
+        assertEq(hMin, 242 ether, "HYPE->KNTQ min collar mismatch");
+        assertEq(hMax, 430 ether, "HYPE->KNTQ max collar mismatch");
+        (uint256 uMin, uint256 uMax,) = registry.getCollarBounds(usdc, kntq);
+        assertEq(uMin, 363e28, "USDC->KNTQ min collar mismatch");
+        assertEq(uMax, 644e28, "USDC->KNTQ max collar mismatch");
+
+        // (c) DailyArena KNTQ maxImpactBps updated to 200 while preserving minBatchHype and maxGasShareBps.
+        ArenaAssetConfig memory afterArena = arena.getArenaAssetConfig(kntq);
+        assertEq(afterArena.maxImpactBps, 200, "DailyArena maxImpactBps must update to 200");
+        assertEq(afterArena.minBatchHype, beforeArena.minBatchHype, "minBatchHype changed");
+        assertEq(afterArena.maxGasShareBps, beforeArena.maxGasShareBps, "maxGasShareBps changed");
+
+        // Re-running with identical targets (and unset collars) is a clean no-op.
+        input.hypeKntqMinRateE18 = 0;
+        input.hypeKntqMaxRateE18 = 0;
+        input.usdcKntqMinRateE18 = 0;
+        input.usdcKntqMaxRateE18 = 0;
+        assertFalse(tuneScript.executeGovTune(input), "second run with already-applied state must be a no-op");
+    }
+
+    function test_revertsOnInvalidTuneParameters() public {
+        PrePourGovTune.PrePourGovTuneInput memory input = _baseTuneInput();
+        input.targetKntqLpRangeTicks = 49_400;
+        vm.expectRevert(bytes("PRE_POUR_TUNE:INVALID_LP_RANGE_TICKS"));
+        tuneScript.validatePlan(input);
+
+        input = _baseTuneInput();
+        input.targetKntqLpRangeTicks = 200_100;
+        vm.expectRevert(bytes("PRE_POUR_TUNE:INVALID_LP_RANGE_TICKS"));
+        tuneScript.validatePlan(input);
+
+        input = _baseTuneInput();
+        input.targetArenaKntqMaxImpactBps = 301;
+        vm.expectRevert(bytes("PRE_POUR_TUNE:INVALID_ARENA_IMPACT_BPS"));
+        tuneScript.validatePlan(input);
+
+        input = _baseTuneInput();
+        input.hypeKntqMinRateE18 = 400 ether;
+        input.hypeKntqMaxRateE18 = 300 ether;
+        vm.expectRevert(bytes("PRE_POUR_TUNE:INVALID_COLLAR_BOUNDS"));
+        tuneScript.validatePlan(input);
+
+        input = _baseTuneInput();
+        // >20% move from center (305.5 -> 500) must revert before broadcast.
+        input.hypeKntqMinRateE18 = 400 ether;
+        input.hypeKntqMaxRateE18 = 600 ether;
+        vm.expectRevert(bytes("PRE_POUR_TUNE:COLLAR_MOVE_EXCEEDS_20PCT"));
+        tuneScript.validatePlan(input);
     }
 }

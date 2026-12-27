@@ -1146,4 +1146,141 @@ describe('PostgresApiRepository CTO persistence against real PostgreSQL (PGlite)
     expect(rows).toHaveLength(1);
     await app.close();
   });
+
+  it('passes per-deployment launchHook to ctoOnChainReader on eligibility check and governance reject', async () => {
+    const hookV4 = getAddress('0x11111111111111111111111111111111111120cc');
+    const hookV5 = getAddress('0x22222222222222222222222222222222222220cc');
+    const tokenV5 = getAddress('0x777777777777777777777777777777777777901d');
+
+    const config = loadApiConfig({
+      NODE_ENV: 'test',
+      CHAIN_ID: String(CHAIN_ID),
+      DATABASE_URL: 'postgres://localhost:5432/pour_test',
+      LAUNCH_HOOK_ADDRESS: hookV4,
+      POUR_DEPLOYMENTS_JSON: JSON.stringify([
+        {
+          id: 'v4',
+          isDefault: true,
+          startBlock: 100,
+          supportsCto: true,
+          contracts: {
+            launchFactory: getAddress('0x1000000000000000000000000000000000000001'),
+            launchHook: hookV4,
+            zapRouter: getAddress('0x1000000000000000000000000000000000000003'),
+            dividendVault: getAddress('0x1000000000000000000000000000000000000004'),
+            socialFeeVault: getAddress('0x1000000000000000000000000000000000000005'),
+            referralVault: getAddress('0x1000000000000000000000000000000000000006'),
+            dailyArena: getAddress('0x1000000000000000000000000000000000000007'),
+          },
+        },
+        {
+          id: 'v5',
+          isDefault: false,
+          startBlock: 200,
+          supportsCto: true,
+          contracts: {
+            launchFactory: getAddress('0x2000000000000000000000000000000000000001'),
+            launchHook: hookV5,
+            zapRouter: getAddress('0x2000000000000000000000000000000000000003'),
+            dividendVault: getAddress('0x2000000000000000000000000000000000000004'),
+            socialFeeVault: getAddress('0x2000000000000000000000000000000000000005'),
+            referralVault: getAddress('0x2000000000000000000000000000000000000006'),
+            dailyArena: getAddress('0x2000000000000000000000000000000000000007'),
+          },
+        },
+      ]),
+    });
+
+    const repo = new InMemoryApiRepository({ deployments: config.deployments, now: () => BASE_NOW });
+    repo.seedToken({
+      address: tokenV5,
+      deployment: 'v5',
+      poolId: b32(95),
+      name: 'V5 CTO Token',
+      symbol: 'V5CTO',
+      creator: CREATOR.address,
+      vaultMode: 0,
+      launchedAt: OLD_LAUNCH,
+    });
+
+    const checkEligibilitySpy = vi.fn().mockResolvedValue({
+      applicantBalanceWei: CTO_MIN_APPLICANT_BALANCE_WEI,
+      creatorBalanceWei: 0n,
+      pendingProposalActive: false,
+      vetoCooldownUntil: 0,
+    });
+    const getGovernanceSpy = vi.fn().mockResolvedValue(GOVERNANCE.address);
+    const reader: CtoOnChainReader = {
+      checkApplicationEligibility: checkEligibilitySpy,
+      getHookGovernance: getGovernanceSpy,
+    };
+
+    const { app } = buildApiApp({ config, repo, ctoOnChainReader: reader, now: () => BASE_NOW });
+
+    const req = await signApplicationBody({
+      signer: APPLICANT,
+      tokenAddress: tokenV5,
+      applicant: APPLICANT.address,
+      vaultMode: 0,
+      timestamp: BASE_NOW,
+      body: { reason: VALID_REASON, proofUrl: VALID_PROOF, xUrl: '@v5cto' },
+    });
+    const createRes = await app.inject({
+      method: 'POST',
+      url: '/v1/cto/applications',
+      headers: req.headers,
+      payload: req.payload,
+    });
+    expect(createRes.statusCode).toBe(201);
+    expect(checkEligibilitySpy).toHaveBeenCalledWith({
+      tokenAddress: tokenV5,
+      applicant: APPLICANT.address,
+      creator: CREATOR.address,
+      launchHook: hookV5,
+    });
+
+    const appId = createRes.json<{ application: { id: string } }>().application.id;
+    const rejectMsg = buildCtoReviewMessage({
+      chainId: CHAIN_ID,
+      applicationId: appId,
+      action: 'reject',
+      noteHash: computeCtoNoteHash('Insufficient proof'),
+      timestamp: BASE_NOW,
+    });
+    const rejectSig = await GOVERNANCE.signMessage({ message: rejectMsg });
+    const rejectRes = await app.inject({
+      method: 'POST',
+      url: `/v1/cto/applications/${appId}/reject`,
+      headers: {
+        'x-pour-signature': rejectSig,
+        'x-pour-timestamp': String(BASE_NOW),
+      },
+      payload: { reviewNote: 'Insufficient proof' },
+    });
+    expect(rejectRes.statusCode).toBe(200);
+    expect(getGovernanceSpy).toHaveBeenCalledWith(hookV5);
+
+    // Also verify createViemCtoOnChainReader forwards the per-deployment launchHook into viem calls
+    const multicall = vi.fn().mockResolvedValue([
+      CTO_MIN_APPLICANT_BALANCE_WEI,
+      0n,
+      [{ proposedLead: zeroAddress, proposedAt: 0, executableAt: 0, active: false }, [], 0],
+    ]);
+    const readContract = vi.fn().mockResolvedValue(GOVERNANCE.address);
+    const viemReader = createViemCtoOnChainReader(
+      { multicall, readContract } as unknown as Parameters<typeof createViemCtoOnChainReader>[0],
+      hookV4,
+    );
+    await viemReader.checkApplicationEligibility({
+      tokenAddress: tokenV5,
+      applicant: APPLICANT.address,
+      creator: CREATOR.address,
+      launchHook: hookV5,
+    });
+    expect(multicall.mock.calls[0]![0].contracts[2].address).toBe(hookV5);
+    await viemReader.getHookGovernance(hookV5);
+    expect(readContract.mock.calls[0]![0].address).toBe(hookV5);
+
+    await app.close();
+  });
 });

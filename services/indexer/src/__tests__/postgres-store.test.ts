@@ -513,4 +513,103 @@ describe('PostgresIndexerStore against real PostgreSQL (PGlite)', () => {
     expect(afterRollback?.unclaimedAmount).toBe('1000');
     expect(afterRollback?.xHandle).toBe('pg_kol');
   });
+
+  it('restores PoolInitialized price on Postgres swap rollback and supports sparse getRecentBlocksAtOrBefore', async () => {
+    const t0 = 1_760_000_000;
+    const initSqrtPrice = (1n << 96n) * 100n;
+
+    await store.applyBatch({
+      chainId: 99901,
+      headBlock: 10n,
+      finalizedBlock: 0n,
+      freshnessState: 'live',
+      hypeUsdPrice: '25',
+      blocks: [{ blockNumber: 10n, blockHash: h(601), parentHash: h(600), timestamp: t0 }],
+      events: [
+        {
+          id: `${h(601)}:0`,
+          kind: 'PoolRegistered',
+          blockNumber: 10n,
+          blockTimestamp: t0,
+          txHash: h(601),
+          logIndex: 0,
+          address: HOOK,
+          args: {
+            poolId: POOL_ID,
+            token: TOKEN,
+            quoteAsset: zeroAddress,
+            creator: CREATOR,
+            totalFeeBps: 200,
+            vaultMode: 0,
+          },
+        },
+        {
+          id: `${h(601)}:1`,
+          kind: 'PoolInitialized',
+          blockNumber: 10n,
+          blockTimestamp: t0,
+          txHash: h(601),
+          logIndex: 1,
+          address: POOL_MGR,
+          args: {
+            id: POOL_ID,
+            currency0: zeroAddress,
+            currency1: TOKEN,
+            fee: 0,
+            tickSpacing: 200,
+            hooks: HOOK,
+            sqrtPriceX96: initSqrtPrice,
+            tick: 0,
+          },
+        },
+      ],
+      tokenMetadata: new Map([[POOL_ID, { poolId: POOL_ID, name: 'Rollback Coin', symbol: 'RBC' }]]),
+      quoteUsdPrices: QUOTE_PRICES,
+    });
+
+    const [beforeSwap] = await db.select().from(schema.tokens);
+    const initPriceQuote = normalizeDecimalString(beforeSwap?.priceQuote ?? '0');
+    expect(initPriceQuote).toBe('0.0001');
+
+    await store.applyBatch({
+      chainId: 99901,
+      headBlock: 2010n,
+      finalizedBlock: 0n,
+      freshnessState: 'live',
+      hypeUsdPrice: '25',
+      blocks: [{ blockNumber: 2010n, blockHash: h(602), parentHash: h(601), timestamp: t0 + 10 }],
+      events: [
+        {
+          id: `${h(602)}:0`,
+          kind: 'PoolSwap',
+          blockNumber: 2010n,
+          blockTimestamp: t0 + 10,
+          txHash: h(602),
+          logIndex: 0,
+          address: POOL_MGR,
+          args: {
+            id: POOL_ID,
+            sender: BUYER,
+            amount0: -(10n ** 18n),
+            amount1: 1000n * 10n ** 18n,
+            sqrtPriceX96: initSqrtPrice * 2n,
+            liquidity: 10n ** 21n,
+            tick: 100,
+            fee: 0,
+          },
+        },
+      ],
+      tokenMetadata: new Map(),
+      quoteUsdPrices: QUOTE_PRICES,
+    });
+
+    const sparse = await store.getRecentBlocksAtOrBefore(2010n, 5);
+    expect(sparse.map((b) => b.blockNumber)).toEqual([2010n, 10n]);
+
+    await store.rollbackFromBlock(2010n);
+    const [afterRollback] = await db.select().from(schema.tokens);
+    expect(normalizeDecimalString(afterRollback?.priceQuote ?? '0')).toBe(initPriceQuote);
+    expect(normalizeDecimalString(afterRollback?.priceUsd ?? '0')).toBe('0.0025');
+    expect(normalizeDecimalString(afterRollback?.marketCapUsd ?? '0')).toBe('2500000');
+  });
 });

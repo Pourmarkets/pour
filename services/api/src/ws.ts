@@ -19,6 +19,7 @@ export const DEFAULT_MAX_WS_TOKEN_CHANNELS = 250;
 export const DEFAULT_MAX_WS_BUFFERED_BYTES = 256 * 1024;
 export const DEFAULT_WS_MESSAGES_PER_WINDOW = 30;
 export const DEFAULT_WS_MESSAGE_WINDOW_MS = 10_000;
+export const MAX_WS_CONSECUTIVE_RATE_VIOLATIONS = 3;
 export const DEFAULT_WS_HEARTBEAT_INTERVAL_MS = 30_000;
 
 const TOKEN_CHANNEL_PREFIX = 'token:';
@@ -122,6 +123,7 @@ export interface WsHub {
 interface ClientRateWindow {
   windowStartMs: number;
   count: number;
+  consecutiveViolations: number;
 }
 
 function rawDataByteLength(data: RawData): number {
@@ -428,7 +430,7 @@ export function createWsHub(options: WsHubOptions = {}): WsHub {
       ipConnectionCounts.set(clientIp, (ipConnectionCounts.get(clientIp) ?? 0) + 1);
     }
     clientAlive.set(socket, true);
-    clientRate.set(socket, { windowStartMs: nowMs(), count: 0 });
+    clientRate.set(socket, { windowStartMs: nowMs(), count: 0, consecutiveViolations: 0 });
     ensureHeartbeat();
 
     socket.on('pong', () => {
@@ -436,24 +438,29 @@ export function createWsHub(options: WsHubOptions = {}): WsHub {
     });
 
     socket.on('message', (rawData: RawData) => {
-      clientAlive.set(socket, true);
-
       const currentMs = nowMs();
       const rate = clientRate.get(socket);
       if (rate) {
         if (currentMs - rate.windowStartMs >= messageWindowMs) {
           rate.windowStartMs = currentMs;
           rate.count = 0;
+          rate.consecutiveViolations = 0;
         }
         rate.count += 1;
         if (rate.count > maxMessagesPerWindow) {
+          rate.consecutiveViolations += 1;
           sendJson(socket, {
             type: 'error',
             code: 'RATE_LIMIT_EXCEEDED',
             message: 'WebSocket inbound message rate limit exceeded',
           });
+          if (rate.consecutiveViolations >= MAX_WS_CONSECUTIVE_RATE_VIOLATIONS) {
+            removeClient(socket);
+            safeClose(socket, 1008, 'WebSocket rate limit exceeded');
+          }
           return;
         }
+        rate.consecutiveViolations = 0;
       }
 
       if (rawDataByteLength(rawData) > MAX_WS_MESSAGE_BYTES) {
@@ -486,6 +493,9 @@ export function createWsHub(options: WsHubOptions = {}): WsHub {
         });
         return;
       }
+
+      // Only mark the connection alive after the frame passes rate-limit, size, and schema validation.
+      clientAlive.set(socket, true);
 
       const msg = parsedMsg.data;
       if (msg.type === 'ping') {

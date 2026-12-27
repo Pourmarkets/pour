@@ -4,7 +4,7 @@ import { computePriceChange24hPct, formatPriceChange24h } from '@pour/shared';
 import Link from 'next/link';
 import { memo, useMemo, useState } from 'react';
 import { resolveAssetMeta } from '@/components/ui/AssetBadge';
-import { getWebConfig } from '@/lib/config';
+import { resolveSafeTokenImageUrl } from '@/components/ui/TokenAvatar';
 import { useTokenLivePatch } from '@/lib/liveFeed';
 import { type LiveHypeUsdStatus, isQuoteUsdKnown } from '@/lib/pool';
 import type { TokenSummary } from '@/lib/schemas';
@@ -70,17 +70,7 @@ function formatAge(launchedAtSeconds: number, nowSeconds: number): {
 }
 
 function resolveSafeImageUrl(imageUrl: string | null): string | null {
-  if (!imageUrl) return null;
-  const trimmed = imageUrl.trim();
-  if (!trimmed) return null;
-  const lower = trimmed.toLowerCase();
-  if (lower.startsWith('data:') || lower.startsWith('javascript:')) return null;
-  if (trimmed.startsWith('https://') || trimmed.startsWith('http://')) return trimmed;
-  if (trimmed.startsWith('/')) {
-    const apiUrl = getWebConfig().apiUrl;
-    return apiUrl ? `${apiUrl.replace(/\/+$/, '')}${trimmed}` : trimmed;
-  }
-  return null;
+  return resolveSafeTokenImageUrl(imageUrl);
 }
 
 function resolveInsideBadge(token: TokenSummary): { readonly label: string; readonly color: string } {

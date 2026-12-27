@@ -4,6 +4,7 @@ import { formatKeeperError } from './errors.js';
 
 export const EMERGENCY_STALL_WINDOW_SECONDS = 86_400; // 24h matching HardAssetDividendVault.EMERGENCY_STALL_WINDOW
 const RATE_PRECISION = 10n ** 18n;
+const READ_CHUNK_SIZE = 25;
 
 export interface DividendTokenOnChainState {
   readonly token: Address;
@@ -125,73 +126,120 @@ export async function runDividendLoop(options: DividendLoopOptions): Promise<rea
   const nowSeconds = (options.now ?? (() => Math.floor(Date.now() / 1000)))();
   const reports: DividendActionReport[] = [];
 
-  for (const rawToken of options.candidateTokens) {
-    const token = getAddress(rawToken);
-    let pendingClipAmount: bigint | undefined;
-    try {
-      const state = await options.gateway.getTokenState(token);
-      if (!state || !state.registered) {
-        reports.push({ token, action: 'skipped_unregistered' });
-        continue;
-      }
+  for (let i = 0; i < options.candidateTokens.length; i += READ_CHUNK_SIZE) {
+    const chunk = options.candidateTokens.slice(i, i + READ_CHUNK_SIZE).map((raw) => getAddress(raw));
+    const stateResults = await Promise.allSettled(chunk.map((token) => options.gateway.getTokenState(token)));
 
-      if (state.eligibleSupply <= 0n) {
-        reports.push({ token, action: 'skipped_zero_eligible_supply' });
-        continue;
+    // Batch config/route reads across all eligible tokens in the chunk so Viem collapses them via Multicall3
+    const configPromises = stateResults.map((res) => {
+      if (res.status !== 'fulfilled' || !res.value || !res.value.registered || res.value.eligibleSupply <= 0n) {
+        return Promise.resolve(null);
       }
-
+      const state = res.value;
       const sameAsset = getAddress(state.rewardAsset) === getAddress(state.quoteAsset);
-      const [quoteCfg, rewardCfg, pairRoute] = await Promise.all([
+      return Promise.all([
         options.gateway.getQuoteAssetConfig(state.quoteAsset),
         sameAsset ? Promise.resolve(null) : options.gateway.getQuoteAssetConfig(state.rewardAsset),
         sameAsset || !options.gateway.getPairRoute
           ? Promise.resolve(null)
           : options.gateway.getPairRoute(state.quoteAsset, state.rewardAsset).catch(() => null),
       ]);
-      const effectiveRewardCfg = rewardCfg ?? quoteCfg;
-      const effectiveMaxClip =
-        quoteCfg && pairRoute && pairRoute.maxClipQuote > 0n && pairRoute.maxClipQuote < quoteCfg.maxClipQuote
-          ? pairRoute.maxClipQuote
-          : (quoteCfg?.maxClipQuote ?? 0n);
+    });
+    const configResults = await Promise.allSettled(configPromises);
 
-      // Matches HardAssetDividendVault._validateClip (min(quoteCfg.maxClipQuote, route.maxClipQuote)) + rewardAsset cooldown
-      if (
-        !quoteCfg ||
-        quoteCfg.minConvertAmount <= 0n ||
-        effectiveMaxClip <= 0n ||
-        effectiveMaxClip < quoteCfg.minConvertAmount
-      ) {
-        reports.push({ token, action: 'skipped_invalid_clip_config' });
+    for (let j = 0; j < chunk.length; j += 1) {
+      const token = chunk[j]!;
+      const stateRes = stateResults[j]!;
+      if (stateRes.status === 'rejected') {
+        reports.push({
+          token,
+          action: 'failed',
+          error: formatKeeperError(stateRes.reason),
+        });
         continue;
       }
 
-      if (state.pendingQuote <= 0n || state.pendingQuote < quoteCfg.minConvertAmount) {
-        reports.push({ token, action: 'skipped_below_min_convert' });
-        continue;
-      }
+      let pendingClipAmount: bigint | undefined;
+      try {
+        const state = stateRes.value;
+        if (!state || !state.registered) {
+          reports.push({ token, action: 'skipped_unregistered' });
+          continue;
+        }
 
-      const cooldownSeconds = effectiveRewardCfg?.cooldownSeconds ?? 0;
-      if (
-        state.lastConvertAt !== 0 &&
-        cooldownSeconds > 0 &&
-        nowSeconds < state.lastConvertAt + cooldownSeconds
-      ) {
-        reports.push({ token, action: 'skipped_cooldown' });
-        continue;
-      }
+        if (state.eligibleSupply <= 0n) {
+          reports.push({ token, action: 'skipped_zero_eligible_supply' });
+          continue;
+        }
 
-      const clipAmount = state.pendingQuote > effectiveMaxClip ? effectiveMaxClip : state.pendingQuote;
-      pendingClipAmount = clipAmount;
-      const deadline = BigInt(nowSeconds + options.txDeadlineSeconds);
+        const cfgRes = configResults[j]!;
+        if (cfgRes.status === 'rejected') {
+          throw cfgRes.reason;
+        }
+        const [quoteCfg, rewardCfg, pairRoute] = cfgRes.value!;
+        const sameAsset = getAddress(state.rewardAsset) === getAddress(state.quoteAsset);
+        const effectiveRewardCfg = rewardCfg ?? quoteCfg;
+        const effectiveMaxClip =
+          quoteCfg && pairRoute && pairRoute.maxClipQuote > 0n && pairRoute.maxClipQuote < quoteCfg.maxClipQuote
+            ? pairRoute.maxClipQuote
+            : (quoteCfg?.maxClipQuote ?? 0n);
 
-      let minRewardOut = 0n;
+        // Matches HardAssetDividendVault._validateClip (min(quoteCfg.maxClipQuote, route.maxClipQuote)) + rewardAsset cooldown
+        if (
+          !quoteCfg ||
+          quoteCfg.minConvertAmount <= 0n ||
+          effectiveMaxClip <= 0n ||
+          effectiveMaxClip < quoteCfg.minConvertAmount
+        ) {
+          reports.push({ token, action: 'skipped_invalid_clip_config' });
+          continue;
+        }
 
-      if (sameAsset) {
-        // Direct pass-through: quote asset IS the dividend reward asset (no swap needed)
-        minRewardOut = clipAmount;
-      } else if (pairRoute !== null) {
-        // Follow the on-chain AssetRegistry route venue strictly (no manual filler selection or silent fallback).
-        if (pairRoute.venue === 2 || pairRoute.venue === 1) {
+        if (state.pendingQuote <= 0n || state.pendingQuote < quoteCfg.minConvertAmount) {
+          reports.push({ token, action: 'skipped_below_min_convert' });
+          continue;
+        }
+
+        const cooldownSeconds = effectiveRewardCfg?.cooldownSeconds ?? 0;
+        if (
+          state.lastConvertAt !== 0 &&
+          cooldownSeconds > 0 &&
+          nowSeconds < state.lastConvertAt + cooldownSeconds
+        ) {
+          reports.push({ token, action: 'skipped_cooldown' });
+          continue;
+        }
+
+        const clipAmount = state.pendingQuote > effectiveMaxClip ? effectiveMaxClip : state.pendingQuote;
+        pendingClipAmount = clipAmount;
+        const deadline = BigInt(nowSeconds + options.txDeadlineSeconds);
+
+        let minRewardOut = 0n;
+
+        if (sameAsset) {
+          // Direct pass-through: quote asset IS the dividend reward asset (no swap needed)
+          minRewardOut = clipAmount;
+        } else if (pairRoute !== null) {
+          // Follow the on-chain AssetRegistry route venue strictly (no manual filler selection or silent fallback).
+          if (pairRoute.venue === 2 || pairRoute.venue === 1) {
+            const dexOut = await options.gateway
+              .quoteDexSwap({
+                quoteAsset: state.quoteAsset,
+                rewardAsset: state.rewardAsset,
+                clipAmount,
+              })
+              .catch(() => 0n);
+            minRewardOut = applySlippageBps(dexOut, options.slippageBps);
+          } else {
+            const fillerState =
+              state.rewardAsset !== zeroAddress
+                ? await options.gateway.getFillerQuoteState(state.quoteAsset, state.rewardAsset).catch(() => null)
+                : null;
+            const fillerOut = fillerState ? computeFillerRewardOut(clipAmount, fillerState, nowSeconds) : 0n;
+            minRewardOut = applySlippageBps(fillerOut, options.slippageBps);
+          }
+        } else {
+          // Fallback when gateway does not expose getPairRoute: quote DEX first, else filler.
           const dexOut = await options.gateway
             .quoteDexSwap({
               quoteAsset: state.quoteAsset,
@@ -199,87 +247,70 @@ export async function runDividendLoop(options: DividendLoopOptions): Promise<rea
               clipAmount,
             })
             .catch(() => 0n);
-          minRewardOut = applySlippageBps(dexOut, options.slippageBps);
-        } else {
-          const fillerState =
-            state.rewardAsset !== zeroAddress
-              ? await options.gateway.getFillerQuoteState(state.quoteAsset, state.rewardAsset).catch(() => null)
-              : null;
-          const fillerOut = fillerState ? computeFillerRewardOut(clipAmount, fillerState, nowSeconds) : 0n;
-          minRewardOut = applySlippageBps(fillerOut, options.slippageBps);
-        }
-      } else {
-        // Fallback when gateway does not expose getPairRoute: quote DEX first, else filler.
-        const dexOut = await options.gateway
-          .quoteDexSwap({
-            quoteAsset: state.quoteAsset,
-            rewardAsset: state.rewardAsset,
-            clipAmount,
-          })
-          .catch(() => 0n);
-        const dexMinOut = applySlippageBps(dexOut, options.slippageBps);
-        if (dexMinOut > 0n) {
-          minRewardOut = dexMinOut;
-        } else if (state.rewardAsset !== zeroAddress) {
-          const fillerState = await options.gateway
-            .getFillerQuoteState(state.quoteAsset, state.rewardAsset)
-            .catch(() => null);
-          const fillerOut = fillerState ? computeFillerRewardOut(clipAmount, fillerState, nowSeconds) : 0n;
-          minRewardOut = applySlippageBps(fillerOut, options.slippageBps);
-        }
-      }
-
-      if (minRewardOut <= 0n) {
-        const stallReady =
-          options.enableEmergencyFallback === true &&
-          state.firstPendingSince > 0 &&
-          nowSeconds >= state.firstPendingSince + EMERGENCY_STALL_WINDOW_SECONDS;
-
-        if (stallReady) {
-          if (options.dryRun) {
-            reports.push({ token, action: 'dry_run_emergency', clipAmount });
-          } else {
-            const txHash = await options.gateway.sendEmergencyConvertWithTwap(token);
-            reports.push({ token, action: 'emergency_converted', clipAmount, txHash });
+          const dexMinOut = applySlippageBps(dexOut, options.slippageBps);
+          if (dexMinOut > 0n) {
+            minRewardOut = dexMinOut;
+          } else if (state.rewardAsset !== zeroAddress) {
+            const fillerState = await options.gateway
+              .getFillerQuoteState(state.quoteAsset, state.rewardAsset)
+              .catch(() => null);
+            const fillerOut = fillerState ? computeFillerRewardOut(clipAmount, fillerState, nowSeconds) : 0n;
+            minRewardOut = applySlippageBps(fillerOut, options.slippageBps);
           }
+        }
+
+        if (minRewardOut <= 0n) {
+          const stallReady =
+            options.enableEmergencyFallback === true &&
+            state.firstPendingSince > 0 &&
+            nowSeconds >= state.firstPendingSince + EMERGENCY_STALL_WINDOW_SECONDS;
+
+          if (stallReady) {
+            if (options.dryRun) {
+              reports.push({ token, action: 'dry_run_emergency', clipAmount });
+            } else {
+              const txHash = await options.gateway.sendEmergencyConvertWithTwap(token);
+              reports.push({ token, action: 'emergency_converted', clipAmount, txHash });
+            }
+            continue;
+          }
+
+          reports.push({ token, action: 'skipped_zero_min_out', clipAmount });
           continue;
         }
 
-        reports.push({ token, action: 'skipped_zero_min_out', clipAmount });
-        continue;
-      }
+        if (options.dryRun) {
+          reports.push({
+            token,
+            action: 'dry_run_convert',
+            clipAmount,
+            minRewardOut,
+          });
+          continue;
+        }
 
-      if (options.dryRun) {
-        reports.push({
+        const txHash = await options.gateway.sendConvertAndDistribute({
           token,
-          action: 'dry_run_convert',
           clipAmount,
           minRewardOut,
+          deadline,
         });
-        continue;
+
+        reports.push({
+          token,
+          action: 'converted',
+          clipAmount,
+          minRewardOut,
+          txHash,
+        });
+      } catch (error: unknown) {
+        reports.push({
+          token,
+          action: 'failed',
+          ...(pendingClipAmount !== undefined ? { clipAmount: pendingClipAmount } : {}),
+          error: formatKeeperError(error),
+        });
       }
-
-      const txHash = await options.gateway.sendConvertAndDistribute({
-        token,
-        clipAmount,
-        minRewardOut,
-        deadline,
-      });
-
-      reports.push({
-        token,
-        action: 'converted',
-        clipAmount,
-        minRewardOut,
-        txHash,
-      });
-    } catch (error: unknown) {
-      reports.push({
-        token,
-        action: 'failed',
-        ...(pendingClipAmount !== undefined ? { clipAmount: pendingClipAmount } : {}),
-        error: formatKeeperError(error),
-      });
     }
   }
 

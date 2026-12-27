@@ -6,8 +6,8 @@ export const DEFAULT_REALTIME_POLL_MS = 1_000;
 export const DEFAULT_STATS_HEARTBEAT_MS = 10_000;
 export const MAX_SEEN_LAUNCHES = 1_000;
 const MAX_LAUNCH_BATCH = 10;
-const MAX_SEEN_EVENTS = 500;
-const MAX_EVENT_BATCH = 25;
+const MAX_SEEN_EVENTS = 1_000;
+export const MAX_EVENT_BATCH = 200;
 const MISSING_TOKEN_CACHE_MAX = 500;
 const MISSING_TOKEN_CACHE_TTL_MS = 60_000;
 
@@ -44,6 +44,7 @@ export function createRealtimeBroadcaster(
   let claimsInitialized = false;
   let lastStatsKey: string | null = null;
   let lastActivityKey: string | null = null;
+  let lastGlobalSwapPolledBlock: number | null = null;
   let lastStatsBroadcastMs = 0;
   let lastFanoutMs = 0;
   let prevStatsSubscribers = 0;
@@ -193,28 +194,33 @@ export function createRealtimeBroadcaster(
 
       if (hasGlobalSwapReader) {
         if (hasTradesSubscribers || subscribedTokens.length > 0) {
-          const recentGlobalSwaps = await repo.listRecentSwaps!(MAX_EVENT_BATCH);
-          if (!globalSwapsInitialized) {
-            for (const swap of recentGlobalSwaps) {
-              recordBounded(seenGlobalSwaps, swap.id, MAX_SEEN_EVENTS);
-            }
-            globalSwapsInitialized = true;
-          } else {
-            const subscribedTokenMap = new Map<string, Address>();
-            for (const addr of subscribedTokens) {
-              subscribedTokenMap.set(addr.toLowerCase(), addr);
-            }
-            const freshGlobalSwaps = recentGlobalSwaps
-              .filter((swap) => !seenGlobalSwaps.has(swap.id))
-              .reverse();
-            for (const swap of freshGlobalSwaps) {
-              recordBounded(seenGlobalSwaps, swap.id, MAX_SEEN_EVENTS);
-              if (hasTradesSubscribers) {
-                wsHub.broadcastTrade(swap.token, swap);
+          const blockAdvanced =
+            lastGlobalSwapPolledBlock === null || stats.indexedBlock !== lastGlobalSwapPolledBlock;
+          if (!globalSwapsInitialized || blockAdvanced || activityChanged) {
+            const recentGlobalSwaps = await repo.listRecentSwaps!(MAX_EVENT_BATCH);
+            lastGlobalSwapPolledBlock = stats.indexedBlock;
+            if (!globalSwapsInitialized) {
+              for (const swap of recentGlobalSwaps) {
+                recordBounded(seenGlobalSwaps, swap.id, MAX_SEEN_EVENTS);
               }
-              const subAddr = subscribedTokenMap.get(swap.token.toLowerCase());
-              if (subAddr) {
-                wsHub.broadcastTokenSwap(subAddr, swap);
+              globalSwapsInitialized = true;
+            } else {
+              const subscribedTokenMap = new Map<string, Address>();
+              for (const addr of subscribedTokens) {
+                subscribedTokenMap.set(addr.toLowerCase(), addr);
+              }
+              const freshGlobalSwaps = recentGlobalSwaps
+                .filter((swap) => !seenGlobalSwaps.has(swap.id))
+                .reverse();
+              for (const swap of freshGlobalSwaps) {
+                recordBounded(seenGlobalSwaps, swap.id, MAX_SEEN_EVENTS);
+                if (hasTradesSubscribers) {
+                  wsHub.broadcastTrade(swap.token, swap);
+                }
+                const subAddr = subscribedTokenMap.get(swap.token.toLowerCase());
+                if (subAddr) {
+                  wsHub.broadcastTokenSwap(subAddr, swap);
+                }
               }
             }
           }

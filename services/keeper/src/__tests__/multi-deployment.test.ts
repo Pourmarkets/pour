@@ -403,6 +403,11 @@ describe('multi-deployment keeper', () => {
         where: (clause: unknown) => {
           capturedWheres.push(clause);
           return {
+            groupBy: () => ({
+              orderBy: () => ({
+                limit: () => Promise.resolve(rows),
+              }),
+            }),
             orderBy: () => ({
               limit: () => Promise.resolve(rows),
             }),
@@ -414,21 +419,21 @@ describe('multi-deployment keeper', () => {
 
     const mockDb = {
       select: () => {
-        const idx = selectIdx++ % 3;
+        const idx = selectIdx++ % 5;
         if (idx === 0) return makeChain([]); // tokens
-        if (idx === 1) {
+        if (idx === 1) return makeChain([]); // swaps referral targets
+        if (idx === 2) {
           // Return unsorted + duplicate past unfinalized epochs to verify ascending dedupe
           return makeChain([{ epoch: '20806' }, { epoch: '20805' }, { epoch: '20806' }]);
         }
-        return makeChain([]); // dailyArenaEntries
+        return makeChain([]); // dailyArenaEntries (token + referrer)
       },
-      selectDistinct: () => makeChain([]), // swaps
     };
 
     const targetsProvider = new PostgresKeeperTargetsProvider(mockDb as never, 'gen-a');
     const snapshot = await targetsProvider.getTargets(nowSeconds);
     expect(snapshot.arenaEpochs).toEqual([20805n, 20806n, 20807n]);
-    expect(capturedWheres).toHaveLength(4);
+    expect(capturedWheres).toHaveLength(5);
 
     // Also verify filler fills summary scopes by deploymentId without throwing
     const fillerDb = {

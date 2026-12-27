@@ -74,7 +74,10 @@ export function TokenCard({ token, className = '' }: TokenCardProps) {
           ) : isPourSplit ? (
             <>
               <AssetBadge tag="buyback" size="sm" label="POUR Split" />
-              <AssetBadge address={zeroAddress} size="sm" />
+              <AssetBadge
+                address={hasRewardAsset ? token.dividendRewardAsset : token.quoteAsset}
+                size="sm"
+              />
             </>
           ) : (
             hasRewardAsset && <AssetBadge address={token.dividendRewardAsset} size="sm" />

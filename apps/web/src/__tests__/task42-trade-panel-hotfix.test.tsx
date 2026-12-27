@@ -280,7 +280,7 @@ describe('Task 42: v5 trade panel hotfix + decoded errors + Arena copy', () => {
       /Trading is temporarily unavailable/i,
     );
     expect(screen.queryByRole('button', { name: /Buy \$CONTENT/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Quick Buy HYPE/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Quick Buy$/i })).not.toBeInTheDocument();
     unmount();
 
     // When contracts are configured but buy quote returns empty 0x / 0, Buy button stays disabled and shows Quote unavailable

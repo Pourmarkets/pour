@@ -52,6 +52,7 @@ export interface BuybackLoopOptions {
   readonly slippageBps: number;
   readonly txDeadlineSeconds: number;
   readonly dryRun: boolean;
+  readonly supportsErc20PourQuote?: boolean;
   readonly now?: () => number;
 }
 
@@ -93,14 +94,22 @@ export async function runBuybackLoop(options: BuybackLoopOptions): Promise<reado
   }
 
   const whypeAddr = getAddress(vaultState.whype || ELYSIUM_ADDRESSES.WHYPE);
+  const kntqAddr = getAddress(ELYSIUM_ADDRESSES.KNTQ);
   const pourQuoteAsset = vaultState.pourQuoteAsset ? getAddress(vaultState.pourQuoteAsset) : zeroAddress;
   const usesErc20PourQuote = vaultState.configLocked && pourQuoteAsset !== zeroAddress;
+  // Preserve KNTQ pre-TGE on deployments that support ERC-20 $POUR quotes so launch-minute fees are not
+  // double-swapped KNTQ -> HYPE -> KNTQ before SetPourPool confirms.
+  const supportsErc20PourQuote =
+    options.supportsErc20PourQuote ??
+    (vaultState.pourQuoteAsset !== undefined || Boolean(options.gateway.sendConvertHypeToPourQuote));
+  const preserveKntqPreTge = !vaultState.configLocked && supportsErc20PourQuote;
 
   // Phase A: Convert non-pourQuote ERC-20 protocol fees into native HYPE (keep pourQuoteAsset e.g. KNTQ directly for burns)
   for (const rawAsset of options.erc20QuoteAssets) {
     const asset = getAddress(rawAsset);
     if (asset === zeroAddress) continue;
     if (usesErc20PourQuote && asset === pourQuoteAsset) continue;
+    if (preserveKntqPreTge && asset === kntqAddr) continue;
 
     try {
       const { pending, lastConvertAt } = await options.gateway.getPendingErc20State(asset);
@@ -283,6 +292,7 @@ export async function runBuybackLoop(options: BuybackLoopOptions): Promise<reado
     let availableBalance: bigint;
     let maxClip: bigint;
     let minThreshold: bigint;
+    let clipAmount: bigint;
 
     if (usesErc20PourQuote) {
       const [{ pending }, quoteCfg] = await Promise.all([
@@ -306,14 +316,16 @@ export async function runBuybackLoop(options: BuybackLoopOptions): Promise<reado
         });
         return reports;
       }
+      // Clip before quoting to HYPE so large surge balances do not revert V4Quoter and stall burns.
+      clipAmount = availableBalance > maxClip ? maxClip : availableBalance;
       if (options.minBurnHypeWei > 0n) {
-        const hypeValue = await options.gateway.quoteErc20ToHypeOut(pourQuoteAsset, availableBalance);
+        const hypeValue = await options.gateway.quoteErc20ToHypeOut(pourQuoteAsset, clipAmount);
         if (hypeValue < options.minBurnHypeWei) {
           reports.push({
             kind: 'burn_pour',
             asset: pourToken,
             status: 'skipped_below_threshold',
-            clipAmount: availableBalance,
+            clipAmount,
           });
           return reports;
         }
@@ -336,6 +348,7 @@ export async function runBuybackLoop(options: BuybackLoopOptions): Promise<reado
         });
         return reports;
       }
+      clipAmount = availableBalance > maxClip ? maxClip : availableBalance;
     }
 
     if (
@@ -352,7 +365,6 @@ export async function runBuybackLoop(options: BuybackLoopOptions): Promise<reado
       return reports;
     }
 
-    const clipAmount = availableBalance > maxClip ? maxClip : availableBalance;
     const expectedPour = usesErc20PourQuote
       ? options.gateway.quoteQuoteToPourOut
         ? await options.gateway.quoteQuoteToPourOut(pourToken, pourQuoteAsset, clipAmount)

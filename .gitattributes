@@ -1,3 +1,4 @@
-# Generated ABI bundles and static preview fixture data
+# Generated ABI bundles, Solidity sources, and static preview fixture data
+*.sol text eol=lf
 packages/shared/src/abis.ts linguist-generated=true
-apps/web/src/lib/previewData.ts linguist-generated=true
+apps/web/src/__tests__/fixtures/previewData.ts linguist-generated=true

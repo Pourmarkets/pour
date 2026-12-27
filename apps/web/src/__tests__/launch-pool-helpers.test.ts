@@ -398,11 +398,11 @@ describe('Launch wizard validation, fee splits, image auth & salt preview helper
     const pourBuilt = buildLaunchContractArgs({
       name: 'POUR',
       symbol: 'POUR',
-      quoteAsset: zeroAddress,
+      quoteAsset: ELYSIUM_ADDRESSES.KNTQ,
       totalFeeBps: 200,
       antiSniperEnabled: true,
       vaultMode: 5,
-      dividendRewardAsset: ELYSIUM_ADDRESSES.EQSPCX,
+      dividendRewardAsset: ELYSIUM_ADDRESSES.KNTQ,
       xHandle: '@ignored',
       teamSplits: pourCheck.normalizedSplits,
       ctoOriginAddress: null,
@@ -413,7 +413,7 @@ describe('Launch wizard validation, fee splits, image auth & salt preview helper
       minDevTokensOut: 0n,
     });
     expect(pourBuilt.params.vaultMode).toBe(5);
-    expect(pourBuilt.params.dividendRewardAsset).toBe(zeroAddress);
+    expect(pourBuilt.params.dividendRewardAsset).toBe(getAddress(ELYSIUM_ADDRESSES.KNTQ));
     expect(pourBuilt.params.xHandleHash).toBe(zeroHash);
     expect(pourBuilt.params.teamSplits).toEqual([
       { account: marketing, bps: 1500 },

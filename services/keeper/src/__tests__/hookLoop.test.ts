@@ -1,6 +1,9 @@
-import { ELYSIUM_ADDRESSES } from '@pour/shared';
+import { ELYSIUM_ADDRESSES, V4_HYPE_USDC_POOL_ID } from '@pour/shared';
 import { describe, expect, it, vi } from 'vitest';
 import { type Hex, getAddress, parseEther, zeroAddress } from 'viem';
+import { runArenaAssetLoop } from '../arenaAssetLoop.js';
+import { runDividendLoop } from '../dividendLoop.js';
+import { runFillerRateLoop } from '../fillerLoop.js';
 import { type HookLoopGateway, runHookLoop, scaleMinFlushForAsset } from '../hookLoop.js';
 
 const TOK_A = getAddress('0x100000000000000000000000000000000000901d');
@@ -290,5 +293,158 @@ describe('runHookLoop', () => {
       },
     ]);
     expect(highGasGw.sendPushTeamFees).not.toHaveBeenCalled();
+  });
+
+  it('batches read-only pre-checks concurrently in chunks across hook, dividend, arenaAsset, and filler loops while isolating errors and keeping writes sequential', async () => {
+    const now = 1_700_000_500;
+    const delayTick = () => new Promise<void>((resolve) => setTimeout(resolve, 10));
+
+    // 1. hookLoop: parallel creator reads across pools, one failing read isolated, writes strictly sequential
+    let hookInFlightReads = 0;
+    let hookMaxParallelReads = 0;
+    let hookInFlightWrites = 0;
+    let hookMaxParallelWrites = 0;
+    const pools = [`0x${'01'.repeat(32)}` as Hex, `0x${'02'.repeat(32)}` as Hex, `0x${'03'.repeat(32)}` as Hex];
+    const hookGw = makeHookGateway({
+      getPendingPoolCreatorFees: vi.fn(async (poolId: Hex) => {
+        hookInFlightReads += 1;
+        hookMaxParallelReads = Math.max(hookMaxParallelReads, hookInFlightReads);
+        await delayTick();
+        hookInFlightReads -= 1;
+        if (poolId === pools[1]) throw new Error('rpc glitch');
+        return parseEther('0.5');
+      }),
+      sendFlushPoolCreatorFees: vi.fn(async () => {
+        hookInFlightWrites += 1;
+        hookMaxParallelWrites = Math.max(hookMaxParallelWrites, hookInFlightWrites);
+        await delayTick();
+        hookInFlightWrites -= 1;
+        return TX_HASH;
+      }),
+    });
+
+    const hookReports = await runHookLoop({
+      gateway: hookGw,
+      quoteAssets: [],
+      arenaEpochs: [],
+      poolIds: pools,
+      referralTargets: [],
+      buybackCandidates: [],
+      minFlushWei: parseEther('0.001'),
+      slippageBps: 100,
+      txDeadlineSeconds: 120,
+      dryRun: false,
+      now: () => now,
+    });
+
+    expect(hookMaxParallelReads).toBe(3);
+    expect(hookMaxParallelWrites).toBe(1);
+    expect(hookReports.map((r) => r.status)).toEqual(['executed', 'failed', 'executed']);
+
+    // 2. dividendLoop: parallel getTokenState reads across candidate tokens
+    let divInFlight = 0;
+    let divMaxParallel = 0;
+    const tokB = getAddress('0x200000000000000000000000000000000000901d');
+    const tokC = getAddress('0x300000000000000000000000000000000000901d');
+    const divReports = await runDividendLoop({
+      gateway: {
+        getTokenState: vi.fn(async (token) => {
+          divInFlight += 1;
+          divMaxParallel = Math.max(divMaxParallel, divInFlight);
+          await delayTick();
+          divInFlight -= 1;
+          if (token === tokB) throw new Error('state read failed');
+          return null;
+        }),
+        getQuoteAssetConfig: vi.fn(() => Promise.resolve(null)),
+        getFillerQuoteState: vi.fn(() => Promise.resolve(null)),
+        quoteDexSwap: vi.fn(() => Promise.resolve(0n)),
+        sendConvertAndDistribute: vi.fn(() => Promise.resolve(TX_HASH)),
+        sendEmergencyConvertWithTwap: vi.fn(() => Promise.resolve(TX_HASH)),
+      },
+      candidateTokens: [TOK_A, tokB, tokC],
+      slippageBps: 100,
+      txDeadlineSeconds: 120,
+      dryRun: true,
+      now: () => now,
+    });
+    expect(divMaxParallel).toBe(3);
+    expect(divReports.map((r) => r.action)).toEqual(['skipped_unregistered', 'failed', 'skipped_unregistered']);
+
+    // 3. arenaAssetLoop: parallel getPendingWinnerBuybackHype reads across candidates
+    let winnerInFlight = 0;
+    let winnerMaxParallel = 0;
+    await runArenaAssetLoop({
+      gateway: {
+        getPendingHookArenaAssetPot: vi.fn(() => Promise.resolve(0n)),
+        getPendingArenaAssetPot: vi.fn(() => Promise.resolve(0n)),
+        getArenaAssetConfig: vi.fn(() => Promise.resolve({ minBatchHype: 1n, maxGasShareBps: 500, maxImpactBps: 100 })),
+        getQuoteAssetConfig: vi.fn(() => Promise.resolve(null)),
+        quoteSafeAssetToHypeMinOut: vi.fn(() => Promise.resolve({ safeMinHypeOut: 0n, spotHypeOut: 0n })),
+        quoteErc20ToHypeOut: vi.fn(() => Promise.resolve(0n)),
+        getGasPrice: vi.fn(() => Promise.resolve(1n)),
+        simulateConvertAssetToHype: vi.fn(() => Promise.resolve(undefined)),
+        sendFlushArenaAssetPot: vi.fn(() => Promise.resolve(TX_HASH)),
+        sendConvertAssetToHype: vi.fn(() => Promise.resolve({ txHash: TX_HASH, hypeOut: 0n, gasUsed: 0n })),
+        getPendingWinnerBuybackHype: vi.fn(async () => {
+          winnerInFlight += 1;
+          winnerMaxParallel = Math.max(winnerMaxParallel, winnerInFlight);
+          await delayTick();
+          winnerInFlight -= 1;
+          return 0n;
+        }),
+        getTokenQuoteAsset: vi.fn(() => Promise.resolve(zeroAddress)),
+        quoteHypeToErc20Out: vi.fn(() => Promise.resolve(0n)),
+        sendDispatchWinnerBuyback: vi.fn(() => Promise.resolve(TX_HASH)),
+      },
+      erc20QuoteAssets: [],
+      winnerCandidates: [TOK_A, tokB, tokC],
+      txDeadlineSeconds: 120,
+      dryRun: true,
+      now: () => now,
+    });
+    expect(winnerMaxParallel).toBe(3);
+
+    // 4. fillerLoop: parallel getInventoryBalance reads across filler assets
+    let fillerInFlight = 0;
+    let fillerMaxParallel = 0;
+    await runFillerRateLoop({
+      gateway: {
+        getV4SqrtPriceX96: vi.fn(() => Promise.resolve(0n)),
+        getInventoryBalance: vi.fn(async () => {
+          fillerInFlight += 1;
+          fillerMaxParallel = Math.max(fillerMaxParallel, fillerInFlight);
+          await delayTick();
+          fillerInFlight -= 1;
+          return 0n;
+        }),
+        getRateBounds: vi.fn(() => Promise.resolve({ minRateE18: 0n, maxRateE18: 0n })),
+        getRate: vi.fn(() => Promise.resolve({ rewardPerQuoteE18: 0n, updatedAt: 0, maxAge: 0, spreadBps: 0 })),
+        getRecentFillsSummary: vi.fn(() => Promise.resolve(new Map())),
+        sendSetRate: vi.fn(() => Promise.resolve(TX_HASH)),
+      },
+      assets: [
+        {
+          symbol: 'UBTC',
+          address: ELYSIUM_ADDRESSES.UBTC,
+          decimals: 8,
+          isMainAsset: false,
+          v4Quote: ELYSIUM_ADDRESSES.USDC,
+          v4PoolId: V4_HYPE_USDC_POOL_ID,
+        },
+        {
+          symbol: 'kHYPE',
+          address: ELYSIUM_ADDRESSES.KHYPE,
+          decimals: 18,
+          isMainAsset: false,
+          v4Quote: ELYSIUM_ADDRESSES.WHYPE,
+          v4PoolId: V4_HYPE_USDC_POOL_ID,
+        },
+      ],
+      dryRun: true,
+      now: () => now,
+      logger: { warn: vi.fn(), info: vi.fn() },
+    });
+    expect(fillerMaxParallel).toBe(2);
   });
 });

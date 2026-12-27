@@ -23,6 +23,7 @@ import {
 import type { Address, Hex } from 'viem';
 import { zeroAddress } from 'viem';
 import {
+  useAccount,
   useChainId,
   useSignMessage,
   useWriteContract,
@@ -97,7 +98,9 @@ export function TokenEditMetadataModal({
   const lockConfirmId = useId();
 
   const queryClient = useQueryClient();
-  const chainId = useChainId();
+  const { chainId: accountChainId } = useAccount();
+  const fallbackChainId = useChainId();
+  const chainId = accountChainId ?? fallbackChainId;
   const { signMessageAsync } = useSignMessage();
   const {
     writeContractAsync: writeFeeAsync,

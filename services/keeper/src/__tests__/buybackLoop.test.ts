@@ -3,7 +3,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { type Hex, getAddress, parseEther, zeroAddress } from 'viem';
 import { LowGasAlerter } from '../alerts.js';
 import { type BuybackLoopGateway, runBuybackLoop } from '../buybackLoop.js';
-import { MAX_KEEPER_TARGET_TOKENS, PostgresKeeperTargetsProvider } from '../gateway.js';
+import {
+  MAX_KEEPER_ARENA_CANDIDATES_PER_TYPE,
+  MAX_KEEPER_TARGET_TOKENS,
+  PostgresKeeperTargetsProvider,
+} from '../gateway.js';
 import { KeeperRunner } from '../runner.js';
 
 const POUR_TOKEN = getAddress('0x900000000000000000000000000000000000901d');
@@ -203,7 +207,7 @@ describe('runBuybackLoop & KeeperRunner', () => {
     const REF_A = getAddress('0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
 
     const observedLimits: number[] = [];
-    let selectDistinctCalled = false;
+    let groupByCalled = false;
     let queryIdx = 0;
 
     const makeChain = (rows: unknown[]) => ({
@@ -215,6 +219,17 @@ describe('runBuybackLoop & KeeperRunner', () => {
           },
         }),
         where: () => ({
+          groupBy: () => {
+            groupByCalled = true;
+            return {
+              orderBy: () => ({
+                limit: (n: number) => {
+                  observedLimits.push(n);
+                  return Promise.resolve(rows);
+                },
+              }),
+            };
+          },
           orderBy: () => ({
             limit: (n: number) => {
               observedLimits.push(n);
@@ -240,11 +255,10 @@ describe('runBuybackLoop & KeeperRunner', () => {
             { address: TOK_M0, poolId: `0x${'04'.repeat(32)}`, quoteAsset: ELYSIUM_ADDRESSES.USDC, vaultMode: 0 },
           ]);
         }
+        if (idx === 1) {
+          return makeChain([{ referrer: REF_A, quoteAsset: ELYSIUM_ADDRESSES.USDC }]);
+        }
         return makeChain([]);
-      },
-      selectDistinct: () => {
-        selectDistinctCalled = true;
-        return makeChain([{ referrer: REF_A, quoteAsset: ELYSIUM_ADDRESSES.USDC }]);
       },
     };
 
@@ -253,7 +267,7 @@ describe('runBuybackLoop & KeeperRunner', () => {
 
     expect(MAX_KEEPER_TARGET_TOKENS).toBeGreaterThanOrEqual(5_000);
     expect(observedLimits[0]).toBe(MAX_KEEPER_TARGET_TOKENS);
-    expect(selectDistinctCalled).toBe(true);
+    expect(groupByCalled).toBe(true);
     expect(snapshot.poolIds).toEqual([
       { poolId: `0x${'01'.repeat(32)}`, quoteAsset: ELYSIUM_ADDRESSES.USDC },
       { poolId: `0x${'02'.repeat(32)}`, quoteAsset: ELYSIUM_ADDRESSES.UBTC },
@@ -404,5 +418,164 @@ describe('runBuybackLoop & KeeperRunner', () => {
       minOut: parseEther('990'),
     });
     expect(kntqReady.sendExecuteBuybackBurn).toHaveBeenCalledTimes(1);
+  });
+
+  it('splits daily_arena_entries LIMIT 50 per entry_type so >50 active tokens never starve referrers', async () => {
+    const tokenRows = Array.from({ length: 60 }, (_, idx) => ({
+      address: getAddress(`0x${(idx + 1).toString(16).padStart(40, '0')}`),
+    }));
+    const referrerRows = Array.from({ length: 5 }, (_, idx) => ({
+      address: getAddress(`0x${(idx + 0xaa00).toString(16).padStart(40, '0')}`),
+    }));
+
+    const observedLimits: number[] = [];
+    let queryIdx = 0;
+
+    const makeChain = (rows: Array<{ address?: string; epoch?: string }>) => ({
+      from: () => ({
+        where: () => ({
+          groupBy: () => ({
+            orderBy: () => ({
+              limit: (n: number) => {
+                observedLimits.push(n);
+                return Promise.resolve(rows.slice(0, n));
+              },
+            }),
+          }),
+          orderBy: () => ({
+            limit: (n: number) => {
+              observedLimits.push(n);
+              return Promise.resolve(rows.slice(0, n));
+            },
+          }),
+        }),
+      }),
+    });
+
+    const mockDb = {
+      select: () => {
+        const idx = queryIdx++;
+        if (idx === 0) return makeChain([]); // tokens
+        if (idx === 1) return makeChain([]); // referral swaps
+        if (idx === 2) return makeChain([]); // unfinalized epochs
+        if (idx === 3) return makeChain(tokenRows); // daily_arena_entries entry_type='token'
+        return makeChain(referrerRows); // daily_arena_entries entry_type='referrer'
+      },
+    };
+
+    const provider = new PostgresKeeperTargetsProvider(mockDb as never);
+    const snapshot = await provider.getTargets(1_700_000_500);
+
+    expect(MAX_KEEPER_ARENA_CANDIDATES_PER_TYPE).toBe(50);
+    expect(snapshot.arenaCandidateTokens).toHaveLength(50);
+    expect(snapshot.arenaCandidateReferrers).toHaveLength(5);
+    expect(snapshot.arenaCandidateReferrers).toEqual(referrerRows.map((r) => r.address));
+    expect(observedLimits.slice(-2)).toEqual([50, 50]);
+  });
+
+  it('clips KNTQ balance BEFORE quoting to HYPE in Phase B and preserves KNTQ pre-TGE when !configLocked', async () => {
+    const now = 1_700_002_000;
+    const kntq = ELYSIUM_ADDRESSES.KNTQ;
+    const usdc = ELYSIUM_ADDRESSES.USDC;
+    const maxClip = parseEther('10000');
+    const hugePending = parseEther('500000');
+
+    // 1. Pre-clip quote: quoteErc20ToHypeOut reverts/returns 0n for unclipped hugePending, succeeds for maxClip
+    const quoteErc20ToHypeOut = vi.fn((_asset, amount: bigint) =>
+      Promise.resolve(amount > maxClip ? 0n : parseEther('2')),
+    );
+    const sendExecuteBuybackBurn = vi.fn(() => Promise.resolve(TX_HASH));
+    const surgeGw = makeBuybackGateway({
+      getVaultState: vi.fn(() =>
+        Promise.resolve({
+          configLocked: true,
+          pourToken: POUR_TOKEN,
+          pourPoolId: POOL_ID,
+          pourQuoteAsset: kntq,
+          pendingHype: 0n,
+          maxClipHype: parseEther('50'),
+          cooldownSeconds: 15,
+          lastBurnAt: 0,
+          whype: ELYSIUM_ADDRESSES.WHYPE,
+        }),
+      ),
+      getPendingErc20State: vi.fn(() => Promise.resolve({ pending: hugePending, lastConvertAt: 0 })),
+      getQuoteAssetConfig: vi.fn(() =>
+        Promise.resolve({
+          minConvertAmount: parseEther('5'),
+          maxClipQuote: maxClip,
+          cooldownSeconds: 15,
+          maxImpactBps: 100,
+        }),
+      ),
+      quoteErc20ToHypeOut,
+      quoteQuoteToPourOut: vi.fn(() => Promise.resolve(parseEther('100000'))),
+      sendConvertHypeToPourQuote: vi.fn(() => Promise.resolve(TX_HASH)),
+      sendExecuteBuybackBurn,
+    });
+
+    const surgeReports = await runBuybackLoop({
+      gateway: surgeGw,
+      erc20QuoteAssets: [kntq],
+      minBurnHypeWei: parseEther('0.075'),
+      slippageBps: 100,
+      txDeadlineSeconds: 120,
+      dryRun: false,
+      now: () => now,
+    });
+
+    expect(quoteErc20ToHypeOut).toHaveBeenCalledWith(kntq, maxClip);
+    expect(quoteErc20ToHypeOut).not.toHaveBeenCalledWith(kntq, hugePending);
+    expect(surgeReports.find((r) => r.kind === 'burn_pour')).toMatchObject({
+      status: 'executed',
+      clipAmount: maxClip,
+    });
+    expect(sendExecuteBuybackBurn).toHaveBeenCalledTimes(1);
+
+    // 2. Pre-TGE (!configLocked) on v5 deployment: skips converting KNTQ -> HYPE while still converting USDC -> HYPE
+    const sendConvert = vi.fn(() => Promise.resolve(TX_HASH));
+    const preTgeV5Gw = makeBuybackGateway({
+      getVaultState: vi.fn(() =>
+        Promise.resolve({
+          configLocked: false,
+          pourToken: zeroAddress,
+          pourPoolId: `0x${'00'.repeat(32)}` as Hex,
+          pourQuoteAsset: zeroAddress,
+          pendingHype: 0n,
+          maxClipHype: parseEther('50'),
+          cooldownSeconds: 15,
+          lastBurnAt: 0,
+          whype: ELYSIUM_ADDRESSES.WHYPE,
+        }),
+      ),
+      getPendingErc20State: vi.fn(() => Promise.resolve({ pending: parseEther('500'), lastConvertAt: 0 })),
+      getQuoteAssetConfig: vi.fn(() =>
+        Promise.resolve({
+          minConvertAmount: parseEther('1'),
+          maxClipQuote: parseEther('1000'),
+          cooldownSeconds: 15,
+          maxImpactBps: 100,
+        }),
+      ),
+      quoteErc20ToHypeOut: vi.fn(() => Promise.resolve(parseEther('5'))),
+      sendConvertHypeToPourQuote: vi.fn(() => Promise.resolve(TX_HASH)),
+      sendConvertErc20ToHype: sendConvert,
+    });
+
+    const preTgeReports = await runBuybackLoop({
+      gateway: preTgeV5Gw,
+      erc20QuoteAssets: [kntq, usdc],
+      minBurnHypeWei: parseEther('0.075'),
+      slippageBps: 100,
+      txDeadlineSeconds: 120,
+      dryRun: false,
+      now: () => now,
+    });
+
+    expect(sendConvert).toHaveBeenCalledTimes(1);
+    expect(sendConvert).toHaveBeenCalledWith(expect.objectContaining({ asset: usdc }));
+    expect(sendConvert).not.toHaveBeenCalledWith(expect.objectContaining({ asset: kntq }));
+    expect(preTgeReports.some((r) => r.kind === 'convert_erc20' && r.asset === kntq)).toBe(false);
+    expect(preTgeReports.some((r) => r.kind === 'burn_pour' && r.status === 'skipped_pre_tge')).toBe(true);
   });
 });

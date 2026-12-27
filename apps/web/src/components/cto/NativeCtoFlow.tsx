@@ -88,8 +88,8 @@ const VAULT_MODE_DETAILS: Record<number, { readonly label: string; readonly scop
     scope: 'Redirects future team fees plus profile and fee controls to the approved team splits.',
   },
   5: {
-    label: 'POUR Split (Mode 5)',
-    scope: 'POUR_SPLIT pools are permanently ineligible for CTO takeovers.',
+    label: '$POUR Split (Mode 5)',
+    scope: '$POUR Split pools are permanently ineligible for CTO takeovers.',
   },
 };
 
@@ -169,7 +169,12 @@ export function NativeCtoFlow({ initialToken = '', className = '' }: NativeCtoFl
   const [submitSuccess, setSubmitSuccess] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [statusFilter, setStatusFilter] = useState<QueueFilter>('');
-  const [nowSeconds, setNowSeconds] = useState(() => Math.floor(Date.now() / 1000));
+  const [nowSeconds, setNowSeconds] = useState<number>(0);
+
+  useEffect(() => {
+    if (!mounted) return;
+    setNowSeconds(Math.floor(Date.now() / 1000));
+  }, [mounted]);
 
   useEffect(() => {
     if (initialToken.trim().length > 0) {
@@ -215,6 +220,7 @@ export function NativeCtoFlow({ initialToken = '', className = '' }: NativeCtoFl
         | 'getPendingCtoTakeover'
         | 'balanceOf';
       readonly args?: readonly Address[];
+      readonly chainId: number;
     }> = [];
     let pendingIdx = -1;
     let applicantBalIdx = -1;
@@ -225,11 +231,13 @@ export function NativeCtoFlow({ initialToken = '', className = '' }: NativeCtoFl
         address: hookAddress,
         abi: LAUNCH_HOOK_ABI,
         functionName: 'governance',
+        chainId: webConfig.chainId,
       });
       contracts.push({
         address: hookAddress,
         abi: LAUNCH_HOOK_ABI,
         functionName: 'activeCtoProposalCount',
+        chainId: webConfig.chainId,
       });
       if (validToken && tokenCtoSupported) {
         pendingIdx = contracts.length;
@@ -238,6 +246,7 @@ export function NativeCtoFlow({ initialToken = '', className = '' }: NativeCtoFl
           abi: LAUNCH_HOOK_ABI,
           functionName: 'getPendingCtoTakeover',
           args: [validToken],
+          chainId: webConfig.chainId,
         });
         if (connectedAddress) {
           applicantBalIdx = contracts.length;
@@ -246,6 +255,7 @@ export function NativeCtoFlow({ initialToken = '', className = '' }: NativeCtoFl
             abi: MEME_TOKEN_ABI,
             functionName: 'balanceOf',
             args: [connectedAddress],
+            chainId: webConfig.chainId,
           });
         }
         if (tokenSummary?.creator) {
@@ -255,12 +265,21 @@ export function NativeCtoFlow({ initialToken = '', className = '' }: NativeCtoFl
             abi: MEME_TOKEN_ABI,
             functionName: 'balanceOf',
             args: [getAddress(tokenSummary.creator)],
+            chainId: webConfig.chainId,
           });
         }
       }
     }
     return { contracts, pendingIdx, applicantBalIdx, creatorBalIdx };
-  }, [connectedAddress, hookAddress, hookReady, tokenCtoSupported, tokenSummary?.creator, validToken]);
+  }, [
+    connectedAddress,
+    hookAddress,
+    hookReady,
+    tokenCtoSupported,
+    tokenSummary?.creator,
+    validToken,
+    webConfig.chainId,
+  ]);
 
   const chainQuery = useReadContracts({
     contracts: chainContractsSpec.contracts,
@@ -375,7 +394,7 @@ export function NativeCtoFlow({ initialToken = '', className = '' }: NativeCtoFl
       return 'Enter a valid POUR token address to check eligibility.';
     }
     if (isMode5) {
-      return 'POUR_SPLIT (Mode 5) pools are permanently ineligible for CTO takeovers.';
+      return '$POUR Split (Mode 5) pools are permanently ineligible for CTO takeovers.';
     }
     if (isCreatorWallet) {
       return 'The current creator wallet cannot apply for a CTO on its own token.';
@@ -966,7 +985,7 @@ export function NativeCtoFlow({ initialToken = '', className = '' }: NativeCtoFl
               </p>
               <p className="mt-1">
                 Modes 0–3 transfer profile and fee controls only. Mode 4 also redirects future team
-                fees to the approved splits. Mode 5 (POUR_SPLIT) is permanently ineligible.
+                fees to the approved splits. Mode 5 ($POUR Split) is permanently ineligible.
               </p>
             </li>
           </ul>

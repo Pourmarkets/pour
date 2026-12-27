@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { metadata } from '@/app/layout';
 import { PourLogo } from '@/components/brand/PourLogo';
 import { PourMark } from '@/components/brand/PourMark';
 
@@ -79,8 +80,7 @@ describe('PourMark', () => {
 });
 
 describe('RootLayout social share metadata', () => {
-  it('configures absolute 1200x630 Open Graph and summary_large_image Twitter metadata and preserves brand assets', async () => {
-    const { metadata } = await import('@/app/layout');
+  it('configures absolute 1200x630 Open Graph and summary_large_image Twitter metadata and preserves brand assets', () => {
     const expectedUrl = 'https://pourmarkets.xyz/brand/pour-og-1200x630.png';
     const expectedAlt = 'POUR: Memes with something real inside.';
 

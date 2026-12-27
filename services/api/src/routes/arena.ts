@@ -1,10 +1,12 @@
 import { ArenaLeaderboardSchema, CHALLENGE_WINDOW, EPOCH_DURATION } from '@pour/shared';
 import type { FastifyInstance } from 'fastify';
+import { HOT_ROUTE_CACHE_CONTROL, type SingleFlightTtlCache } from '../cache.js';
 import { ApiError } from '../errors.js';
 import type { PourApiRepository } from '../store.js';
 
 export interface ArenaRouteDeps {
   readonly repo: PourApiRepository;
+  readonly readCache?: SingleFlightTtlCache;
 }
 
 const EPOCH_PATTERN = /^\d+$/;
@@ -25,13 +27,17 @@ function parseEpochParam(raw: string): number {
 /** Registers Daily Arena leaderboard routes (`/v1/arena/current` and `/v1/arena/:epoch`). */
 export function registerArenaRoutes(app: FastifyInstance, deps: ArenaRouteDeps): void {
   app.get('/v1/arena/current', async (_request, reply) => {
-    const leaderboard = await deps.repo.getArenaLeaderboard();
-    return reply.code(200).send(ArenaLeaderboardSchema.parse(leaderboard));
+    const load = async () => ArenaLeaderboardSchema.parse(await deps.repo.getArenaLeaderboard());
+    const validated = deps.readCache ? await deps.readCache.getOrLoad('arena:current', load) : await load();
+    reply.header('Cache-Control', HOT_ROUTE_CACHE_CONTROL);
+    return reply.code(200).send(validated);
   });
 
   app.get<{ Params: { epoch: string } }>('/v1/arena/:epoch', async (request, reply) => {
     const epoch = parseEpochParam(request.params.epoch);
-    const leaderboard = await deps.repo.getArenaLeaderboard(epoch);
-    return reply.code(200).send(ArenaLeaderboardSchema.parse(leaderboard));
+    const load = async () => ArenaLeaderboardSchema.parse(await deps.repo.getArenaLeaderboard(epoch));
+    const validated = deps.readCache ? await deps.readCache.getOrLoad(`arena:${epoch}`, load) : await load();
+    reply.header('Cache-Control', HOT_ROUTE_CACHE_CONTROL);
+    return reply.code(200).send(validated);
   });
 }

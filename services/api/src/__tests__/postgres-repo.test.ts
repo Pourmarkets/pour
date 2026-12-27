@@ -852,4 +852,96 @@ describe('PostgresApiRepository against real PostgreSQL (PGlite)', () => {
     expect(matureDetail?.token.price24hRefUsd).toBe('0.012');
     expect(untradedDetail?.token.price24hRefUsd).toBeNull();
   });
+
+  it('recomputes dynamic USD pricing from live indexer_state quoteUsdPrices and aggregates filler fills via SQL SUM', async () => {
+    const tokenAddr = tokAddr(88);
+    await db.insert(schema.indexerState).values({
+      id: 1,
+      chainId: 99901,
+      lastIndexedBlock: 500n,
+      lastIndexedHash: b32(500),
+      finalizedBlock: 450n,
+      headBlock: 500n,
+      freshnessState: 'live',
+      hypeUsdPrice: '50',
+      hypeUsdAsOf: now,
+      quoteUsdPricesJson: JSON.stringify({
+        [zeroAddress]: '50',
+        [ELYSIUM_ADDRESSES.WHYPE]: '50',
+        [ELYSIUM_ADDRESSES.USDC]: '1',
+      }),
+      updatedAt: now,
+    });
+
+    await db.insert(schema.tokens).values({
+      address: tokenAddr,
+      poolId: b32(88),
+      name: 'Dynamic Price Coin',
+      symbol: 'DYN',
+      creator: CREATOR,
+      quoteAsset: zeroAddress,
+      vaultMode: 0,
+      dividendRewardAsset: zeroAddress,
+      xHandleHash: b32(0),
+      isCto: false,
+      totalFeeBps: 200,
+      feeLocked: true,
+      antiSniperEnabled: false,
+      tokenIsCurrency0: true,
+      launchedAt: now - 100,
+      launchBlock: 10n,
+      launchTxHash: b32(88),
+      priceQuote: '0.00002',
+      // Stale DB values from $40 HYPE
+      priceUsd: '0.0008',
+      marketCapUsd: '800000',
+    });
+
+    await db.insert(schema.fillerFills).values([
+      {
+        id: `${b32(1)}:0`,
+        blockNumber: 499n,
+        blockTimestamp: now - 100,
+        txHash: b32(1),
+        logIndex: 0,
+        quoteAsset: zeroAddress,
+        rewardAsset: GOLD_ADDR,
+        quoteIn: '100',
+        rewardOut: '250',
+      },
+      {
+        id: `${b32(2)}:0`,
+        blockNumber: 500n,
+        blockTimestamp: now - 50,
+        txHash: b32(2),
+        logIndex: 0,
+        quoteAsset: zeroAddress,
+        rewardAsset: GOLD_ADDR,
+        quoteIn: '200',
+        rewardOut: '750',
+      },
+      {
+        id: `${b32(3)}:0`,
+        blockNumber: 400n,
+        blockTimestamp: now - 100_000,
+        txHash: b32(3),
+        logIndex: 0,
+        quoteAsset: zeroAddress,
+        rewardAsset: GOLD_ADDR,
+        quoteIn: '999',
+        rewardOut: '9999',
+      },
+    ]);
+
+    const listed = await repo.listTokens({ filter: 'all', sort: 'newest', limit: 10 });
+    expect(listed.items[0]?.priceUsd).toBe('0.001'); // 0.00002 * $50
+    expect(listed.items[0]?.marketCapUsd).toBe('1000000'); // 0.001 * 1e9
+
+    const detail = await repo.getTokenDetail(tokenAddr);
+    expect(detail?.token.priceUsd).toBe('0.001');
+    expect(detail?.token.marketCapUsd).toBe('1000000');
+
+    const fillStats = await repo.getFillerFillStats(now - 86_400);
+    expect(fillStats.get(GOLD_ADDR)).toEqual({ count: 2, totalRewardOut: 1000n });
+  });
 });

@@ -39,6 +39,7 @@ When verifying external explorer or screener price/liquidity indexing on non-HYP
 | Quote Asset | Contract Address | Decimals |
 | --- | --- | --- |
 | `HYPE` (Native) | `0x0000000000000000000000000000000000000000` | `18` |
+| `KNTQ` | `0xe45a355d9e9cAd2aD85F2d03E3eE3102A036acF0` | `18` |
 | `USDC` | `0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65` | `6` |
 | `kHYPE` | `0x248888D396A546A69A188f3Deb476964e581E9d0` | `18` |
 | `UBTC` | `0xE9C29585EAe4B9a55b02a9605AEa892B40d972E8` | `8` |

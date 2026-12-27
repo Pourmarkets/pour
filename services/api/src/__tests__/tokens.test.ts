@@ -1,5 +1,5 @@
 import { ELYSIUM_ADDRESSES } from '@pour/shared';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { type Address, type Hex, getAddress, keccak256, toBytes, zeroAddress } from 'viem';
 import { buildApiApp } from '../app.js';
 import { loadApiConfig } from '../config.js';
@@ -329,6 +329,80 @@ describe('GET /v1/tokens discovery, cursor pagination, filters, sorts, detail & 
     expect(candles.json<{ candles: Array<{ bucket: number }> }>().candles.map((c) => c.bucket)).toEqual([
       1_700_000_100,
     ]);
+    await app.close();
+  });
+
+  it('recomputes dynamic USD price and market cap from priceQuote and live quoteUsdPrices, and caches hot read routes with Cache-Control', async () => {
+    let nowSec = 1_700_000_000;
+    const config = loadApiConfig({
+      NODE_ENV: 'test',
+      DATABASE_URL: 'postgres://pour:pour@localhost:5432/pour',
+    });
+    const repo = new InMemoryApiRepository({
+      hypeUsdPrice: '50',
+      quoteUsdPrices: new Map([[zeroAddress, '50']]),
+      now: () => nowSec,
+    });
+    const addr = tokAddr(42);
+    // DB holds stale $40 HYPE snapshot (priceUsd = 0.0004, mcap = 400000), while priceQuote = 0.00001 HYPE and live HYPE = $50!
+    repo.seedToken({
+      address: addr,
+      poolId: b32(42),
+      name: 'Content Token',
+      symbol: 'CONTENT',
+      quoteAsset: zeroAddress,
+      priceQuote: '0.00001',
+      priceUsd: '0.0004',
+      marketCapUsd: '400000',
+    });
+
+    const listSpy = vi.spyOn(repo, 'listTokens');
+    const detailSpy = vi.spyOn(repo, 'getTokenDetail');
+    const statsSpy = vi.spyOn(repo, 'getCanonicalStats');
+    const arenaSpy = vi.spyOn(repo, 'getArenaLeaderboard');
+
+    const { app } = buildApiApp({ config, repo, readCacheTtlMs: 2_000, now: () => nowSec });
+
+    const [listRes1, listRes2] = await Promise.all([
+      app.inject({ method: 'GET', url: '/v1/tokens?limit=10' }),
+      app.inject({ method: 'GET', url: '/v1/tokens?limit=10' }),
+    ]);
+    expect(listRes1.statusCode).toBe(200);
+    expect(listRes2.statusCode).toBe(200);
+    expect(listRes1.headers['cache-control']).toBe('public, max-age=2, stale-while-revalidate=5');
+    // Single-flight + TTL cache deduplicates both concurrent requests into 1 repo call
+    expect(listSpy).toHaveBeenCalledTimes(1);
+    const listItem = listRes1.json<{ items: Array<{ priceUsd: string; marketCapUsd: string }> }>().items[0]!;
+    expect(listItem.priceUsd).toBe('0.0005'); // 0.00001 * $50
+    expect(listItem.marketCapUsd).toBe('500000'); // 0.0005 * 1e9
+
+    const detailRes1 = await app.inject({ method: 'GET', url: `/v1/tokens/${addr}` });
+    const detailRes2 = await app.inject({ method: 'GET', url: `/v1/tokens/${addr}` });
+    expect(detailRes1.statusCode).toBe(200);
+    expect(detailRes1.headers['cache-control']).toBe('public, max-age=2, stale-while-revalidate=5');
+    expect(detailRes2.statusCode).toBe(200);
+    expect(detailSpy).toHaveBeenCalledTimes(1);
+    const detailBody = detailRes1.json<{ token: { priceUsd: string; marketCapUsd: string } }>();
+    expect(detailBody.token.priceUsd).toBe('0.0005');
+    expect(detailBody.token.marketCapUsd).toBe('500000');
+
+    const stats1 = await app.inject({ method: 'GET', url: '/v1/stats' });
+    const stats2 = await app.inject({ method: 'GET', url: '/v1/stats' });
+    expect(stats1.headers['cache-control']).toBe('public, max-age=2, stale-while-revalidate=5');
+    expect(stats2.statusCode).toBe(200);
+    expect(statsSpy).toHaveBeenCalledTimes(1);
+
+    const arena1 = await app.inject({ method: 'GET', url: '/v1/arena/20500' });
+    const arena2 = await app.inject({ method: 'GET', url: '/v1/arena/20500' });
+    expect(arena1.headers['cache-control']).toBe('public, max-age=2, stale-while-revalidate=5');
+    expect(arena2.statusCode).toBe(200);
+    expect(arenaSpy).toHaveBeenCalledTimes(1);
+
+    // Advance past 2s TTL -> cache refreshes cleanly
+    nowSec += 3;
+    await app.inject({ method: 'GET', url: '/v1/stats' });
+    expect(statsSpy).toHaveBeenCalledTimes(2);
+
     await app.close();
   });
 });

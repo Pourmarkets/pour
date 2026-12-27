@@ -75,9 +75,11 @@ export function ArenaView() {
     refetchIntervalInBackground: false,
   });
 
-  const effectiveNow = nowSeconds ?? Math.floor(Date.now() / 1000);
+  const effectiveNow = nowSeconds ?? statsQuery.data?.data.hypeUsdAsOf ?? 0;
   const targetEpoch =
-    selectedEpoch ?? currentQuery.data?.data.epoch ?? Math.floor(effectiveNow / 86_400);
+    selectedEpoch ??
+    currentQuery.data?.data.epoch ??
+    (nowSeconds !== null ? Math.floor(nowSeconds / 86_400) : 0);
   const candidateTokens = useMemo(
     () => (activeQuery.data?.data.tokens ?? []).map((t) => getAddress(t.token)),
     [activeQuery.data],
@@ -104,7 +106,7 @@ export function ArenaView() {
     let snapshotIdx = -1;
     let slot0Idx = -1;
     let portfolioIdx = -1;
-    if (needsArenaChainFallback) {
+    if (needsArenaChainFallback && targetEpoch > 0) {
       snapshotIdx = calls.length;
       calls.push({
         address: pourLensAddress,

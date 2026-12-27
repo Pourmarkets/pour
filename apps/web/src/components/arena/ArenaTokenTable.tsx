@@ -7,7 +7,7 @@ import {
   getExplorerTxUrl,
 } from '@pour/shared';
 import { useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, ExternalLink, Gavel, Trophy } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ExternalLink, Gavel, Trophy } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { type Address, zeroAddress } from 'viem';
@@ -44,9 +44,16 @@ export function ArenaTokenTable({
   const { isConnected, chainId: accountChainId } = useAccount();
   const fallbackChainId = useChainId();
   const chainId = accountChainId ?? fallbackChainId;
-  const { writeContractAsync, data: txHash, isPending: isWriting } = useWriteContract();
-  const { isLoading: isConfirming, isSuccess: isConfirmed } = useWalletFirstReceipt({
+  const webConfig = getWebConfig();
+  const { writeContractAsync, data: txHash, isPending: isWriting, reset: resetWrite } = useWriteContract();
+  const {
+    isLoading: isConfirming,
+    isSuccess: isConfirmed,
+    isError: isReceiptError,
+    error: receiptError,
+  } = useWalletFirstReceipt({
     hash: txHash,
+    chainId: webConfig.chainId,
   });
 
   useEffect(() => {
@@ -59,7 +66,6 @@ export function ArenaTokenTable({
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
   const [activeActionLabel, setActiveActionLabel] = useState<string | null>(null);
 
-  const webConfig = getWebConfig();
   const dailyArenaAddress = webConfig.contracts.dailyArena;
   const contractsReady = webConfig.contractsConfigured && dailyArenaAddress !== zeroAddress;
   const onConfiguredChain = chainId === webConfig.chainId;
@@ -68,6 +74,7 @@ export function ArenaTokenTable({
 
   async function handleProposeWinner(token: Address, symbol: string): Promise<void> {
     setActionFeedback(null);
+    resetWrite?.();
     if (!contractsReady) {
       setActionFeedback('Preview mode: proposals open once POUR contracts deploy on Elysium.');
       return;
@@ -96,6 +103,7 @@ export function ArenaTokenTable({
 
   async function handleFinalizeEpoch(): Promise<void> {
     setActionFeedback(null);
+    resetWrite?.();
     if (!contractsReady) {
       setActionFeedback('Preview mode: epoch settlement opens once POUR contracts deploy on Elysium.');
       return;
@@ -164,29 +172,49 @@ export function ArenaTokenTable({
         </div>
       )}
 
-      {txHash && (
-        <div
-          role="status"
-          className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-500/25 bg-emerald-500/10 px-4 py-2.5 text-xs font-semibold text-[var(--pour-positive)]"
-        >
-          <span className="inline-flex items-center gap-1.5">
-            <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>
-              {activeActionLabel ?? 'Arena transaction'}{' '}
-              {isConfirmed ? 'confirmed on Elysium.' : 'submitted to Elysium...'}
-            </span>
-          </span>
-          <a
-            href={getExplorerTxUrl(txHash, webConfig.chainId)}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 font-mono underline hover:opacity-80"
+      {txHash &&
+        (isReceiptError ? (
+          <div
+            role="alert"
+            className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs font-semibold text-[var(--pour-negative)]"
           >
-            <span>View Tx</span>
-            <ExternalLink className="h-3 w-3" aria-hidden="true" />
-          </a>
-        </div>
-      )}
+            <span className="inline-flex items-center gap-1.5">
+              <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>{receiptError?.message ?? 'Arena transaction failed on-chain.'}</span>
+            </span>
+            <a
+              href={getExplorerTxUrl(txHash, webConfig.chainId)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 font-mono underline hover:opacity-80"
+            >
+              <span>View Tx</span>
+              <ExternalLink className="h-3 w-3" aria-hidden="true" />
+            </a>
+          </div>
+        ) : (
+          <div
+            role="status"
+            className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-500/25 bg-emerald-500/10 px-4 py-2.5 text-xs font-semibold text-[var(--pour-positive)]"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>
+                {activeActionLabel ?? 'Arena transaction'}{' '}
+                {isConfirmed ? 'confirmed on Elysium.' : 'submitted to Elysium...'}
+              </span>
+            </span>
+            <a
+              href={getExplorerTxUrl(txHash, webConfig.chainId)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 font-mono underline hover:opacity-80"
+            >
+              <span>View Tx</span>
+              <ExternalLink className="h-3 w-3" aria-hidden="true" />
+            </a>
+          </div>
+        ))}
 
       {arena.tokens.length === 0 ? (
         <div className="py-10 text-center text-sm text-ink-secondary">

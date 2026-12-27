@@ -16,12 +16,16 @@ const FORBIDDEN_PATTERNS = [
   new RegExp(`\\b${['S', 'E', 'N', 'T'].join('')}\\b`),
   new RegExp(`\\b${['RA', 'DE', 'MA'].join('')}\\b`, 'i'),
   new RegExp(
-    `\\.(?:${['super', 'powers'].join('')}|${['ag', 'ents'].join('')}|${['gem', 'ini'].join('')}|${['cur', 'sor'].join('')}(?:rules|\\/))`,
+    `\\.(?:${['super', 'powers'].join('')}|${['ag', 'ents'].join('')}|${['gem', 'ini'].join('')}|${['cur', 'sor'].join('')}(?:rules|\\/)|${['co', 'dex'].join('')}\\/|${['wind', 'surf'].join('')}\\/)`,
     'i',
   ),
   new RegExp(
-    `\\b(?:${['anth', 'ropic'].join('')}|${['clau', 'de'].join('')}|${['chat', 'gpt'].join('')}|${['open', 'ai'].join('')}|${['copi', 'lot'].join('')}|${['anti', 'gravity'].join('')}|${['gem', 'ini'].join('')}|${['gp', 't-'].join('')}[345]|${['co', 'dex'].join('')})\\b`,
+    `\\b(?:${['anth', 'ropic'].join('')}|${['clau', 'de'].join('')}|${['chat', 'gpt'].join('')}|${['open', 'ai'].join('')}|${['copi', 'lot'].join('')}|${['anti', 'gravity'].join('')}|${['gem', 'ini'].join('')}|${['gp', 't-'].join('')}[345]|${['co', 'dex'].join('')}|${['wind', 'surf'].join('')}|${['ai', 'der'].join('')}|${['roo', 'code'].join('')})\\b`,
     'i',
+  ),
+  new RegExp(`\\b\\d{8,10}:[A-Za-z0-9_-]{35}\\b`),
+  new RegExp(
+    `(?:^|[\\r\\n])\\s*[A-Z0-9_]*${['PRI', 'VATE'].join('')}_${['K', 'EY'].join('')}\\s*=\\s*['"]?(?:0x)?[0-9a-fA-F]{64}\\b`,
   ),
   new RegExp(
     `@(?:${['gm', 'ail'].join('')}\\.com|${['pro', 'ton'].join('')}\\.me|${['yah', 'oo'].join('')}\\.com|${['out', 'look'].join('')}\\.com|${['icl', 'oud'].join('')}\\.com)\\b`,
@@ -128,6 +132,11 @@ const REQUIRED_IGNORED_PATHS = [
   `.${['super', 'powers'].join('')}/`,
   `docs/${['super', 'powers'].join('')}/`,
   `.${['clau', 'de'].join('')}/`,
+  `.${['cur', 'sor'].join('')}/`,
+  `.${['cur', 'sor'].join('')}rules`,
+  `.${['co', 'dex'].join('')}/`,
+  `.${['gem', 'ini'].join('')}/`,
+  `.${['wind', 'surf'].join('')}/`,
   'AGENTS.md',
   `${['CLAU', 'DE'].join('')}.md`,
   `${['GEM', 'INI'].join('')}.md`,
@@ -140,6 +149,10 @@ const FORBIDDEN_TRACKED_PATH_PATTERNS = [
   new RegExp(`(?:^|\\/)docs\\/${['super', 'powers'].join('')}(?:\\/|$)`, 'i'),
   /(?:^|\/)\.design(?:\/|$)/i,
   new RegExp(`(?:^|\\/)\\.${['ag', 'ent'].join('')}s?(?:\\/|$)`, 'i'),
+  new RegExp(`(?:^|\\/)\\.${['cur', 'sor'].join('')}(?:rules|\\/)`, 'i'),
+  new RegExp(`(?:^|\\/)\\.${['co', 'dex'].join('')}(?:\\/|$)`, 'i'),
+  new RegExp(`(?:^|\\/)\\.${['gem', 'ini'].join('')}(?:\\/|$)`, 'i'),
+  new RegExp(`(?:^|\\/)\\.${['wind', 'surf'].join('')}(?:\\/|$)`, 'i'),
   /(?:^|\/)AGENTS\.md$/i,
 ];
 

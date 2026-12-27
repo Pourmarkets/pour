@@ -42,6 +42,7 @@ import {
   type DeploymentHealth,
   ELYSIUM_ADDRESSES,
   EPOCH_DURATION,
+  FIXED_SUPPLY,
   type FreshnessState,
   HARD_ASSET_CATALOG,
   type PourDeploymentConfig,
@@ -74,6 +75,7 @@ import { type Address, type Hex, getAddress, zeroAddress } from 'viem';
 import { ApiError } from './errors.js';
 
 const MAX_EXPIRES_SORT_KEY = Number.MAX_SAFE_INTEGER;
+const FIXED_SUPPLY_WHOLE_TOKENS = (FIXED_SUPPLY / 10n ** 18n).toString();
 export const SALT_RECLAIM_BUFFER_SECONDS = 30;
 const HEX_40_PATTERN = /^[0-9a-fA-F]{40}$/;
 const HEX_64_PATTERN = /^[0-9a-fA-F]{64}$/;
@@ -493,15 +495,27 @@ function mapTokenSummary(
   row: schema.TokenRow,
   imageSha256?: string | null,
   price24hRefUsd?: string | null,
+  quoteUsdPrices?: ReadonlyMap<Address, string>,
 ): TokenSummary {
   const address = getAddress(row.address);
+  const quoteAsset = getAddress(row.quoteAsset);
+  const priceQuote = normalizeDecimalString(row.priceQuote);
+  let priceUsd = normalizeDecimalString(row.priceUsd);
+  let marketCapUsd = normalizeDecimalString(row.marketCapUsd);
+
+  const liveQuoteUsd = quoteUsdPrices?.get(quoteAsset);
+  if (compareDecimals(priceQuote, '0') > 0 && liveQuoteUsd && compareDecimals(liveQuoteUsd, '0') > 0) {
+    priceUsd = normalizeDecimalString(multiplyDecimals(priceQuote, liveQuoteUsd, 18));
+    marketCapUsd = normalizeDecimalString(multiplyDecimals(priceUsd, FIXED_SUPPLY_WHOLE_TOKENS, 18));
+  }
+
   return {
     address,
     poolId: row.poolId.toLowerCase() as Hex,
     name: row.name,
     symbol: row.symbol,
     creator: getAddress(row.creator),
-    quoteAsset: getAddress(row.quoteAsset),
+    quoteAsset,
     vaultMode: row.vaultMode,
     dividendRewardAsset: getAddress(row.dividendRewardAsset),
     xHandleHash: row.xHandleHash.toLowerCase() as Hex,
@@ -512,9 +526,9 @@ function mapTokenSummary(
     feeLocked: row.feeLocked,
     antiSniperEnabled: row.antiSniperEnabled,
     launchedAt: row.launchedAt,
-    priceUsd: normalizeDecimalString(row.priceUsd),
+    priceUsd,
     price24hRefUsd: price24hRefUsd ? normalizeDecimalString(price24hRefUsd) : null,
-    marketCapUsd: normalizeDecimalString(row.marketCapUsd),
+    marketCapUsd,
     volume24hUsd: normalizeDecimalString(row.volume24hUsd),
     totalDividendsUsd: normalizeDecimalString(row.totalDividendsUsd),
     imageUrl: buildTokenImageUrl(address, row.hasImage, imageSha256),
@@ -1274,16 +1288,24 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
 
     const hasMore = rows.length > query.limit;
     const pageRows = rows.slice(0, query.limit);
-    const refMap = await this.resolvePrice24hRefMap(pageRows.map((row) => getAddress(row.token.address)));
+    const [refMap, { ctx: liveCtx }] = await Promise.all([
+      this.resolvePrice24hRefMap(pageRows.map((row) => getAddress(row.token.address))),
+      this.resolveLivePriceContext(),
+    ]);
     const sliced = pageRows.map((row) => {
       const addr = getAddress(row.token.address);
-      return mapTokenSummary(row.token, row.imageSha256, refMap.get(addr) ?? null);
+      return mapTokenSummary(row.token, row.imageSha256, refMap.get(addr) ?? null, liveCtx.quoteUsdPrices);
     });
     const last = sliced[sliced.length - 1];
+    const lastRow = pageRows[pageRows.length - 1];
+    const cursorTarget =
+      last && lastRow && query.sort === 'marketCap'
+        ? { ...last, marketCapUsd: normalizeDecimalString(lastRow.token.marketCapUsd) }
+        : last;
 
     return {
       items: sliced,
-      nextCursor: hasMore && last ? encodeTokenCursor(last, query.sort) : null,
+      nextCursor: hasMore && cursorTarget ? encodeTokenCursor(cursorTarget, query.sort) : null,
       hasMore,
       limit: query.limit,
     };
@@ -1333,10 +1355,13 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
       : ((holderRes as { rows?: unknown[] }).rows ?? []);
     const holderCount = Number((holderRows[0] as { count?: number | string } | undefined)?.count ?? 0);
 
-    const refMap = await this.resolvePrice24hRefMap([normalized]);
+    const [refMap, { ctx: liveCtx }] = await Promise.all([
+      this.resolvePrice24hRefMap([normalized]),
+      this.resolveLivePriceContext(),
+    ]);
 
     return {
-      token: mapTokenSummary(joined.token, joined.imageSha256, refMap.get(normalized) ?? null),
+      token: mapTokenSummary(joined.token, joined.imageSha256, refMap.get(normalized) ?? null, liveCtx.quoteUsdPrices),
       metadata: joined.metadata
         ? {
             description: joined.metadata.description ?? null,
@@ -1412,10 +1437,13 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
       .limit(query.limit);
 
     const ordered = ascending ? rows : [...rows].reverse();
-    const refMap = await this.resolvePrice24hRefMap([normalized]);
+    const [refMap, { ctx: liveCtx }] = await Promise.all([
+      this.resolvePrice24hRefMap([normalized]),
+      this.resolveLivePriceContext(),
+    ]);
 
     return {
-      token: mapTokenSummary(joined.token, joined.imageSha256, refMap.get(normalized) ?? null),
+      token: mapTokenSummary(joined.token, joined.imageSha256, refMap.get(normalized) ?? null, liveCtx.quoteUsdPrices),
       candles: ordered.map((row) => ({
         bucket: row.bucket,
         open: normalizeDecimalString(row.open),
@@ -1912,25 +1940,27 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
     const rows = await this.db
       .select({
         rewardAsset: fillerFills.rewardAsset,
-        rewardOut: fillerFills.rewardOut,
+        count: sql<number>`count(*)::int`,
+        totalRewardOut: sql<string>`coalesce(sum(${fillerFills.rewardOut}), 0)::text`,
       })
       .from(fillerFills)
-      .where(gte(fillerFills.blockTimestamp, windowStartTimestamp));
+      .where(gte(fillerFills.blockTimestamp, windowStartTimestamp))
+      .groupBy(fillerFills.rewardAsset);
 
     const stats = new Map<Address, { count: number; totalRewardOut: bigint }>();
     for (const row of rows) {
       const addr = getAddress(row.rewardAsset);
       const prev = stats.get(addr) ?? { count: 0, totalRewardOut: 0n };
       stats.set(addr, {
-        count: prev.count + 1,
-        totalRewardOut: prev.totalRewardOut + BigInt(row.rewardOut),
+        count: prev.count + Number(row.count),
+        totalRewardOut: prev.totalRewardOut + BigInt(row.totalRewardOut),
       });
     }
     return stats;
   }
 
   async listRecentSwaps(limit: number = 25): Promise<readonly RecentGlobalSwapItem[]> {
-    const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
     const rows = await this.db
       .select({
         swap: swaps,
@@ -1960,7 +1990,7 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
   }
 
   async listRecentDividendConversions(limit: number = 25): Promise<readonly RecentDividendConversion[]> {
-    const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
     const rows = await this.db
       .select()
       .from(dividendConversions)
@@ -1984,7 +2014,7 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
   }
 
   async listRecentClaims(query: ClaimsQuery = {}): Promise<readonly ClaimEventItem[]> {
-    const safeLimit = Math.max(1, Math.min(100, Math.floor(query.limit ?? 30)));
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(query.limit ?? 30)));
     const claimKinds = [
       'DividendClaimed',
       'SocialFeeClaimed',
@@ -2453,6 +2483,7 @@ export class InMemoryApiRepository implements PourApiRepository {
         row,
         this.imagesByToken.get(normalized)?.sha256,
         this.resolveInMemoryPrice24hRefUsd(normalized),
+        this.ctx.quoteUsdPrices,
       );
     });
 
@@ -2535,6 +2566,7 @@ export class InMemoryApiRepository implements PourApiRepository {
         row,
         this.imagesByToken.get(normalized)?.sha256,
         this.resolveInMemoryPrice24hRefUsd(normalized),
+        this.ctx.quoteUsdPrices,
       ),
       metadata: this.metadataByToken.get(normalized) ?? null,
       holderCount,
@@ -2562,6 +2594,7 @@ export class InMemoryApiRepository implements PourApiRepository {
         row,
         this.imagesByToken.get(normalized)?.sha256,
         this.resolveInMemoryPrice24hRefUsd(normalized),
+        this.ctx.quoteUsdPrices,
       ),
       candles,
     };
@@ -2826,7 +2859,7 @@ export class InMemoryApiRepository implements PourApiRepository {
   }
 
   listRecentSwaps(limit: number = 25): Promise<readonly RecentGlobalSwapItem[]> {
-    const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
     const items: RecentGlobalSwapItem[] = [];
     for (const [token, list] of this.swapsByToken.entries()) {
       const checksumToken = getAddress(token);
@@ -2861,7 +2894,7 @@ export class InMemoryApiRepository implements PourApiRepository {
   }
 
   listRecentDividendConversions(limit: number = 25): Promise<readonly RecentDividendConversion[]> {
-    const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
     const items: RecentDividendConversion[] = [];
     for (const [token, list] of this.conversionsByToken.entries()) {
       const checksumToken = getAddress(token);
@@ -2883,7 +2916,7 @@ export class InMemoryApiRepository implements PourApiRepository {
   }
 
   listRecentClaims(query: ClaimsQuery = {}): Promise<readonly ClaimEventItem[]> {
-    const safeLimit = Math.max(1, Math.min(100, Math.floor(query.limit ?? 30)));
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(query.limit ?? 30)));
     const targetAccount = query.account ? getAddress(query.account).toLowerCase() : null;
     const targetToken = query.token ? getAddress(query.token).toLowerCase() : null;
     return Promise.resolve(

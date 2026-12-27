@@ -950,4 +950,210 @@ describe('IndexerStore determinism, idempotency, and reorg rollback', () => {
     expect(store.xVaultBalances.get(vaultKey)?.unclaimedAmount).toBe('1000');
     expect(store.xVaultBalances.get(vaultKey)?.xHandle).toBe('kol_alpha');
   });
+
+  it('reduces AssetSwapRecorded and ArenaAssetConverted into daily_arena_entries & potHype, attributes buyer on direct non-HYPE swaps, and preserves PoolInitialized price on swap rollback', async () => {
+    const store = new InMemoryIndexerStore();
+    const t0 = 1_750_000_000;
+    const epoch = BigInt(Math.floor(t0 / 86_400));
+    const usdc = ELYSIUM_ADDRESSES.USDC;
+    const router = getAddress('0x0000000000000000000000000000000000001234');
+    const initSqrtPrice = (1n << 96n) * 100n;
+
+    // Block 100: launch USDC-quoted token with PoolInitialized
+    await store.applyBatch({
+      chainId: 99901,
+      headBlock: 100n,
+      finalizedBlock: 50n,
+      freshnessState: 'live',
+      hypeUsdPrice: '25',
+      blocks: [{ blockNumber: 100n, blockHash: blockHash(100), parentHash: blockHash(99), timestamp: t0 }],
+      events: [
+        {
+          id: `${txHash(1)}:0`,
+          kind: 'PoolRegistered',
+          blockNumber: 100n,
+          blockTimestamp: t0,
+          txHash: txHash(1),
+          logIndex: 0,
+          address: HOOK,
+          args: {
+            poolId: POOL_ID,
+            token: TOKEN,
+            quoteAsset: usdc,
+            creator: CREATOR,
+            totalFeeBps: 200,
+            vaultMode: 0,
+          },
+        },
+        {
+          id: `${txHash(1)}:1`,
+          kind: 'PoolInitialized',
+          blockNumber: 100n,
+          blockTimestamp: t0,
+          txHash: txHash(1),
+          logIndex: 1,
+          address: POOL_MGR,
+          args: {
+            id: POOL_ID,
+            currency0: usdc,
+            currency1: TOKEN,
+            fee: 0,
+            tickSpacing: 200,
+            hooks: HOOK,
+            sqrtPriceX96: initSqrtPrice,
+            tick: 0,
+          },
+        },
+      ],
+      tokenMetadata: new Map([[POOL_ID, { poolId: POOL_ID, name: 'Content Coin', symbol: 'CONTENT' }]]),
+      quoteUsdPrices: QUOTE_PRICES,
+    });
+
+    const initialPriceQuote = store.tokens.get(TOKEN)!.priceQuote;
+    expect(initialPriceQuote).not.toBe('0');
+
+    // Block 101: 16 qualifying buyers swap USDC-quoted token (before any ArenaAssetConverted lands!)
+    const buyers = Array.from({ length: 16 }, (_, idx) =>
+      getAddress(`0x${(idx + 1).toString(16).padStart(40, '0')}`),
+    );
+    const refAddr = getAddress('0x6666666666666666666666666666666666666666');
+    const swapEvents: DecodedPourEvent[] = [];
+    for (let idx = 0; idx < buyers.length; idx += 1) {
+      const b = buyers[idx]!;
+      const tx = txHash(10 + idx);
+      const baseLog = idx * 3;
+      swapEvents.push(
+        {
+          id: `${tx}:${baseLog}`,
+          kind: 'SwapFeeRouted',
+          blockNumber: 101n,
+          blockTimestamp: t0 + 10 + idx,
+          txHash: tx,
+          logIndex: baseLog,
+          address: HOOK,
+          args: {
+            poolId: POOL_ID,
+            quoteAsset: usdc,
+            totalFee: 6_250_000n,
+            protocolFee: 1_562_500n, // 1.5625 USDC (6 decimals) x 16 = 25 USDC
+            sniperExcess: 0n,
+            creatorFee: 4_687_500n,
+            referrer: refAddr,
+          },
+        },
+        {
+          id: `${tx}:${baseLog + 1}`,
+          kind: 'AssetSwapRecorded',
+          blockNumber: 101n,
+          blockTimestamp: t0 + 10 + idx,
+          txHash: tx,
+          logIndex: baseLog + 1,
+          address: ARENA,
+          args: {
+            epoch,
+            asset: usdc,
+            token: TOKEN,
+            buyer: b,
+            referrer: refAddr,
+            buyQuoteVolume: 1_000_000_000n, // 1000 USDC
+            buyHypeVolume: MIN_BUYER_THRESHOLD, // qualifies buyer
+            protocolFeeAsset: 1_562_500n, // 1.5625 USDC x 16 = 25 USDC
+            potContributionAsset: 312_500n, // 0.3125 USDC x 16 = 5 USDC
+            isCtoDayOne: false,
+          },
+        },
+        {
+          id: `${tx}:${baseLog + 2}`,
+          kind: 'PoolSwap',
+          blockNumber: 101n,
+          blockTimestamp: t0 + 10 + idx,
+          txHash: tx,
+          logIndex: baseLog + 2,
+          address: POOL_MGR,
+          args: {
+            id: POOL_ID,
+            sender: router,
+            amount0: -980_000_000n,
+            amount1: 10_000n * 10n ** 18n,
+            sqrtPriceX96: initSqrtPrice * 2n,
+            liquidity: 10n ** 22n,
+            tick: 100,
+            fee: 0,
+          },
+        },
+      );
+    }
+
+    await store.applyBatch({
+      chainId: 99901,
+      headBlock: 101n,
+      finalizedBlock: 50n,
+      freshnessState: 'live',
+      hypeUsdPrice: '25',
+      blocks: [{ blockNumber: 101n, blockHash: blockHash(101), parentHash: blockHash(100), timestamp: t0 + 20 }],
+      events: swapEvents,
+      tokenMetadata: new Map(),
+      quoteUsdPrices: QUOTE_PRICES,
+    });
+
+    // Direct non-HYPE swap attributed trader from AssetSwapRecorded.buyer (not PoolManager router sender!)
+    expect(store.swaps.get(`${txHash(10)}:2`)?.trader).toBe(buyers[0]);
+    expect(store.swaps.get(`${txHash(10)}:2`)?.referrer).toBe(refAddr);
+
+    // Pre-conversion: potHype is still 0, but daily_arena_entries ALREADY exist with estimated HYPE fees (25 USDC / $25 = 1 HYPE)!
+    expect(store.dailyArenaEpochs.get(String(epoch))?.potHype).toBe('0');
+    const preTokenEntry = store.dailyArenaEntries.get(`${epoch}:token:${TOKEN}`);
+    const preRefEntry = store.dailyArenaEntries.get(`${epoch}:referrer:${refAddr}`);
+    expect(preTokenEntry?.uniqueParticipants).toBe(16);
+    expect(preTokenEntry?.feesHype).toBe('1000000000000000000'); // 25 USDC / $25 = 1 HYPE
+    expect(preTokenEntry?.score).toBe('4000000000000000000'); // 1 HYPE * sqrt(16)
+    expect(preRefEntry?.uniqueParticipants).toBe(16);
+    expect(preRefEntry?.feesHype).toBe('1000000000000000000');
+
+    // Block 102: ArenaAssetConverted lands (5 USDC pot converted -> 0.25 HYPE, i.e., 20 USDC/HYPE realized rate!)
+    await store.applyBatch({
+      chainId: 99901,
+      headBlock: 102n,
+      finalizedBlock: 50n,
+      freshnessState: 'live',
+      hypeUsdPrice: '25',
+      blocks: [{ blockNumber: 102n, blockHash: blockHash(102), parentHash: blockHash(101), timestamp: t0 + 30 }],
+      events: [
+        {
+          id: `${txHash(20)}:0`,
+          kind: 'ArenaAssetConverted',
+          blockNumber: 102n,
+          blockTimestamp: t0 + 30,
+          txHash: txHash(20),
+          logIndex: 0,
+          address: ARENA,
+          args: {
+            epoch,
+            asset: usdc,
+            assetIn: 5_000_000n, // 5 USDC
+            hypeOut: 250_000_000_000_000_000n, // 0.25 HYPE
+            minHypeOut: 200_000_000_000_000_000n,
+            isEmergency: false,
+          },
+        },
+      ],
+      tokenMetadata: new Map(),
+      quoteUsdPrices: QUOTE_PRICES,
+    });
+
+    // Post-conversion: potHype += 0.25 HYPE and effective fees match exact on-chain formula: 25 USDC * 0.25 / 5 = 1.25 HYPE
+    expect(store.dailyArenaEpochs.get(String(epoch))?.potHype).toBe('250000000000000000');
+    const postTokenEntry = store.dailyArenaEntries.get(`${epoch}:token:${TOKEN}`);
+    const postRefEntry = store.dailyArenaEntries.get(`${epoch}:referrer:${refAddr}`);
+    expect(postTokenEntry?.feesHype).toBe('1250000000000000000');
+    expect(postRefEntry?.feesHype).toBe('1250000000000000000');
+    expect(store.dailyArenaEpochs.get(String(epoch))?.leadingToken).toBe(TOKEN);
+
+    // Roll back swaps & conversion to block 100: priceQuote must fall back to PoolInitialized sqrtPriceX96, NOT '0'!
+    await store.rollbackFromBlock(101n);
+    expect(store.swaps.size).toBe(0);
+    expect(store.tokens.get(TOKEN)?.priceQuote).toBe(initialPriceQuote);
+    expect(store.tokens.get(TOKEN)?.priceUsd).not.toBe('0');
+    expect(store.tokens.get(TOKEN)?.marketCapUsd).not.toBe('0');
+  });
 });

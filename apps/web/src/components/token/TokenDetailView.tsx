@@ -631,7 +631,7 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
   }
 
   const stats = statsQuery.data?.data ?? null;
-  const effectiveNow = nowSeconds > 0 ? nowSeconds : Math.floor(Date.now() / 1000);
+  const effectiveNow = nowSeconds > 0 ? nowSeconds : (stats?.hypeUsdAsOf ?? 0);
   const livePrice = resolveEffectiveLiveHypeUsd({
     stats,
     onChainSqrtPriceX96: onChainHypeSqrtPriceX96,

@@ -183,7 +183,7 @@ export function classifyFreshness(
   return 'stale';
 }
 
-/** Detects RPC `-32017` / `-32005` / HTTP 429 / any `limit` errors across nested causes so the ingester halves `batchSize`. */
+/** Detects RPC `-32017` / `-32005` / HTTP 429 / rate-or-log limit errors across nested causes so the ingester halves `batchSize`. */
 export function isLogLimitError(error: unknown, seen: Set<unknown> = new Set()): boolean {
   if (typeof error !== 'object' || error === null || seen.has(error)) {
     return false;
@@ -223,7 +223,15 @@ export function isLogLimitError(error: unknown, seen: Set<unknown> = new Set()):
       msg.includes('block range is too wide') ||
       msg.includes('exceeds max block range') ||
       msg.includes('max block range') ||
-      msg.includes('limit')
+      msg.includes('rate limit') ||
+      msg.includes('log limit') ||
+      msg.includes('block limit') ||
+      msg.includes('block range limit') ||
+      msg.includes('response size limit') ||
+      msg.includes('result limit') ||
+      msg.includes('query limit') ||
+      msg.includes('request limit') ||
+      msg.includes('exceeds defined limit')
     ) {
       return true;
     }
@@ -466,7 +474,7 @@ export class ElysiumIndexer {
     return Math.min(ceiling, this.config.pollIntervalMs * multiplier);
   }
 
-  /** Walks backwards up to `reorgDepth` blocks to find the common ancestor and rolls back orphaned state atomically. */
+  /** Walks backwards up to `reorgDepth` stored blocks to find the common ancestor and rolls back orphaned state atomically. */
   async handleReorg(divergedBlock: bigint): Promise<bigint> {
     const earliest = await this.store.getEarliestBlockNumber();
     if (earliest === null) {
@@ -475,6 +483,43 @@ export class ElysiumIndexer {
     }
 
     const minFloor = earliest > this.startBlock ? earliest : this.startBlock;
+
+    if (this.store.getRecentBlocksAtOrBefore) {
+      const storedBlocks = await this.store.getRecentBlocksAtOrBefore(divergedBlock, this.config.reorgDepth);
+      let reachedFloor = storedBlocks.length < this.config.reorgDepth;
+
+      for (const stored of storedBlocks) {
+        if (stored.blockNumber < minFloor) {
+          reachedFloor = true;
+          break;
+        }
+
+        const canonical = await withRetry(
+          () => this.rpc.getBlock({ blockNumber: stored.blockNumber }),
+          this.retryOptions,
+        );
+        if (canonical.hash.toLowerCase() === stored.blockHash.toLowerCase()) {
+          const resumeFrom = stored.blockNumber + 1n;
+          await this.store.rollbackFromBlock(resumeFrom, this.deploymentId);
+          return resumeFrom;
+        }
+
+        if (stored.blockNumber === minFloor) {
+          reachedFloor = true;
+          break;
+        }
+      }
+
+      if (reachedFloor) {
+        await this.store.rollbackFromBlock(minFloor, this.deploymentId);
+        return minFloor;
+      }
+
+      throw new Error(
+        `Reorg exceeded configured reorgDepth (${this.config.reorgDepth} blocks) starting at block ${divergedBlock}`,
+      );
+    }
+
     let cursor = divergedBlock;
     let checked = 0;
 
@@ -821,7 +866,8 @@ export class ElysiumIndexer {
       } catch (error) {
         if (isLogLimitError(error)) {
           if (isNextTickLimitError(error)) {
-            const halved = span / 2n;
+            // Halve batchSize rather than span so a single 429 at head never collapses batchSize straight to 50.
+            const halved = (span < this.batchSize ? this.batchSize : span) / 2n;
             this.batchSize = halved >= MIN_LOG_LIMIT_BATCH_SIZE ? halved : MIN_LOG_LIMIT_BATCH_SIZE;
             this.consecutiveSuccesses = 0;
             // Defer retry to the next poll tick so rate/range-limited RPCs are never tight-looped.

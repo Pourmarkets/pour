@@ -153,6 +153,8 @@ contract LaunchPour is Script {
             "POUR_LAUNCH:INVALID_POUR_SPLIT_BPS"
         );
 
+        require(input.devBuyHype == 0 || input.devBuyQuote == 0, "POUR_LAUNCH:CONFLICTING_DEV_BUY_ENVS");
+
         uint16 slippageBps = input.devBuySlippageBps == 0 ? DEFAULT_DEV_BUY_SLIPPAGE_BPS : input.devBuySlippageBps;
         require(slippageBps < BPS_DENOMINATOR, "POUR_LAUNCH:INVALID_SLIPPAGE_BPS");
 
@@ -187,27 +189,28 @@ contract LaunchPour is Script {
         require(factoryAddr != address(0) && factoryAddr.code.length > 0, "POUR_LAUNCH:ZERO_FACTORY");
         require(launcher != address(0), "POUR_LAUNCH:ZERO_LAUNCHER");
 
-        address memeTokenImpl = LaunchFactory(payable(factoryAddr)).memeTokenImpl();
+        LaunchFactory factory = LaunchFactory(payable(factoryAddr));
+        address memeTokenImpl = factory.memeTokenImpl();
+        uint256 suffix = factory.vanitySuffix();
+        uint256 mask = factory.vanityMask();
         if (requestedUserSalt != bytes32(0)) {
-            bytes32 effectiveSalt = keccak256(abi.encodePacked(launcher, requestedUserSalt));
+            bytes32 effectiveSalt = _hashCreatorSalt(launcher, requestedUserSalt);
+            require(!factory.usedSalts(effectiveSalt), "POUR_LAUNCH:SALT_ALREADY_USED");
             predictedToken = VanityCloneLib.predictClone(memeTokenImpl, effectiveSalt, factoryAddr);
-            require(
-                VanityCloneLib.hasSuffix(
-                    predictedToken, VanityCloneLib.DEFAULT_VANITY_SUFFIX, VanityCloneLib.DEFAULT_VANITY_MASK
-                ),
-                "POUR_LAUNCH:INVALID_VANITY_SALT"
-            );
+            require(VanityCloneLib.hasSuffix(predictedToken, suffix, mask), "POUR_LAUNCH:INVALID_VANITY_SALT");
             return (requestedUserSalt, predictedToken);
         }
 
         for (uint256 i = 1; i <= MAX_SALT_NONCES; ++i) {
             userSalt = bytes32(i);
-            bytes32 effectiveSalt = keccak256(abi.encodePacked(launcher, userSalt));
+            bytes32 effectiveSalt = _hashCreatorSalt(launcher, userSalt);
             predictedToken = VanityCloneLib.predictClone(memeTokenImpl, effectiveSalt, factoryAddr);
-            if (VanityCloneLib.hasSuffix(
-                    predictedToken, VanityCloneLib.DEFAULT_VANITY_SUFFIX, VanityCloneLib.DEFAULT_VANITY_MASK
-                )) {
-                return (userSalt, predictedToken);
+            if (VanityCloneLib.hasSuffix(predictedToken, suffix, mask)) {
+                // Only query `usedSalts` on rare vanity suffix matches (~1 in 65,536 iterations).
+                // forge-lint: disable-next-line(calls-loop)
+                if (!factory.usedSalts(effectiveSalt)) {
+                    return (userSalt, predictedToken);
+                }
             }
         }
         revert("POUR_LAUNCH:VANITY_SALT_NOT_FOUND");
@@ -234,6 +237,7 @@ contract LaunchPour is Script {
             est.expectedPour =
                 _estimateSingleSidedBuyOut(qCfg, factory.FIXED_SUPPLY(), predictedToken < cfg.quoteAsset, netDirect);
             require(est.expectedPour > 0, "POUR_LAUNCH:ZERO_EXPECTED_POUR");
+            require(est.expectedPour <= factory.MAX_DEV_BUY_TOKENS(), "POUR_LAUNCH:DEV_BUY_EXCEEDS_CAP");
             uint256 directMin =
                 FullMath.mulDiv(est.expectedPour, BPS_DENOMINATOR - uint256(cfg.devBuySlippageBps), BPS_DENOMINATOR);
             est.minPourOut = cfg.minDevTokensOut > 0 ? cfg.minDevTokensOut : directMin;
@@ -270,17 +274,15 @@ contract LaunchPour is Script {
             FullMath.mulDiv(est.expectedKntq, BPS_DENOMINATOR - uint256(cfg.devBuySlippageBps), BPS_DENOMINATOR);
         require(est.minKntqOut > 0, "POUR_LAUNCH:ZERO_MIN_KNTQ_OUT");
 
-        uint256 netKntq = FullMath.mulDiv(est.expectedKntq, BPS_DENOMINATOR - uint256(cfg.totalFeeBps), BPS_DENOMINATOR);
-        est.expectedPour =
-            _estimateSingleSidedBuyOut(qCfg, factory.FIXED_SUPPLY(), predictedToken < cfg.quoteAsset, netKntq);
-        require(est.expectedPour > 0, "POUR_LAUNCH:ZERO_EXPECTED_POUR");
-
-        // Compute `minPourOut` from worst-case `minKntqOut` so Step (a) HYPE -> KNTQ slippage is built in.
+        // `devEst.minKntqOut` is the guaranteed KNTQ amount passed into `launch()` so Tx 3 cannot revert on 1-wei drift.
         uint256 netMinKntq =
             FullMath.mulDiv(est.minKntqOut, BPS_DENOMINATOR - uint256(cfg.totalFeeBps), BPS_DENOMINATOR);
-        uint256 pourAtMinKntq =
+        est.expectedPour =
             _estimateSingleSidedBuyOut(qCfg, factory.FIXED_SUPPLY(), predictedToken < cfg.quoteAsset, netMinKntq);
-        uint256 computedMin = FullMath.mulDiv(pourAtMinKntq, BPS_DENOMINATOR - 10, BPS_DENOMINATOR);
+        require(est.expectedPour > 0, "POUR_LAUNCH:ZERO_EXPECTED_POUR");
+        require(est.expectedPour <= factory.MAX_DEV_BUY_TOKENS(), "POUR_LAUNCH:DEV_BUY_EXCEEDS_CAP");
+
+        uint256 computedMin = FullMath.mulDiv(est.expectedPour, BPS_DENOMINATOR - 10, BPS_DENOMINATOR);
         est.minPourOut = cfg.minDevTokensOut > 0 ? cfg.minDevTokensOut : computedMin;
         require(est.minPourOut > 0, "POUR_LAUNCH:ZERO_MIN_POUR_OUT");
     }
@@ -337,28 +339,30 @@ contract LaunchPour is Script {
         }
 
         // Step (a): Pre-launch HYPE -> KNTQ swap before `$POUR` exists so nothing can be sniped.
-        uint256 atomicDevBuyKntq = cfg.devBuyQuote;
+        uint256 swappedKntq = 0;
         if (cfg.devBuyHype > 0) {
             address zapRouterAddr = LaunchHook(payable(cfg.hook)).zapRouter();
             // Broadcast deadline window tolerates minor validator timestamp drift.
             // forge-lint: disable-next-line(block-timestamp)
-            atomicDevBuyKntq = ZapRouter(payable(zapRouterAddr)).swapExactHypeToQuote{value: cfg.devBuyHype}(
+            swappedKntq = ZapRouter(payable(zapRouterAddr)).swapExactHypeToQuote{value: cfg.devBuyHype}(
                 cfg.quoteAsset, devEst.minKntqOut, HYPE_KNTQ_V4_FEE, block.timestamp + 300
             );
         }
 
-        // Step (b): Approve KNTQ and execute `launch()` with atomic `devBuyQuote` in the same tx as pool creation.
+        // Step (b): Approve guaranteed `minKntqOut` (never locally simulated swap output) so Tx 3 cannot revert on drift.
+        uint256 atomicDevBuyKntq = cfg.devBuyHype > 0 ? devEst.minKntqOut : cfg.devBuyQuote;
         if (atomicDevBuyKntq > 0) {
             IERC20(cfg.quoteAsset).approve(cfg.factory, atomicDevBuyKntq);
             params.devBuyQuote = atomicDevBuyKntq;
             params.minDevTokensOut = devEst.minPourOut;
         }
 
-        (token, poolId) = LaunchFactory(payable(cfg.factory)).launch(params);
+        LaunchFactory factory = LaunchFactory(payable(cfg.factory));
+        (token, poolId) = factory.launch(params);
         require(token == predictedToken, "POUR_LAUNCH:PREDICTED_TOKEN_MISMATCH");
         require(poolId == predictedPoolId, "POUR_LAUNCH:PREDICTED_POOL_ID_MISMATCH");
         require(
-            VanityCloneLib.hasSuffix(token, VanityCloneLib.DEFAULT_VANITY_SUFFIX, VanityCloneLib.DEFAULT_VANITY_MASK),
+            VanityCloneLib.hasSuffix(token, factory.vanitySuffix(), factory.vanityMask()),
             "POUR_LAUNCH:INVALID_VANITY_SALT"
         );
 
@@ -373,9 +377,12 @@ contract LaunchPour is Script {
         console2.log("Status:   LAUNCHED");
         console2.log("Token:   ", token);
         console2.log("PoolId:  ", vm.toString(poolId));
+        if (swappedKntq > 0) {
+            console2.log("Step (a) KNTQ acquired:   ", swappedKntq);
+        }
         if (atomicDevBuyKntq > 0) {
-            console2.log("Step (a) KNTQ acquired:", atomicDevBuyKntq);
-            console2.log("Step (b) Atomic dev buy $POUR:", devPourReceived);
+            console2.log("Step (b) KNTQ to launch():", atomicDevBuyKntq);
+            console2.log("Step (b) Atomic dev $POUR:", devPourReceived);
         }
         address buybackVault = address(LaunchHook(payable(cfg.hook)).pourBuybackVault());
         _logSetPourPoolNextStep(buybackVault, token, poolId);
@@ -463,6 +470,16 @@ contract LaunchPour is Script {
         }
     }
 
+    /// @dev Constant-memory equivalent of `keccak256(abi.encodePacked(who, userSalt))` to avoid loop MemoryOOG.
+    function _hashCreatorSalt(address who, bytes32 userSalt) internal pure returns (bytes32 effectiveSalt) {
+        assembly ("memory-safe") {
+            let ptr := mload(0x40)
+            mstore(ptr, shl(96, who))
+            mstore(add(ptr, 20), userSalt)
+            effectiveSalt := keccak256(ptr, 52)
+        }
+    }
+
     function _resolveWallet(string memory raw, address fallbackAddr, string memory zeroErr, string memory checksumErr)
         internal
         pure
@@ -525,12 +542,13 @@ contract LaunchPour is Script {
         console2.log("Dividend asset (KNTQ):", cfg.quoteAsset);
         console2.log("Anti-sniper:          ", cfg.antiSniperEnabled);
         console2.log("Step (a) HYPE -> KNTQ:");
-        console2.log("  POUR_DEV_BUY_HYPE:  ", cfg.devBuyHype);
-        console2.log("  Expected KNTQ out:  ", devEst.expectedKntq);
-        console2.log("  Min KNTQ out:       ", devEst.minKntqOut);
+        console2.log("  POUR_DEV_BUY_HYPE:      ", cfg.devBuyHype);
+        console2.log("  Expected KNTQ out:      ", devEst.expectedKntq);
+        console2.log("  Min KNTQ out (to launch):", devEst.minKntqOut);
         console2.log("Step (b) Atomic launch() devBuyQuote:");
-        console2.log("  Expected $POUR out: ", devEst.expectedPour);
-        console2.log("  Min $POUR out:      ", devEst.minPourOut);
+        console2.log("  devBuyQuote (minKntqOut):", cfg.devBuyHype > 0 ? devEst.minKntqOut : cfg.devBuyQuote);
+        console2.log("  Expected $POUR out:     ", devEst.expectedPour);
+        console2.log("  Min $POUR out:          ", devEst.minPourOut);
         console2.log("Dev buy slippage bps: ", uint256(cfg.devBuySlippageBps));
         console2.log("Marketing wallet:     ", cfg.marketingWallet, "(1500 bps)");
         console2.log("Treasury wallet:      ", cfg.treasuryWallet, "(1500 bps)");

@@ -8,7 +8,7 @@ import {
   getExplorerTxUrl,
 } from '@pour/shared';
 import { keepPreviousData, useQueryClient } from '@tanstack/react-query';
-import { Award, CheckCircle2, ExternalLink, Gift, Sparkles } from 'lucide-react';
+import { AlertTriangle, Award, CheckCircle2, ExternalLink, Gift, Sparkles } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { type Address, zeroAddress } from 'viem';
 import {
@@ -79,8 +79,13 @@ export function ArenaReferrerTable({
     },
   });
 
-  const { writeContractAsync, data: txHash, isPending: isWriting } = useWriteContract();
-  const { isLoading: isConfirming, isSuccess: isConfirmed } = useWalletFirstReceipt({
+  const { writeContractAsync, data: txHash, isPending: isWriting, reset: resetWrite } = useWriteContract();
+  const {
+    isLoading: isConfirming,
+    isSuccess: isConfirmed,
+    isError: isReceiptError,
+    error: receiptError,
+  } = useWalletFirstReceipt({
     hash: txHash,
     chainId: webConfig.chainId,
   });
@@ -112,6 +117,7 @@ export function ArenaReferrerTable({
 
   async function handleProposeTopReferrer(referrer: Address): Promise<void> {
     setClaimError(null);
+    resetWrite?.();
     if (!contractsReady) {
       setClaimError('Preview mode: proposals open once POUR contracts deploy on Elysium.');
       return;
@@ -140,6 +146,7 @@ export function ArenaReferrerTable({
 
   async function handleClaimPrize(): Promise<void> {
     setClaimError(null);
+    resetWrite?.();
     if (!contractsReady) {
       setClaimError('Preview mode: prize claims open once POUR contracts deploy on Elysium.');
       return;
@@ -334,29 +341,49 @@ export function ArenaReferrerTable({
             </div>
           )}
 
-          {txHash && (
-            <div
-              role="status"
-              className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2.5 text-xs font-semibold text-[var(--pour-positive)]"
-            >
-              <span className="inline-flex items-center gap-1.5">
-                <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>
-                  {activeActionLabel ?? 'Arena transaction'}{' '}
-                  {isConfirmed ? 'confirmed!' : 'pending...'}
-                </span>
-              </span>
-              <a
-                href={getExplorerTxUrl(txHash, webConfig.chainId)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 font-mono underline"
+          {txHash &&
+            (isReceiptError ? (
+              <div
+                role="alert"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs font-semibold text-[var(--pour-negative)]"
               >
-                <span>Explorer</span>
-                <ExternalLink className="h-3 w-3" aria-hidden="true" />
-              </a>
-            </div>
-          )}
+                <span className="inline-flex items-center gap-1.5">
+                  <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>{receiptError?.message ?? 'Arena transaction failed on-chain.'}</span>
+                </span>
+                <a
+                  href={getExplorerTxUrl(txHash, webConfig.chainId)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 font-mono underline"
+                >
+                  <span>Explorer</span>
+                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                </a>
+              </div>
+            ) : (
+              <div
+                role="status"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2.5 text-xs font-semibold text-[var(--pour-positive)]"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>
+                    {activeActionLabel ?? 'Arena transaction'}{' '}
+                    {isConfirmed ? 'confirmed!' : 'pending...'}
+                  </span>
+                </span>
+                <a
+                  href={getExplorerTxUrl(txHash, webConfig.chainId)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 font-mono underline"
+                >
+                  <span>Explorer</span>
+                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                </a>
+              </div>
+            ))}
         </div>
 
         <button

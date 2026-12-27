@@ -5,6 +5,8 @@ import { DEFAULT_LOW_GAS_ALERT_COOLDOWN_MS, DEFAULT_LOW_GAS_THRESHOLD_WEI } from
 export const DEFAULT_OPS_ALERT_COOLDOWN_MS = 15 * 60_000;
 export const DEFAULT_MAX_ALERTS_PER_MINUTE = 10;
 const GLOBAL_RATE_WINDOW_MS = 60_000;
+const MAX_OPS_BUCKETS = 500;
+const STALE_OPS_BUCKET_MS = 24 * 60 * 60_000;
 
 export interface AlerterLogger {
   warn(message: string): void;
@@ -42,7 +44,9 @@ export interface GasCheckResult {
 
 interface OpsAlertBucket {
   active: boolean;
-  lastSentAtMs: number;
+  lastSentAtMs: number | null;
+  lastFailedAtMs: number | null;
+  lastSeenAtMs: number;
   suppressedCount: number;
   lastMessage: string;
 }
@@ -108,10 +112,27 @@ export class LowGasAlerter {
     this.globalSendTimestamps.push(now);
   }
 
+  private pruneOpsBuckets(now: number): void {
+    if (this.opsBuckets.size <= MAX_OPS_BUCKETS) return;
+    const staleCutoff = now - STALE_OPS_BUCKET_MS;
+    for (const [k, bucket] of this.opsBuckets) {
+      if (!bucket.active || bucket.lastSeenAtMs < staleCutoff) {
+        this.opsBuckets.delete(k);
+      }
+    }
+    if (this.opsBuckets.size > MAX_OPS_BUCKETS) {
+      for (const k of this.opsBuckets.keys()) {
+        if (this.opsBuckets.size <= MAX_OPS_BUCKETS) break;
+        this.opsBuckets.delete(k);
+      }
+    }
+  }
+
   /**
    * Keyed rate-limited operational alert:
    * - Sends the first occurrence for `key` immediately (subject to global per-minute cap).
    * - Suppresses repeat alerts for `key` within `opsCooldownMs` (default 15 minutes), counting held-back events.
+   * - On failed Telegram delivery, retries after `failureBackoffMs` (60s) instead of waiting the full cooldown.
    * - Includes the held-back summary count on the next alert after the cooldown window elapses.
    */
   async sendOpsAlert(message: string, key?: string): Promise<boolean> {
@@ -120,7 +141,13 @@ export class LowGasAlerter {
     const existing = this.opsBuckets.get(resolvedKey);
 
     if (existing && existing.active) {
-      if (existing.lastSentAtMs > 0 && now - existing.lastSentAtMs < this.opsCooldownMs) {
+      existing.lastSeenAtMs = now;
+      if (existing.lastSentAtMs !== null && now - existing.lastSentAtMs < this.opsCooldownMs) {
+        existing.suppressedCount += 1;
+        existing.lastMessage = message;
+        return false;
+      }
+      if (existing.lastFailedAtMs !== null && now - existing.lastFailedAtMs < this.failureBackoffMs) {
         existing.suppressedCount += 1;
         existing.lastMessage = message;
         return false;
@@ -137,40 +164,72 @@ export class LowGasAlerter {
           : message;
 
       this.logger.warn(summary);
-      existing.lastSentAtMs = now;
-      existing.suppressedCount = 0;
       existing.lastMessage = message;
 
       if (this.dryRun || !this.telegramBotToken || !this.telegramChatId) {
+        existing.lastSentAtMs = now;
+        existing.lastFailedAtMs = null;
+        existing.suppressedCount = 0;
         return false;
       }
       this.recordGlobalSend(now);
-      return this.postTelegram(`[POUR Keeper Ops] ${summary}`);
+      const ok = await this.postTelegram(`[POUR Keeper Ops] ${summary}`);
+      if (ok) {
+        existing.lastSentAtMs = now;
+        existing.lastFailedAtMs = null;
+        existing.suppressedCount = 0;
+      } else {
+        existing.lastFailedAtMs = now;
+      }
+      return ok;
     }
 
     if (this.isGlobalCapReached(now)) {
       this.opsBuckets.set(resolvedKey, {
         active: true,
-        lastSentAtMs: 0,
+        lastSentAtMs: null,
+        lastFailedAtMs: null,
+        lastSeenAtMs: now,
         suppressedCount: 1,
         lastMessage: message,
       });
+      this.pruneOpsBuckets(now);
       return false;
     }
 
     this.logger.warn(message);
-    this.opsBuckets.set(resolvedKey, {
-      active: true,
-      lastSentAtMs: now,
-      suppressedCount: 0,
-      lastMessage: message,
-    });
-
     if (this.dryRun || !this.telegramBotToken || !this.telegramChatId) {
+      this.opsBuckets.set(resolvedKey, {
+        active: true,
+        lastSentAtMs: now,
+        lastFailedAtMs: null,
+        lastSeenAtMs: now,
+        suppressedCount: 0,
+        lastMessage: message,
+      });
+      this.pruneOpsBuckets(now);
       return false;
     }
+
+    const bucket: OpsAlertBucket = {
+      active: true,
+      lastSentAtMs: null,
+      lastFailedAtMs: null,
+      lastSeenAtMs: now,
+      suppressedCount: 0,
+      lastMessage: message,
+    };
+    this.opsBuckets.set(resolvedKey, bucket);
+    this.pruneOpsBuckets(now);
     this.recordGlobalSend(now);
-    return this.postTelegram(`[POUR Keeper Ops] ${message}`);
+    const ok = await this.postTelegram(`[POUR Keeper Ops] ${message}`);
+    if (ok) {
+      bucket.lastSentAtMs = now;
+      bucket.lastFailedAtMs = null;
+    } else {
+      bucket.lastFailedAtMs = now;
+    }
+    return ok;
   }
 
   /** Emits a single "resolved" notification when an active keyed alert condition clears. */
