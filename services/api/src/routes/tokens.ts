@@ -16,6 +16,7 @@ import type { FastifyInstance } from 'fastify';
 import { type Address, getAddress } from 'viem';
 import { z } from 'zod';
 import type { ApiConfig } from '../config.js';
+import { HOT_ROUTE_CACHE_CONTROL, type SingleFlightTtlCache } from '../cache.js';
 import { ApiError } from '../errors.js';
 import {
   IMAGE_UPLOAD_SIGNATURE_TTL_SECONDS,
@@ -30,6 +31,7 @@ export interface TokenRouteDeps {
   readonly config: ApiConfig;
   readonly repo: PourApiRepository;
   readonly now: () => number;
+  readonly readCache?: SingleFlightTtlCache;
 }
 
 const ListTokensQuerySchema = CursorPageQuerySchema.extend({
@@ -113,27 +115,37 @@ export function registerTokenRoutes(app: FastifyInstance, deps: TokenRouteDeps):
       query.filter === 'cto'
         ? deps.config.deployments.filter((d) => d.supportsCto).map((d) => d.id)
         : undefined;
-    const page = await deps.repo.listTokens({
-      ...query,
-      allowedDeployments,
-    });
-    const validated = TokenPageResponseSchema.parse(page);
+    const cacheKey = `tokens:${query.filter}:${query.sort}:${query.limit}:${query.cursor ?? ''}:${query.q ?? ''}`;
+    const load = async () =>
+      TokenPageResponseSchema.parse(
+        await deps.repo.listTokens({
+          ...query,
+          allowedDeployments,
+        }),
+      );
+    const validated = deps.readCache ? await deps.readCache.getOrLoad(cacheKey, load) : await load();
+    reply.header('Cache-Control', HOT_ROUTE_CACHE_CONTROL);
     return reply.code(200).send(validated);
   });
 
   app.get<{ Params: { addr: string } }>('/v1/tokens/:addr', async (request, reply) => {
     const addr = parseTokenAddressParam(request.params.addr);
-    const detail = await deps.repo.getTokenDetail(addr);
-    if (!detail) {
-      throw new ApiError(404, 'TOKEN_NOT_FOUND', `Token ${addr} was not found`);
-    }
-    return reply.code(200).send({
-      token: TokenSummarySchema.parse(detail.token),
-      metadata: detail.metadata ? TokenMetadataSchema.parse(detail.metadata) : null,
-      holderCount: detail.holderCount ?? 0,
-      recentSwaps: detail.recentSwaps,
-      recentConversions: detail.recentConversions,
-    });
+    const load = async () => {
+      const detail = await deps.repo.getTokenDetail(addr);
+      if (!detail) {
+        throw new ApiError(404, 'TOKEN_NOT_FOUND', `Token ${addr} was not found`);
+      }
+      return {
+        token: TokenSummarySchema.parse(detail.token),
+        metadata: detail.metadata ? TokenMetadataSchema.parse(detail.metadata) : null,
+        holderCount: detail.holderCount ?? 0,
+        recentSwaps: detail.recentSwaps,
+        recentConversions: detail.recentConversions,
+      };
+    };
+    const payload = deps.readCache ? await deps.readCache.getOrLoad(`token:${addr}`, load) : await load();
+    reply.header('Cache-Control', HOT_ROUTE_CACHE_CONTROL);
+    return reply.code(200).send(payload);
   });
 
   app.get<{ Params: { addr: string } }>('/v1/tokens/:addr/candles', async (request, reply) => {
@@ -267,6 +279,9 @@ export function registerTokenRoutes(app: FastifyInstance, deps: TokenRouteDeps):
         );
       }
 
+      deps.readCache?.delete(`token:${addr}`);
+      deps.readCache?.deleteByPrefix('tokens:');
+
       const versionTag = validated.sha256.slice(0, 12);
       return reply.code(200).send({
         token: addr,
@@ -361,6 +376,9 @@ export function registerTokenRoutes(app: FastifyInstance, deps: TokenRouteDeps):
           'Metadata update timestamp must be strictly newer than the existing metadata',
         );
       }
+
+      deps.readCache?.delete(`token:${addr}`);
+      deps.readCache?.deleteByPrefix('tokens:');
 
       return reply.code(200).send({
         token: addr,

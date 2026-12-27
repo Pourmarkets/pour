@@ -340,4 +340,105 @@ describe('0x...901d vanity salt reservation & stats routes', () => {
 
     await app.close();
   });
+
+  it('caps active unconsumed salt reservations to 3 per IP (429), frees slots when consumed, and enforces 4096-byte bodyLimit', async () => {
+    const nowSeconds = 1_700_000_000;
+    const now = () => nowSeconds;
+    const config = loadApiConfig({
+      NODE_ENV: 'test',
+      DATABASE_URL: 'postgres://pour:pour@localhost:5432/pour',
+      LAUNCH_FACTORY_ADDRESS: LAUNCH_FACTORY,
+      MEME_TOKEN_IMPLEMENTATION_ADDRESS: MEME_IMPL,
+      SALT_SIGNER_PRIVATE_KEY: SALT_SIGNER_PK,
+    });
+    const repo = new InMemoryApiRepository({ now });
+
+    // Pre-seed 5 deterministic salts so tests run fast without mining
+    let nonce = 1n;
+    for (let i = 0; i < 5; i += 1) {
+      const mined = mineVanitySalt({ implementation: MEME_IMPL, deployer: LAUNCH_FACTORY, startNonce: nonce });
+      nonce += BigInt(mined.iterations) + 1n;
+      await repo.upsertReservedSalt({
+        userSalt: mined.userSalt,
+        predictedAddress: mined.predictedAddress,
+        creatorAddress: null,
+        reservedAt: null,
+        reservationExpiresAt: null,
+        consumedTxHash: null,
+        createdAt: nowSeconds - 10 + i,
+      });
+    }
+
+    const { app } = buildApiApp({ config, repo, now });
+
+    const creators = [
+      getAddress('0x1000000000000000000000000000000000000001'),
+      getAddress('0x1000000000000000000000000000000000000002'),
+      getAddress('0x1000000000000000000000000000000000000003'),
+      getAddress('0x1000000000000000000000000000000000000004'),
+    ];
+
+    const reservedSalts: Hex[] = [];
+    for (let i = 0; i < 3; i += 1) {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/v1/salts/reserve',
+        remoteAddress: '198.51.100.77',
+        payload: { creator: creators[i]! },
+      });
+      expect(res.statusCode).toBe(200);
+      reservedSalts.push(res.json<{ userSalt: Hex }>().userSalt);
+    }
+
+    // 4th distinct creator from same IP is rejected with 429 SALT_IP_LIMIT_EXCEEDED
+    const blocked = await app.inject({
+      method: 'POST',
+      url: '/v1/salts/reserve',
+      remoteAddress: '198.51.100.77',
+      payload: { creator: creators[3]! },
+    });
+    expect(blocked.statusCode).toBe(429);
+    expect(blocked.json<{ error: { code: string } }>().error.code).toBe('SALT_IP_LIMIT_EXCEEDED');
+
+    // Idempotent reuse of an already-reserved creator on the same IP still succeeds
+    const reuse = await app.inject({
+      method: 'POST',
+      url: '/v1/salts/reserve',
+      remoteAddress: '198.51.100.77',
+      payload: { creator: creators[0]! },
+    });
+    expect(reuse.statusCode).toBe(200);
+    expect(reuse.json<{ userSalt: Hex }>().userSalt).toBe(reservedSalts[0]);
+
+    // A different IP is unaffected by the first IP's cap
+    const otherIp = await app.inject({
+      method: 'POST',
+      url: '/v1/salts/reserve',
+      remoteAddress: '198.51.100.88',
+      payload: { creator: creators[3]! },
+    });
+    expect(otherIp.statusCode).toBe(200);
+
+    // Consuming one of IP 1's salts on-chain immediately frees its IP slot
+    await repo.markSaltConsumed(reservedSalts[0]!, `0x${'ab'.repeat(32)}`);
+    const creator5 = getAddress('0x1000000000000000000000000000000000000005');
+    const freed = await app.inject({
+      method: 'POST',
+      url: '/v1/salts/reserve',
+      remoteAddress: '198.51.100.77',
+      payload: { creator: creator5 },
+    });
+    expect(freed.statusCode).toBe(200);
+
+    // Oversized body (>4096 bytes) rejected with 413 PAYLOAD_TOO_LARGE
+    const oversized = await app.inject({
+      method: 'POST',
+      url: '/v1/salts/reserve',
+      remoteAddress: '198.51.100.99',
+      payload: { creator: creator5, padding: 'a'.repeat(5000) },
+    });
+    expect(oversized.statusCode).toBe(413);
+
+    await app.close();
+  });
 });

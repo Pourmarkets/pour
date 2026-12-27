@@ -775,4 +775,102 @@ describe('ElysiumIndexer (~100 ms blocks adaptive ingester & reorg rollback)', (
     expect(res.fromBlock).toBe(100n);
     expect(res.toBlock).toBe(149n);
   });
+
+  it('narrows isLogLimitError to rate/log/block/response limit phrases and avoids collapsing batchSize to 50 on a single 429 at head', async () => {
+    expect(isLogLimitError(new Error('execution reverted: gas limit exceeded'))).toBe(false);
+    expect(isLogLimitError(new Error('payload size limit reached'))).toBe(false);
+    expect(isLogLimitError(new Error('rate limit exceeded'))).toBe(true);
+    expect(isLogLimitError(new Error('block range limit exceeded'))).toBe(true);
+    expect(isLogLimitError(new Error('response size limit exceeded'))).toBe(true);
+
+    const config = makeConfig({ START_BLOCK: '100', INDEXER_BATCH_SIZE: '1000' });
+    const store = new InMemoryIndexerStore();
+    const rpc: IndexerRpcClient = {
+      getBlockNumber() {
+        return Promise.resolve(104n); // span = 5 blocks (< batchSize = 1000)
+      },
+      getLogs() {
+        return Promise.reject(Object.assign(new Error('Too Many Requests'), { status: 429 }));
+      },
+      getBlock({ blockNumber }) {
+        return Promise.resolve({
+          number: blockNumber,
+          hash: hashFor(`b-${blockNumber}`),
+          parentHash: hashFor(`b-${blockNumber - 1n}`),
+          timestamp: 1_700_000_000 + Number(blockNumber - 100n),
+        });
+      },
+    };
+
+    const indexer = new ElysiumIndexer({
+      config,
+      rpc,
+      store,
+      retryOptions: { maxAttempts: 1, baseDelayMs: 1, maxDelayMs: 2 },
+    });
+
+    await expect(indexer.syncOnce()).rejects.toThrow(/Too Many Requests/i);
+    // Halves batchSize (1000 -> 500) rather than collapsing straight to 50 from small head span!
+    expect(indexer.currentBatchSize).toBe(500n);
+  });
+
+  it('walks sparse stored indexed_blocks across large gaps in handleReorg instead of decrementing 1-by-1', async () => {
+    const config = makeConfig({ START_BLOCK: '100', INDEXER_REORG_DEPTH: '5' });
+    const store = new InMemoryIndexerStore();
+
+    // Seed sparse stored blocks separated by 2000-block gaps (>> reorgDepth = 5)
+    for (const [blockNumber, tag] of [
+      [100n, 'canon-100'],
+      [2100n, 'canon-2100'],
+      [4100n, 'orphan-4100'],
+    ] as const) {
+      await store.applyBatch({
+        chainId: 99901,
+        headBlock: blockNumber,
+        finalizedBlock: 100n,
+        freshnessState: 'live',
+        blocks: [
+          {
+            blockNumber,
+            blockHash: hashFor(tag),
+            parentHash: hashFor(`parent-${blockNumber}`),
+            timestamp: 1_700_000_000 + Number(blockNumber),
+          },
+        ],
+        events: [],
+        tokenMetadata: new Map(),
+        quoteUsdPrices: new Map(),
+      });
+    }
+
+    const queriedBlocks: bigint[] = [];
+    const rpc: IndexerRpcClient = {
+      getBlockNumber: () => Promise.resolve(4100n),
+      getLogs: () => Promise.resolve([]),
+      getBlock({ blockNumber }) {
+        queriedBlocks.push(blockNumber);
+        const canonicalHash =
+          blockNumber === 4100n ? hashFor('new-canon-4100') : hashFor(`canon-${blockNumber}`);
+        return Promise.resolve({
+          number: blockNumber,
+          hash: canonicalHash,
+          parentHash: hashFor(`parent-${blockNumber}`),
+          timestamp: 1_700_000_000 + Number(blockNumber),
+        });
+      },
+    };
+
+    const indexer = new ElysiumIndexer({
+      config,
+      rpc,
+      store,
+      retryOptions: { maxAttempts: 1, baseDelayMs: 1, maxDelayMs: 2 },
+    });
+
+    const resumeFrom = await indexer.handleReorg(4100n);
+    expect(resumeFrom).toBe(2101n);
+    expect(queriedBlocks).toEqual([4100n, 2100n]);
+    expect(await store.getBlock(4100n)).toBeNull();
+    expect(await store.getBlock(2100n)).not.toBeNull();
+  });
 });

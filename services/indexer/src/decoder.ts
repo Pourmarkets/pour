@@ -345,6 +345,57 @@ export type DecodedPourEvent = EventEnvelope &
         };
       }
     | {
+        readonly kind: 'AssetSwapRecorded';
+        readonly args: {
+          readonly epoch: bigint;
+          readonly asset: Address;
+          readonly token: Address;
+          readonly buyer: Address;
+          readonly referrer: Address;
+          readonly buyQuoteVolume: bigint;
+          readonly buyHypeVolume: bigint;
+          readonly protocolFeeAsset: bigint;
+          readonly potContributionAsset: bigint;
+          readonly isCtoDayOne: boolean;
+        };
+      }
+    | {
+        readonly kind: 'ArenaAssetConverted';
+        readonly args: {
+          readonly epoch: bigint;
+          readonly asset: Address;
+          readonly assetIn: bigint;
+          readonly hypeOut: bigint;
+          readonly minHypeOut: bigint;
+          readonly isEmergency: boolean;
+        };
+      }
+    | {
+        readonly kind: 'AssetPotCredited';
+        readonly args: {
+          readonly asset: Address;
+          readonly amount: bigint;
+        };
+      }
+    | {
+        readonly kind: 'WinnerBuybackQueued';
+        readonly args: {
+          readonly epoch: bigint;
+          readonly winner: Address;
+          readonly quoteAsset: Address;
+          readonly hypeAmount: bigint;
+        };
+      }
+    | {
+        readonly kind: 'WinnerBuybackDispatched';
+        readonly args: {
+          readonly winner: Address;
+          readonly quoteAsset: Address;
+          readonly hypeSpent: bigint;
+          readonly quoteReceived: bigint;
+        };
+      }
+    | {
         readonly kind: 'PotFunded';
         readonly args: {
           readonly epoch: bigint;
@@ -961,6 +1012,67 @@ export function decodePourLog(
               protocolFeeHype: d.args.protocolFeeHype as bigint,
               potContributionHype: d.args.potContributionHype as bigint,
               isCtoDayOne: Boolean(d.args.isCtoDayOne),
+            },
+          };
+        case 'AssetSwapRecorded':
+          return {
+            ...envelope,
+            kind: 'AssetSwapRecorded',
+            args: {
+              epoch: d.args.epoch as bigint,
+              asset: getAddress(d.args.asset as Address),
+              token: getAddress(d.args.token as Address),
+              buyer: getAddress(d.args.buyer as Address),
+              referrer: getAddress(d.args.referrer as Address),
+              buyQuoteVolume: d.args.buyQuoteVolume as bigint,
+              buyHypeVolume: d.args.buyHypeVolume as bigint,
+              protocolFeeAsset: d.args.protocolFeeAsset as bigint,
+              potContributionAsset: d.args.potContributionAsset as bigint,
+              isCtoDayOne: Boolean(d.args.isCtoDayOne),
+            },
+          };
+        case 'ArenaAssetConverted':
+          return {
+            ...envelope,
+            kind: 'ArenaAssetConverted',
+            args: {
+              epoch: d.args.epoch as bigint,
+              asset: getAddress(d.args.asset as Address),
+              assetIn: d.args.assetIn as bigint,
+              hypeOut: d.args.hypeOut as bigint,
+              minHypeOut: d.args.minHypeOut as bigint,
+              isEmergency: Boolean(d.args.isEmergency),
+            },
+          };
+        case 'AssetPotCredited':
+          return {
+            ...envelope,
+            kind: 'AssetPotCredited',
+            args: {
+              asset: getAddress(d.args.asset as Address),
+              amount: d.args.amount as bigint,
+            },
+          };
+        case 'WinnerBuybackQueued':
+          return {
+            ...envelope,
+            kind: 'WinnerBuybackQueued',
+            args: {
+              epoch: d.args.epoch as bigint,
+              winner: getAddress(d.args.winner as Address),
+              quoteAsset: getAddress(d.args.quoteAsset as Address),
+              hypeAmount: d.args.hypeAmount as bigint,
+            },
+          };
+        case 'WinnerBuybackDispatched':
+          return {
+            ...envelope,
+            kind: 'WinnerBuybackDispatched',
+            args: {
+              winner: getAddress(d.args.winner as Address),
+              quoteAsset: getAddress(d.args.quoteAsset as Address),
+              hypeSpent: d.args.hypeSpent as bigint,
+              quoteReceived: d.args.quoteReceived as bigint,
             },
           };
         case 'PotFunded':

@@ -14,6 +14,7 @@ import { type ApiDbHandle, PostgresApiRepository, createApiDb } from './store.js
 import type { WsHub } from './ws.js';
 
 export * from './config.js';
+export * from './cache.js';
 export * from './errors.js';
 export * from './images.js';
 export * from './realtime.js';
@@ -111,12 +112,18 @@ export async function startApiService(
         })
       : null;
 
-  const socialNonceReader =
+  const fallbackSocialFeeVault =
     config.contracts.socialFeeVault !== zeroAddress
+      ? config.contracts.socialFeeVault
+      : (config.deployments.find((d) => d.contracts.socialFeeVault !== zeroAddress)?.contracts
+          .socialFeeVault ?? zeroAddress);
+
+  const socialNonceReader =
+    fallbackSocialFeeVault !== zeroAddress
       ? createViemSocialNonceReader({
           chainId: config.chainId,
           rpcUrl: config.rpcUrl,
-          socialFeeVault: config.contracts.socialFeeVault,
+          socialFeeVault: fallbackSocialFeeVault,
           publicClient,
         })
       : null;
@@ -141,9 +148,15 @@ export async function startApiService(
         })
       : null;
 
-  const ctoOnChainReader =
+  const fallbackCtoHook =
     config.contracts.launchHook !== zeroAddress
-      ? createViemCtoOnChainReader(publicClient, config.contracts.launchHook)
+      ? config.contracts.launchHook
+      : (config.deployments.find((d) => d.supportsCto && d.contracts.launchHook !== zeroAddress)?.contracts
+          .launchHook ?? zeroAddress);
+
+  const ctoOnChainReader =
+    fallbackCtoHook !== zeroAddress
+      ? createViemCtoOnChainReader(publicClient, fallbackCtoHook)
       : null;
 
   const rpcHealthCheck = async () => {

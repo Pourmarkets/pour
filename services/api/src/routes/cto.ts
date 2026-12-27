@@ -50,8 +50,9 @@ export interface CtoOnChainReader {
     tokenAddress: `0x${string}`;
     applicant: `0x${string}`;
     creator: `0x${string}`;
+    launchHook?: `0x${string}`;
   }): Promise<CtoApplicationChainCheck>;
-  getHookGovernance(): Promise<`0x${string}`>;
+  getHookGovernance(launchHook?: `0x${string}`): Promise<`0x${string}`>;
 }
 
 /** Creates a viem reader that batches CTO eligibility checks in one multicall against `LaunchHook` and `MemeToken`. */
@@ -59,13 +60,14 @@ export function createViemCtoOnChainReader(
   publicClient: PublicClient,
   launchHookAddress: Address,
 ): CtoOnChainReader {
-  const hook = getAddress(launchHookAddress);
+  const defaultHook = getAddress(launchHookAddress);
 
   return {
-    async checkApplicationEligibility({ tokenAddress, applicant, creator }) {
+    async checkApplicationEligibility({ tokenAddress, applicant, creator, launchHook }) {
       const token = getAddress(tokenAddress);
       const applicantAddr = getAddress(applicant);
       const creatorAddr = getAddress(creator);
+      const targetHook = launchHook ? getAddress(launchHook) : defaultHook;
 
       const [applicantBalanceWei, creatorBalanceWei, pendingResult] = await withRetry(() =>
         publicClient.multicall({
@@ -84,7 +86,7 @@ export function createViemCtoOnChainReader(
               args: [creatorAddr],
             },
             {
-              address: hook,
+              address: targetHook,
               abi: LAUNCH_HOOK_ABI,
               functionName: 'getPendingCtoTakeover',
               args: [token],
@@ -102,10 +104,11 @@ export function createViemCtoOnChainReader(
       };
     },
 
-    async getHookGovernance() {
+    async getHookGovernance(launchHook) {
+      const targetHook = launchHook ? getAddress(launchHook) : defaultHook;
       const governance = await withRetry(() =>
         publicClient.readContract({
-          address: hook,
+          address: targetHook,
           abi: LAUNCH_HOOK_ABI,
           functionName: 'governance',
         }),
@@ -316,12 +319,17 @@ export function registerCtoRoutes(app: FastifyInstance, deps: CtoRouteDeps): voi
       }
 
       const reader = requireCtoReader(deps.ctoOnChainReader);
+      const targetLaunchHook =
+        tokenDeployment.contracts.launchHook !== zeroAddress
+          ? getAddress(tokenDeployment.contracts.launchHook)
+          : undefined;
       let chainCheck: CtoApplicationChainCheck;
       try {
         chainCheck = await reader.checkApplicationEligibility({
           tokenAddress,
           applicant,
           creator: token.creator,
+          ...(targetLaunchHook ? { launchHook: targetLaunchHook } : {}),
         });
       } catch {
         throw new ApiError(503, 'CTO_ONCHAIN_UNAVAILABLE', 'Failed to verify CTO eligibility on-chain');
@@ -428,9 +436,17 @@ export function registerCtoRoutes(app: FastifyInstance, deps: CtoRouteDeps): voi
       }
 
       const reader = requireCtoReader(deps.ctoOnChainReader);
+      const tokenMeta = await deps.repo.getTokenCtoMeta(existing.tokenAddress);
+      const tokenDeployment = tokenMeta
+        ? getDeploymentById(deps.config.deployments, tokenMeta.deployment)
+        : undefined;
+      const targetLaunchHook =
+        tokenDeployment && tokenDeployment.contracts.launchHook !== zeroAddress
+          ? getAddress(tokenDeployment.contracts.launchHook)
+          : undefined;
       let governance: Address;
       try {
-        governance = getAddress(await reader.getHookGovernance());
+        governance = getAddress(await reader.getHookGovernance(targetLaunchHook));
       } catch {
         throw new ApiError(503, 'CTO_ONCHAIN_UNAVAILABLE', 'Failed to verify governance authority on-chain');
       }

@@ -5,6 +5,7 @@ import { type DeploymentHealth, sanitizeErrorMessage } from '@pour/shared';
 import Fastify, { type FastifyError, type FastifyInstance, type FastifyServerOptions } from 'fastify';
 import { ZodError } from 'zod';
 import type { ApiConfig } from './config.js';
+import { DEFAULT_HOT_ROUTE_CACHE_TTL_MS, SingleFlightTtlCache } from './cache.js';
 import { ApiError } from './errors.js';
 import { MAX_TOKEN_IMAGE_BYTES } from './images.js';
 import { registerArenaRoutes } from './routes/arena.js';
@@ -42,6 +43,7 @@ export interface BuildApiAppDeps {
   readonly rpcHealthCheck?: () => Promise<RpcHealthCheckResult>;
   readonly healthCacheTtlMs?: number;
   readonly healthzCacheTtlMs?: number;
+  readonly readCacheTtlMs?: number;
   readonly now?: () => number;
   readonly logger?: FastifyServerOptions['logger'];
 }
@@ -370,21 +372,28 @@ export function buildApiApp(deps: BuildApiAppDeps): BuiltApiApp {
       });
     });
 
-    registerStatsRoutes(app, { repo: deps.repo });
+    const readCacheTtlMs =
+      deps.readCacheTtlMs ?? (deps.config.nodeEnv === 'test' ? 0 : DEFAULT_HOT_ROUTE_CACHE_TTL_MS);
+    const readCache = new SingleFlightTtlCache({
+      ttlMs: readCacheTtlMs,
+      nowMs: getHealthNowMs,
+    });
+
+    registerStatsRoutes(app, { repo: deps.repo, readCache });
     registerFillerRoutes(app, {
       config: deps.config,
       repo: deps.repo,
       fillerOnChainReader: deps.fillerOnChainReader ?? null,
       now,
     });
-    registerTokenRoutes(app, { config: deps.config, repo: deps.repo, now });
+    registerTokenRoutes(app, { config: deps.config, repo: deps.repo, now, readCache });
     registerCtoRoutes(app, {
       config: deps.config,
       repo: deps.repo,
       ctoOnChainReader: deps.ctoOnChainReader ?? null,
       now,
     });
-    registerArenaRoutes(app, { repo: deps.repo });
+    registerArenaRoutes(app, { repo: deps.repo, readCache });
     registerSocialRoutes(app, {
       config: deps.config,
       repo: deps.repo,

@@ -413,4 +413,57 @@ describe('Live Fastify /ws WebSocket server integration', () => {
     await new Promise((r) => setTimeout(r, 30));
     await app.close();
   });
+
+  it('closes WebSocket with 1008 after 3 consecutive rate-limit violations and does not refresh clientAlive on rejected frames', async () => {
+    const hub = createWsHub({
+      maxMessagesPerWindow: 1,
+      messageWindowMs: 10_000,
+      heartbeatIntervalMs: 0,
+    });
+    const sock = new MockWebSocket();
+    hub.handleSocket(sock as unknown as WebSocket);
+
+    // 1st message allowed
+    sock.emit('message', Buffer.from(JSON.stringify({ type: 'ping' })));
+    expect(sock.sent[0]).toMatchObject({ type: 'pong' });
+    expect(sock.closeCode).toBeUndefined();
+
+    // 1st and 2nd rate-limit violations send error without closing yet
+    sock.emit('message', Buffer.from(JSON.stringify({ type: 'ping' })));
+    sock.emit('message', Buffer.from(JSON.stringify({ type: 'ping' })));
+    expect(sock.closeCode).toBeUndefined();
+    expect(hub.getClientCount()).toBe(1);
+
+    // 3rd consecutive rate-limit violation closes socket with 1008 and removes client
+    sock.emit('message', Buffer.from(JSON.stringify({ type: 'ping' })));
+    expect(sock.closeCode).toBe(1008);
+    expect(hub.getClientCount()).toBe(0);
+
+    // Rejected frames (invalid JSON / malformed command) must NOT keep a dead client alive past heartbeat
+    vi.useFakeTimers();
+    try {
+      const hbHub = createWsHub({
+        heartbeatIntervalMs: 1_000,
+        maxMessagesPerWindow: 30,
+      });
+      const deadSock = new MockWebSocket();
+      hbHub.handleSocket(deadSock as unknown as WebSocket);
+
+      // Tick 1: heartbeat sets clientAlive = false and pings
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(deadSock.closeCode).toBeUndefined();
+
+      // Client sends rejected garbage frames (must NOT flip clientAlive back to true)
+      deadSock.emit('message', Buffer.from('{bad-json'));
+      deadSock.emit('message', Buffer.from(JSON.stringify({ type: 'subscribe', channel: 'invalid' })));
+
+      // Tick 2: heartbeat closes socket with 1001 Heartbeat timeout
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(deadSock.closeCode).toBe(1001);
+      expect(hbHub.getClientCount()).toBe(0);
+      hbHub.closeAll();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

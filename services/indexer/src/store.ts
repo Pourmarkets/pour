@@ -321,6 +321,7 @@ export interface IndexerStore {
   getCursor(deploymentId?: string): Promise<DeploymentCursor | null>;
   getKnownPoolIds?(deploymentId?: string): Promise<ReadonlySet<Hex>>;
   getBlock(blockNumber: bigint): Promise<IndexedBlockRecord | null>;
+  getRecentBlocksAtOrBefore?(blockNumber: bigint, limit: number): Promise<readonly IndexedBlockRecord[]>;
   getEarliestBlockNumber(): Promise<bigint | null>;
   applyBatch(batch: IndexerBatchInput): Promise<void>;
   rollbackFromBlock(fromBlock: bigint, deploymentId?: string): Promise<void>;
@@ -368,11 +369,15 @@ function resolveEventTokenAddress(
     case 'SocialFeeClaimed':
     case 'ExpiredSocialFeeSwept':
     case 'HypeSwapRecorded':
+    case 'AssetSwapRecorded':
     case 'CtoTakeoverProposed':
     case 'CtoTakeoverVetoed':
     case 'CtoTakeoverCancelled':
     case 'CtoTakeoverExecuted':
       return getAddress(event.args.token);
+    case 'WinnerBuybackQueued':
+    case 'WinnerBuybackDispatched':
+      return getAddress(event.args.winner);
     case 'PoolFeeLowered':
     case 'PoolFeeLocked':
     case 'DevBuyBypassUpdated':
@@ -416,6 +421,9 @@ function extractEventIndexMeta(
       handleHash = event.args.handleHash.toLowerCase() as Hex;
       break;
     case 'HypeSwapRecorded':
+    case 'AssetSwapRecorded':
+    case 'ArenaAssetConverted':
+    case 'WinnerBuybackQueued':
     case 'PotFunded':
     case 'TokenWinnerProposed':
     case 'TopReferrerProposed':
@@ -444,6 +452,41 @@ function getQuotePrice(
 ): string {
   const normalized = getAddress(quoteAsset);
   return quoteUsdPrices.get(normalized) ?? (normalized === ELYSIUM_ADDRESSES.USDC ? '1' : fallback);
+}
+
+function parseDecimalToE18(raw: string | undefined | null): bigint {
+  if (!raw) return 0n;
+  const trimmed = raw.trim();
+  if (!/^\d+(?:\.\d+)?$/.test(trimmed)) return 0n;
+  const [whole, frac = ''] = trimmed.split('.');
+  const paddedFrac = frac.slice(0, 18).padEnd(18, '0');
+  return BigInt(whole!) * 10n ** 18n + BigInt(paddedFrac);
+}
+
+function parseQuoteUsdPricesFromState(
+  state: { readonly hypeUsdPrice?: string | null; readonly quoteUsdPricesJson?: string | null } | null | undefined,
+): Map<Address, string> {
+  const map = new Map<Address, string>([[ELYSIUM_ADDRESSES.USDC, '1']]);
+  if (state?.hypeUsdPrice && state.hypeUsdPrice.trim().length > 0) {
+    const normalized = normalizeDecimalString(state.hypeUsdPrice);
+    map.set(zeroAddress, normalized);
+    map.set(ELYSIUM_ADDRESSES.WHYPE, normalized);
+  }
+  if (state?.quoteUsdPricesJson) {
+    try {
+      const parsed = JSON.parse(state.quoteUsdPricesJson) as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        for (const [key, val] of Object.entries(parsed)) {
+          if (typeof val === 'string' && /^\d+(?:\.\d+)?$/.test(val.trim())) {
+            map.set(getAddress(key), normalizeDecimalString(val));
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed persisted quoteUsdPricesJson.
+    }
+  }
+  return map;
 }
 
 function createInitialTokenRecord(
@@ -741,10 +784,15 @@ function matchFramedSwapEvents(
   usedEventIds: Set<string>,
 ): {
   readonly feeEvent: Extract<DecodedPourEvent, { kind: 'SwapFeeRouted' | 'SwapFeeDeferred' }> | undefined;
-  readonly arenaEvent: Extract<DecodedPourEvent, { kind: 'HypeSwapRecorded' }> | undefined;
+  readonly arenaEvent: Extract<DecodedPourEvent, { kind: 'HypeSwapRecorded' | 'AssetSwapRecorded' }> | undefined;
   readonly zapEvent: Extract<DecodedPourEvent, { kind: 'ZapBuy' | 'ZapSell' }> | undefined;
   readonly nextConsumedEnd: number;
 } {
+  const isArenaSwapForToken = (
+    ev: DecodedPourEvent,
+  ): ev is Extract<DecodedPourEvent, { kind: 'HypeSwapRecorded' | 'AssetSwapRecorded' }> =>
+    (ev.kind === 'HypeSwapRecorded' || ev.kind === 'AssetSwapRecorded') && getAddress(ev.args.token) === token.address;
+
   const burnIdx = hasTrailingBuybackBurn(txEvents, swapIndex, poolId, token.address);
   if (burnIdx !== -1) {
     return {
@@ -778,7 +826,7 @@ function matchFramedSwapEvents(
   let feeIdx = -1;
   let feeEvent: Extract<DecodedPourEvent, { kind: 'SwapFeeRouted' | 'SwapFeeDeferred' }> | undefined;
   let arenaIdx = -1;
-  let arenaEvent: Extract<DecodedPourEvent, { kind: 'HypeSwapRecorded' }> | undefined;
+  let arenaEvent: Extract<DecodedPourEvent, { kind: 'HypeSwapRecorded' | 'AssetSwapRecorded' }> | undefined;
   let zapIdx = -1;
   let zapEvent: Extract<DecodedPourEvent, { kind: 'ZapBuy' | 'ZapSell' }> | undefined;
 
@@ -797,7 +845,7 @@ function matchFramedSwapEvents(
     usedEventIds.add(feeEvent.id);
     for (let j = lowerBound + 1; j < swapIndex; j += 1) {
       const ev = txEvents[j]!;
-      if (!usedEventIds.has(ev.id) && ev.kind === 'HypeSwapRecorded' && getAddress(ev.args.token) === token.address) {
+      if (!usedEventIds.has(ev.id) && isArenaSwapForToken(ev)) {
         arenaIdx = j;
         arenaEvent = ev;
         usedEventIds.add(ev.id);
@@ -813,7 +861,7 @@ function matchFramedSwapEvents(
         if (ev.kind === 'TokenBuybackBurned' && getAddress(ev.args.token) === token.address) {
           break;
         }
-        if (!usedEventIds.has(ev.id) && ev.kind === 'HypeSwapRecorded' && getAddress(ev.args.token) === token.address) {
+        if (!usedEventIds.has(ev.id) && isArenaSwapForToken(ev)) {
           arenaIdx = j;
           arenaEvent = ev;
           usedEventIds.add(ev.id);
@@ -838,10 +886,10 @@ function matchFramedSwapEvents(
       const nextIsBuyback = hasTrailingBuybackBurn(txEvents, nextSamePoolIdx, poolId, token.address) !== -1;
       if (!nextIsBuyback) {
         const feePos = candidateFeeIndices[0]!;
-        let matchingArena: Extract<DecodedPourEvent, { kind: 'HypeSwapRecorded' }> | undefined;
+        let matchingArena: Extract<DecodedPourEvent, { kind: 'HypeSwapRecorded' | 'AssetSwapRecorded' }> | undefined;
         for (let j = swapIndex + 1; j < feePos; j += 1) {
           const ev = txEvents[j]!;
-          if (!usedEventIds.has(ev.id) && ev.kind === 'HypeSwapRecorded' && getAddress(ev.args.token) === token.address) {
+          if (!usedEventIds.has(ev.id) && isArenaSwapForToken(ev)) {
             matchingArena = ev;
           }
         }
@@ -864,7 +912,7 @@ function matchFramedSwapEvents(
 
       for (let j = swapIndex + 1; j < feeIdx; j += 1) {
         const ev = txEvents[j]!;
-        if (!usedEventIds.has(ev.id) && ev.kind === 'HypeSwapRecorded' && getAddress(ev.args.token) === token.address) {
+        if (!usedEventIds.has(ev.id) && isArenaSwapForToken(ev)) {
           arenaIdx = j;
           arenaEvent = ev;
           usedEventIds.add(ev.id);
@@ -1112,7 +1160,10 @@ function processIncomingBatchEvents(
         creatorFee = baseFee - protocolFee;
       }
 
-      if (rawReferrer === zeroAddress && arenaEvent?.kind === 'HypeSwapRecorded') {
+      if (
+        rawReferrer === zeroAddress &&
+        (arenaEvent?.kind === 'HypeSwapRecorded' || arenaEvent?.kind === 'AssetSwapRecorded')
+      ) {
         rawReferrer = arenaEvent.args.referrer;
       }
       if (rawReferrer === zeroAddress && zapEvent && (zapEvent.kind === 'ZapBuy' || zapEvent.kind === 'ZapSell')) {
@@ -1123,7 +1174,10 @@ function processIncomingBatchEvents(
       const referrerFee = referrer !== null ? (protocolFee * REFERRAL_BPS) / PROTOCOL_FEE_BPS : 0n;
 
       let trader = event.args.sender;
-      if (arenaEvent?.kind === 'HypeSwapRecorded' && arenaEvent.args.buyer !== zeroAddress) {
+      if (
+        (arenaEvent?.kind === 'HypeSwapRecorded' || arenaEvent?.kind === 'AssetSwapRecorded') &&
+        arenaEvent.args.buyer !== zeroAddress
+      ) {
         trader = arenaEvent.args.buyer;
       } else if (zapEvent?.kind === 'ZapBuy') {
         trader = zapEvent.args.buyer;
@@ -1392,6 +1446,7 @@ function reduceArenaEvents(
   deploymentId: string,
   events: readonly DecodedPourEvent[],
   targetEpochs?: ReadonlySet<string>,
+  quoteUsdPrices?: ReadonlyMap<Address, string>,
 ): {
   readonly epochs: DailyArenaEpochRecord[];
   readonly entries: DailyArenaEntryRecord[];
@@ -1404,8 +1459,50 @@ function reduceArenaEvents(
   const refBuyerVolumes = new Map<string, bigint>();
   const countedRefBuyers = new Set<string>();
   const topBoards = new Map<string, Address[]>();
+  const hasProposedWinner = new Set<string>();
+
+  // Per-epoch HYPE and non-HYPE ERC-20 fee accumulators mirroring DailyArena.sol
+  const tokenHypeFees = new Map<string, bigint>();
+  const tokenAsset = new Map<string, Address>();
+  const tokenAssetFees = new Map<string, bigint>();
+  const refHypeFees = new Map<string, bigint>();
+  const refAssetFees = new Map<string, Map<Address, bigint>>();
+  const epochAssetConvertedIn = new Map<string, bigint>();
+  const epochAssetConvertedHype = new Map<string, bigint>();
+  const epochAssetImpliedRate = new Map<string, { quoteVol: bigint; hypeVol: bigint }>();
 
   const shouldInclude = (epochId: string): boolean => !targetEpochs || targetEpochs.has(epochId);
+
+  const hypeUsdE18 =
+    parseDecimalToE18(quoteUsdPrices?.get(zeroAddress)) ||
+    parseDecimalToE18(quoteUsdPrices?.get(ELYSIUM_ADDRESSES.WHYPE));
+
+  const convertAssetFeeToHypeWei = (epochId: string, asset: Address, rawAssetFee: bigint): bigint => {
+    if (rawAssetFee <= 0n) return 0n;
+    const eaKey = `${epochId}:${asset}`;
+    const cIn = epochAssetConvertedIn.get(eaKey) ?? 0n;
+    if (cIn > 0n) {
+      const cHype = epochAssetConvertedHype.get(eaKey) ?? 0n;
+      return (rawAssetFee * cHype) / cIn;
+    }
+    // Pre-conversion estimate so non-HYPE tokens/referrers show live weights and remain discoverable by keeper.
+    if (hypeUsdE18 > 0n && quoteUsdPrices) {
+      const assetUsdE18 = parseDecimalToE18(getQuotePrice(asset, quoteUsdPrices, '0'));
+      if (assetUsdE18 > 0n) {
+        const decimals = getAssetDecimals(asset);
+        const amt18 =
+          decimals <= 18
+            ? rawAssetFee * 10n ** BigInt(18 - decimals)
+            : rawAssetFee / 10n ** BigInt(decimals - 18);
+        return (amt18 * assetUsdE18) / hypeUsdE18;
+      }
+    }
+    const implied = epochAssetImpliedRate.get(eaKey);
+    if (implied && implied.quoteVol > 0n && implied.hypeVol > 0n) {
+      return (rawAssetFee * implied.hypeVol) / implied.quoteVol;
+    }
+    return 0n;
+  };
 
   const ensureEpoch = (epochId: string, updatedAt: number): DailyArenaEpochRecord => {
     let row = epochs.get(epochId);
@@ -1456,6 +1553,90 @@ function reduceArenaEvents(
     return row;
   };
 
+  const recomputeTokenEntry = (epochId: string, tokenAddr: Address, entry: DailyArenaEntryRecord): bigint => {
+    const tkKey = `${epochId}:${tokenAddr}`;
+    let totalHype = tokenHypeFees.get(tkKey) ?? 0n;
+    const asset = tokenAsset.get(tkKey);
+    if (asset) {
+      totalHype += convertAssetFeeToHypeWei(epochId, asset, tokenAssetFees.get(tkKey) ?? 0n);
+    }
+    entry.feesHype = totalHype.toString();
+    const newScore = computeTokenScore({
+      epochTokenFees: totalHype,
+      uniqueBuyers: BigInt(entry.uniqueParticipants),
+      isCtoDayOne: entry.isCtoBoost,
+    });
+    entry.score = newScore.toString();
+    return newScore;
+  };
+
+  const recomputeRefEntry = (epochId: string, refAddr: Address, entry: DailyArenaEntryRecord): bigint => {
+    const rkKey = `${epochId}:${refAddr}`;
+    let totalHype = refHypeFees.get(rkKey) ?? 0n;
+    const assetMap = refAssetFees.get(rkKey);
+    if (assetMap) {
+      for (const [asset, rawFees] of assetMap.entries()) {
+        totalHype += convertAssetFeeToHypeWei(epochId, asset, rawFees);
+      }
+    }
+    entry.feesHype = totalHype.toString();
+    const newScore = computeReferrerScore({
+      epochRefFees: totalHype,
+      uniqueUsers: BigInt(entry.uniqueParticipants),
+    });
+    entry.score = newScore.toString();
+    return newScore;
+  };
+
+  const recomputeLeadingToken = (epochId: string): void => {
+    const epochRow = epochs.get(epochId);
+    if (!epochRow || epochRow.finalized || hasProposedWinner.has(epochId)) return;
+    let bestToken: Address | null = null;
+    let bestScore = 0n;
+    for (const entry of entries.values()) {
+      if (entry.epoch !== epochId || entry.entryType !== 'token') continue;
+      const score = BigInt(entry.score);
+      if (score > bestScore) {
+        bestScore = score;
+        bestToken = entry.address;
+      }
+    }
+    epochRow.leadingToken = bestToken;
+    epochRow.leadingTokenScore = bestScore.toString();
+  };
+
+  const recordBuyerVolume = (
+    epochId: string,
+    tokenAddr: Address,
+    tokenEntry: DailyArenaEntryRecord,
+    buyerAddr: Address,
+    refAddr: Address,
+    refEntry: DailyArenaEntryRecord | null,
+    buyHypeVolume: bigint,
+  ): void => {
+    if (buyHypeVolume <= 0n || buyerAddr === zeroAddress) return;
+    const buyerKey = `${epochId}:${tokenAddr}:${buyerAddr}`;
+    if (!countedBuyers.has(buyerKey)) {
+      const nextVol = (buyerVolumes.get(buyerKey) ?? 0n) + buyHypeVolume;
+      buyerVolumes.set(buyerKey, nextVol);
+      if (nextVol >= MIN_BUYER_THRESHOLD) {
+        countedBuyers.add(buyerKey);
+        tokenEntry.uniqueParticipants += 1;
+      }
+    }
+    if (refEntry && refAddr !== zeroAddress && refAddr !== buyerAddr) {
+      const refBuyerKey = `${epochId}:${refAddr}:${buyerAddr}`;
+      if (!countedRefBuyers.has(refBuyerKey)) {
+        const nextRefVol = (refBuyerVolumes.get(refBuyerKey) ?? 0n) + buyHypeVolume;
+        refBuyerVolumes.set(refBuyerKey, nextRefVol);
+        if (nextRefVol >= MIN_BUYER_THRESHOLD) {
+          countedRefBuyers.add(refBuyerKey);
+          refEntry.uniqueParticipants += 1;
+        }
+      }
+    }
+  };
+
   for (const event of sorted) {
     switch (event.kind) {
       case 'HypeSwapRecorded': {
@@ -1468,58 +1649,116 @@ function reduceArenaEvents(
 
         const tokenAddr = getAddress(event.args.token);
         const tokenEntry = ensureEntry(epochId, 'token', tokenAddr, event.blockNumber);
-        tokenEntry.feesHype = (BigInt(tokenEntry.feesHype) + event.args.protocolFeeHype).toString();
+        const tkKey = `${epochId}:${tokenAddr}`;
+        tokenHypeFees.set(tkKey, (tokenHypeFees.get(tkKey) ?? 0n) + event.args.protocolFeeHype);
         tokenEntry.isCtoBoost = tokenEntry.isCtoBoost || event.args.isCtoDayOne;
         tokenEntry.lastBlockNumber = event.blockNumber;
 
         const buyerAddr = getAddress(event.args.buyer);
-        if (event.args.buyHypeVolume > 0n && buyerAddr !== zeroAddress) {
-          const buyerKey = `${epochId}:${tokenAddr}:${buyerAddr}`;
-          if (!countedBuyers.has(buyerKey)) {
-            const nextVol = (buyerVolumes.get(buyerKey) ?? 0n) + event.args.buyHypeVolume;
-            buyerVolumes.set(buyerKey, nextVol);
-            if (nextVol >= MIN_BUYER_THRESHOLD) {
-              countedBuyers.add(buyerKey);
-              tokenEntry.uniqueParticipants += 1;
-            }
-          }
-        }
-
-        const newTokenScore = computeTokenScore({
-          epochTokenFees: BigInt(tokenEntry.feesHype),
-          uniqueBuyers: BigInt(tokenEntry.uniqueParticipants),
-          isCtoDayOne: tokenEntry.isCtoBoost,
-        });
-        tokenEntry.score = newTokenScore.toString();
-
-        if (!epochRow.finalized && newTokenScore > BigInt(epochRow.leadingTokenScore)) {
-          epochRow.leadingToken = tokenAddr;
-          epochRow.leadingTokenScore = newTokenScore.toString();
-        }
-
         const refAddr = getAddress(event.args.referrer);
-        if (refAddr !== zeroAddress && refAddr !== buyerAddr) {
-          const refEntry = ensureEntry(epochId, 'referrer', refAddr, event.blockNumber);
-          refEntry.feesHype = (BigInt(refEntry.feesHype) + event.args.protocolFeeHype).toString();
+        const hasRef = refAddr !== zeroAddress && refAddr !== buyerAddr;
+        const refEntry = hasRef ? ensureEntry(epochId, 'referrer', refAddr, event.blockNumber) : null;
+        if (refEntry) {
+          const rkKey = `${epochId}:${refAddr}`;
+          refHypeFees.set(rkKey, (refHypeFees.get(rkKey) ?? 0n) + event.args.protocolFeeHype);
           refEntry.lastBlockNumber = event.blockNumber;
+        }
 
-          if (event.args.buyHypeVolume > 0n && buyerAddr !== zeroAddress) {
-            const refBuyerKey = `${epochId}:${refAddr}:${buyerAddr}`;
-            if (!countedRefBuyers.has(refBuyerKey)) {
-              const nextRefVol = (refBuyerVolumes.get(refBuyerKey) ?? 0n) + event.args.buyHypeVolume;
-              refBuyerVolumes.set(refBuyerKey, nextRefVol);
-              if (nextRefVol >= MIN_BUYER_THRESHOLD) {
-                countedRefBuyers.add(refBuyerKey);
-                refEntry.uniqueParticipants += 1;
-              }
+        recordBuyerVolume(epochId, tokenAddr, tokenEntry, buyerAddr, refAddr, refEntry, event.args.buyHypeVolume);
+
+        recomputeTokenEntry(epochId, tokenAddr, tokenEntry);
+        recomputeLeadingToken(epochId);
+        if (refEntry) {
+          recomputeRefEntry(epochId, refAddr, refEntry);
+        }
+        break;
+      }
+
+      case 'AssetSwapRecorded': {
+        const epochId = event.args.epoch.toString();
+        if (!shouldInclude(epochId)) break;
+
+        const epochRow = ensureEpoch(epochId, event.blockTimestamp);
+        epochRow.updatedAt = event.blockTimestamp;
+
+        const assetAddr = getAddress(event.args.asset);
+        const tokenAddr = getAddress(event.args.token);
+        const tokenEntry = ensureEntry(epochId, 'token', tokenAddr, event.blockNumber);
+        const tkKey = `${epochId}:${tokenAddr}`;
+        if (!tokenAsset.has(tkKey) && assetAddr !== zeroAddress) {
+          tokenAsset.set(tkKey, assetAddr);
+        }
+        if (event.args.protocolFeeAsset > 0n) {
+          tokenAssetFees.set(tkKey, (tokenAssetFees.get(tkKey) ?? 0n) + event.args.protocolFeeAsset);
+        }
+        tokenEntry.isCtoBoost = tokenEntry.isCtoBoost || event.args.isCtoDayOne;
+        tokenEntry.lastBlockNumber = event.blockNumber;
+
+        if (event.args.buyQuoteVolume > 0n && event.args.buyHypeVolume > 0n) {
+          const eaKey = `${epochId}:${assetAddr}`;
+          const prev = epochAssetImpliedRate.get(eaKey) ?? { quoteVol: 0n, hypeVol: 0n };
+          epochAssetImpliedRate.set(eaKey, {
+            quoteVol: prev.quoteVol + event.args.buyQuoteVolume,
+            hypeVol: prev.hypeVol + event.args.buyHypeVolume,
+          });
+        }
+
+        const buyerAddr = getAddress(event.args.buyer);
+        const refAddr = getAddress(event.args.referrer);
+        const hasRef = refAddr !== zeroAddress && refAddr !== buyerAddr;
+        const refEntry = hasRef ? ensureEntry(epochId, 'referrer', refAddr, event.blockNumber) : null;
+        if (refEntry) {
+          if (event.args.protocolFeeAsset > 0n) {
+            const rkKey = `${epochId}:${refAddr}`;
+            let assetMap = refAssetFees.get(rkKey);
+            if (!assetMap) {
+              assetMap = new Map<Address, bigint>();
+              refAssetFees.set(rkKey, assetMap);
+            }
+            assetMap.set(assetAddr, (assetMap.get(assetAddr) ?? 0n) + event.args.protocolFeeAsset);
+          }
+          refEntry.lastBlockNumber = event.blockNumber;
+        }
+
+        recordBuyerVolume(epochId, tokenAddr, tokenEntry, buyerAddr, refAddr, refEntry, event.args.buyHypeVolume);
+
+        recomputeTokenEntry(epochId, tokenAddr, tokenEntry);
+        recomputeLeadingToken(epochId);
+        if (refEntry) {
+          recomputeRefEntry(epochId, refAddr, refEntry);
+        }
+        break;
+      }
+
+      case 'ArenaAssetConverted': {
+        const epochId = event.args.epoch.toString();
+        if (!shouldInclude(epochId)) break;
+
+        const epochRow = ensureEpoch(epochId, event.blockTimestamp);
+        epochRow.potHype = (BigInt(epochRow.potHype) + event.args.hypeOut).toString();
+        epochRow.updatedAt = event.blockTimestamp;
+
+        const assetAddr = getAddress(event.args.asset);
+        const eaKey = `${epochId}:${assetAddr}`;
+        epochAssetConvertedIn.set(eaKey, (epochAssetConvertedIn.get(eaKey) ?? 0n) + event.args.assetIn);
+        epochAssetConvertedHype.set(eaKey, (epochAssetConvertedHype.get(eaKey) ?? 0n) + event.args.hypeOut);
+
+        for (const entry of entries.values()) {
+          if (entry.epoch !== epochId) continue;
+          if (entry.entryType === 'token') {
+            if (tokenAsset.get(`${epochId}:${entry.address}`) === assetAddr) {
+              recomputeTokenEntry(epochId, entry.address, entry);
+              entry.lastBlockNumber = event.blockNumber;
+            }
+          } else {
+            const assetMap = refAssetFees.get(`${epochId}:${entry.address}`);
+            if (assetMap && assetMap.has(assetAddr)) {
+              recomputeRefEntry(epochId, entry.address, entry);
+              entry.lastBlockNumber = event.blockNumber;
             }
           }
-
-          refEntry.score = computeReferrerScore({
-            epochRefFees: BigInt(refEntry.feesHype),
-            uniqueUsers: BigInt(refEntry.uniqueParticipants),
-          }).toString();
         }
+        recomputeLeadingToken(epochId);
         break;
       }
 
@@ -1544,6 +1783,7 @@ function reduceArenaEvents(
       case 'TokenWinnerProposed': {
         const epochId = event.args.epoch.toString();
         if (!shouldInclude(epochId)) break;
+        hasProposedWinner.add(epochId);
         const epochRow = ensureEpoch(epochId, event.blockTimestamp);
         epochRow.leadingToken = getAddress(event.args.token);
         epochRow.leadingTokenScore = event.args.score.toString();
@@ -1667,6 +1907,8 @@ function collectAffectedScopes(events: readonly DecodedPourEvent[]): {
         handles.add(event.args.handleHash.toLowerCase() as Hex);
         break;
       case 'HypeSwapRecorded':
+      case 'AssetSwapRecorded':
+      case 'ArenaAssetConverted':
       case 'PotFunded':
       case 'TokenWinnerProposed':
       case 'TopReferrerProposed':
@@ -1811,6 +2053,15 @@ export class InMemoryIndexerStore implements IndexerStore {
 
   getBlock(blockNumber: bigint): Promise<IndexedBlockRecord | null> {
     return Promise.resolve(this.blocks.get(blockNumber) ?? null);
+  }
+
+  getRecentBlocksAtOrBefore(blockNumber: bigint, limit: number): Promise<readonly IndexedBlockRecord[]> {
+    if (limit <= 0) return Promise.resolve([]);
+    const rows = [...this.blocks.values()]
+      .filter((b) => b.blockNumber <= blockNumber)
+      .sort((a, b) => (a.blockNumber > b.blockNumber ? -1 : a.blockNumber < b.blockNumber ? 1 : 0))
+      .slice(0, limit);
+    return Promise.resolve(rows);
   }
 
   getKnownPoolIds(deploymentId: string = DEFAULT_DEPLOYMENT_ID): Promise<ReadonlySet<Hex>> {
@@ -1964,7 +2215,7 @@ export class InMemoryIndexerStore implements IndexerStore {
           epochEvents.push(entry.event);
         }
       }
-      const reduced = reduceArenaEvents(deploymentId, epochEvents, epochs);
+      const reduced = reduceArenaEvents(deploymentId, epochEvents, epochs, batch.quoteUsdPrices);
       for (const row of reduced.epochs) {
         this.dailyArenaEpochs.set(arenaEpochMapKey(deploymentId, row.epoch), row);
       }
@@ -2142,6 +2393,7 @@ export class InMemoryIndexerStore implements IndexerStore {
     }
 
     // Rebuild affected DailyArena epochs & entries from remaining events per deployment
+    const stateQuoteUsdPrices = parseQuoteUsdPricesFromState(this.state);
     if (epochs.size > 0) {
       for (const dep of rebuildDeps) {
         for (const epochNum of epochs) {
@@ -2161,7 +2413,7 @@ export class InMemoryIndexerStore implements IndexerStore {
             remainingEpochEvents.push(entry.event);
           }
         }
-        const reduced = reduceArenaEvents(dep, remainingEpochEvents, epochs);
+        const reduced = reduceArenaEvents(dep, remainingEpochEvents, epochs, stateQuoteUsdPrices);
         for (const row of reduced.epochs) {
           this.dailyArenaEpochs.set(arenaEpochMapKey(dep, row.epoch), row);
         }
@@ -2217,6 +2469,20 @@ export class InMemoryIndexerStore implements IndexerStore {
         token.priceQuote = latestSwap.priceQuote;
         token.priceUsd = latestSwap.priceUsd;
         token.marketCapUsd = multiplyDecimals(latestSwap.priceUsd, FIXED_SUPPLY_WHOLE_TOKENS, 18);
+      } else if (BigInt(rebuiltState.sqrtPriceX96) > 0n) {
+        const quoteDecimals = getAssetDecimals(token.quoteAsset);
+        const quotePriceUsd = getQuotePrice(token.quoteAsset, stateQuoteUsdPrices, '0');
+        const priceQuote = computeSwapPriceQuote({
+          sqrtPriceX96: BigInt(rebuiltState.sqrtPriceX96),
+          amountToken: 0n,
+          amountQuote: 0n,
+          tokenIsCurrency0: token.tokenIsCurrency0,
+          quoteDecimals,
+        });
+        const priceUsd = multiplyDecimals(priceQuote, quotePriceUsd, 18);
+        token.priceQuote = priceQuote;
+        token.priceUsd = priceUsd;
+        token.marketCapUsd = multiplyDecimals(priceUsd, FIXED_SUPPLY_WHOLE_TOKENS, 18);
       } else {
         token.priceQuote = '0';
         token.priceUsd = '0';
@@ -2360,13 +2626,17 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
     const candidateAddrs = candidateRows.map((row) => getAddress(row.address));
     const sums = new Map<Address, string>();
     for (const addrChunk of chunkArray(candidateAddrs)) {
-      const recentSwaps = await tx
-        .select({ tokenAddress: swaps.tokenAddress, volumeUsd: swaps.volumeUsd })
+      const recentSums = await tx
+        .select({
+          tokenAddress: swaps.tokenAddress,
+          totalVolumeUsd: sql<string>`coalesce(sum(${swaps.volumeUsd}), 0)::text`,
+        })
         .from(swaps)
-        .where(and(inArray(swaps.tokenAddress, addrChunk), gte(swaps.blockTimestamp, cutoff24h)));
-      for (const row of recentSwaps) {
+        .where(and(inArray(swaps.tokenAddress, addrChunk), gte(swaps.blockTimestamp, cutoff24h)))
+        .groupBy(swaps.tokenAddress);
+      for (const row of recentSums) {
         const addr = getAddress(row.tokenAddress);
-        sums.set(addr, addDecimals(sums.get(addr) ?? '0', row.volumeUsd));
+        sums.set(addr, addDecimals(sums.get(addr) ?? '0', normalizeDecimalString(row.totalVolumeUsd)));
       }
     }
 
@@ -2584,6 +2854,23 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
     };
   }
 
+  async getRecentBlocksAtOrBefore(blockNumber: bigint, limit: number): Promise<readonly IndexedBlockRecord[]> {
+    if (limit <= 0) return [];
+    const rows = await this.db
+      .select()
+      .from(indexedBlocks)
+      .where(lte(indexedBlocks.blockNumber, blockNumber))
+      .orderBy(desc(indexedBlocks.blockNumber))
+      .limit(limit);
+    return rows.map((row) => ({
+      blockNumber: row.blockNumber,
+      blockHash: row.blockHash as Hex,
+      parentHash: row.parentHash as Hex,
+      timestamp: row.timestamp,
+      finalized: row.finalized,
+    }));
+  }
+
   async getEarliestBlockNumber(): Promise<bigint | null> {
     const [row] = await this.db
       .select({ blockNumber: indexedBlocks.blockNumber })
@@ -2796,14 +3083,20 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
         }
         if (swapTouchedTokens.size > 0) {
           const cutoff24h = headTimestamp - 86_400;
-          const recentSwaps = await tx
-            .select({ tokenAddress: swaps.tokenAddress, volumeUsd: swaps.volumeUsd })
-            .from(swaps)
-            .where(and(inArray(swaps.tokenAddress, [...swapTouchedTokens]), gte(swaps.blockTimestamp, cutoff24h)));
           const sums = new Map<Address, string>();
-          for (const r of recentSwaps) {
-            const addr = getAddress(r.tokenAddress);
-            sums.set(addr, addDecimals(sums.get(addr) ?? '0', r.volumeUsd));
+          for (const addrChunk of chunkArray([...swapTouchedTokens])) {
+            const recentSums = await tx
+              .select({
+                tokenAddress: swaps.tokenAddress,
+                totalVolumeUsd: sql<string>`coalesce(sum(${swaps.volumeUsd}), 0)::text`,
+              })
+              .from(swaps)
+              .where(and(inArray(swaps.tokenAddress, addrChunk), gte(swaps.blockTimestamp, cutoff24h)))
+              .groupBy(swaps.tokenAddress);
+            for (const r of recentSums) {
+              const addr = getAddress(r.tokenAddress);
+              sums.set(addr, addDecimals(sums.get(addr) ?? '0', normalizeDecimalString(r.totalVolumeUsd)));
+            }
           }
           for (const addr of swapTouchedTokens) {
             const t = tokensByAddress.get(addr);
@@ -3020,6 +3313,7 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
             deploymentId,
             rows.map((r) => deserializeEvent(r.payloadJson)),
             epochs,
+            batch.quoteUsdPrices,
           );
           for (const epochChunk of chunkArray(reduced.epochs)) {
             await tx.insert(dailyArenaEpochs).values(epochChunk);
@@ -3247,6 +3541,9 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
         }
       }
 
+      const [currentStateRow] = await tx.select().from(indexerState).where(eq(indexerState.id, 1)).limit(1);
+      const stateQuoteUsdPrices = parseQuoteUsdPricesFromState(currentStateRow);
+
       if (epochs.size > 0) {
         const epochList = [...epochs];
         for (const dep of rebuildDeps) {
@@ -3270,6 +3567,7 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
             dep,
             remainingRows.map((r) => deserializeEvent(r.payloadJson)),
             epochs,
+            stateQuoteUsdPrices,
           );
           for (const epochChunk of chunkArray(reduced.epochs)) {
             await tx.insert(dailyArenaEpochs).values(epochChunk);
@@ -3311,27 +3609,39 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
           .limit(1);
 
         const cutoff24h = newHeadTs - 86_400;
-        const recentSwaps = await tx
-          .select({ volumeUsd: swaps.volumeUsd })
+        const [volAgg] = await tx
+          .select({ totalVolumeUsd: sql<string>`coalesce(sum(${swaps.volumeUsd}), 0)::text` })
           .from(swaps)
           .where(and(eq(swaps.tokenAddress, tokenAddr), gte(swaps.blockTimestamp, cutoff24h)));
-        let vol24h = '0';
-        for (const r of recentSwaps) {
-          vol24h = addDecimals(vol24h, r.volumeUsd);
-        }
+        const vol24h = normalizeDecimalString(volAgg?.totalVolumeUsd ?? '0');
 
-        const remainingDivs = await tx
-          .select({ amountUsd: dividendConversions.amountUsd })
+        const [divAgg] = await tx
+          .select({ totalDividendsUsd: sql<string>`coalesce(sum(${dividendConversions.amountUsd}), 0)::text` })
           .from(dividendConversions)
           .where(eq(dividendConversions.tokenAddress, tokenAddr));
-        let divUsd = '0';
-        for (const r of remainingDivs) {
-          divUsd = addDecimals(divUsd, r.amountUsd);
-        }
+        const divUsd = normalizeDecimalString(divAgg?.totalDividendsUsd ?? '0');
 
-        const priceQuote = latestSwap?.priceQuote ?? '0';
-        const priceUsd = latestSwap?.priceUsd ?? '0';
-        const marketCapUsd = latestSwap ? multiplyDecimals(priceUsd, FIXED_SUPPLY_WHOLE_TOKENS, 18) : '0';
+        let priceQuote = '0';
+        let priceUsd = '0';
+        let marketCapUsd = '0';
+        if (latestSwap) {
+          priceQuote = latestSwap.priceQuote;
+          priceUsd = latestSwap.priceUsd;
+          marketCapUsd = multiplyDecimals(priceUsd, FIXED_SUPPLY_WHOLE_TOKENS, 18);
+        } else if (BigInt(rebuiltState.sqrtPriceX96) > 0n) {
+          const quoteAssetAddr = getAddress(row.quoteAsset);
+          const quoteDecimals = getAssetDecimals(quoteAssetAddr);
+          const quotePriceUsd = getQuotePrice(quoteAssetAddr, stateQuoteUsdPrices, '0');
+          priceQuote = computeSwapPriceQuote({
+            sqrtPriceX96: BigInt(rebuiltState.sqrtPriceX96),
+            amountToken: 0n,
+            amountQuote: 0n,
+            tokenIsCurrency0: row.tokenIsCurrency0,
+            quoteDecimals,
+          });
+          priceUsd = multiplyDecimals(priceQuote, quotePriceUsd, 18);
+          marketCapUsd = multiplyDecimals(priceUsd, FIXED_SUPPLY_WHOLE_TOKENS, 18);
+        }
 
         await tx
           .update(tokens)

@@ -11,6 +11,7 @@ import {
   UnclaimedXVaultSchema,
   buildClaimAttestationTypedData,
   createCursorPageSchema,
+  getDeploymentById,
   hashXHandle,
   normalizeXHandle,
   withRetry,
@@ -215,7 +216,7 @@ export interface XOAuthClient {
 }
 
 export interface SocialNonceReader {
-  getNonce(handleHash: Hex): Promise<bigint>;
+  getNonce(handleHash: Hex, socialFeeVault?: Address): Promise<bigint>;
 }
 
 export interface CreateXOAuthClientOptions {
@@ -348,10 +349,11 @@ export function createViemSocialNonceReader(params: {
     });
 
   return {
-    async getNonce(handleHash: Hex): Promise<bigint> {
+    async getNonce(handleHash: Hex, socialFeeVault?: Address): Promise<bigint> {
+      const targetVault = socialFeeVault ? getAddress(socialFeeVault) : params.socialFeeVault;
       return withRetry(() =>
         client.readContract({
-          address: params.socialFeeVault,
+          address: targetVault,
           abi: SOCIAL_FEE_VAULT_ABI,
           functionName: 'nonces',
           args: [handleHash],
@@ -404,6 +406,7 @@ export function registerSocialRoutes(app: FastifyInstance, deps: SocialRouteDeps
   app.post(
     '/v1/social/oauth/start',
     {
+      bodyLimit: 4096,
       config: {
         rateLimit: {
           max: 20,
@@ -418,12 +421,15 @@ export function registerSocialRoutes(app: FastifyInstance, deps: SocialRouteDeps
         throw new ApiError(400, 'INVALID_RECIPIENT', 'Recipient cannot be the zero address');
       }
 
+      const hasSocialVault =
+        deps.config.contracts.socialFeeVault !== zeroAddress ||
+        deps.config.deployments.some((d) => d.contracts.socialFeeVault !== zeroAddress);
       if (
         !deps.config.xClientId ||
         !deps.config.xClientSecret ||
         !deps.config.xRedirectUri ||
         !deps.config.attestorPrivateKey ||
-        deps.config.contracts.socialFeeVault === zeroAddress ||
+        !hasSocialVault ||
         !deps.xOAuthClient ||
         !deps.socialNonceReader
       ) {
@@ -457,6 +463,7 @@ export function registerSocialRoutes(app: FastifyInstance, deps: SocialRouteDeps
   app.post(
     '/v1/social/claim-attestation',
     {
+      bodyLimit: 4096,
       config: {
         rateLimit: {
           max: 20,
@@ -476,9 +483,18 @@ export function registerSocialRoutes(app: FastifyInstance, deps: SocialRouteDeps
         throw new ApiError(400, 'INVALID_TOKEN', 'Token cannot be the zero address');
       }
 
+      const tokenMeta = await deps.repo.getTokenCtoMeta(token);
+      const tokenDeployment = tokenMeta
+        ? getDeploymentById(deps.config.deployments, tokenMeta.deployment)
+        : undefined;
+      const verifyingContract =
+        tokenDeployment && tokenDeployment.contracts.socialFeeVault !== zeroAddress
+          ? getAddress(tokenDeployment.contracts.socialFeeVault)
+          : deps.config.contracts.socialFeeVault;
+
       if (
         !deps.config.attestorPrivateKey ||
-        deps.config.contracts.socialFeeVault === zeroAddress ||
+        verifyingContract === zeroAddress ||
         !deps.xOAuthClient ||
         !deps.socialNonceReader ||
         !deps.config.xRedirectUri
@@ -528,7 +544,7 @@ export function registerSocialRoutes(app: FastifyInstance, deps: SocialRouteDeps
 
       let nonce: bigint;
       try {
-        nonce = await deps.socialNonceReader.getNonce(handleHash);
+        nonce = await deps.socialNonceReader.getNonce(handleHash, verifyingContract);
       } catch {
         throw new ApiError(503, 'NONCE_READ_UNAVAILABLE', 'Failed to read SocialFeeVault nonce from chain');
       }
@@ -538,7 +554,7 @@ export function registerSocialRoutes(app: FastifyInstance, deps: SocialRouteDeps
 
       const typedData = buildClaimAttestationTypedData({
         chainId: deps.config.chainId,
-        verifyingContract: deps.config.contracts.socialFeeVault,
+        verifyingContract,
         token,
         handleHash,
         xUserId: xUserIdBig,

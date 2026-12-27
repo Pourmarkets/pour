@@ -248,4 +248,129 @@ describe('decodePourLog', () => {
       ),
     ).toBeNull();
   });
+
+  it('decodes all five v5 multi-asset and winner-buyback DailyArena events accurately', () => {
+    const quoteAsset = getAddress('0x0000000000000000000000000000000000000abc');
+    const buyer = getAddress('0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+    const referrer = getAddress('0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
+
+    const assetSwapTopics = encodeEventTopics({
+      abi: DAILY_ARENA_ABI,
+      eventName: 'AssetSwapRecorded',
+      args: { epoch: 20500n, asset: quoteAsset, token: TOKEN },
+    });
+    const assetSwapData = encodeAbiParameters(
+      parseAbiParameters(
+        'address buyer, address referrer, uint256 buyQuoteVolume, uint256 buyHypeVolume, uint256 protocolFeeAsset, uint256 potContributionAsset, bool isCtoDayOne',
+      ),
+      [buyer, referrer, 500_000_000n, 300_000_000_000_000_000n, 1_000_000n, 200_000n, true],
+    );
+    const assetSwap = decodePourLog(
+      makeLog(CONTRACTS.dailyArena, assetSwapTopics, assetSwapData, 20),
+      CONTRACTS,
+      1_700_000_200,
+    );
+    expect(assetSwap?.kind).toBe('AssetSwapRecorded');
+    if (assetSwap?.kind === 'AssetSwapRecorded') {
+      expect(assetSwap.args).toEqual({
+        epoch: 20500n,
+        asset: quoteAsset,
+        token: TOKEN,
+        buyer,
+        referrer,
+        buyQuoteVolume: 500_000_000n,
+        buyHypeVolume: 300_000_000_000_000_000n,
+        protocolFeeAsset: 1_000_000n,
+        potContributionAsset: 200_000n,
+        isCtoDayOne: true,
+      });
+    }
+
+    const convertedTopics = encodeEventTopics({
+      abi: DAILY_ARENA_ABI,
+      eventName: 'ArenaAssetConverted',
+      args: { epoch: 20500n, asset: quoteAsset },
+    });
+    const convertedData = encodeAbiParameters(
+      parseAbiParameters('uint256 assetIn, uint256 hypeOut, uint256 minHypeOut, bool isEmergency'),
+      [200_000n, 4_000_000_000_000_000_000n, 3_800_000_000_000_000_000n, false],
+    );
+    const converted = decodePourLog(
+      makeLog(CONTRACTS.dailyArena, convertedTopics, convertedData, 21),
+      CONTRACTS,
+      1_700_000_210,
+    );
+    expect(converted?.kind).toBe('ArenaAssetConverted');
+    if (converted?.kind === 'ArenaAssetConverted') {
+      expect(converted.args).toEqual({
+        epoch: 20500n,
+        asset: quoteAsset,
+        assetIn: 200_000n,
+        hypeOut: 4_000_000_000_000_000_000n,
+        minHypeOut: 3_800_000_000_000_000_000n,
+        isEmergency: false,
+      });
+    }
+
+    const potCreditedTopics = encodeEventTopics({
+      abi: DAILY_ARENA_ABI,
+      eventName: 'AssetPotCredited',
+      args: { asset: quoteAsset },
+    });
+    const potCreditedData = encodeAbiParameters(parseAbiParameters('uint256 amount'), [750_000n]);
+    const potCredited = decodePourLog(
+      makeLog(CONTRACTS.dailyArena, potCreditedTopics, potCreditedData, 22),
+      CONTRACTS,
+      1_700_000_220,
+    );
+    expect(potCredited?.kind).toBe('AssetPotCredited');
+    if (potCredited?.kind === 'AssetPotCredited') {
+      expect(potCredited.args).toEqual({ asset: quoteAsset, amount: 750_000n });
+    }
+
+    const queuedTopics = encodeEventTopics({
+      abi: DAILY_ARENA_ABI,
+      eventName: 'WinnerBuybackQueued',
+      args: { epoch: 20500n, winner: TOKEN, quoteAsset },
+    });
+    const queuedData = encodeAbiParameters(parseAbiParameters('uint256 hypeAmount'), [10_000_000_000_000_000_000n]);
+    const queued = decodePourLog(
+      makeLog(CONTRACTS.dailyArena, queuedTopics, queuedData, 23),
+      CONTRACTS,
+      1_700_000_230,
+    );
+    expect(queued?.kind).toBe('WinnerBuybackQueued');
+    if (queued?.kind === 'WinnerBuybackQueued') {
+      expect(queued.args).toEqual({
+        epoch: 20500n,
+        winner: TOKEN,
+        quoteAsset,
+        hypeAmount: 10_000_000_000_000_000_000n,
+      });
+    }
+
+    const dispatchedTopics = encodeEventTopics({
+      abi: DAILY_ARENA_ABI,
+      eventName: 'WinnerBuybackDispatched',
+      args: { winner: TOKEN, quoteAsset },
+    });
+    const dispatchedData = encodeAbiParameters(parseAbiParameters('uint256 hypeSpent, uint256 quoteReceived'), [
+      5_000_000_000_000_000_000n,
+      125_000_000n,
+    ]);
+    const dispatched = decodePourLog(
+      makeLog(CONTRACTS.dailyArena, dispatchedTopics, dispatchedData, 24),
+      CONTRACTS,
+      1_700_000_240,
+    );
+    expect(dispatched?.kind).toBe('WinnerBuybackDispatched');
+    if (dispatched?.kind === 'WinnerBuybackDispatched') {
+      expect(dispatched.args).toEqual({
+        winner: TOKEN,
+        quoteAsset,
+        hypeSpent: 5_000_000_000_000_000_000n,
+        quoteReceived: 125_000_000n,
+      });
+    }
+  });
 });

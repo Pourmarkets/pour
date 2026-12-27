@@ -220,4 +220,46 @@ describe('POUR typed contract ABIs', () => {
       'SlippageExceeded',
     );
   });
+
+  it('aligns DailyArena multi-asset and winner-buyback events verbatim with DailyArena.sol', () => {
+    const expectedSignatures: Record<string, string> = {
+      AssetPotCredited: 'AssetPotCredited(address,uint256)',
+      AssetSwapRecorded:
+        'AssetSwapRecorded(uint256,address,address,address,address,uint256,uint256,uint256,uint256,bool)',
+      ArenaAssetConverted: 'ArenaAssetConverted(uint256,address,uint256,uint256,uint256,bool)',
+      WinnerBuybackQueued: 'WinnerBuybackQueued(uint256,address,address,uint256)',
+      WinnerBuybackDispatched: 'WinnerBuybackDispatched(address,address,uint256,uint256)',
+    };
+
+    for (const [name, sig] of Object.entries(expectedSignatures)) {
+      const ev = DAILY_ARENA_ABI.find((item) => item.type === 'event' && item.name === name);
+      expect(ev).toBeDefined();
+      expect(toEventSelector(ev!)).toBe(toEventSelector(sig));
+    }
+
+    // Verify ArenaAssetConverted parameter names match DailyArena.sol (`assetIn`, `hypeOut`)
+    const convertedEv = DAILY_ARENA_ABI.find(
+      (item) => item.type === 'event' && item.name === 'ArenaAssetConverted',
+    )!;
+    const asset = '0x1111111111111111111111111111111111111111';
+    const data = encodeAbiParameters(
+      [{ type: 'uint256' }, { type: 'uint256' }, { type: 'uint256' }, { type: 'bool' }],
+      [500n, 120n, 100n, false],
+    );
+    const decoded = decodeEventLog({
+      abi: DAILY_ARENA_ABI,
+      eventName: 'ArenaAssetConverted',
+      data,
+      topics: [
+        toEventSelector(convertedEv),
+        `0x${(20500n).toString(16).padStart(64, '0')}`,
+        `0x000000000000000000000000${asset.slice(2)}`,
+      ],
+    });
+    expect(decoded.args.epoch).toBe(20500n);
+    expect(decoded.args.assetIn).toBe(500n);
+    expect(decoded.args.hypeOut).toBe(120n);
+    expect(decoded.args.minHypeOut).toBe(100n);
+    expect(decoded.args.isEmergency).toBe(false);
+  });
 });

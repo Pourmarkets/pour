@@ -546,4 +546,146 @@ describe('Social X vaults & PKCE OAuth2 EIP-712 claim attestor', () => {
     expect(victimRes.json<{ state: string }>().state).toHaveLength(64);
     await app.close();
   });
+
+  it('resolves per-deployment socialFeeVault for nonces and EIP-712 verifyingContract and enforces 4096-byte bodyLimit', async () => {
+    const now = 1_700_000_000;
+    const vaultDefault = getAddress('0x2222222222222222222222222222222222222222');
+    const vaultV5 = getAddress('0x7777777777777777777777777777777777777777');
+    const tokenV5 = getAddress('0x555555555555555555555555555555555555901d');
+    const tokenUnknown = getAddress('0x666666666666666666666666666666666666901d');
+
+    const config = loadApiConfig({
+      NODE_ENV: 'test',
+      DATABASE_URL: 'postgres://pour:pour@localhost:5432/pour',
+      SOCIAL_FEE_VAULT_ADDRESS: vaultDefault,
+      X_CLIENT_ID: 'pour-x-client',
+      X_CLIENT_SECRET: 'pour-x-secret',
+      X_REDIRECT_URI: 'https://pourmarkets.xyz/claim/callback',
+      OAUTH_ATTESTOR_PRIVATE_KEY: ATTESTOR_PK,
+      POUR_DEPLOYMENTS_JSON: JSON.stringify([
+        {
+          id: 'v4',
+          isDefault: true,
+          startBlock: 100,
+          supportsCto: true,
+          contracts: {
+            launchFactory: getAddress('0x1000000000000000000000000000000000000001'),
+            launchHook: getAddress('0x10000000000000000000000000000000000020cc'),
+            zapRouter: getAddress('0x1000000000000000000000000000000000000003'),
+            dividendVault: getAddress('0x1000000000000000000000000000000000000004'),
+            socialFeeVault: vaultDefault,
+            referralVault: getAddress('0x1000000000000000000000000000000000000006'),
+            dailyArena: getAddress('0x1000000000000000000000000000000000000007'),
+          },
+        },
+        {
+          id: 'v5',
+          isDefault: false,
+          startBlock: 200,
+          supportsCto: true,
+          contracts: {
+            launchFactory: getAddress('0x2000000000000000000000000000000000000001'),
+            launchHook: getAddress('0x20000000000000000000000000000000000020cc'),
+            zapRouter: getAddress('0x2000000000000000000000000000000000000003'),
+            dividendVault: getAddress('0x2000000000000000000000000000000000000004'),
+            socialFeeVault: vaultV5,
+            referralVault: getAddress('0x2000000000000000000000000000000000000006'),
+            dailyArena: getAddress('0x2000000000000000000000000000000000000007'),
+          },
+        },
+      ]),
+    });
+
+    const repo = new InMemoryApiRepository({ now: () => now });
+    repo.seedToken({
+      address: tokenV5,
+      deployment: 'v5',
+      poolId: `0x${'55'.repeat(32)}`,
+      name: 'V5 Social Token',
+      symbol: 'V5SOC',
+    });
+
+    const xOAuthClient = {
+      exchangeCode: vi.fn().mockResolvedValue({ handle: 'kol_v5', xUserId: '12345' }),
+    };
+    const socialNonceReader = {
+      getNonce: vi.fn((_handleHash: `0x${string}`, vault?: `0x${string}`) =>
+        Promise.resolve(vault === vaultV5 ? 7n : 2n),
+      ),
+    };
+
+    const { app } = buildApiApp({
+      config,
+      repo,
+      xOAuthClient,
+      socialNonceReader,
+      now: () => now,
+    });
+
+    // Claim for token on v5 deployment must read nonce from vaultV5 and sign EIP-712 with vaultV5
+    const startV5 = await app.inject({
+      method: 'POST',
+      url: '/v1/social/oauth/start',
+      payload: { recipient: RECIPIENT },
+    });
+    const stateV5 = startV5.json<{ state: string }>().state;
+    const claimV5 = await app.inject({
+      method: 'POST',
+      url: '/v1/social/claim-attestation',
+      headers: { cookie: `${OAUTH_STATE_COOKIE_NAME}=${stateV5}` },
+      payload: { state: stateV5, code: 'code-v5', recipient: RECIPIENT, token: tokenV5, quoteAsset: zeroAddress },
+    });
+    expect(claimV5.statusCode).toBe(200);
+    const bodyV5 = claimV5.json<{
+      nonce: string;
+      typedData: { domain: { verifyingContract: string } };
+    }>();
+    expect(bodyV5.nonce).toBe('7');
+    expect(bodyV5.typedData.domain.verifyingContract).toBe(vaultV5);
+    expect(socialNonceReader.getNonce).toHaveBeenCalledWith(hashXHandle('kol_v5'), vaultV5);
+
+    // Unknown token falls back cleanly to default deployment's socialFeeVault
+    const startFallback = await app.inject({
+      method: 'POST',
+      url: '/v1/social/oauth/start',
+      payload: { recipient: RECIPIENT },
+    });
+    const stateFallback = startFallback.json<{ state: string }>().state;
+    const claimFallback = await app.inject({
+      method: 'POST',
+      url: '/v1/social/claim-attestation',
+      headers: { cookie: `${OAUTH_STATE_COOKIE_NAME}=${stateFallback}` },
+      payload: {
+        state: stateFallback,
+        code: 'code-def',
+        recipient: RECIPIENT,
+        token: tokenUnknown,
+        quoteAsset: zeroAddress,
+      },
+    });
+    expect(claimFallback.statusCode).toBe(200);
+    const bodyFallback = claimFallback.json<{
+      nonce: string;
+      typedData: { domain: { verifyingContract: string } };
+    }>();
+    expect(bodyFallback.nonce).toBe('2');
+    expect(bodyFallback.typedData.domain.verifyingContract).toBe(vaultDefault);
+
+    // Oversized JSON payloads (>4096 bytes) are rejected with 413 PAYLOAD_TOO_LARGE
+    const hugeStart = await app.inject({
+      method: 'POST',
+      url: '/v1/social/oauth/start',
+      payload: { recipient: RECIPIENT, pad: 'x'.repeat(5000) },
+    });
+    expect(hugeStart.statusCode).toBe(413);
+
+    const hugeClaim = await app.inject({
+      method: 'POST',
+      url: '/v1/social/claim-attestation',
+      payload: { state: 'a'.repeat(5000), code: 'c', recipient: RECIPIENT, token: tokenV5, quoteAsset: zeroAddress },
+    });
+    expect(hugeClaim.statusCode).toBe(413);
+
+    await app.close();
+  });
 });

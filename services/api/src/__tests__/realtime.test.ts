@@ -1,7 +1,7 @@
 import type { ArenaLeaderboard, CanonicalStats, ClaimEventItem, TokenSummary } from '@pour/shared';
 import { type Address, getAddress, zeroAddress, zeroHash } from 'viem';
 import { describe, expect, it, vi } from 'vitest';
-import { createRealtimeBroadcaster } from '../realtime.js';
+import { MAX_EVENT_BATCH, createRealtimeBroadcaster } from '../realtime.js';
 import type { PourApiRepository, RecentDividendConversion, TokenDetailResult, TokenSwapItem } from '../store.js';
 import type { WsHub } from '../ws.js';
 
@@ -267,9 +267,9 @@ describe('createRealtimeBroadcaster', () => {
     expect(getTokenDetail).toHaveBeenCalledTimes(1);
   });
 
-  it('pushes global trade updates for tokens with zero per-token subscribers and sends periodic stats heartbeats', async () => {
+  it('pushes global trade updates for tokens with zero per-token subscribers, sends periodic stats heartbeats, and skips idle listRecentSwaps', async () => {
     let now = 1_000_000;
-    const stats = makeStats({ indexedBlock: 100 });
+    let stats = makeStats({ indexedBlock: 100 });
     const swap1 = {
       id: 'g-1',
       token: TOKEN_A,
@@ -296,13 +296,14 @@ describe('createRealtimeBroadcaster', () => {
       volume24hUsd: '590.00',
     };
     let globalSwaps = [swap1];
+    const listRecentSwaps = vi.fn(() => Promise.resolve(globalSwaps));
 
     const repo = {
       getCanonicalStats: vi.fn(() => Promise.resolve(stats)),
       listTokens: vi.fn(() => Promise.resolve({ items: [], nextCursor: null, hasMore: false, limit: 10 })),
       getArenaLeaderboard: vi.fn(() => Promise.resolve(makeArena(20432, '0'))),
       getTokenDetail: vi.fn(() => Promise.resolve(null)),
-      listRecentSwaps: vi.fn(() => Promise.resolve(globalSwaps)),
+      listRecentSwaps,
       listRecentDividendConversions: vi.fn(() => Promise.resolve([])),
       listRecentClaims: vi.fn(() => Promise.resolve([])),
     } as unknown as PourApiRepository;
@@ -329,24 +330,34 @@ describe('createRealtimeBroadcaster', () => {
       nowMs: () => now,
     });
 
-    // Seed baseline
+    // Seed baseline (requests MAX_EVENT_BATCH = 200)
+    expect(MAX_EVENT_BATCH).toBe(200);
     await broadcaster.pollOnce();
+    expect(listRecentSwaps).toHaveBeenCalledWith(200);
     expect(broadcastTrade).not.toHaveBeenCalled();
     expect(broadcastStats).not.toHaveBeenCalled();
 
-    // Trade lands on TOKEN_B even though nobody has /token/<TOKEN_B> open
-    now += 2_000;
+    // Idle poll with unchanged indexedBlock skips listRecentSwaps DB query completely
+    now += 1_000;
+    await broadcaster.pollOnce();
+    expect(listRecentSwaps).toHaveBeenCalledTimes(1);
+
+    // Trade lands on TOKEN_B at block 101 even though nobody has /token/<TOKEN_B> open
+    now += 1_000;
+    stats = makeStats({ indexedBlock: 101 });
     globalSwaps = [swap2, swap1];
     await broadcaster.pollOnce();
+    expect(listRecentSwaps).toHaveBeenCalledTimes(2);
     expect(broadcastTrade).toHaveBeenCalledTimes(1);
     expect(broadcastTrade).toHaveBeenCalledWith(TOKEN_B, swap2);
-    expect(broadcastStats).not.toHaveBeenCalled();
+    expect(broadcastStats).toHaveBeenCalledTimes(1);
 
-    // Quiet market: after 10s heartbeat window elapses, stats refreshes so live badge stays fresh
+    // Quiet market: after 10s heartbeat window elapses with same block, stats refreshes without redundant listRecentSwaps
     now += 10_000;
     await broadcaster.pollOnce();
-    expect(broadcastStats).toHaveBeenCalledTimes(1);
-    expect(broadcastStats).toHaveBeenCalledWith(stats);
+    expect(broadcastStats).toHaveBeenCalledTimes(2);
+    expect(broadcastStats).toHaveBeenLastCalledWith(stats);
+    expect(listRecentSwaps).toHaveBeenCalledTimes(2);
   });
 
   it('decouples indexedBlock ticks from heavy DB fanout and routes token:<addr> swaps via single listRecentSwaps query (BK-H2)', async () => {
