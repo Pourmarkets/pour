@@ -6,6 +6,7 @@ import {
   LAUNCH_HOOK_ABI,
   POOL_MANAGER_ABI,
   POUR_BUYBACK_VAULT_ABI,
+  POUR_PREDICT_ABI,
   REFERRAL_VAULT_ABI,
   SOCIAL_FEE_VAULT_ABI,
   ZAP_ROUTER_ABI,
@@ -23,6 +24,7 @@ export interface DecoderContracts {
   readonly poolManager: Address;
   readonly zapRouter?: Address | null;
   readonly hardAssetFiller?: Address | null;
+  readonly pourPredict?: Address | null;
 }
 
 export interface RawRpcLog {
@@ -481,6 +483,101 @@ export type DecodedPourEvent = EventEnvelope &
           readonly rewardOut: bigint;
         };
       }
+    | {
+        readonly kind: 'MilestoneMarketCreated';
+        readonly args: {
+          readonly marketId: bigint;
+          readonly token: Address;
+          readonly poolId: Hex;
+          readonly startTick: number;
+          readonly targetTick: number;
+          readonly betCloseAt: number;
+          readonly resolveAt: number;
+          readonly maxTotalPotKntq: bigint;
+        };
+      }
+    | {
+        readonly kind: 'DeathmatchMarketCreated';
+        readonly args: {
+          readonly marketId: bigint;
+          readonly tokenA: Address;
+          readonly tokenB: Address;
+          readonly betCloseAt: number;
+          readonly resolveAt: number;
+          readonly maxTotalPotKntq: bigint;
+        };
+      }
+    | {
+        readonly kind: 'BetPlaced';
+        readonly args: {
+          readonly marketId: bigint;
+          readonly bettor: Address;
+          readonly side: number;
+          readonly amountKntq: bigint;
+        };
+      }
+    | {
+        readonly kind: 'MilestoneCheckpointed';
+        readonly args: {
+          readonly marketId: bigint;
+          readonly hitCount: number;
+          readonly liveTick: number;
+          readonly milestoneHit: boolean;
+        };
+      }
+    | {
+        readonly kind: 'CheckpointReset';
+        readonly args: {
+          readonly marketId: bigint;
+          readonly liveTick: number;
+          readonly challenger: Address;
+        };
+      }
+    | {
+        readonly kind: 'DeathmatchStartSampled';
+        readonly args: {
+          readonly marketId: bigint;
+          readonly sampleCount: number;
+          readonly tickA: number;
+          readonly tickB: number;
+          readonly startLocked: boolean;
+        };
+      }
+    | {
+        readonly kind: 'DeathmatchEndSampled';
+        readonly args: {
+          readonly marketId: bigint;
+          readonly sampleCount: number;
+          readonly tickA: number;
+          readonly tickB: number;
+          readonly endLocked: boolean;
+        };
+      }
+    | {
+        readonly kind: 'MarketResolved';
+        readonly args: {
+          readonly marketId: bigint;
+          readonly outcome: number;
+          readonly distributablePot: bigint;
+          readonly burnFee: bigint;
+          readonly partnerFee: bigint;
+        };
+      }
+    | {
+        readonly kind: 'WinningsClaimed';
+        readonly args: {
+          readonly marketId: bigint;
+          readonly claimer: Address;
+          readonly payoutKntq: bigint;
+        };
+      }
+    | {
+        readonly kind: 'PartnerFeesClaimed';
+        readonly args: {
+          readonly recipient: Address;
+          readonly amountKntq: bigint;
+        };
+      }
   );
 
 type ContractRole =
@@ -493,7 +590,8 @@ type ContractRole =
   | 'referralVault'
   | 'dailyArena'
   | 'pourBuybackVault'
-  | 'hardAssetFiller';
+  | 'hardAssetFiller'
+  | 'pourPredict';
 
 function resolveRole(address: Address, contracts: DecoderContracts): ContractRole | null {
   const normalized = getAddress(address);
@@ -507,6 +605,7 @@ function resolveRole(address: Address, contracts: DecoderContracts): ContractRol
   if (normalized === getAddress(contracts.dailyArena)) return 'dailyArena';
   if (contracts.pourBuybackVault && normalized === getAddress(contracts.pourBuybackVault)) return 'pourBuybackVault';
   if (contracts.hardAssetFiller && normalized === getAddress(contracts.hardAssetFiller)) return 'hardAssetFiller';
+  if (contracts.pourPredict && normalized === getAddress(contracts.pourPredict)) return 'pourPredict';
   return null;
 }
 
@@ -529,6 +628,9 @@ export function getWatchedAddresses(contracts: DecoderContracts): Address[] {
   }
   if (contracts.hardAssetFiller) {
     unique.add(getAddress(contracts.hardAssetFiller));
+  }
+  if (contracts.pourPredict) {
+    unique.add(getAddress(contracts.pourPredict));
   }
   return [...unique];
 }
@@ -1197,6 +1299,130 @@ export function decodePourLog(
           rewardOut: d.args.rewardOut as bigint,
         },
       };
+    }
+
+    case 'pourPredict': {
+      const d = tryDecode(POUR_PREDICT_ABI, log);
+      if (!d) return null;
+      switch (d.eventName) {
+        case 'MilestoneMarketCreated':
+          return {
+            ...envelope,
+            kind: 'MilestoneMarketCreated',
+            args: {
+              marketId: d.args.marketId as bigint,
+              token: getAddress(d.args.token as Address),
+              poolId: (d.args.poolId as Hex).toLowerCase() as Hex,
+              startTick: Number(d.args.startTick),
+              targetTick: Number(d.args.targetTick),
+              betCloseAt: Number(d.args.betCloseAt),
+              resolveAt: Number(d.args.resolveAt),
+              maxTotalPotKntq: d.args.maxTotalPotKntq as bigint,
+            },
+          };
+        case 'DeathmatchMarketCreated':
+          return {
+            ...envelope,
+            kind: 'DeathmatchMarketCreated',
+            args: {
+              marketId: d.args.marketId as bigint,
+              tokenA: getAddress(d.args.tokenA as Address),
+              tokenB: getAddress(d.args.tokenB as Address),
+              betCloseAt: Number(d.args.betCloseAt),
+              resolveAt: Number(d.args.resolveAt),
+              maxTotalPotKntq: d.args.maxTotalPotKntq as bigint,
+            },
+          };
+        case 'BetPlaced':
+          return {
+            ...envelope,
+            kind: 'BetPlaced',
+            args: {
+              marketId: d.args.marketId as bigint,
+              bettor: getAddress(d.args.bettor as Address),
+              side: Number(d.args.side),
+              amountKntq: d.args.amountKntq as bigint,
+            },
+          };
+        case 'MilestoneCheckpointed':
+          return {
+            ...envelope,
+            kind: 'MilestoneCheckpointed',
+            args: {
+              marketId: d.args.marketId as bigint,
+              hitCount: Number(d.args.hitCount),
+              liveTick: Number(d.args.liveTick),
+              milestoneHit: Boolean(d.args.milestoneHit),
+            },
+          };
+        case 'CheckpointReset':
+          return {
+            ...envelope,
+            kind: 'CheckpointReset',
+            args: {
+              marketId: d.args.marketId as bigint,
+              liveTick: Number(d.args.liveTick),
+              challenger: getAddress(d.args.challenger as Address),
+            },
+          };
+        case 'DeathmatchStartSampled':
+          return {
+            ...envelope,
+            kind: 'DeathmatchStartSampled',
+            args: {
+              marketId: d.args.marketId as bigint,
+              sampleCount: Number(d.args.sampleCount),
+              tickA: Number(d.args.tickA),
+              tickB: Number(d.args.tickB),
+              startLocked: Boolean(d.args.startLocked),
+            },
+          };
+        case 'DeathmatchEndSampled':
+          return {
+            ...envelope,
+            kind: 'DeathmatchEndSampled',
+            args: {
+              marketId: d.args.marketId as bigint,
+              sampleCount: Number(d.args.sampleCount),
+              tickA: Number(d.args.tickA),
+              tickB: Number(d.args.tickB),
+              endLocked: Boolean(d.args.endLocked),
+            },
+          };
+        case 'MarketResolved':
+          return {
+            ...envelope,
+            kind: 'MarketResolved',
+            args: {
+              marketId: d.args.marketId as bigint,
+              outcome: Number(d.args.outcome),
+              distributablePot: d.args.distributablePot as bigint,
+              burnFee: d.args.burnFee as bigint,
+              partnerFee: d.args.partnerFee as bigint,
+            },
+          };
+        case 'WinningsClaimed':
+          return {
+            ...envelope,
+            kind: 'WinningsClaimed',
+            args: {
+              marketId: d.args.marketId as bigint,
+              claimer: getAddress(d.args.claimer as Address),
+              payoutKntq: d.args.payoutKntq as bigint,
+            },
+          };
+        case 'PartnerFeesClaimed':
+          return {
+            ...envelope,
+            kind: 'PartnerFeesClaimed',
+            args: {
+              recipient: getAddress(d.args.recipient as Address),
+              amountKntq: d.args.amountKntq as bigint,
+            },
+          };
+        default:
+          return null;
+      }
     }
   }
 }

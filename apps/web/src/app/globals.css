@@ -1667,12 +1667,17 @@ html.pour-theme-ready body {
   -webkit-appearance: none;
   -moz-appearance: none;
   background-color: var(--raise);
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%238A8175' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 14px center;
-  background-size: 12px 12px;
+  background-image: none;
   color: var(--ink);
   cursor: pointer;
+}
+
+.pour-tools select::-ms-expand {
+  display: none;
+}
+
+.pour-tools select::picker-icon {
+  display: none;
 }
 
 .pour-filters {
@@ -1834,8 +1839,29 @@ html.pour-theme-ready body {
   transform: translateX(100%);
 }
 
+.pour-seg.pour-seg-3 {
+  grid-template-columns: 1fr 1fr 1fr;
+}
+
+.pour-seg.pour-seg-3 i {
+  width: calc((100% - 8px) / 3);
+}
+
+.pour-seg.pour-seg-3[data-v='sell'] i {
+  transform: translateX(100%);
+}
+
+.pour-seg.pour-seg-3[data-v='predict'] i {
+  transform: translateX(200%);
+  background: var(--pour-gradient-molten);
+}
+
 .pour-seg button[aria-selected='true'] {
   color: var(--paper);
+}
+
+.pour-seg.pour-seg-3[data-v='predict'] button[aria-selected='true'] {
+  color: #12100E;
 }
 
 .pour-inp {

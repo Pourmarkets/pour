@@ -3,6 +3,21 @@ import { drizzle, type PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import postgres, { type Sql } from 'postgres';
 import * as schema from './schema.js';
 
+export {
+  predictBets,
+  predictCheckpoints,
+  predictClaims,
+  predictMarkets,
+  type NewPredictBetRow,
+  type NewPredictCheckpointRow,
+  type NewPredictClaimRow,
+  type NewPredictMarketRow,
+  type PredictBetRow,
+  type PredictCheckpointRow,
+  type PredictClaimRow,
+  type PredictMarketRow,
+} from './schema.js';
+
 export type IndexerDatabase = PostgresJsDatabase<typeof schema>;
 export type AnyIndexerDatabase<TQueryResult extends PgQueryResultHKT = PgQueryResultHKT> = PgDatabase<
   TQueryResult,

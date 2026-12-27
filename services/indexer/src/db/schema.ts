@@ -338,6 +338,7 @@ export const indexedEvents = pgTable(
     handleHash: text('handle_hash'),
     epoch: numeric('epoch', { precision: 78, scale: 0 }),
     rolloverEpoch: numeric('rollover_epoch', { precision: 78, scale: 0 }),
+    predictMarketId: numeric('predict_market_id', { precision: 78, scale: 0 }),
     payloadJson: text('payload_json').notNull(),
   },
   (table) => [
@@ -347,6 +348,7 @@ export const indexedEvents = pgTable(
     index('indexed_events_handle_idx').on(table.handleHash, table.blockNumber, table.logIndex),
     index('indexed_events_epoch_idx').on(table.epoch, table.blockNumber, table.logIndex),
     index('indexed_events_rollover_epoch_idx').on(table.rolloverEpoch, table.blockNumber, table.logIndex),
+    index('indexed_events_predict_market_idx').on(table.deployment, table.predictMarketId, table.blockNumber, table.logIndex),
     index('indexed_events_deployment_block_idx').on(table.deployment, table.blockNumber, table.logIndex),
   ],
 );
@@ -378,6 +380,132 @@ export const ctoApplications = pgTable(
     index('cto_applications_token_status_idx').on(table.tokenAddress, table.status),
     index('cto_applications_applicant_status_idx').on(table.applicant, table.status),
     index('cto_applications_created_at_idx').on(table.createdAt),
+  ],
+);
+
+/** 14. PourPredict KNTQ milestone & deathmatch markets keyed by `${deployment}:${marketId}`. */
+export const predictMarkets = pgTable(
+  'predict_markets',
+  {
+    id: text('id').primaryKey(),
+    deployment: text('deployment').notNull().default('v4'),
+    marketId: bigint('market_id', { mode: 'bigint' }).notNull(),
+    kind: integer('kind').notNull(),
+    tokenA: text('token_a').notNull(),
+    tokenB: text('token_b'),
+    poolIdA: text('pool_id_a').notNull(),
+    poolIdB: text('pool_id_b'),
+    tokenAIsCurrency0: boolean('token_a_is_currency0').notNull().default(true),
+    tokenBIsCurrency0: boolean('token_b_is_currency0').notNull().default(false),
+    startTickA: integer('start_tick_a').notNull().default(0),
+    startTickB: integer('start_tick_b').notNull().default(0),
+    targetTick: integer('target_tick').notNull().default(0),
+    targetTickOffset: integer('target_tick_offset').notNull().default(0),
+    startAt: bigint('start_at', { mode: 'number' }).notNull(),
+    betCloseAt: bigint('bet_close_at', { mode: 'number' }).notNull(),
+    resolveAt: bigint('resolve_at', { mode: 'number' }).notNull(),
+    feeBps: integer('fee_bps').notNull().default(300),
+    maxTotalPotKntq: numeric('max_total_pot_kntq', { precision: 78, scale: 0 }).notNull().default('0'),
+    yesPoolKntq: numeric('yes_pool_kntq', { precision: 78, scale: 0 }).notNull().default('0'),
+    noPoolKntq: numeric('no_pool_kntq', { precision: 78, scale: 0 }).notNull().default('0'),
+    distributablePotKntq: numeric('distributable_pot_kntq', { precision: 78, scale: 0 }).notNull().default('0'),
+    burnFeeKntq: numeric('burn_fee_kntq', { precision: 78, scale: 0 }).notNull().default('0'),
+    partnerFeeKntq: numeric('partner_fee_kntq', { precision: 78, scale: 0 }).notNull().default('0'),
+    partnerRecipient: text('partner_recipient').notNull(),
+    hitCount: integer('hit_count').notNull().default(0),
+    lastHitAt: bigint('last_hit_at', { mode: 'number' }).notNull().default(0),
+    milestoneHit: boolean('milestone_hit').notNull().default(false),
+    startSamplesCount: integer('start_samples_count').notNull().default(0),
+    lastStartSampleAt: bigint('last_start_sample_at', { mode: 'number' }).notNull().default(0),
+    endSamplesCount: integer('end_samples_count').notNull().default(0),
+    lastEndSampleAt: bigint('last_end_sample_at', { mode: 'number' }).notNull().default(0),
+    startLocked: boolean('start_locked').notNull().default(false),
+    endLocked: boolean('end_locked').notNull().default(false),
+    endTickA: integer('end_tick_a').notNull().default(0),
+    endTickB: integer('end_tick_b').notNull().default(0),
+    outcome: integer('outcome').notNull().default(0),
+    createdBlock: bigint('created_block', { mode: 'bigint' }).notNull(),
+    resolvedBlock: bigint('resolved_block', { mode: 'bigint' }),
+    updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
+  },
+  (table) => [
+    index('predict_markets_deployment_outcome_resolve_idx').on(table.deployment, table.outcome, table.resolveAt),
+    index('predict_markets_token_a_outcome_idx').on(table.tokenA, table.outcome),
+    index('predict_markets_deployment_kind_outcome_idx').on(table.deployment, table.kind, table.outcome),
+    index('predict_markets_created_block_idx').on(table.deployment, table.createdBlock),
+  ],
+);
+
+/** 15. PourPredict bet records keyed by `${txHash}:${logIndex}`. */
+export const predictBets = pgTable(
+  'predict_bets',
+  {
+    id: text('id').primaryKey(),
+    deployment: text('deployment').notNull().default('v4'),
+    marketKey: text('market_key').notNull(),
+    marketId: bigint('market_id', { mode: 'bigint' }).notNull(),
+    bettor: text('bettor').notNull(),
+    side: integer('side').notNull(),
+    amountKntq: numeric('amount_kntq', { precision: 78, scale: 0 }).notNull(),
+    blockNumber: bigint('block_number', { mode: 'bigint' }).notNull(),
+    blockTimestamp: bigint('block_timestamp', { mode: 'number' }).notNull(),
+    txHash: text('tx_hash').notNull(),
+    logIndex: integer('log_index').notNull(),
+    claimed: boolean('claimed').notNull().default(false),
+    claimedPayoutKntq: numeric('claimed_payout_kntq', { precision: 78, scale: 0 }).notNull().default('0'),
+    claimedBlock: bigint('claimed_block', { mode: 'bigint' }),
+  },
+  (table) => [
+    index('predict_bets_market_block_idx').on(table.marketKey, table.blockNumber, table.logIndex),
+    index('predict_bets_deployment_block_idx').on(table.deployment, table.blockNumber),
+    index('predict_bets_bettor_market_idx').on(table.bettor, table.marketKey),
+  ],
+);
+
+/** 16. PourPredict checkpoint, challenge reset, and deathmatch sample ledger keyed by `${txHash}:${logIndex}`. */
+export const predictCheckpoints = pgTable(
+  'predict_checkpoints',
+  {
+    id: text('id').primaryKey(),
+    deployment: text('deployment').notNull().default('v4'),
+    marketKey: text('market_key').notNull(),
+    marketId: bigint('market_id', { mode: 'bigint' }).notNull(),
+    eventKind: text('event_kind').$type<'hit' | 'reset' | 'start_sample' | 'end_sample'>().notNull(),
+    hitCount: integer('hit_count').notNull(),
+    tickA: integer('tick_a').notNull(),
+    tickB: integer('tick_b'),
+    locked: boolean('locked').notNull().default(false),
+    actor: text('actor'),
+    blockNumber: bigint('block_number', { mode: 'bigint' }).notNull(),
+    blockTimestamp: bigint('block_timestamp', { mode: 'number' }).notNull(),
+    txHash: text('tx_hash').notNull(),
+    logIndex: integer('log_index').notNull(),
+  },
+  (table) => [
+    index('predict_checkpoints_market_block_idx').on(table.marketKey, table.blockNumber, table.logIndex),
+    index('predict_checkpoints_deployment_block_idx').on(table.deployment, table.blockNumber),
+  ],
+);
+
+/** 17. PourPredict winnings claims keyed by `${deployment}:${marketId}:${claimerLower}` for exact reorg rollback. */
+export const predictClaims = pgTable(
+  'predict_claims',
+  {
+    id: text('id').primaryKey(),
+    deployment: text('deployment').notNull().default('v4'),
+    marketKey: text('market_key').notNull(),
+    marketId: bigint('market_id', { mode: 'bigint' }).notNull(),
+    claimer: text('claimer').notNull(),
+    payoutKntq: numeric('payout_kntq', { precision: 78, scale: 0 }).notNull(),
+    blockNumber: bigint('block_number', { mode: 'bigint' }).notNull(),
+    blockTimestamp: bigint('block_timestamp', { mode: 'number' }).notNull(),
+    txHash: text('tx_hash').notNull(),
+    logIndex: integer('log_index').notNull(),
+  },
+  (table) => [
+    index('predict_claims_deployment_block_idx').on(table.deployment, table.blockNumber),
+    index('predict_claims_market_idx').on(table.marketKey),
+    index('predict_claims_claimer_idx').on(table.claimer),
   ],
 );
 
@@ -413,3 +541,11 @@ export type FillerFillRow = typeof fillerFills.$inferSelect;
 export type NewFillerFillRow = typeof fillerFills.$inferInsert;
 export type CtoApplicationRow = typeof ctoApplications.$inferSelect;
 export type NewCtoApplicationRow = typeof ctoApplications.$inferInsert;
+export type PredictMarketRow = typeof predictMarkets.$inferSelect;
+export type NewPredictMarketRow = typeof predictMarkets.$inferInsert;
+export type PredictBetRow = typeof predictBets.$inferSelect;
+export type NewPredictBetRow = typeof predictBets.$inferInsert;
+export type PredictCheckpointRow = typeof predictCheckpoints.$inferSelect;
+export type NewPredictCheckpointRow = typeof predictCheckpoints.$inferInsert;
+export type PredictClaimRow = typeof predictClaims.$inferSelect;
+export type NewPredictClaimRow = typeof predictClaims.$inferInsert;

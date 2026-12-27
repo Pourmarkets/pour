@@ -1,5 +1,13 @@
-import { POUR_ERRORS_ABI, sanitizeErrorMessage } from '@pour/shared';
+import { POUR_ERRORS_ABI, POUR_PREDICT_ABI, sanitizeErrorMessage } from '@pour/shared';
 import { type Hex, decodeErrorResult } from 'viem';
+
+const COMBINED_ERROR_ABI = [
+  ...POUR_ERRORS_ABI,
+  ...POUR_PREDICT_ABI.filter(
+    (entry) =>
+      entry.type === 'error' && !POUR_ERRORS_ABI.some((existing) => existing.name === entry.name),
+  ),
+] as const;
 
 const HEX_SELECTOR_PATTERN = /\b0x[0-9a-fA-F]{8}(?:[0-9a-fA-F]{64})*\b/g;
 
@@ -46,12 +54,12 @@ function extractHexCandidates(error: unknown, seen: Set<unknown> = new Set(), ou
   return out;
 }
 
-/** Decodes custom Solidity revert data against `POUR_ERRORS_ABI` (`ExceedsPending`, `ValueMismatch`, etc.). */
+/** Decodes custom Solidity revert data against `POUR_ERRORS_ABI` and `POUR_PREDICT_ABI`. */
 export function decodePourRevertError(error: unknown): string | null {
   if (typeof error === 'object' && error !== null) {
     const record = error as Record<string, unknown>;
     if (typeof record.errorName === 'string' && record.errorName.length > 0) {
-      const matched = POUR_ERRORS_ABI.some((entry) => entry.name === record.errorName);
+      const matched = COMBINED_ERROR_ABI.some((entry) => entry.name === record.errorName);
       if (matched) return record.errorName;
     }
   }
@@ -59,14 +67,14 @@ export function decodePourRevertError(error: unknown): string | null {
   for (const candidate of extractHexCandidates(error)) {
     try {
       const decoded = decodeErrorResult({
-        abi: POUR_ERRORS_ABI,
+        abi: COMBINED_ERROR_ABI,
         data: candidate,
       });
       if (decoded.errorName) {
         return decoded.errorName;
       }
     } catch {
-      // Candidate hex did not match a PourErrors selector
+      // Candidate hex did not match a known custom error selector
     }
   }
 

@@ -49,6 +49,11 @@ import {
   resolveEffectiveLiveHypeUsd,
 } from '@/lib/lens';
 import { formatPriceAge, formatUsdForAsset } from '@/lib/pool';
+import {
+  deriveMilestoneTargetPriceUsd,
+  formatTargetGainLabel,
+  usePredictMarkets,
+} from '@/lib/predict';
 import type { PendingCtoTakeover, TokenSummary } from '@/lib/schemas';
 import { formatWalletError } from '@/lib/walletError';
 
@@ -266,8 +271,10 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
       : probedDeployment ?? resolveWebDeployment(webConfig, null);
   const pourLensAddress = tokenDeployment.contracts.pourLens;
   const launchHookAddress = tokenDeployment.contracts.launchHook;
+  const pourPredictAddress = tokenDeployment.contracts.pourPredict;
   const lensConfigured = pourLensAddress !== zeroAddress;
   const hookConfigured = launchHookAddress !== zeroAddress;
+  const predictConfigured = pourPredictAddress !== zeroAddress;
   const supportsCto = tokenDeployment.supportsCto;
   const waitingForDeploymentResolution =
     waitingForApiDeployment || (needsOnChainDeploymentProbe && probeQuery.isPending && probedDeployment === null);
@@ -449,6 +456,24 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
     refetchInterval: isVisible ? 15_000 : false,
     refetchIntervalInBackground: false,
   });
+
+  const predictMarketsQuery = usePredictMarkets(
+    {
+      token: normalizedAddress ?? undefined,
+      kind: 'milestone',
+      status: 'active',
+      deployment: tokenDeployment.id,
+      limit: 5,
+    },
+    {
+      enabled: normalizedAddress !== null && predictConfigured && !waitingForDeploymentResolution,
+      subscribeLive: true,
+    },
+  );
+  const activePredictMarket =
+    predictMarketsQuery.data?.markets.find((m) => m.outcome === 'unresolved') ??
+    predictMarketsQuery.data?.markets[0] ??
+    null;
 
   const lensBatchData = lensBatchQuery.data as
     | readonly { readonly status?: string; readonly result?: unknown }[]
@@ -665,6 +690,16 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
     lensConfirmedExists && (detailQuery.isError || (!detailQuery.isPending && indexerDetail === null));
   const candles = candlesQuery.data?.data?.candles ?? [];
   const badgeSummary = buildTokenBadgeSummary(token);
+  const milestoneTargetPriceUsd =
+    predictConfigured && activePredictMarket
+      ? deriveMilestoneTargetPriceUsd(activePredictMarket, token.priceUsd)
+      : null;
+  const milestoneTargetLabel =
+    predictConfigured && activePredictMarket
+      ? formatTargetGainLabel(activePredictMarket)
+      : null;
+  const checkpointHitCount =
+    predictConfigured && activePredictMarket ? activePredictMarket.hitCount : null;
 
   const userTokenPosition = lensPortfolio?.tokenPositions.find(
     (pos) => pos.token.toLowerCase() === token.address.toLowerCase(),
@@ -1044,6 +1079,9 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
             candles={candles}
             symbol={token.symbol}
             isLoading={candlesQuery.isPending && !historyUnavailable}
+            milestoneTargetPriceUsd={milestoneTargetPriceUsd}
+            milestoneTargetLabel={milestoneTargetLabel}
+            checkpointHitCount={checkpointHitCount}
             className="mt-4"
           />
 
@@ -1062,7 +1100,11 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
         </div>
 
         <div className="grid min-w-0 content-start gap-6">
-          <ZapTradePanel token={token} livePrice={livePrice} />
+          <ZapTradePanel
+            token={token}
+            livePrice={livePrice}
+            activePredictMarket={predictConfigured ? activePredictMarket : undefined}
+          />
           <ClaimableDividendBox
             token={token}
             recentConversions={recentConversions}

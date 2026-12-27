@@ -78,6 +78,7 @@ const RawEnvSchema = z.object({
   ASSET_REGISTRY_ADDRESS: AddressSchema.optional(),
   HARD_ASSET_FILLER_ADDRESS: AddressSchema.optional(),
   POUR_TOKEN_ADDRESS: AddressSchema.optional(),
+  POUR_PREDICT_ADDRESS: AddressSchema.optional(),
 });
 
 export interface IndexerContractsConfig {
@@ -93,6 +94,7 @@ export interface IndexerContractsConfig {
   readonly assetRegistry: Address | null;
   readonly hardAssetFiller: Address | null;
   readonly pourToken: Address | null;
+  readonly pourPredict: Address | null;
 }
 
 export interface IndexerDeploymentConfig {
@@ -184,6 +186,7 @@ export function loadIndexerConfig(env: NodeJS.ProcessEnv = process.env): Indexer
         assetRegistry: entry.contracts.assetRegistry,
         hardAssetFiller: entry.contracts.hardAssetFiller,
         pourToken: entry.contracts.pourToken,
+        pourPredict: entry.contracts.pourPredict,
       },
     }));
 
@@ -215,6 +218,10 @@ export function loadIndexerConfig(env: NodeJS.ProcessEnv = process.env): Indexer
       assetRegistry: parsed.ASSET_REGISTRY_ADDRESS ? getAddress(parsed.ASSET_REGISTRY_ADDRESS) : null,
       hardAssetFiller: parsed.HARD_ASSET_FILLER_ADDRESS ? getAddress(parsed.HARD_ASSET_FILLER_ADDRESS) : null,
       pourToken: parsed.POUR_TOKEN_ADDRESS ? getAddress(parsed.POUR_TOKEN_ADDRESS) : null,
+      pourPredict:
+        parsed.POUR_PREDICT_ADDRESS && getAddress(parsed.POUR_PREDICT_ADDRESS) !== zeroAddress
+          ? getAddress(parsed.POUR_PREDICT_ADDRESS)
+          : null,
     };
 
     if (parsed.NODE_ENV === 'production') {

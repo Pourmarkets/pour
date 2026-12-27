@@ -1,3 +1,9 @@
+import {
+  PredictCheckpointKindSchema,
+  PredictMarketKindSchema,
+  PredictOutcomeSchema,
+  PredictSideSchema,
+} from '@pour/shared';
 import { getAddress, isAddress } from 'viem';
 import { z } from 'zod';
 import {
@@ -21,7 +27,9 @@ export type WsChannel =
   | 'trades'
   | 'dividend'
   | 'claim'
-  | `token:${string}`;
+  | 'predict'
+  | `token:${string}`
+  | `predict:${string}`;
 export type WsConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'closed';
 
 export const WsTradeDataSchema = z.object({
@@ -57,6 +65,58 @@ export const WsDividendDataSchema = z.object({
 export type WsDividendData = z.infer<typeof WsDividendDataSchema>;
 export const WsClaimDataSchema = ClaimEventItemSchema;
 export type WsClaimData = z.infer<typeof WsClaimDataSchema>;
+
+export const WsPredictBetDataSchema = z.object({
+  id: z.string().min(1),
+  deployment: z.string().min(1).max(32),
+  marketKey: z.string().min(1),
+  marketId: z.string().regex(/^\d+$/),
+  bettor: z.string().refine((v) => isAddress(v), 'Expected EVM address'),
+  side: PredictSideSchema,
+  amountKntq: z.string().regex(/^\d+$/),
+  yesPoolKntq: z.string().regex(/^\d+$/),
+  noPoolKntq: z.string().regex(/^\d+$/),
+  blockNumber: z.number().int().nonnegative(),
+  blockTimestamp: z.number().int().nonnegative(),
+  txHash: z.string().min(1),
+  logIndex: z.number().int().nonnegative(),
+});
+export type WsPredictBetData = z.infer<typeof WsPredictBetDataSchema>;
+
+export const WsPredictCheckpointDataSchema = z.object({
+  id: z.string().min(1),
+  deployment: z.string().min(1).max(32),
+  marketKey: z.string().min(1),
+  marketId: z.string().regex(/^\d+$/),
+  kind: PredictCheckpointKindSchema,
+  sampleCount: z.number().int().nonnegative(),
+  tickA: z.number().int(),
+  tickB: z.number().int().nullable(),
+  locked: z.boolean(),
+  actor: z.string().refine((v) => isAddress(v), 'Expected EVM address').nullable(),
+  blockNumber: z.number().int().nonnegative(),
+  blockTimestamp: z.number().int().nonnegative(),
+  txHash: z.string().min(1),
+  logIndex: z.number().int().nonnegative(),
+});
+export type WsPredictCheckpointData = z.infer<typeof WsPredictCheckpointDataSchema>;
+
+export const WsPredictResolvedDataSchema = z.object({
+  id: z.string().min(1),
+  deployment: z.string().min(1).max(32),
+  marketKey: z.string().min(1),
+  marketId: z.string().regex(/^\d+$/),
+  kind: PredictMarketKindSchema,
+  outcome: PredictOutcomeSchema,
+  yesPoolKntq: z.string().regex(/^\d+$/),
+  noPoolKntq: z.string().regex(/^\d+$/),
+  distributablePotKntq: z.string().regex(/^\d+$/),
+  burnFeeKntq: z.string().regex(/^\d+$/),
+  partnerFeeKntq: z.string().regex(/^\d+$/),
+  resolvedBlock: z.number().int().nonnegative(),
+  updatedAt: z.number().int().nonnegative(),
+});
+export type WsPredictResolvedData = z.infer<typeof WsPredictResolvedDataSchema>;
 
 export interface WsLike {
   readyState: number;
@@ -106,6 +166,21 @@ const WsBroadcastMessageSchema = z.discriminatedUnion('type', [
     channel: z.union([z.literal('claim'), z.string().startsWith('token:')]),
     data: WsClaimDataSchema,
   }),
+  z.object({
+    type: z.literal('predict_bet'),
+    channel: z.union([z.literal('predict'), z.string().startsWith('predict:')]),
+    data: WsPredictBetDataSchema,
+  }),
+  z.object({
+    type: z.literal('predict_checkpoint'),
+    channel: z.union([z.literal('predict'), z.string().startsWith('predict:')]),
+    data: WsPredictCheckpointDataSchema,
+  }),
+  z.object({
+    type: z.literal('predict_resolved'),
+    channel: z.union([z.literal('predict'), z.string().startsWith('predict:')]),
+    data: WsPredictResolvedDataSchema,
+  }),
 ]);
 
 export type WsServerMessage = z.infer<typeof WsBroadcastMessageSchema>;
@@ -125,7 +200,8 @@ export function normalizeWsChannel(raw: string): WsChannel {
     raw === 'launches' ||
     raw === 'trades' ||
     raw === 'dividend' ||
-    raw === 'claim'
+    raw === 'claim' ||
+    raw === 'predict'
   ) {
     return raw;
   }
@@ -134,6 +210,9 @@ export function normalizeWsChannel(raw: string): WsChannel {
     if (isAddress(rawAddr)) {
       return `token:${getAddress(rawAddr)}`;
     }
+  }
+  if (/^predict:(?:\d{1,30}|[a-z0-9][a-z0-9-]{0,31}:\d{1,30})$/.test(raw)) {
+    return raw as `predict:${string}`;
   }
   throw new RangeError(`Unsupported WebSocket channel: "${raw}"`);
 }
@@ -271,7 +350,10 @@ export class PourWsClient {
       const msg: WsServerMessage =
         parsed.data.type === 'swap' ||
         parsed.data.type === 'dividend' ||
-        parsed.data.type === 'claim'
+        parsed.data.type === 'claim' ||
+        parsed.data.type === 'predict_bet' ||
+        parsed.data.type === 'predict_checkpoint' ||
+        parsed.data.type === 'predict_resolved'
           ? { ...parsed.data, channel: channelKey }
           : parsed.data;
 

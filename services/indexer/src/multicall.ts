@@ -6,6 +6,7 @@ import {
   MAX_CONCURRENCY_LIMIT,
   MEME_TOKEN_ABI,
   MULTICALL3_ABI,
+  POUR_PREDICT_ABI,
   type RetryOptions,
   SOCIAL_FEE_VAULT_ABI,
   createConcurrencyLimiter,
@@ -107,6 +108,68 @@ export interface ArenaReferrerSnapshot {
   readonly referrer: Address;
   readonly feesHype: bigint | null;
   readonly uniqueUsers: bigint | null;
+}
+
+export interface PredictMarketOnChainMetadata {
+  readonly marketId: bigint;
+  readonly poolIdA: Hex;
+  readonly poolIdB: Hex | null;
+  readonly tokenAIsCurrency0: boolean;
+  readonly tokenBIsCurrency0: boolean;
+  readonly feeBps: number;
+  readonly partnerRecipient: Address;
+}
+
+/** Batches `PourPredict.getMarket(marketId)` reads for newly created markets via Multicall3. */
+export async function batchReadPredictMarkets(
+  client: MulticallClient,
+  pourPredictAddress: Address,
+  marketIds: readonly bigint[],
+  options?: MulticallBatchOptions,
+): Promise<Map<string, PredictMarketOnChainMetadata>> {
+  const result = new Map<string, PredictMarketOnChainMetadata>();
+  if (marketIds.length === 0) return result;
+
+  const target = getAddress(pourPredictAddress);
+  const calls: MulticallCallRequest[] = marketIds.map((marketId) => ({
+    target,
+    callData: encodeFunctionData({
+      abi: POUR_PREDICT_ABI,
+      functionName: 'getMarket',
+      args: [marketId],
+    }),
+  }));
+
+  const rawResults = await executeMulticall3(client, calls, options);
+  marketIds.forEach((marketId, idx) => {
+    const decoded = tryDecodeResult(POUR_PREDICT_ABI, 'getMarket', rawResults[idx]) as
+      | {
+          readonly isToken0A: boolean;
+          readonly isToken0B: boolean;
+          readonly feeBps: number;
+          readonly tokenA: Address;
+          readonly tokenB: Address;
+          readonly partnerRecipient: Address;
+          readonly poolIdA: Hex;
+          readonly poolIdB: Hex;
+        }
+      | null;
+    if (!decoded || getAddress(decoded.tokenA) === zeroAddress) {
+      return;
+    }
+    const tokenB = getAddress(decoded.tokenB);
+    result.set(marketId.toString(), {
+      marketId,
+      poolIdA: decoded.poolIdA.toLowerCase() as Hex,
+      poolIdB: tokenB !== zeroAddress ? (decoded.poolIdB.toLowerCase() as Hex) : null,
+      tokenAIsCurrency0: Boolean(decoded.isToken0A),
+      tokenBIsCurrency0: Boolean(decoded.isToken0B),
+      feeBps: Number(decoded.feeBps),
+      partnerRecipient: getAddress(decoded.partnerRecipient),
+    });
+  });
+
+  return result;
 }
 
 export interface ArenaSnapshot {

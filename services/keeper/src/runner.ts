@@ -40,6 +40,11 @@ import {
   type TokenBuybackCandidate,
   runHookLoop,
 } from './hookLoop.js';
+import {
+  type PredictActionReport,
+  type PredictLoopGateway,
+  runPredictLoop,
+} from './predictLoop.js';
 
 export interface KeeperTargetsSnapshot {
   readonly quoteAssets: readonly Address[];
@@ -52,6 +57,8 @@ export interface KeeperTargetsSnapshot {
   readonly buybackCandidates: readonly TokenBuybackCandidate[];
   readonly arenaCandidateTokens: readonly Address[];
   readonly arenaCandidateReferrers: readonly Address[];
+  readonly activePredictMarketIds?: readonly bigint[];
+  readonly predictCandidateTokens?: readonly Address[];
 }
 
 export interface KeeperTargetsProvider {
@@ -69,6 +76,7 @@ export interface KeeperTickReport {
   readonly buybackActions: readonly BuybackActionReport[];
   readonly fillerActions: readonly FillerRateActionReport[];
   readonly fillerLowStockWarnings: readonly FillerLowStockWarning[];
+  readonly predictActions: readonly PredictActionReport[];
   readonly errors: readonly string[];
 }
 
@@ -89,6 +97,16 @@ export interface KeeperRunnerOptions {
   readonly fillerSpreadBps?: number;
   readonly fillerRateMoveBps?: number;
   readonly fillerLowStockDays?: number;
+  readonly pourPredict?: Address | null;
+  readonly pourToken?: Address | null;
+  readonly predictGateway?: PredictLoopGateway | null;
+  readonly predictAutoCreateEnabled?: boolean;
+  readonly predictMilestoneTargetTickOffset?: number;
+  readonly predictMilestoneBetWindowSec?: number;
+  readonly predictMilestoneRaceDurationSec?: number;
+  readonly predictDeathmatchBetWindowSec?: number;
+  readonly predictDeathmatchRaceDurationSec?: number;
+  readonly predictMaxConcurrentDeathmatches?: number;
   readonly loopIntervalMs: number;
   readonly minFlushWei: bigint;
   readonly minBurnHypeWei: bigint;
@@ -209,6 +227,7 @@ export class KeeperRunner {
     let buybackActions: readonly BuybackActionReport[] = [];
     let fillerActions: readonly FillerRateActionReport[] = [];
     let fillerLowStockWarnings: readonly FillerLowStockWarning[] = [];
+    let predictActions: readonly PredictActionReport[] = [];
 
     if (this.options.keeperAddress) {
       try {
@@ -236,6 +255,7 @@ export class KeeperRunner {
         buybackActions,
         fillerActions,
         fillerLowStockWarnings,
+        predictActions,
         errors,
       };
       this.notifyTickComplete(report);
@@ -401,6 +421,30 @@ export class KeeperRunner {
       }
     }
 
+    if (this.options.pourPredict && this.options.predictGateway) {
+      try {
+        const predictRes = await runPredictLoop({
+          pourPredict: this.options.pourPredict,
+          gateway: this.options.predictGateway,
+          activeMarketIds: targets.activePredictMarketIds ?? [],
+          pourToken: this.options.pourToken,
+          candidateTokens: targets.predictCandidateTokens ?? [],
+          autoCreateEnabled: this.options.predictAutoCreateEnabled,
+          milestoneTargetTickOffset: this.options.predictMilestoneTargetTickOffset,
+          milestoneBetWindowSec: this.options.predictMilestoneBetWindowSec,
+          milestoneRaceDurationSec: this.options.predictMilestoneRaceDurationSec,
+          deathmatchBetWindowSec: this.options.predictDeathmatchBetWindowSec,
+          deathmatchRaceDurationSec: this.options.predictDeathmatchRaceDurationSec,
+          maxConcurrentDeathmatches: this.options.predictMaxConcurrentDeathmatches,
+          dryRun: this.options.dryRun,
+          now: tickNow,
+        });
+        predictActions = predictRes.actions;
+      } catch (error: unknown) {
+        errors.push(`predict_loop: ${formatKeeperError(error)}`);
+      }
+    }
+
     await this.evaluateStallAlert({
       stallCheckNow: tickNow(),
       hookActions,
@@ -409,6 +453,7 @@ export class KeeperRunner {
       arenaAssetActions,
       buybackActions,
       fillerActions,
+      predictActions,
       hasLoopErrors: errors.length > 0,
     });
 
@@ -424,6 +469,7 @@ export class KeeperRunner {
       buybackActions,
       fillerActions,
       fillerLowStockWarnings,
+      predictActions,
       errors,
     };
     this.notifyTickComplete(report);
@@ -438,6 +484,7 @@ export class KeeperRunner {
     readonly arenaAssetActions: readonly ArenaAssetActionReport[];
     readonly buybackActions: readonly BuybackActionReport[];
     readonly fillerActions: readonly FillerRateActionReport[];
+    readonly predictActions: readonly PredictActionReport[];
     readonly hasLoopErrors: boolean;
   }): Promise<void> {
     const sentTxThisTick =
@@ -446,7 +493,8 @@ export class KeeperRunner {
       params.arenaActions.some((a) => Boolean(a.txHash)) ||
       params.arenaAssetActions.some((a) => Boolean(a.txHash)) ||
       params.buybackActions.some((a) => Boolean(a.txHash)) ||
-      params.fillerActions.some((a) => Boolean(a.txHash));
+      params.fillerActions.some((a) => Boolean(a.txHash)) ||
+      params.predictActions.some((a) => Boolean(a.txHash));
 
     const stallKey = keeperStallAlertKey(this.deploymentId);
 

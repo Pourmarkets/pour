@@ -21,6 +21,7 @@ import {
   type WsConnectionStatus,
   type WsConstructor,
   type WsDividendData,
+  type WsServerMessage,
   type WsTradeData,
 } from '@/lib/ws';
 import { invalidateOnChainQueries } from './useChainRefresh';
@@ -55,6 +56,13 @@ export const pourQueryKeys = {
   saltStats: () => ['pour', 'salts', 'stats'] as const,
   claimsAll: () => ['pour', 'claims'] as const,
   claims: (query?: ClaimsQuery) => ['pour', 'claims', query ?? {}] as const,
+  predictAll: () => ['pour', 'predict'] as const,
+  predictMarkets: (query?: Record<string, unknown>) =>
+    ['pour', 'predict', 'markets', query ?? {}] as const,
+  predictMarketDetail: (marketId: string, deployment?: string) =>
+    ['pour', 'predict', 'market', deployment ?? 'default', marketId] as const,
+  predictUserPositions: (account: string, deployment?: string) =>
+    ['pour', 'predict', 'user', account.toLowerCase(), deployment ?? 'all'] as const,
 } as const;
 
 interface SharedWsEntry {
@@ -351,6 +359,9 @@ export interface UseLiveStreamOptions {
   readonly subscribeTrades?: boolean;
   readonly subscribeDividends?: boolean;
   readonly subscribeClaims?: boolean;
+  readonly subscribePredict?: boolean;
+  readonly predictMarketChannel?: string | null;
+  readonly onPredictMessage?: (message: WsServerMessage) => void;
   readonly enabled?: boolean;
   readonly WebSocketImpl?: WsConstructor;
 }
@@ -394,6 +405,10 @@ export function useLiveStream(options: UseLiveStreamOptions = {}): UseLiveStream
   const subscribeTrades = options.subscribeTrades ?? false;
   const subscribeDividends = options.subscribeDividends ?? false;
   const subscribeClaims = options.subscribeClaims ?? false;
+  const subscribePredict = options.subscribePredict ?? false;
+  const predictMarketChannel = options.predictMarketChannel?.trim() || null;
+  const onPredictMessageRef = useRef(options.onPredictMessage);
+  onPredictMessageRef.current = options.onPredictMessage;
   const resolvedWsUrl = options.wsUrl !== undefined ? options.wsUrl : cfg.wsUrl;
   const normalizedToken =
     options.tokenAddress && isAddress(options.tokenAddress)
@@ -433,6 +448,9 @@ export function useLiveStream(options: UseLiveStreamOptions = {}): UseLiveStream
         }
         if (subscribeClaims) {
           void queryClient.invalidateQueries({ queryKey: pourQueryKeys.claimsAll() });
+        }
+        if (subscribePredict || predictMarketChannel) {
+          void queryClient.invalidateQueries({ queryKey: pourQueryKeys.predictAll() });
         }
       }
     };
@@ -539,7 +557,34 @@ export function useLiveStream(options: UseLiveStreamOptions = {}): UseLiveStream
         })
       : () => {};
 
+    const unsubPredictGlobal = subscribePredict
+      ? client.subscribe('predict', (msg) => {
+          if (
+            msg.type === 'predict_bet' ||
+            msg.type === 'predict_checkpoint' ||
+            msg.type === 'predict_resolved'
+          ) {
+            onPredictMessageRef.current?.(msg);
+          }
+        })
+      : () => {};
+
+    const unsubPredictMarket =
+      predictMarketChannel && predictMarketChannel !== 'predict'
+        ? client.subscribe(predictMarketChannel, (msg) => {
+            if (
+              msg.type === 'predict_bet' ||
+              msg.type === 'predict_checkpoint' ||
+              msg.type === 'predict_resolved'
+            ) {
+              onPredictMessageRef.current?.(msg);
+            }
+          })
+        : () => {};
+
     return () => {
+      unsubPredictMarket();
+      unsubPredictGlobal();
       unsubToken();
       unsubClaims();
       unsubDividends();
@@ -558,11 +603,13 @@ export function useLiveStream(options: UseLiveStreamOptions = {}): UseLiveStream
     mounted,
     normalizedToken,
     options.WebSocketImpl,
+    predictMarketChannel,
     queryClient,
     resolvedWsUrl,
     subscribeArena,
     subscribeClaims,
     subscribeDividends,
+    subscribePredict,
     subscribeTrades,
   ]);
 

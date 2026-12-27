@@ -19,13 +19,18 @@ import {
   decodePourLog,
   getWatchedAddresses,
 } from './decoder.js';
-import { type MulticallClient, batchReadPoolStates, batchReadTokenMetadata } from './multicall.js';
+import {
+  type MulticallClient,
+  batchReadPoolStates,
+  batchReadPredictMarkets,
+  batchReadTokenMetadata,
+} from './multicall.js';
 import {
   type LiveHypeUsdQuote,
   type LiveQuoteUsdSnapshot,
   readLiveQuoteUsdPrices,
 } from './price.js';
-import type { BlockRecord, IndexerStore, TokenMetadataInput } from './store.js';
+import type { BlockRecord, IndexerStore, PredictMarketMetadataInput, TokenMetadataInput } from './store.js';
 
 const MAX_REORG_RETRIES_PER_CYCLE = 4;
 const BATCH_RECOVERY_SUCCESS_THRESHOLD = 2;
@@ -668,7 +673,10 @@ export class ElysiumIndexer {
         continue;
       }
 
-      const tokenMetadata = await this.hydrateTokenMetadata(decodedEvents);
+      const [tokenMetadata, predictMarketMetadata] = await Promise.all([
+        this.hydrateTokenMetadata(decodedEvents),
+        this.hydratePredictMarketMetadata(decodedEvents),
+      ]);
       const blocks: BlockRecord[] = sortedHeaderNums.map((num) => headers.get(num)!);
       const finalizedBlock = this.computeFinalizedBlock(headBlock, toBlock);
       const freshnessState = classifyFreshness(headBlock - toBlock, this.config.freshness);
@@ -682,6 +690,7 @@ export class ElysiumIndexer {
         blocks,
         events: decodedEvents,
         tokenMetadata,
+        predictMarketMetadata,
         quoteUsdPrices: this.getEffectiveQuoteUsdPrices(),
         hypeUsdPrice: this.liveHypeUsd?.priceUsd,
         hypeUsdAsOf: this.liveHypeUsd?.asOf,
@@ -972,5 +981,34 @@ export class ElysiumIndexer {
     }
 
     return result;
+  }
+
+  private async hydratePredictMarketMetadata(
+    events: readonly DecodedPourEvent[],
+  ): Promise<Map<string, PredictMarketMetadataInput>> {
+    const result = new Map<string, PredictMarketMetadataInput>();
+    if (!this.rpc.call || !this.contracts.pourPredict) {
+      return result;
+    }
+
+    const createdMarketIds: bigint[] = [];
+    const seen = new Set<string>();
+    for (const event of events) {
+      if (event.kind === 'MilestoneMarketCreated' || event.kind === 'DeathmatchMarketCreated') {
+        const key = event.args.marketId.toString();
+        if (!seen.has(key)) {
+          seen.add(key);
+          createdMarketIds.push(event.args.marketId);
+        }
+      }
+    }
+    if (createdMarketIds.length === 0) {
+      return result;
+    }
+
+    const multicallClient: MulticallClient = { call: this.rpc.call };
+    return batchReadPredictMarkets(multicallClient, this.contracts.pourPredict, createdMarketIds, {
+      retryOptions: this.retryOptions,
+    });
   }
 }
