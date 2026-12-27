@@ -1,6 +1,13 @@
 import { type IndexerDbHandle, createIndexerDb } from '@pour/indexer/db';
 import * as schema from '@pour/indexer/schema';
-import { dailyArenaEntries, dailyArenaEpochs, fillerFills, swaps, tokens } from '@pour/indexer/schema';
+import {
+  dailyArenaEntries,
+  dailyArenaEpochs,
+  fillerFills,
+  predictMarkets,
+  swaps,
+  tokens,
+} from '@pour/indexer/schema';
 import {
   ASSET_REGISTRY_ABI,
   DAILY_ARENA_ABI,
@@ -15,6 +22,8 @@ import {
   LAUNCH_HOOK_ABI,
   POOL_MANAGER_ABI,
   POUR_BUYBACK_VAULT_ABI,
+  POUR_PREDICT_ABI,
+  PREDICT_OUTCOME,
   computeV4PoolStateSlot,
   createConcurrencyLimiter,
   decodeV4SqrtPriceX96,
@@ -55,6 +64,7 @@ import type {
   TeamFeePushTarget,
   TokenBuybackCandidate,
 } from './hookLoop.js';
+import type { PredictLoopGateway, PredictMarketOnChainState } from './predictLoop.js';
 import { createOnChainQuoteProvider } from './quoter.js';
 import type { KeeperTargetsProvider, KeeperTargetsSnapshot } from './runner.js';
 import {
@@ -114,6 +124,12 @@ export const KEEPER_HTTP_RETRY = {
   retryDelay: 400,
 } as const;
 
+/** Extracts signed `int24` current tick (bits 160..183) from a packed Uniswap V4 `slot0` storage word. */
+export function decodeV4Slot0Tick(slot0Word: Hex): number {
+  const raw = Number((BigInt(slot0Word) >> 160n) & 0xffffffn);
+  return raw >= 0x800000 ? raw - 0x1000000 : raw;
+}
+
 const STATIC_CONFIG_CACHE_TTL_MS = 300_000;
 
 export interface ViemKeeperGatewayBundle {
@@ -126,6 +142,7 @@ export interface ViemKeeperGatewayBundle {
   readonly arenaAssetGateway: ArenaAssetLoopGateway;
   readonly buybackGateway: BuybackLoopGateway;
   readonly fillerGateway: FillerLoopGateway;
+  readonly predictGateway: PredictLoopGateway | null;
 }
 
 /** Aborts keeper tx submission if current chain gas price exceeds the configured gwei ceiling. */
@@ -1458,6 +1475,237 @@ export function createViemKeeperGateway(
       ),
   };
 
+  const pourPredictAddr =
+    contracts.pourPredict && getAddress(contracts.pourPredict) !== zeroAddress
+      ? getAddress(contracts.pourPredict)
+      : null;
+
+  const predictGateway: PredictLoopGateway | null = pourPredictAddr
+    ? {
+        async getMarket(marketId: bigint): Promise<PredictMarketOnChainState> {
+          return memoizeTick(`predictMarket:${marketId.toString()}`, async () => {
+            const raw = await boundedRead(() =>
+              publicClient.readContract({
+                address: pourPredictAddr,
+                abi: POUR_PREDICT_ABI,
+                functionName: 'getMarket',
+                args: [marketId],
+              }),
+            );
+            return {
+              marketId,
+              kind: Number(raw.kind),
+              outcome: Number(raw.outcome),
+              isToken0A: raw.isToken0A,
+              isToken0B: raw.isToken0B,
+              milestoneHit: raw.milestoneHit,
+              startLocked: raw.startLocked,
+              endLocked: raw.endLocked,
+              hitCount: Number(raw.hitCount),
+              startSampleCount: Number(raw.startSampleCount),
+              endSampleCount: Number(raw.endSampleCount),
+              feeBps: Number(raw.feeBps),
+              createdAt: Number(raw.createdAt),
+              betCloseAt: Number(raw.betCloseAt),
+              resolveAt: Number(raw.resolveAt),
+              lastHitAt: Number(raw.lastHitAt),
+              lastStartSampleAt: Number(raw.lastStartSampleAt),
+              lastEndSampleAt: Number(raw.lastEndSampleAt),
+              targetTick: Number(raw.targetTick),
+              startTickA: Number(raw.startTickA),
+              startTickB: Number(raw.startTickB),
+              endTickA: Number(raw.endTickA),
+              endTickB: Number(raw.endTickB),
+              tokenA: getAddress(raw.tokenA),
+              tokenB: getAddress(raw.tokenB),
+              partnerRecipient: getAddress(raw.partnerRecipient),
+              poolIdA: raw.poolIdA,
+              poolIdB: raw.poolIdB,
+              maxTotalPotKntq: raw.maxTotalPotKntq,
+              yesPool: raw.yesPool,
+              noPool: raw.noPool,
+              distributablePot: raw.distributablePot,
+            };
+          });
+        },
+        async getPoolTick(poolId: Hex): Promise<number> {
+          return memoizeTick(`v4Tick:${poolId.toLowerCase()}`, async () => {
+            const slot0Word = await boundedRead(() =>
+              publicClient.readContract({
+                address: ELYSIUM_ADDRESSES.PoolManager,
+                abi: POOL_MANAGER_ABI,
+                functionName: 'extsload',
+                args: [computeV4PoolStateSlot(poolId)],
+              }),
+            );
+            return decodeV4Slot0Tick(slot0Word);
+          });
+        },
+        isCreationPaused: () =>
+          memoizeTick('predictCreationPaused', () =>
+            boundedRead(() =>
+              publicClient.readContract({
+                address: pourPredictAddr,
+                abi: POUR_PREDICT_ABI,
+                functionName: 'creationPaused',
+              }),
+            ),
+          ),
+        getActiveMilestoneMarket: (token: Address) => {
+          const normalized = getAddress(token);
+          return memoizeTick(`predictActiveMilestone:${normalized.toLowerCase()}`, () =>
+            boundedRead(() =>
+              publicClient.readContract({
+                address: pourPredictAddr,
+                abi: POUR_PREDICT_ABI,
+                functionName: 'activeMilestoneMarket',
+                args: [normalized],
+              }),
+            ),
+          );
+        },
+        getActiveDeathmatches: () =>
+          memoizeTick('predictActiveDeathmatches', () =>
+            boundedRead(() =>
+              publicClient.readContract({
+                address: pourPredictAddr,
+                abi: POUR_PREDICT_ABI,
+                functionName: 'activeDeathmatches',
+              }),
+            ),
+          ),
+        sendCheckpoint: (marketId: bigint) =>
+          sendTx(
+            async (client, tx) => {
+              const { request } = await sendPublicClient.simulateContract({
+                account: account!,
+                address: pourPredictAddr,
+                abi: POUR_PREDICT_ABI,
+                functionName: 'checkpoint',
+                args: [marketId],
+                nonce: tx.nonce,
+                gasPrice: tx.gasPrice,
+              });
+              return client.writeContract(request);
+            },
+            'routine',
+            `predict:checkpoint:${marketId.toString()}`,
+          ),
+        sendChallengeCheckpoint: (marketId: bigint) =>
+          sendTx(
+            async (client, tx) => {
+              const { request } = await sendPublicClient.simulateContract({
+                account: account!,
+                address: pourPredictAddr,
+                abi: POUR_PREDICT_ABI,
+                functionName: 'challengeCheckpoint',
+                args: [marketId],
+                nonce: tx.nonce,
+                gasPrice: tx.gasPrice,
+              });
+              return client.writeContract(request);
+            },
+            'routine',
+            `predict:challengeCheckpoint:${marketId.toString()}`,
+          ),
+        sendCheckpointStart: (marketId: bigint) =>
+          sendTx(
+            async (client, tx) => {
+              const { request } = await sendPublicClient.simulateContract({
+                account: account!,
+                address: pourPredictAddr,
+                abi: POUR_PREDICT_ABI,
+                functionName: 'checkpointStart',
+                args: [marketId],
+                nonce: tx.nonce,
+                gasPrice: tx.gasPrice,
+              });
+              return client.writeContract(request);
+            },
+            'routine',
+            `predict:checkpointStart:${marketId.toString()}`,
+          ),
+        sendCheckpointEnd: (marketId: bigint) =>
+          sendTx(
+            async (client, tx) => {
+              const { request } = await sendPublicClient.simulateContract({
+                account: account!,
+                address: pourPredictAddr,
+                abi: POUR_PREDICT_ABI,
+                functionName: 'checkpointEnd',
+                args: [marketId],
+                nonce: tx.nonce,
+                gasPrice: tx.gasPrice,
+              });
+              return client.writeContract(request);
+            },
+            'routine',
+            `predict:checkpointEnd:${marketId.toString()}`,
+          ),
+        sendResolve: (marketId: bigint) =>
+          sendTx(
+            async (client, tx) => {
+              const { request } = await sendPublicClient.simulateContract({
+                account: account!,
+                address: pourPredictAddr,
+                abi: POUR_PREDICT_ABI,
+                functionName: 'resolve',
+                args: [marketId],
+                nonce: tx.nonce,
+                gasPrice: tx.gasPrice,
+              });
+              return client.writeContract(request);
+            },
+            'routine',
+            `predict:resolve:${marketId.toString()}`,
+          ),
+        sendCreateMilestoneMarket: (params) =>
+          sendTx(
+            async (client, tx) => {
+              const { request } = await sendPublicClient.simulateContract({
+                account: account!,
+                address: pourPredictAddr,
+                abi: POUR_PREDICT_ABI,
+                functionName: 'createMilestoneMarket',
+                args: [
+                  getAddress(params.token),
+                  params.targetTickOffset,
+                  params.betWindow,
+                  params.raceDuration,
+                ],
+                nonce: tx.nonce,
+                gasPrice: tx.gasPrice,
+              });
+              return client.writeContract(request);
+            },
+            'routine',
+            `predict:createMilestone:${getAddress(params.token)}`,
+          ),
+        sendCreateDeathmatchMarket: (params) =>
+          sendTx(
+            async (client, tx) => {
+              const { request } = await sendPublicClient.simulateContract({
+                account: account!,
+                address: pourPredictAddr,
+                abi: POUR_PREDICT_ABI,
+                functionName: 'createDeathmatchMarket',
+                args: [
+                  getAddress(params.tokenA),
+                  getAddress(params.tokenB),
+                  params.betWindow,
+                  params.raceDuration,
+                ],
+                nonce: tx.nonce,
+                gasPrice: tx.gasPrice,
+              });
+              return client.writeContract(request);
+            },
+            'routine',
+            `predict:createDeathmatch:${getAddress(params.tokenA)}:${getAddress(params.tokenB)}`,
+          ),
+      }
+    : null;
+
   return {
     beginTick,
     getKeeperBalance: (address) => {
@@ -1479,6 +1727,7 @@ export function createViemKeeperGateway(
     arenaAssetGateway,
     buybackGateway,
     fillerGateway,
+    predictGateway,
   };
 }
 
@@ -1519,6 +1768,8 @@ export const MAX_KEEPER_TARGET_TOKENS = 5_000;
 export const MAX_KEEPER_REFERRAL_TARGETS = 1_000;
 export const MAX_KEEPER_MISSED_ARENA_EPOCHS = 365;
 export const MAX_KEEPER_ARENA_CANDIDATES_PER_TYPE = 50;
+export const MAX_KEEPER_PREDICT_MARKETS = 500;
+const MAX_PREDICT_CANDIDATE_TOKENS = 20;
 
 /** Reads active pools, tokens, referrers, and unfinalized arena epochs for a deployment from PostgreSQL. */
 export class PostgresKeeperTargetsProvider<TQueryResult extends PgQueryResultHKT = PostgresJsQueryResultHKT>
@@ -1527,6 +1778,7 @@ export class PostgresKeeperTargetsProvider<TQueryResult extends PgQueryResultHKT
   constructor(
     private readonly db: PgDatabase<TQueryResult, typeof schema>,
     private readonly deploymentId: string = DEFAULT_DEPLOYMENT_ID,
+    private readonly includePredictMarkets: boolean = false,
   ) {}
 
   async getTargets(nowSeconds: number): Promise<KeeperTargetsSnapshot> {
@@ -1672,6 +1924,26 @@ export class PostgresKeeperTargetsProvider<TQueryResult extends PgQueryResultHKT
     const quoteAssets = [...quoteSet];
     const erc20QuoteAssets = quoteAssets.filter((addr) => addr !== zeroAddress);
 
+    let activePredictMarketIds: bigint[] = [];
+    let predictCandidateTokens: Address[] = [];
+    if (this.includePredictMarkets) {
+      const unresolvedMarkets = await this.db
+        .select({ marketId: predictMarkets.marketId })
+        .from(predictMarkets)
+        .where(
+          and(
+            eq(predictMarkets.deployment, this.deploymentId),
+            eq(predictMarkets.outcome, PREDICT_OUTCOME.UNRESOLVED),
+          ),
+        )
+        .orderBy(asc(predictMarkets.resolveAt), asc(predictMarkets.marketId))
+        .limit(MAX_KEEPER_PREDICT_MARKETS);
+      activePredictMarketIds = unresolvedMarkets.map((row) => BigInt(row.marketId));
+      predictCandidateTokens = tokenRows
+        .slice(0, MAX_PREDICT_CANDIDATE_TOKENS)
+        .map((row) => getAddress(row.address));
+    }
+
     return {
       quoteAssets,
       erc20QuoteAssets,
@@ -1683,6 +1955,8 @@ export class PostgresKeeperTargetsProvider<TQueryResult extends PgQueryResultHKT
       buybackCandidates,
       arenaCandidateTokens,
       arenaCandidateReferrers,
+      activePredictMarketIds,
+      predictCandidateTokens,
     };
   }
 }

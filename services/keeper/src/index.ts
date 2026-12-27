@@ -45,6 +45,7 @@ export * from './hookLoop.js';
 export * from './arenaLoop.js';
 export * from './arenaAssetLoop.js';
 export * from './buybackLoop.js';
+export * from './predictLoop.js';
 export * from './quoter.js';
 export * from './runner.js';
 export * from './txManager.js';
@@ -200,6 +201,8 @@ function createStaticTargetsProvider(): KeeperTargetsProvider {
         buybackCandidates: [],
         arenaCandidateTokens: [],
         arenaCandidateReferrers: [],
+        activePredictMarketIds: [],
+        predictCandidateTokens: [],
       });
     },
   };
@@ -268,7 +271,11 @@ export async function startKeeperService(
   const runners = new Map<string, KeeperRunner>();
   const deploymentContexts = config.deployments.map((deployment) => {
     const targetsProvider: KeeperTargetsProvider = dbHandle
-      ? new PostgresKeeperTargetsProvider(dbHandle.db, deployment.id)
+      ? new PostgresKeeperTargetsProvider(
+          dbHandle.db,
+          deployment.id,
+          deployment.contracts.pourPredict !== null,
+        )
       : createStaticTargetsProvider();
 
     const gateways = createViemKeeperGateway(
@@ -310,6 +317,16 @@ export async function startKeeperService(
       fillerSpreadBps: config.fillerSpreadBps,
       fillerRateMoveBps: config.fillerRateMoveBps,
       fillerLowStockDays: config.fillerLowStockDays,
+      pourPredict: deployment.contracts.pourPredict,
+      pourToken: deployment.contracts.pourToken,
+      predictGateway: deployment.contracts.pourPredict ? gateways.predictGateway : null,
+      predictAutoCreateEnabled: config.predictAutoCreateEnabled,
+      predictMilestoneTargetTickOffset: config.predictMilestoneTargetTickOffset,
+      predictMilestoneBetWindowSec: config.predictMilestoneBetWindowSec,
+      predictMilestoneRaceDurationSec: config.predictMilestoneRaceDurationSec,
+      predictDeathmatchBetWindowSec: config.predictDeathmatchBetWindowSec,
+      predictDeathmatchRaceDurationSec: config.predictDeathmatchRaceDurationSec,
+      predictMaxConcurrentDeathmatches: config.predictMaxConcurrentDeathmatches,
       loopIntervalMs: config.loopIntervalMs,
       minFlushWei: config.minFlushWei,
       minBurnHypeWei: config.minBurnHypeWei,

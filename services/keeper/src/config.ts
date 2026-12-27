@@ -1,9 +1,11 @@
 import {
   AddressSchema,
   DEFAULT_DEPLOYMENT_ID,
+  DEFAULT_FILLER_LOW_STOCK_DAYS,
   DecimalStringSchema,
   ELYSIUM_MAINNET,
   ELYSIUM_TESTNET,
+  PREDICT_START_GRACE_SEC,
   getDefaultDeployment,
   parsePourDeploymentsJson,
 } from '@pour/shared';
@@ -16,7 +18,14 @@ import {
   DEFAULT_FILLER_RATE_MOVE_BPS,
   DEFAULT_FILLER_SPREAD_BPS,
 } from './fillerLoop.js';
-import { DEFAULT_FILLER_LOW_STOCK_DAYS } from '@pour/shared';
+import {
+  DEFAULT_PREDICT_DEATHMATCH_BET_WINDOW_SEC,
+  DEFAULT_PREDICT_DEATHMATCH_RACE_DURATION_SEC,
+  DEFAULT_PREDICT_MAX_CONCURRENT_DEATHMATCHES,
+  DEFAULT_PREDICT_MILESTONE_BET_WINDOW_SEC,
+  DEFAULT_PREDICT_MILESTONE_RACE_DURATION_SEC,
+  DEFAULT_PREDICT_MILESTONE_TARGET_TICK_OFFSET,
+} from './predictLoop.js';
 
 const PUBLIC_ELYSIUM_RPC_HOSTS: ReadonlySet<string> = new Set([
   'rpc.elysium.kinetiq.xyz',
@@ -137,6 +146,45 @@ const RawKeeperEnvSchema = z.object({
   DAILY_ARENA_ADDRESS: AddressSchema.default(zeroAddress),
   POUR_BUYBACK_VAULT_ADDRESS: AddressSchema.default(zeroAddress),
   ZAP_ROUTER_ADDRESS: AddressSchema.default(zeroAddress),
+  POUR_PREDICT_ADDRESS: z.union([AddressSchema, z.literal('')]).optional(),
+  POUR_TOKEN_ADDRESS: z.union([AddressSchema, z.literal('')]).optional(),
+  PREDICT_AUTO_CREATE_ENABLED: z.enum(['true', 'false']).default('false'),
+  PREDICT_MILESTONE_TARGET_TICK_OFFSET: z.coerce
+    .number()
+    .int()
+    .min(1_000)
+    .max(50_000)
+    .default(DEFAULT_PREDICT_MILESTONE_TARGET_TICK_OFFSET),
+  PREDICT_MILESTONE_BET_WINDOW_SEC: z.coerce
+    .number()
+    .int()
+    .min(60)
+    .max(86_400)
+    .default(DEFAULT_PREDICT_MILESTONE_BET_WINDOW_SEC),
+  PREDICT_MILESTONE_RACE_DURATION_SEC: z.coerce
+    .number()
+    .int()
+    .min(300)
+    .max(86_400)
+    .default(DEFAULT_PREDICT_MILESTONE_RACE_DURATION_SEC),
+  PREDICT_DEATHMATCH_BET_WINDOW_SEC: z.coerce
+    .number()
+    .int()
+    .min(60)
+    .max(86_400)
+    .default(DEFAULT_PREDICT_DEATHMATCH_BET_WINDOW_SEC),
+  PREDICT_DEATHMATCH_RACE_DURATION_SEC: z.coerce
+    .number()
+    .int()
+    .min(PREDICT_START_GRACE_SEC + 1)
+    .max(86_400)
+    .default(DEFAULT_PREDICT_DEATHMATCH_RACE_DURATION_SEC),
+  PREDICT_MAX_CONCURRENT_DEATHMATCHES: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .max(20)
+    .default(DEFAULT_PREDICT_MAX_CONCURRENT_DEATHMATCHES),
 });
 
 export interface KeeperContractAddresses {
@@ -147,6 +195,8 @@ export interface KeeperContractAddresses {
   readonly dailyArena: Address;
   readonly pourBuybackVault: Address;
   readonly zapRouter: Address;
+  readonly pourPredict: Address | null;
+  readonly pourToken: Address | null;
 }
 
 export interface KeeperDeploymentConfig {
@@ -181,6 +231,13 @@ export interface KeeperConfig {
   readonly fillerSpreadBps: number;
   readonly fillerRateMoveBps: number;
   readonly fillerLowStockDays: number;
+  readonly predictAutoCreateEnabled: boolean;
+  readonly predictMilestoneTargetTickOffset: number;
+  readonly predictMilestoneBetWindowSec: number;
+  readonly predictMilestoneRaceDurationSec: number;
+  readonly predictDeathmatchBetWindowSec: number;
+  readonly predictDeathmatchRaceDurationSec: number;
+  readonly predictMaxConcurrentDeathmatches: number;
   readonly stallAlertSeconds: number;
   readonly arenaAssetStallAlertSeconds: number;
   readonly telegramBotToken: string | null;
@@ -255,9 +312,15 @@ export function loadKeeperConfig(env: NodeJS.ProcessEnv = process.env): KeeperCo
         dailyArena: entry.contracts.dailyArena,
         pourBuybackVault: entry.contracts.pourBuybackVault ?? zeroAddress,
         zapRouter: entry.contracts.zapRouter ?? zeroAddress,
+        pourPredict: entry.contracts.pourPredict,
+        pourToken: entry.contracts.pourToken,
       },
     }));
   } else {
+    const rawPredict = optionalNonEmpty(parsed.POUR_PREDICT_ADDRESS);
+    const normalizedPredict = rawPredict ? getAddress(rawPredict) : null;
+    const rawPourToken = optionalNonEmpty(parsed.POUR_TOKEN_ADDRESS);
+    const normalizedPourToken = rawPourToken ? getAddress(rawPourToken) : null;
     const flatContracts: KeeperContractAddresses = {
       launchHook: getAddress(parsed.LAUNCH_HOOK_ADDRESS),
       assetRegistry: getAddress(parsed.ASSET_REGISTRY_ADDRESS),
@@ -268,6 +331,8 @@ export function loadKeeperConfig(env: NodeJS.ProcessEnv = process.env): KeeperCo
       dailyArena: getAddress(parsed.DAILY_ARENA_ADDRESS),
       pourBuybackVault: getAddress(parsed.POUR_BUYBACK_VAULT_ADDRESS),
       zapRouter: getAddress(parsed.ZAP_ROUTER_ADDRESS),
+      pourPredict: normalizedPredict && normalizedPredict !== zeroAddress ? normalizedPredict : null,
+      pourToken: normalizedPourToken && normalizedPourToken !== zeroAddress ? normalizedPourToken : null,
     };
 
     if (parsed.NODE_ENV === 'production') {
@@ -341,6 +406,13 @@ export function loadKeeperConfig(env: NodeJS.ProcessEnv = process.env): KeeperCo
     fillerSpreadBps: parsed.FILLER_SPREAD_BPS,
     fillerRateMoveBps: parsed.FILLER_RATE_MOVE_BPS,
     fillerLowStockDays: parsed.FILLER_LOW_STOCK_DAYS,
+    predictAutoCreateEnabled: parsed.PREDICT_AUTO_CREATE_ENABLED === 'true',
+    predictMilestoneTargetTickOffset: parsed.PREDICT_MILESTONE_TARGET_TICK_OFFSET,
+    predictMilestoneBetWindowSec: parsed.PREDICT_MILESTONE_BET_WINDOW_SEC,
+    predictMilestoneRaceDurationSec: parsed.PREDICT_MILESTONE_RACE_DURATION_SEC,
+    predictDeathmatchBetWindowSec: parsed.PREDICT_DEATHMATCH_BET_WINDOW_SEC,
+    predictDeathmatchRaceDurationSec: parsed.PREDICT_DEATHMATCH_RACE_DURATION_SEC,
+    predictMaxConcurrentDeathmatches: parsed.PREDICT_MAX_CONCURRENT_DEATHMATCHES,
     stallAlertSeconds: parsed.KEEPER_STALL_ALERT_SECONDS,
     arenaAssetStallAlertSeconds: parsed.ARENA_ASSET_STALL_ALERT_SECONDS,
     telegramBotToken,
