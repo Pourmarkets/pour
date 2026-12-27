@@ -1222,7 +1222,9 @@ export function PortfolioView() {
                                   ? 'Claimed'
                                   : claimableWei > 0n
                                     ? 'Claim KNTQ'
-                                    : 'Pending'}
+                                    : pos.outcome === 'unresolved'
+                                      ? 'Pending'
+                                      : 'Settled'}
                               </button>
                             </td>
                           </tr>

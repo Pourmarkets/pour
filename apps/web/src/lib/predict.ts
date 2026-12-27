@@ -328,12 +328,12 @@ export function applyPredictWsMessageToCache(
     if (msg.type === 'predict_checkpoint') {
       if (msg.data.kind === 'milestone_hit' || msg.data.kind === 'milestone_reset') {
         const nextHitCount = msg.data.kind === 'milestone_reset' ? 0 : msg.data.sampleCount;
+        // Preserve tokenACurrentTick & tokenAPriceUsd from the same snapshot so Milestone target math stays invariant.
         return {
           ...market,
           hitCount: nextHitCount,
           milestoneHit: msg.data.locked || market.milestoneHit,
           lastHitAt: msg.data.blockTimestamp,
-          tokenACurrentTick: msg.data.tickA,
         };
       }
       if (msg.data.kind === 'deathmatch_start') {
@@ -342,8 +342,6 @@ export function applyPredictWsMessageToCache(
           startSampleCount: msg.data.sampleCount,
           startLocked: msg.data.locked || market.startLocked,
           lastStartSampleAt: msg.data.blockTimestamp,
-          startTickA: msg.data.locked ? msg.data.tickA : market.startTickA,
-          startTickB: msg.data.locked ? msg.data.tickB : market.startTickB,
         };
       }
       return {
@@ -351,8 +349,6 @@ export function applyPredictWsMessageToCache(
         endSampleCount: msg.data.sampleCount,
         endLocked: msg.data.locked || market.endLocked,
         lastEndSampleAt: msg.data.blockTimestamp,
-        endTickA: msg.data.locked ? msg.data.tickA : market.endTickA,
-        endTickB: msg.data.locked ? msg.data.tickB : market.endTickB,
       };
     }
     return {
@@ -452,7 +448,17 @@ export function applyPredictWsMessageToCache(
     });
   }
 
-  // 3. Refresh user positions when a market resolves so claimable payouts appear
+  // 3. Re-hydrate canonical median3 start/end ticks when a Deathmatch lock completes
+  if (
+    msg.type === 'predict_checkpoint' &&
+    msg.data.locked &&
+    (msg.data.kind === 'deathmatch_start' || msg.data.kind === 'deathmatch_end')
+  ) {
+    void queryClient.invalidateQueries({ queryKey: ['pour', 'predict', 'markets'] });
+    void queryClient.invalidateQueries({ queryKey: ['pour', 'predict', 'market'] });
+  }
+
+  // 4. Refresh user positions when a market resolves so claimable payouts appear
   if (msg.type === 'predict_resolved') {
     void queryClient.invalidateQueries({ queryKey: ['pour', 'predict', 'user'] });
   }

@@ -268,6 +268,8 @@ const wagmiState = vi.hoisted(() => ({
   chainId: 99901,
   kntqBalanceWei: 2_000_000_000_000_000_000_000n,
   kntqAllowanceWei: 0n,
+  kntqAllowanceBySpender: new Map<string, bigint>(),
+  walletReadsPending: false,
   writeContractAsync: vi.fn(),
   simulateContract: vi.fn(),
   publicClientCall: vi.fn(),
@@ -323,11 +325,14 @@ vi.mock('wagmi', async (importOriginal) => {
       return { data: undefined, refetch: vi.fn() };
     },
     useReadContracts: (params?: {
-      contracts?: readonly { address?: Address; functionName?: string }[];
+      contracts?: readonly { address?: Address; functionName?: string; args?: readonly unknown[] }[];
       query?: { enabled?: boolean };
     }) => {
       if (params?.query?.enabled === false) {
         return { data: undefined, isPending: false, refetch: wagmiState.readContractsRefetch };
+      }
+      if (wagmiState.walletReadsPending) {
+        return { data: undefined, isPending: true, refetch: wagmiState.readContractsRefetch };
       }
       const results = (params?.contracts ?? []).map((call) => {
         if (call.functionName) {
@@ -337,7 +342,9 @@ vi.mock('wagmi', async (importOriginal) => {
           return { status: 'success', result: wagmiState.kntqBalanceWei };
         }
         if (call.functionName === 'allowance') {
-          return { status: 'success', result: wagmiState.kntqAllowanceWei };
+          const spender = typeof call.args?.[1] === 'string' ? call.args[1].toLowerCase() : '';
+          const mapped = wagmiState.kntqAllowanceBySpender.get(spender);
+          return { status: 'success', result: mapped ?? wagmiState.kntqAllowanceWei };
         }
         if (call.functionName === 'getPool') {
           return { status: 'success', result: `0x${'0'.repeat(63)}1` };
@@ -424,6 +431,8 @@ describe('Task 6: PourPredict Web UI', () => {
     wagmiState.chainId = 99901;
     wagmiState.kntqBalanceWei = parseEther('2000');
     wagmiState.kntqAllowanceWei = 0n;
+    wagmiState.kntqAllowanceBySpender.clear();
+    wagmiState.walletReadsPending = false;
     wagmiState.writeContractAsync.mockReset();
     wagmiState.simulateContract.mockReset();
     wagmiState.publicClientCall.mockReset().mockResolvedValue({
@@ -945,5 +954,238 @@ describe('Task 6: PourPredict Web UI', () => {
     const revertAlert = await screen.findByRole('alert');
     expect(revertAlert).toHaveTextContent(/reverted|failed/i);
     expect(screen.queryByText(/Claim confirmed/i)).not.toBeInTheDocument();
+  });
+
+  it('preserves Milestone target price on milestone_hit WS frames and invalidates queries instead of overwriting Deathmatch startTickA with raw sample #3 on locked deathmatch_start', () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const invalidateSpy = vi.spyOn(qc, 'invalidateQueries');
+
+    const milestone = makeMilestoneMarket({
+      targetTick: -5069,
+      tokenACurrentTick: -12000,
+      tokenAPriceUsd: '0.00004',
+      hitCount: 0,
+    });
+    const deathmatch = makeDeathmatchMarket({
+      id: 'v5:22',
+      marketId: '22',
+      startLocked: false,
+      startSampleCount: 2,
+      startTickA: null,
+      startTickB: null,
+    });
+
+    const listKey = ['pour', 'predict', 'markets', { kind: 'all' }] as const;
+    const detailKey = ['pour', 'predict', 'market', 'v5', 'v5:22'] as const;
+    qc.setQueryData(listKey, { markets: [milestone, deathmatch] });
+    qc.setQueryData(detailKey, { market: deathmatch, recentBets: [], checkpoints: [] });
+
+    const targetBefore = deriveMilestoneTargetPriceUsd(milestone);
+    expect(targetBefore).not.toBeNull();
+
+    // 1. Live milestone_hit WS frame with higher tickA must NOT corrupt tokenACurrentTick / targetPriceUsd
+    applyPredictWsMessageToCache(qc, {
+      type: 'predict_checkpoint',
+      channel: 'predict:v5:14',
+      data: {
+        id: `0x${'11'.repeat(32)}:0`,
+        deployment: 'v5',
+        marketKey: 'v5:14',
+        marketId: '14',
+        kind: 'milestone_hit',
+        sampleCount: 1,
+        tickA: -5000,
+        tickB: null,
+        locked: false,
+        actor: null,
+        blockNumber: 601,
+        blockTimestamp: Math.floor(Date.now() / 1000),
+        txHash: `0x${'11'.repeat(32)}`,
+        logIndex: 0,
+      },
+    });
+
+    const listAfterMilestone = qc.getQueryData<{ markets: EnrichedPredictMarketSummary[] }>(listKey)!;
+    const updatedMilestone = listAfterMilestone.markets[0]!;
+    expect(updatedMilestone.hitCount).toBe(1);
+    expect(updatedMilestone.tokenACurrentTick).toBe(-12000);
+    expect(deriveMilestoneTargetPriceUsd(updatedMilestone)).toBe(targetBefore);
+
+    // 2. Locked deathmatch_start WS frame must mark startLocked=true, NOT overwrite startTickA/B with raw sample #3, and invalidate queries
+    invalidateSpy.mockClear();
+    applyPredictWsMessageToCache(qc, {
+      type: 'predict_checkpoint',
+      channel: 'predict:v5:22',
+      data: {
+        id: `0x${'22'.repeat(32)}:0`,
+        deployment: 'v5',
+        marketKey: 'v5:22',
+        marketId: '22',
+        kind: 'deathmatch_start',
+        sampleCount: 3,
+        tickA: -9999,
+        tickB: -8888,
+        locked: true,
+        actor: null,
+        blockNumber: 602,
+        blockTimestamp: Math.floor(Date.now() / 1000),
+        txHash: `0x${'22'.repeat(32)}`,
+        logIndex: 0,
+      },
+    });
+
+    const listAfterDm = qc.getQueryData<{ markets: EnrichedPredictMarketSummary[] }>(listKey)!;
+    const updatedDm = listAfterDm.markets[1]!;
+    expect(updatedDm.startLocked).toBe(true);
+    expect(updatedDm.startTickA).toBeNull();
+    expect(updatedDm.startTickB).toBeNull();
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['pour', 'predict', 'markets'] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['pour', 'predict', 'market'] });
+  });
+
+  it('disables bet CTA while KNTQ allowance is loading, batches per-deployment spenders in ArenaBattlesTab, derives rake split dynamically, and labels settled losing positions as Settled', async () => {
+    const POUR_PREDICT_ALT = getAddress('0x6666000000000000000000000000000000008888');
+    process.env.NEXT_PUBLIC_POUR_DEPLOYMENTS_JSON = JSON.stringify([
+      {
+        ...DEPLOYMENTS_WITH_PREDICT[0]!,
+        id: 'alt',
+        contracts: {
+          ...DEPLOYMENTS_WITH_PREDICT[0]!.contracts,
+          pourPredict: POUR_PREDICT_ALT,
+        },
+      },
+      DEPLOYMENTS_WITH_PREDICT[1]!,
+    ]);
+
+    const customFeeMilestone = makeMilestoneMarket({ feeBps: 450 });
+    const altBattle = makeDeathmatchMarket({
+      id: 'alt:31',
+      marketId: '31',
+      deployment: 'alt',
+    });
+    const settledLossPos: EnrichedPredictUserPosition = {
+      marketId: '50',
+      marketKey: 'v5:50',
+      deployment: 'v5',
+      user: TRADER,
+      yesStakeKntq: parseEther('100').toString(),
+      noStakeKntq: '0',
+      claimedKntq: '0',
+      claimedPayoutKntq: '0',
+      claimableKntq: '0',
+      claimed: false,
+      outcome: 'no',
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v1/predict/markets') {
+        const kind = url.searchParams.get('kind');
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ markets: kind === 'deathmatch' ? [altBattle] : [customFeeMilestone] }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url.pathname.startsWith('/v1/predict/markets/')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ market: customFeeMilestone, recentBets: [], checkpoints: [] }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url.pathname.toLowerCase() === `/v1/predict/user/${TRADER.toLowerCase()}`) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ positions: [settledLossPos] }), { status: 200 }),
+        );
+      }
+      if (url.pathname === '/v1/tokens') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ items: [], nextCursor: null, hasMore: false, limit: 100 }), {
+            status: 200,
+          }),
+        );
+      }
+      if (url.pathname === '/v1/claims') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ items: [], nextCursor: null }), { status: 200 }),
+        );
+      }
+      if (url.pathname === '/v1/stats') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              dailyPotUsd: '100',
+              dailyPotHype: '1000000000000000000',
+              totalUnclaimedXUsd: '0',
+              totalDividendsPaidUsd: '0',
+              totalPourBurned: '0',
+              totalLaunches: 1,
+              totalVolume24hUsd: '1000',
+              hypeUsdPrice: '50',
+              hypeUsdAsOf: Math.floor(Date.now() / 1000),
+              freshnessState: 'live',
+              indexedBlock: 500,
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      return Promise.resolve(new Response('{}', { status: 404 }));
+    });
+
+    // 1. PredictMarketTab: while wallet allowance is still loading, CTA is disabled with "Checking KNTQ allowance...", and rake split reflects 450 bps (3% burn · 1.5% creator)
+    wagmiState.walletReadsPending = true;
+    const predictRender = renderWithQc(
+      <PredictMarketTab
+        token={makeToken()}
+        pourPredictAddress={POUR_PREDICT_V5}
+        deploymentId="v5"
+        onSwitchToBuy={vi.fn()}
+      />,
+    );
+    const stakeInput = await screen.findByLabelText(/Stake \(KNTQ\)/i);
+    fireEvent.change(stakeInput, { target: { value: '100' } });
+    const checkingBtn = screen.getByRole('button', { name: /Checking KNTQ allowance/i });
+    expect(checkingBtn).toBeDisabled();
+    expect(screen.getByText(/3% \$POUR burn · 1\.5% creator/i)).toBeInTheDocument();
+    predictRender.unmount();
+
+    // 2. ArenaBattlesTab: default v5 spender has 1000 KNTQ allowance, but battle's own `alt` spender has 0 -> Approve KNTQ MUST show targeting POUR_PREDICT_ALT!
+    wagmiState.walletReadsPending = false;
+    wagmiState.kntqAllowanceBySpender.set(POUR_PREDICT_V5.toLowerCase(), parseEther('1000'));
+    wagmiState.kntqAllowanceBySpender.set(POUR_PREDICT_ALT.toLowerCase(), 0n);
+
+    const battlesRender = renderWithQc(<ArenaBattlesTab />);
+    await waitFor(() => {
+      expect(screen.getByTestId('deathmatch-card-31')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Back \$POUR/i }));
+    const battleInput = screen.getByLabelText(/Back \$POUR \(KNTQ\)/i);
+    fireEvent.change(battleInput, { target: { value: '100' } });
+
+    const approveAltBtn = await screen.findByRole('button', { name: /Approve KNTQ/i });
+    expect(approveAltBtn).toBeEnabled();
+    expect(screen.getByRole('button', { name: /Place Bet on \$POUR/i })).toBeDisabled();
+    fireEvent.click(approveAltBtn);
+    await waitFor(() => {
+      expect(wagmiState.writeContractAsync).toHaveBeenCalledWith(
+        expect.objectContaining({
+          address: KNTQ_ADDRESS,
+          abi: ERC20_ABI,
+          functionName: 'approve',
+          args: [POUR_PREDICT_ALT, parseEther('100')],
+        }),
+      );
+    });
+    battlesRender.unmount();
+
+    // 3. PortfolioView: settled losing position renders "Settled" (not "Pending")
+    renderWithQc(<PortfolioView />);
+    const settledBtn = await screen.findByTestId('predict-claim-btn-v5:50');
+    expect(settledBtn).toBeDisabled();
+    expect(settledBtn).toHaveTextContent('Settled');
   });
 });

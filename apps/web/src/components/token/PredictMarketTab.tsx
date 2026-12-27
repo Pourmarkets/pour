@@ -56,6 +56,11 @@ const STAKE_PERCENT_PRESETS = [
 ] as const;
 const WALLET_READ_POLL_MS = 20_000;
 
+function formatRakePct(bps: number): string {
+  const pct = bps / 100;
+  return Number.isInteger(pct) ? String(pct) : pct.toFixed(2).replace(/\.?0+$/, '');
+}
+
 export interface PredictMarketTabProps {
   readonly token: TokenSummary;
   readonly pourPredictAddress: Address;
@@ -305,6 +310,11 @@ export function PredictMarketTab({
     walletReady && onConfiguredChain && kntqBalanceLoaded && stakeWei > kntqBalanceWei;
   const exceedsCap =
     Boolean(market) && maxTotalPotWei > 0n && stakeWei > remainingCapWei;
+  const checkingWalletAllowance =
+    walletReady &&
+    onConfiguredChain &&
+    contractConfigured &&
+    (!allowanceLoaded || !kntqBalanceLoaded);
   const needsApproval =
     walletReady &&
     onConfiguredChain &&
@@ -401,6 +411,10 @@ export function PredictMarketTab({
       setFeedback('Stake exceeds the remaining LP-depth safety cap.');
       return;
     }
+    if (!allowanceLoaded || !kntqBalanceLoaded) {
+      setFeedback('Checking KNTQ allowance...');
+      return;
+    }
     if (needsApproval) {
       setFeedback('Approve KNTQ before placing your prediction.');
       return;
@@ -488,7 +502,9 @@ export function PredictMarketTab({
     activeQuote.impliedMultiplierBps > 0
       ? `${(activeQuote.impliedMultiplierBps / 10_000).toFixed(2)}x`
       : '0.00x';
-  const feePctText = (market.feeBps / 100).toFixed(market.feeBps % 100 === 0 ? 0 : 1);
+  const feePctText = formatRakePct(market.feeBps);
+  const burnPctText = formatRakePct((market.feeBps * 2) / 3);
+  const creatorPctText = formatRakePct(market.feeBps / 3);
 
   return (
     <>
@@ -690,7 +706,7 @@ export function PredictMarketTab({
           <div className="flex items-center justify-between border-t border-[var(--line)] pt-1.5">
             <span className="text-[var(--ink2)]">{feePctText}% rake</span>
             <span className="font-semibold text-[var(--pour-accent-text)]">
-              2% $POUR burn · 1% creator
+              {burnPctText}% $POUR burn · {creatorPctText}% creator
             </span>
           </div>
         </div>
@@ -816,6 +832,7 @@ export function PredictMarketTab({
               onConfiguredChain &&
               (txBusy ||
                 bettingClosed ||
+                checkingWalletAllowance ||
                 stakeWei <= 0n ||
                 exceedsBalance ||
                 exceedsCap ||
@@ -835,9 +852,11 @@ export function PredictMarketTab({
                   : 'Switch to Elysium to predict'
                 : bettingClosed
                   ? 'Betting cutoff closed'
-                  : isBetting
-                    ? 'Submitting prediction...'
-                    : `Place ${selectedSide.toUpperCase()}`}
+                  : checkingWalletAllowance
+                    ? 'Checking KNTQ allowance...'
+                    : isBetting
+                      ? 'Submitting prediction...'
+                      : `Place ${selectedSide.toUpperCase()}`}
           </span>
         </button>
 

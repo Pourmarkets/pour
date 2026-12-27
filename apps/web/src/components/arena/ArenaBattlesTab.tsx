@@ -209,6 +209,11 @@ function DeathmatchBattleCard({
   const exceedsBalance =
     walletReady && onConfiguredChain && kntqBalanceLoaded && stakeWei > kntqBalanceWei;
   const exceedsCap = maxPotWei > 0n && stakeWei > remainingCapWei;
+  const checkingWalletAllowance =
+    walletReady &&
+    onConfiguredChain &&
+    contractConfigured &&
+    (!allowanceLoaded || !kntqBalanceLoaded);
   const needsApproval =
     walletReady &&
     onConfiguredChain &&
@@ -255,6 +260,10 @@ function DeathmatchBattleCard({
     }
     if (!contractConfigured) {
       setFeedback('Prediction contract is not configured for this battle.');
+      return;
+    }
+    if (!allowanceLoaded || !kntqBalanceLoaded) {
+      setFeedback('Checking KNTQ allowance...');
       return;
     }
     if (bettingClosed || stakeWei <= 0n || exceedsBalance || exceedsCap || needsApproval) return;
@@ -603,7 +612,12 @@ function DeathmatchBattleCard({
                 isSwitchingChain ||
                 (walletReady &&
                   onConfiguredChain &&
-                  (txBusy || stakeWei <= 0n || exceedsBalance || exceedsCap || needsApproval))
+                  (txBusy ||
+                    checkingWalletAllowance ||
+                    stakeWei <= 0n ||
+                    exceedsBalance ||
+                    exceedsCap ||
+                    needsApproval))
               }
               onClick={() => {
                 void handleSubmitBet();
@@ -614,9 +628,11 @@ function DeathmatchBattleCard({
                 ? 'Connect wallet to bet'
                 : !onConfiguredChain
                   ? 'Switch to Elysium'
-                  : isBetting
-                    ? 'Submitting...'
-                    : `Place Bet on $${activeSideSymbol}`}
+                  : checkingWalletAllowance
+                    ? 'Checking KNTQ allowance...'
+                    : isBetting
+                      ? 'Submitting...'
+                      : `Place Bet on $${activeSideSymbol}`}
             </button>
           </div>
         </div>
@@ -636,7 +652,6 @@ export function ArenaBattlesTab() {
   const [walletOpen, setWalletOpen] = useState(false);
   const [nowSeconds, setNowSeconds] = useState<number | null>(null);
 
-  const defaultPredictAddress = webConfig.contracts.pourPredict;
   const walletReady = mounted && isConnected && Boolean(address);
   const onConfiguredChain = chainId === webConfig.chainId;
 
@@ -658,8 +673,26 @@ export function ArenaBattlesTab() {
     { enabled: true, subscribeLive: true },
   );
 
+  const battles = useMemo(() => battlesQuery.data?.markets ?? [], [battlesQuery.data]);
+
+  const predictSpenders = useMemo(() => {
+    const unique = new Map<string, Address>();
+    for (const dep of webConfig.deployments) {
+      if (dep.contracts.pourPredict !== zeroAddress) {
+        unique.set(dep.contracts.pourPredict.toLowerCase(), dep.contracts.pourPredict);
+      }
+    }
+    for (const battle of battles) {
+      const dep = resolveWebDeployment(webConfig, battle.deployment);
+      if (dep.contracts.pourPredict !== zeroAddress) {
+        unique.set(dep.contracts.pourPredict.toLowerCase(), dep.contracts.pourPredict);
+      }
+    }
+    return [...unique.values()];
+  }, [battles, webConfig]);
+
   const walletContracts = useMemo(() => {
-    if (!walletReady || !address || defaultPredictAddress === zeroAddress) return [];
+    if (!walletReady || !address || predictSpenders.length === 0) return [];
     return [
       {
         address: KNTQ_ADDRESS,
@@ -668,15 +701,15 @@ export function ArenaBattlesTab() {
         args: [address] as const,
         chainId: webConfig.chainId,
       },
-      {
+      ...predictSpenders.map((spender) => ({
         address: KNTQ_ADDRESS,
         abi: ERC20_ABI,
         functionName: 'allowance' as const,
-        args: [address, defaultPredictAddress] as const,
+        args: [address, spender] as const,
         chainId: webConfig.chainId,
-      },
+      })),
     ];
-  }, [address, defaultPredictAddress, walletReady, webConfig.chainId]);
+  }, [address, predictSpenders, walletReady, webConfig.chainId]);
 
   const walletReads = useReadContracts({
     contracts: walletContracts as never,
@@ -693,14 +726,28 @@ export function ArenaBattlesTab() {
   const walletBatch = walletReads.data as
     | readonly { readonly status?: string; readonly result?: unknown }[]
     | undefined;
+  const walletBatchAligned =
+    walletBatch !== undefined && walletBatch.length === walletContracts.length;
   const kntqBalanceLoaded =
-    walletBatch?.[0]?.status === 'success' && typeof walletBatch[0].result === 'bigint';
+    walletBatchAligned &&
+    walletBatch[0]?.status === 'success' &&
+    typeof walletBatch[0].result === 'bigint';
   const kntqBalanceWei = kntqBalanceLoaded ? (walletBatch[0]!.result as bigint) : 0n;
-  const allowanceLoaded =
-    walletBatch?.[1]?.status === 'success' && typeof walletBatch[1].result === 'bigint';
-  const allowanceWei = allowanceLoaded ? (walletBatch[1]!.result as bigint) : 0n;
 
-  const battles = battlesQuery.data?.markets ?? [];
+  const allowanceBySpender = useMemo(() => {
+    const map = new Map<string, { readonly wei: bigint; readonly loaded: boolean }>();
+    if (!walletBatchAligned) return map;
+    for (let idx = 0; idx < predictSpenders.length; idx += 1) {
+      const spender = predictSpenders[idx]!;
+      const entry = walletBatch[idx + 1];
+      const loaded = entry?.status === 'success' && typeof entry.result === 'bigint';
+      map.set(spender.toLowerCase(), {
+        wei: loaded ? (entry.result as bigint) : 0n,
+        loaded,
+      });
+    }
+    return map;
+  }, [predictSpenders, walletBatch, walletBatchAligned]);
 
   return (
     <>
@@ -750,6 +797,9 @@ export function ArenaBattlesTab() {
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             {battles.map((battle) => {
               const battleDep = resolveWebDeployment(webConfig, battle.deployment);
+              const spenderEntry = allowanceBySpender.get(
+                battleDep.contracts.pourPredict.toLowerCase(),
+              );
               return (
                 <DeathmatchBattleCard
                   key={battle.id}
@@ -758,8 +808,8 @@ export function ArenaBattlesTab() {
                   pourPredictAddress={battleDep.contracts.pourPredict}
                   kntqBalanceWei={kntqBalanceWei}
                   kntqBalanceLoaded={kntqBalanceLoaded}
-                  allowanceWei={allowanceWei}
-                  allowanceLoaded={allowanceLoaded}
+                  allowanceWei={spenderEntry?.wei ?? 0n}
+                  allowanceLoaded={spenderEntry?.loaded ?? false}
                   walletReady={walletReady}
                   onConfiguredChain={onConfiguredChain}
                   onOpenWallet={() => setWalletOpen(true)}
