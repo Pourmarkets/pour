@@ -1,7 +1,7 @@
 import cors from '@fastify/cors';
 import rateLimit from '@fastify/rate-limit';
 import websocket from '@fastify/websocket';
-import { type DeploymentHealth, sanitizeErrorMessage } from '@pour/shared';
+import { DEFAULT_DEPLOYMENT_ID, type DeploymentHealth, getDefaultDeployment, sanitizeErrorMessage } from '@pour/shared';
 import Fastify, { type FastifyError, type FastifyInstance, type FastifyServerOptions } from 'fastify';
 import { ZodError } from 'zod';
 import type { ApiConfig } from './config.js';
@@ -11,6 +11,7 @@ import { MAX_TOKEN_IMAGE_BYTES } from './images.js';
 import { registerArenaRoutes } from './routes/arena.js';
 import { type CtoOnChainReader, registerCtoRoutes } from './routes/cto.js';
 import { type FillerOnChainReader, registerFillerRoutes } from './routes/filler.js';
+import { registerPredictRoutes } from './routes/predict.js';
 import { type UsedSaltChecker, registerSaltRoutes } from './routes/salts.js';
 import {
   OAuthStateStore,
@@ -60,11 +61,16 @@ function isFastifyError(error: unknown): error is FastifyError {
 /** Builds and configures the Fastify 5 REST + WebSocket application instance. */
 export function buildApiApp(deps: BuildApiAppDeps): BuiltApiApp {
   const now = deps.now ?? (() => Math.floor(Date.now() / 1000));
+  const defaultDeploymentId =
+    deps.config.deployments.length > 0
+      ? getDefaultDeployment(deps.config.deployments).id
+      : DEFAULT_DEPLOYMENT_ID;
   const wsHub =
     deps.wsHub ??
     createWsHub({
       allowedOrigins: deps.config.corsOrigins,
       nodeEnv: deps.config.nodeEnv,
+      defaultDeploymentId,
       tokenExists: async (address) => (await deps.repo.getTokenImageAuthMeta(address)) !== null,
     });
   const oauthStateStore = deps.oauthStateStore ?? new OAuthStateStore({ now });
@@ -394,6 +400,7 @@ export function buildApiApp(deps: BuildApiAppDeps): BuiltApiApp {
       now,
     });
     registerArenaRoutes(app, { repo: deps.repo, readCache });
+    registerPredictRoutes(app, { config: deps.config, repo: deps.repo, readCache });
     registerSocialRoutes(app, {
       config: deps.config,
       repo: deps.repo,

@@ -42,9 +42,11 @@ export function createRealtimeBroadcaster(
   let globalSwapsInitialized = false;
   let dividendsInitialized = false;
   let claimsInitialized = false;
+  let predictInitialized = false;
   let lastStatsKey: string | null = null;
   let lastActivityKey: string | null = null;
   let lastGlobalSwapPolledBlock: number | null = null;
+  let lastPredictPolledBlock: number | null = null;
   let lastStatsBroadcastMs = 0;
   let lastFanoutMs = 0;
   let prevStatsSubscribers = 0;
@@ -53,6 +55,9 @@ export function createRealtimeBroadcaster(
   const seenGlobalSwaps = new Set<string>();
   const seenDividends = new Set<string>();
   const seenClaims = new Set<string>();
+  const seenPredictBets = new Set<string>();
+  const seenPredictCheckpoints = new Set<string>();
+  const seenPredictResolutions = new Set<string>();
   const seenSwapsByToken = new Map<string, Set<string>>();
   const missingTokenCache = new Map<string, number>();
 
@@ -303,6 +308,55 @@ export function createRealtimeBroadcaster(
           for (const claim of freshClaims) {
             recordBounded(seenClaims, claim.id, MAX_SEEN_EVENTS);
             wsHub.broadcastClaim(claim);
+          }
+        }
+      }
+
+      const subscribedPredictChannels =
+        typeof wsHub.getSubscribedPredictChannels === 'function'
+          ? wsHub.getSubscribedPredictChannels()
+          : [];
+      const hasPredictSubscribers =
+        wsHub.getChannelSubscriberCount('predict') > 0 || subscribedPredictChannels.length > 0;
+      const hasPredictReader = typeof repo.listRecentPredictEvents === 'function';
+
+      if (hasPredictReader && hasPredictSubscribers) {
+        const predictBlockAdvanced =
+          lastPredictPolledBlock === null || stats.indexedBlock !== lastPredictPolledBlock;
+        if (!predictInitialized || predictBlockAdvanced) {
+          const recentPredict = await repo.listRecentPredictEvents!(MAX_EVENT_BATCH);
+          lastPredictPolledBlock = stats.indexedBlock;
+          if (!predictInitialized) {
+            for (const bet of recentPredict.bets) {
+              recordBounded(seenPredictBets, bet.id, MAX_SEEN_EVENTS);
+            }
+            for (const cp of recentPredict.checkpoints) {
+              recordBounded(seenPredictCheckpoints, cp.id, MAX_SEEN_EVENTS);
+            }
+            for (const res of recentPredict.resolutions) {
+              recordBounded(seenPredictResolutions, res.id, MAX_SEEN_EVENTS);
+            }
+            predictInitialized = true;
+          } else {
+            const freshBets = recentPredict.bets.filter((bet) => !seenPredictBets.has(bet.id)).reverse();
+            for (const bet of freshBets) {
+              recordBounded(seenPredictBets, bet.id, MAX_SEEN_EVENTS);
+              wsHub.broadcastPredictBet?.(bet);
+            }
+            const freshCheckpoints = recentPredict.checkpoints
+              .filter((cp) => !seenPredictCheckpoints.has(cp.id))
+              .reverse();
+            for (const cp of freshCheckpoints) {
+              recordBounded(seenPredictCheckpoints, cp.id, MAX_SEEN_EVENTS);
+              wsHub.broadcastPredictCheckpoint?.(cp);
+            }
+            const freshResolutions = recentPredict.resolutions
+              .filter((res) => !seenPredictResolutions.has(res.id))
+              .reverse();
+            for (const res of freshResolutions) {
+              recordBounded(seenPredictResolutions, res.id, MAX_SEEN_EVENTS);
+              wsHub.broadcastPredictResolved?.(res);
+            }
           }
         }
       }

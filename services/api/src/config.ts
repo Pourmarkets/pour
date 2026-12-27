@@ -206,6 +206,7 @@ const RawEnvSchema = z.object({
   LAUNCH_HOOK_ADDRESS: OptionalAddressEnvSchema,
   SOCIAL_FEE_VAULT_ADDRESS: OptionalAddressEnvSchema,
   HARD_ASSET_FILLER_ADDRESS: OptionalAddressEnvSchema,
+  POUR_PREDICT_ADDRESS: OptionalAddressOrUndefinedEnvSchema,
   MEME_TOKEN_IMPLEMENTATION_ADDRESS: OptionalAddressOrUndefinedEnvSchema,
   MEME_TOKEN_IMPL_ADDRESS: OptionalAddressOrUndefinedEnvSchema,
   FILLER_LOW_STOCK_DAYS: z.coerce.number().int().min(1).max(365).default(DEFAULT_FILLER_LOW_STOCK_DAYS),
@@ -233,6 +234,7 @@ export interface ApiContractAddresses {
   readonly socialFeeVault: Address;
   readonly memeTokenImplementation: Address;
   readonly hardAssetFiller: Address;
+  readonly pourPredict: Address | null;
 }
 
 export interface ApiAssetFilterConfig {
@@ -314,6 +316,12 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
   let socialFeeVault: Address;
   let hardAssetFiller: Address;
   let memeTokenImplementation: Address;
+  let pourPredict: Address | null;
+
+  const fallbackPourPredict =
+    parsed.POUR_PREDICT_ADDRESS && getAddress(parsed.POUR_PREDICT_ADDRESS) !== zeroAddress
+      ? getAddress(parsed.POUR_PREDICT_ADDRESS)
+      : null;
 
   if (rawDeploymentsJson) {
     deployments = parsePourDeploymentsJson(rawDeploymentsJson, 'POUR_DEPLOYMENTS_JSON');
@@ -325,6 +333,7 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     memeTokenImplementation =
       defaultDeployment.contracts.memeTokenImpl ??
       getAddress(parsed.MEME_TOKEN_IMPLEMENTATION_ADDRESS ?? parsed.MEME_TOKEN_IMPL_ADDRESS ?? zeroAddress);
+    pourPredict = defaultDeployment.contracts.pourPredict ?? fallbackPourPredict;
   } else {
     launchFactory = getAddress(parsed.LAUNCH_FACTORY_ADDRESS);
     launchHook = getAddress(parsed.LAUNCH_HOOK_ADDRESS);
@@ -333,6 +342,7 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     memeTokenImplementation = getAddress(
       parsed.MEME_TOKEN_IMPLEMENTATION_ADDRESS ?? parsed.MEME_TOKEN_IMPL_ADDRESS ?? zeroAddress,
     );
+    pourPredict = fallbackPourPredict;
     deployments = [
       {
         id: DEFAULT_DEPLOYMENT_ID,
@@ -357,6 +367,7 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
           pourLens: null,
           poolManager: null,
           pourToken: null,
+          pourPredict,
         },
       },
     ];
@@ -412,6 +423,7 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
       socialFeeVault,
       memeTokenImplementation,
       hardAssetFiller,
+      pourPredict,
     },
     deployments,
     assetFilters: {

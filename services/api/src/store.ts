@@ -17,6 +17,10 @@ import {
   fillerFills,
   indexedEvents,
   indexerState,
+  predictBets,
+  predictCheckpoints,
+  predictClaims,
+  predictMarkets,
   preminedSalts,
   swaps,
   tokenImages,
@@ -45,7 +49,18 @@ import {
   FIXED_SUPPLY,
   type FreshnessState,
   HARD_ASSET_CATALOG,
+  PREDICT_MARKET_KIND,
+  PREDICT_OUTCOME,
+  PREDICT_SIDE,
   type PourDeploymentConfig,
+  type PredictBetRow,
+  type PredictCheckpointKind,
+  type PredictCheckpointRow,
+  type PredictMarketKind,
+  type PredictMarketSummary,
+  type PredictOutcome,
+  type PredictSide,
+  type PredictUserPosition,
   type TokenFilter,
   type TokenMetadata,
   type TokenSort,
@@ -66,6 +81,7 @@ import {
   isNull,
   lt,
   lte,
+  ne,
   or,
   sql,
 } from 'drizzle-orm';
@@ -73,6 +89,11 @@ import type { PgDatabase, PgQueryResultHKT } from 'drizzle-orm/pg-core';
 import type { PostgresJsQueryResultHKT } from 'drizzle-orm/postgres-js';
 import { type Address, type Hex, getAddress, zeroAddress } from 'viem';
 import { ApiError } from './errors.js';
+import type {
+  PredictBetBroadcastInput,
+  PredictCheckpointBroadcastInput,
+  PredictResolvedBroadcastInput,
+} from './ws.js';
 
 const MAX_EXPIRES_SORT_KEY = Number.MAX_SAFE_INTEGER;
 const FIXED_SUPPLY_WHOLE_TOKENS = (FIXED_SUPPLY / 10n ** 18n).toString();
@@ -281,6 +302,43 @@ export interface CursorPageResult<T> {
   readonly limit: number;
 }
 
+export interface PredictMarketListQuery {
+  readonly token?: Address;
+  readonly kind?: 'milestone' | 'deathmatch' | 'all';
+  readonly status?: 'active' | 'resolved' | 'all';
+  readonly deployment?: string;
+  readonly limit: number;
+}
+
+export interface EnrichedPredictMarketSummary extends PredictMarketSummary {
+  readonly id: string;
+  readonly targetTickOffset: number;
+  readonly tokenACurrentTick: number | null;
+  readonly tokenAPriceUsd: string | null;
+  readonly tokenAMarketCapUsd: string | null;
+  readonly tokenBCurrentTick: number | null;
+  readonly tokenBPriceUsd: string | null;
+  readonly tokenBMarketCapUsd: string | null;
+}
+
+export interface PredictMarketDetailResult {
+  readonly market: EnrichedPredictMarketSummary;
+  readonly recentBets: readonly PredictBetRow[];
+  readonly checkpoints: readonly PredictCheckpointRow[];
+}
+
+export interface ApiPredictUserPosition extends PredictUserPosition {
+  readonly marketKey: string;
+  readonly deployment: string;
+  readonly claimedPayoutKntq: string;
+}
+
+export interface RecentPredictEventsResult {
+  readonly bets: readonly PredictBetBroadcastInput[];
+  readonly checkpoints: readonly PredictCheckpointBroadcastInput[];
+  readonly resolutions: readonly PredictResolvedBroadcastInput[];
+}
+
 export interface RepositoryOptions {
   /** Test-only bootstrap price override (production reads live WHYPE/USDC price from `indexer_state`). */
   readonly hypeUsdPrice?: string | null;
@@ -324,6 +382,10 @@ export interface PourApiRepository {
   getCtoApplicationById(id: string): Promise<CtoApplicationRecord | null>;
   listCtoApplications(query: CtoApplicationListQuery): Promise<CtoApplicationPageResult>;
   rejectCtoApplication(id: string, reviewNote: string | null, updatedAt: number): Promise<CtoApplicationRecord | null>;
+  listPredictMarkets(query: PredictMarketListQuery): Promise<readonly EnrichedPredictMarketSummary[]>;
+  getPredictMarketDetail(marketKey: string): Promise<PredictMarketDetailResult | null>;
+  listUserPredictPositions(account: Address, deployment?: string): Promise<readonly ApiPredictUserPosition[]>;
+  listRecentPredictEvents?(limit?: number): Promise<RecentPredictEventsResult>;
 }
 
 interface NormalizedRepoContext {
@@ -2218,6 +2280,232 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
       .returning();
     return updated ? mapCtoApplicationRow(updated) : null;
   }
+
+  private async enrichPredictMarkets(
+    marketRows: readonly schema.PredictMarketRow[],
+  ): Promise<EnrichedPredictMarketSummary[]> {
+    if (marketRows.length === 0) return [];
+
+    const tokenAddrList: Address[] = [];
+    const marketKeys: string[] = [];
+    for (const row of marketRows) {
+      marketKeys.push(row.id);
+      tokenAddrList.push(getAddress(row.tokenA));
+      if (row.tokenB) {
+        tokenAddrList.push(getAddress(row.tokenB));
+      }
+    }
+    const uniqueTokenAddrs = dedupeAddresses(tokenAddrList);
+
+    const [tokenRows, bettorCountRows, { ctx: liveCtx }] = await Promise.all([
+      uniqueTokenAddrs.length > 0
+        ? this.db
+            .select({
+              token: tokens,
+              imageSha256: tokenImages.sha256,
+            })
+            .from(tokens)
+            .leftJoin(tokenImages, eq(tokens.address, tokenImages.tokenAddress))
+            .where(inArray(tokens.address, uniqueTokenAddrs))
+        : Promise.resolve([]),
+      this.db
+        .select({
+          marketKey: predictBets.marketKey,
+          bettorCount: sql<number>`count(distinct lower(${predictBets.bettor}))::int`,
+        })
+        .from(predictBets)
+        .where(inArray(predictBets.marketKey, marketKeys))
+        .groupBy(predictBets.marketKey),
+      this.resolveLivePriceContext(),
+    ]);
+
+    const tokenMetaMap = new Map<Address, PredictTokenMeta>();
+    for (const entry of tokenRows) {
+      tokenMetaMap.set(
+        getAddress(entry.token.address),
+        extractPredictTokenMeta(entry.token, entry.imageSha256, liveCtx.quoteUsdPrices),
+      );
+    }
+
+    const bettorCounts = new Map<string, number>();
+    for (const entry of bettorCountRows) {
+      bettorCounts.set(entry.marketKey, Number(entry.bettorCount));
+    }
+
+    return marketRows.map((row) =>
+      mapPredictMarketSummary(row, tokenMetaMap, bettorCounts.get(row.id) ?? 0),
+    );
+  }
+
+  async listPredictMarkets(query: PredictMarketListQuery): Promise<readonly EnrichedPredictMarketSummary[]> {
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(query.limit)));
+    const conditions: SQL[] = [];
+
+    if (query.token) {
+      const tokenLower = getAddress(query.token).toLowerCase();
+      conditions.push(
+        or(
+          eq(sql<string>`lower(${predictMarkets.tokenA})`, tokenLower),
+          eq(sql<string>`lower(${predictMarkets.tokenB})`, tokenLower),
+        )!,
+      );
+    }
+    if (query.kind === 'milestone') {
+      conditions.push(eq(predictMarkets.kind, PREDICT_MARKET_KIND.MILESTONE));
+    } else if (query.kind === 'deathmatch') {
+      conditions.push(eq(predictMarkets.kind, PREDICT_MARKET_KIND.DEATHMATCH));
+    }
+    if (query.status === 'active') {
+      conditions.push(eq(predictMarkets.outcome, PREDICT_OUTCOME.UNRESOLVED));
+    } else if (query.status === 'resolved') {
+      conditions.push(ne(predictMarkets.outcome, PREDICT_OUTCOME.UNRESOLVED));
+    }
+    if (query.deployment) {
+      conditions.push(eq(predictMarkets.deployment, query.deployment));
+    }
+
+    const activeFirstSql = sql<number>`CASE WHEN ${predictMarkets.outcome} = 0 THEN 0 ELSE 1 END`;
+    const baseQuery = this.db.select().from(predictMarkets);
+    const filtered = conditions.length > 0 ? baseQuery.where(and(...conditions)) : baseQuery;
+    const rows = await filtered
+      .orderBy(asc(activeFirstSql), desc(predictMarkets.createdBlock), desc(predictMarkets.marketId), asc(predictMarkets.deployment))
+      .limit(safeLimit);
+
+    return this.enrichPredictMarkets(rows);
+  }
+
+  async getPredictMarketDetail(marketKey: string): Promise<PredictMarketDetailResult | null> {
+    const [marketRow] = await this.db
+      .select()
+      .from(predictMarkets)
+      .where(eq(predictMarkets.id, marketKey))
+      .limit(1);
+    if (!marketRow) return null;
+
+    const [enrichedMarkets, betRows, checkpointRows] = await Promise.all([
+      this.enrichPredictMarkets([marketRow]),
+      this.db
+        .select()
+        .from(predictBets)
+        .where(eq(predictBets.marketKey, marketKey))
+        .orderBy(desc(predictBets.blockNumber), desc(predictBets.logIndex))
+        .limit(50),
+      this.db
+        .select()
+        .from(predictCheckpoints)
+        .where(eq(predictCheckpoints.marketKey, marketKey))
+        .orderBy(asc(predictCheckpoints.blockNumber), asc(predictCheckpoints.logIndex))
+        .limit(500),
+    ]);
+
+    return {
+      market: enrichedMarkets[0]!,
+      recentBets: betRows.map(mapPredictBetRow),
+      checkpoints: checkpointRows.map(mapPredictCheckpointRow),
+    };
+  }
+
+  async listUserPredictPositions(
+    account: Address,
+    deployment?: string,
+  ): Promise<readonly ApiPredictUserPosition[]> {
+    const normalizedAccount = getAddress(account);
+    const accountLower = normalizedAccount.toLowerCase();
+
+    const betConditions: SQL[] = [eq(sql<string>`lower(${predictBets.bettor})`, accountLower)];
+    if (deployment) {
+      betConditions.push(eq(predictBets.deployment, deployment));
+    }
+
+    const aggRows = await this.db
+      .select({
+        marketKey: predictBets.marketKey,
+        yesStakeKntq: sql<string>`coalesce(sum(CASE WHEN ${predictBets.side} = ${PREDICT_SIDE.YES} THEN ${predictBets.amountKntq} ELSE 0 END), 0)::text`,
+        noStakeKntq: sql<string>`coalesce(sum(CASE WHEN ${predictBets.side} = ${PREDICT_SIDE.NO} THEN ${predictBets.amountKntq} ELSE 0 END), 0)::text`,
+      })
+      .from(predictBets)
+      .where(and(...betConditions))
+      .groupBy(predictBets.marketKey);
+
+    if (aggRows.length === 0) return [];
+
+    const marketKeys = aggRows.map((row) => row.marketKey);
+    const [marketRows, claimRows] = await Promise.all([
+      this.db.select().from(predictMarkets).where(inArray(predictMarkets.id, marketKeys)),
+      this.db
+        .select()
+        .from(predictClaims)
+        .where(
+          and(
+            inArray(predictClaims.marketKey, marketKeys),
+            eq(sql<string>`lower(${predictClaims.claimer})`, accountLower),
+          ),
+        ),
+    ]);
+
+    const marketByKey = new Map<string, schema.PredictMarketRow>(
+      marketRows.map((row) => [row.id, row]),
+    );
+    const claimByKey = new Map<string, schema.PredictClaimRow>(
+      claimRows.map((row) => [row.marketKey, row]),
+    );
+
+    const positions: Array<{ readonly pos: ApiPredictUserPosition; readonly createdBlock: bigint; readonly marketId: bigint }> = [];
+    for (const agg of aggRows) {
+      const market = marketByKey.get(agg.marketKey);
+      if (!market) continue;
+      positions.push({
+        pos: computeUserPredictPosition({
+          market,
+          account: normalizedAccount,
+          yesStakeKntq: agg.yesStakeKntq,
+          noStakeKntq: agg.noStakeKntq,
+          claim: claimByKey.get(agg.marketKey),
+        }),
+        createdBlock: market.createdBlock,
+        marketId: market.marketId,
+      });
+    }
+
+    return sortUserPredictPositions(positions);
+  }
+
+  async listRecentPredictEvents(limit: number = 50): Promise<RecentPredictEventsResult> {
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+    const [betRows, checkpointRows, resolvedRows] = await Promise.all([
+      this.db
+        .select({
+          bet: predictBets,
+          yesPoolKntq: predictMarkets.yesPoolKntq,
+          noPoolKntq: predictMarkets.noPoolKntq,
+        })
+        .from(predictBets)
+        .leftJoin(predictMarkets, eq(predictBets.marketKey, predictMarkets.id))
+        .orderBy(desc(predictBets.blockNumber), desc(predictBets.logIndex))
+        .limit(safeLimit),
+      this.db
+        .select()
+        .from(predictCheckpoints)
+        .orderBy(desc(predictCheckpoints.blockNumber), desc(predictCheckpoints.logIndex))
+        .limit(safeLimit),
+      this.db
+        .select()
+        .from(predictMarkets)
+        .where(ne(predictMarkets.outcome, PREDICT_OUTCOME.UNRESOLVED))
+        .orderBy(desc(predictMarkets.resolvedBlock), desc(predictMarkets.marketId))
+        .limit(safeLimit),
+    ]);
+
+    return {
+      bets: betRows.map(({ bet, yesPoolKntq, noPoolKntq }) =>
+        mapPredictBetBroadcast(bet, yesPoolKntq ?? '0', noPoolKntq ?? '0'),
+      ),
+      checkpoints: checkpointRows.map(mapPredictCheckpointBroadcast),
+      resolutions: resolvedRows
+        .map(mapPredictResolvedBroadcast)
+        .filter((item): item is PredictResolvedBroadcastInput => item !== null),
+    };
+  }
 }
 
 function mapSaltRow(row: schema.PreminedSaltRow): ReservedSaltRecord {
@@ -2275,6 +2563,10 @@ export class InMemoryApiRepository implements PourApiRepository {
   }> = [];
   readonly claimEvents: ClaimEventItem[] = [];
   readonly ctoApplicationsMap = new Map<string, schema.CtoApplicationRow>();
+  readonly predictMarketsMap = new Map<string, schema.PredictMarketRow>();
+  readonly predictBetsMap = new Map<string, schema.PredictBetRow>();
+  readonly predictCheckpointsMap = new Map<string, schema.PredictCheckpointRow>();
+  readonly predictClaimsMap = new Map<string, schema.PredictClaimRow>();
   readonly deploymentHealthMap = new Map<string, DeploymentHealth>();
 
   dbDown = false;
@@ -3061,6 +3353,473 @@ export class InMemoryApiRepository implements PourApiRepository {
     this.ctoApplicationsMap.set(id, updated);
     return Promise.resolve(mapCtoApplicationRow(updated));
   }
+
+  private enrichInMemoryPredictMarket(row: schema.PredictMarketRow): EnrichedPredictMarketSummary {
+    const tokenMetaMap = new Map<Address, PredictTokenMeta>();
+    for (const rawAddr of [row.tokenA, row.tokenB]) {
+      if (!rawAddr) continue;
+      const addr = getAddress(rawAddr);
+      const tokenRow = this.tokensMap.get(addr);
+      if (tokenRow) {
+        tokenMetaMap.set(
+          addr,
+          extractPredictTokenMeta(tokenRow, this.imagesByToken.get(addr)?.sha256, this.ctx.quoteUsdPrices),
+        );
+      }
+    }
+    const bettors = new Set<string>();
+    for (const bet of this.predictBetsMap.values()) {
+      if (bet.marketKey === row.id) {
+        bettors.add(bet.bettor.toLowerCase());
+      }
+    }
+    return mapPredictMarketSummary(row, tokenMetaMap, bettors.size);
+  }
+
+  listPredictMarkets(query: PredictMarketListQuery): Promise<readonly EnrichedPredictMarketSummary[]> {
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(query.limit)));
+    const targetTokenLower = query.token ? getAddress(query.token).toLowerCase() : null;
+
+    const filtered = [...this.predictMarketsMap.values()]
+      .filter((row) => {
+        if (targetTokenLower) {
+          const matchA = row.tokenA.toLowerCase() === targetTokenLower;
+          const matchB = row.tokenB?.toLowerCase() === targetTokenLower;
+          if (!matchA && !matchB) return false;
+        }
+        if (query.kind === 'milestone' && row.kind !== PREDICT_MARKET_KIND.MILESTONE) return false;
+        if (query.kind === 'deathmatch' && row.kind !== PREDICT_MARKET_KIND.DEATHMATCH) return false;
+        if (query.status === 'active' && row.outcome !== PREDICT_OUTCOME.UNRESOLVED) return false;
+        if (query.status === 'resolved' && row.outcome === PREDICT_OUTCOME.UNRESOLVED) return false;
+        if (query.deployment && row.deployment !== query.deployment) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        const activeA = a.outcome === PREDICT_OUTCOME.UNRESOLVED ? 0 : 1;
+        const activeB = b.outcome === PREDICT_OUTCOME.UNRESOLVED ? 0 : 1;
+        if (activeA !== activeB) return activeA - activeB;
+        if (b.createdBlock !== a.createdBlock) return b.createdBlock > a.createdBlock ? 1 : -1;
+        if (b.marketId !== a.marketId) return b.marketId > a.marketId ? 1 : -1;
+        return a.deployment.localeCompare(b.deployment);
+      })
+      .slice(0, safeLimit);
+
+    return Promise.resolve(filtered.map((row) => this.enrichInMemoryPredictMarket(row)));
+  }
+
+  getPredictMarketDetail(marketKey: string): Promise<PredictMarketDetailResult | null> {
+    const marketRow = this.predictMarketsMap.get(marketKey);
+    if (!marketRow) return Promise.resolve(null);
+
+    const recentBets = [...this.predictBetsMap.values()]
+      .filter((bet) => bet.marketKey === marketKey)
+      .sort((a, b) =>
+        b.blockNumber !== a.blockNumber
+          ? b.blockNumber > a.blockNumber
+            ? 1
+            : -1
+          : b.logIndex - a.logIndex,
+      )
+      .slice(0, 50)
+      .map(mapPredictBetRow);
+
+    const checkpoints = [...this.predictCheckpointsMap.values()]
+      .filter((cp) => cp.marketKey === marketKey)
+      .sort((a, b) =>
+        a.blockNumber !== b.blockNumber
+          ? a.blockNumber < b.blockNumber
+            ? -1
+            : 1
+          : a.logIndex - b.logIndex,
+      )
+      .slice(0, 500)
+      .map(mapPredictCheckpointRow);
+
+    return Promise.resolve({
+      market: this.enrichInMemoryPredictMarket(marketRow),
+      recentBets,
+      checkpoints,
+    });
+  }
+
+  listUserPredictPositions(
+    account: Address,
+    deployment?: string,
+  ): Promise<readonly ApiPredictUserPosition[]> {
+    const normalizedAccount = getAddress(account);
+    const accountLower = normalizedAccount.toLowerCase();
+
+    const stakesByMarket = new Map<string, { yes: bigint; no: bigint }>();
+    for (const bet of this.predictBetsMap.values()) {
+      if (bet.bettor.toLowerCase() !== accountLower) continue;
+      if (deployment && bet.deployment !== deployment) continue;
+      const prev = stakesByMarket.get(bet.marketKey) ?? { yes: 0n, no: 0n };
+      if (bet.side === PREDICT_SIDE.YES) {
+        prev.yes += BigInt(bet.amountKntq);
+      } else if (bet.side === PREDICT_SIDE.NO) {
+        prev.no += BigInt(bet.amountKntq);
+      }
+      stakesByMarket.set(bet.marketKey, prev);
+    }
+
+    const claimByKey = new Map<string, schema.PredictClaimRow>();
+    for (const claim of this.predictClaimsMap.values()) {
+      if (claim.claimer.toLowerCase() === accountLower) {
+        claimByKey.set(claim.marketKey, claim);
+      }
+    }
+
+    const positions: Array<{ readonly pos: ApiPredictUserPosition; readonly createdBlock: bigint; readonly marketId: bigint }> = [];
+    for (const [marketKey, stakes] of stakesByMarket.entries()) {
+      const market = this.predictMarketsMap.get(marketKey);
+      if (!market) continue;
+      positions.push({
+        pos: computeUserPredictPosition({
+          market,
+          account: normalizedAccount,
+          yesStakeKntq: stakes.yes.toString(),
+          noStakeKntq: stakes.no.toString(),
+          claim: claimByKey.get(marketKey),
+        }),
+        createdBlock: market.createdBlock,
+        marketId: market.marketId,
+      });
+    }
+
+    return Promise.resolve(sortUserPredictPositions(positions));
+  }
+
+  listRecentPredictEvents(limit: number = 50): Promise<RecentPredictEventsResult> {
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+    const bets = [...this.predictBetsMap.values()]
+      .sort((a, b) =>
+        b.blockNumber !== a.blockNumber
+          ? b.blockNumber > a.blockNumber
+            ? 1
+            : -1
+          : b.logIndex - a.logIndex,
+      )
+      .slice(0, safeLimit)
+      .map((bet) => {
+        const market = this.predictMarketsMap.get(bet.marketKey);
+        return mapPredictBetBroadcast(bet, market?.yesPoolKntq ?? '0', market?.noPoolKntq ?? '0');
+      });
+
+    const checkpoints = [...this.predictCheckpointsMap.values()]
+      .sort((a, b) =>
+        b.blockNumber !== a.blockNumber
+          ? b.blockNumber > a.blockNumber
+            ? 1
+            : -1
+          : b.logIndex - a.logIndex,
+      )
+      .slice(0, safeLimit)
+      .map(mapPredictCheckpointBroadcast);
+
+    const resolutions = [...this.predictMarketsMap.values()]
+      .filter((row) => row.outcome !== PREDICT_OUTCOME.UNRESOLVED)
+      .sort((a, b) => {
+        const blockA = a.resolvedBlock ?? a.createdBlock;
+        const blockB = b.resolvedBlock ?? b.createdBlock;
+        if (blockB !== blockA) return blockB > blockA ? 1 : -1;
+        return b.marketId > a.marketId ? 1 : b.marketId < a.marketId ? -1 : 0;
+      })
+      .slice(0, safeLimit)
+      .map(mapPredictResolvedBroadcast)
+      .filter((item): item is PredictResolvedBroadcastInput => item !== null);
+
+    return Promise.resolve({ bets, checkpoints, resolutions });
+  }
+}
+
+interface PredictTokenMeta {
+  readonly symbol: string;
+  readonly name: string;
+  readonly imageUrl: string | null;
+  readonly currentTick: number;
+  readonly priceUsd: string;
+  readonly marketCapUsd: string;
+}
+
+function extractPredictTokenMeta(
+  row: schema.TokenRow,
+  imageSha256?: string | null,
+  quoteUsdPrices?: ReadonlyMap<Address, string>,
+): PredictTokenMeta {
+  const address = getAddress(row.address);
+  const quoteAsset = getAddress(row.quoteAsset);
+  const priceQuote = normalizeDecimalString(row.priceQuote);
+  let priceUsd = normalizeDecimalString(row.priceUsd);
+  let marketCapUsd = normalizeDecimalString(row.marketCapUsd);
+
+  const liveQuoteUsd = quoteUsdPrices?.get(quoteAsset);
+  if (compareDecimals(priceQuote, '0') > 0 && liveQuoteUsd && compareDecimals(liveQuoteUsd, '0') > 0) {
+    priceUsd = normalizeDecimalString(multiplyDecimals(priceQuote, liveQuoteUsd, 18));
+    marketCapUsd = normalizeDecimalString(multiplyDecimals(priceUsd, FIXED_SUPPLY_WHOLE_TOKENS, 18));
+  }
+
+  return {
+    symbol: row.symbol,
+    name: row.name,
+    imageUrl: buildTokenImageUrl(address, row.hasImage, imageSha256),
+    currentTick: row.currentTick,
+    priceUsd,
+    marketCapUsd,
+  };
+}
+
+function mapPredictKind(kind: number): PredictMarketKind {
+  return kind === PREDICT_MARKET_KIND.DEATHMATCH ? 'deathmatch' : 'milestone';
+}
+
+function mapPredictOutcome(outcome: number): PredictOutcome {
+  switch (outcome) {
+    case PREDICT_OUTCOME.YES:
+      return 'yes';
+    case PREDICT_OUTCOME.NO:
+      return 'no';
+    case PREDICT_OUTCOME.REFUND:
+      return 'refund';
+    default:
+      return 'unresolved';
+  }
+}
+
+function mapPredictSide(side: number): PredictSide {
+  return side === PREDICT_SIDE.NO ? 'no' : 'yes';
+}
+
+function mapPredictCheckpointKind(
+  eventKind: 'hit' | 'reset' | 'start_sample' | 'end_sample',
+): PredictCheckpointKind {
+  switch (eventKind) {
+    case 'hit':
+      return 'milestone_hit';
+    case 'reset':
+      return 'milestone_reset';
+    case 'start_sample':
+      return 'deathmatch_start';
+    case 'end_sample':
+      return 'deathmatch_end';
+  }
+}
+
+function mapPredictMarketSummary(
+  row: schema.PredictMarketRow,
+  tokenMetaMap: ReadonlyMap<Address, PredictTokenMeta>,
+  bettorCount: number,
+): EnrichedPredictMarketSummary {
+  const isMilestone = row.kind === PREDICT_MARKET_KIND.MILESTONE;
+  const tokenA = getAddress(row.tokenA);
+  const tokenB = row.tokenB ? getAddress(row.tokenB) : null;
+  const metaA = tokenMetaMap.get(tokenA) ?? null;
+  const metaB = tokenB ? (tokenMetaMap.get(tokenB) ?? null) : null;
+
+  return {
+    id: row.id,
+    marketId: row.marketId.toString(),
+    deployment: row.deployment,
+    kind: mapPredictKind(row.kind),
+    outcome: mapPredictOutcome(row.outcome),
+    tokenA,
+    tokenASymbol: metaA?.symbol ?? null,
+    tokenAName: metaA?.name ?? null,
+    tokenAImageUrl: metaA?.imageUrl ?? null,
+    tokenACurrentTick: metaA?.currentTick ?? null,
+    tokenAPriceUsd: metaA?.priceUsd ?? null,
+    tokenAMarketCapUsd: metaA?.marketCapUsd ?? null,
+    tokenB,
+    tokenBSymbol: metaB?.symbol ?? null,
+    tokenBName: metaB?.name ?? null,
+    tokenBImageUrl: metaB?.imageUrl ?? null,
+    tokenBCurrentTick: metaB?.currentTick ?? null,
+    tokenBPriceUsd: metaB?.priceUsd ?? null,
+    tokenBMarketCapUsd: metaB?.marketCapUsd ?? null,
+    poolIdA: row.poolIdA.toLowerCase() as Hex,
+    poolIdB: row.poolIdB ? (row.poolIdB.toLowerCase() as Hex) : null,
+    isToken0A: row.tokenAIsCurrency0,
+    isToken0B: row.tokenBIsCurrency0,
+    partnerRecipient: getAddress(row.partnerRecipient),
+    feeBps: row.feeBps,
+    createdAt: Number(row.startAt),
+    betCloseAt: Number(row.betCloseAt),
+    resolveAt: Number(row.resolveAt),
+    targetTick: isMilestone ? row.targetTick : null,
+    targetTickOffset: isMilestone ? row.targetTickOffset : 0,
+    startTickA: isMilestone ? row.startTickA : row.startLocked ? row.startTickA : null,
+    startTickB: isMilestone ? null : row.startLocked ? row.startTickB : null,
+    endTickA: isMilestone ? null : row.endLocked ? row.endTickA : null,
+    endTickB: isMilestone ? null : row.endLocked ? row.endTickB : null,
+    milestoneHit: row.milestoneHit,
+    hitCount: row.hitCount,
+    lastHitAt: Number(row.lastHitAt),
+    startLocked: row.startLocked,
+    startSampleCount: row.startSamplesCount,
+    lastStartSampleAt: Number(row.lastStartSampleAt),
+    endLocked: row.endLocked,
+    endSampleCount: row.endSamplesCount,
+    lastEndSampleAt: Number(row.lastEndSampleAt),
+    maxTotalPotKntq: row.maxTotalPotKntq,
+    yesPoolKntq: row.yesPoolKntq,
+    noPoolKntq: row.noPoolKntq,
+    distributablePotKntq: row.distributablePotKntq,
+    burnFeeKntq: row.burnFeeKntq,
+    partnerFeeKntq: row.partnerFeeKntq,
+    bettorCount,
+  };
+}
+
+function mapPredictBetRow(row: schema.PredictBetRow): PredictBetRow {
+  return {
+    id: row.id,
+    marketId: row.marketId.toString(),
+    bettor: getAddress(row.bettor),
+    side: mapPredictSide(row.side),
+    amountKntq: row.amountKntq,
+    blockNumber: Number(row.blockNumber),
+    blockTimestamp: Number(row.blockTimestamp),
+    txHash: row.txHash.toLowerCase() as Hex,
+    logIndex: row.logIndex,
+  };
+}
+
+function mapPredictCheckpointRow(row: schema.PredictCheckpointRow): PredictCheckpointRow {
+  return {
+    id: row.id,
+    marketId: row.marketId.toString(),
+    kind: mapPredictCheckpointKind(row.eventKind),
+    sampleCount: row.hitCount,
+    tickA: row.tickA,
+    tickB: row.tickB ?? null,
+    locked: row.locked,
+    actor: row.actor ? getAddress(row.actor) : null,
+    blockNumber: Number(row.blockNumber),
+    blockTimestamp: Number(row.blockTimestamp),
+    txHash: row.txHash.toLowerCase() as Hex,
+    logIndex: row.logIndex,
+  };
+}
+
+function mapPredictBetBroadcast(
+  row: schema.PredictBetRow,
+  yesPoolKntq: string,
+  noPoolKntq: string,
+): PredictBetBroadcastInput {
+  return {
+    id: row.id,
+    deployment: row.deployment,
+    marketKey: row.marketKey,
+    marketId: row.marketId.toString(),
+    bettor: getAddress(row.bettor),
+    side: mapPredictSide(row.side),
+    amountKntq: row.amountKntq,
+    yesPoolKntq,
+    noPoolKntq,
+    blockNumber: Number(row.blockNumber),
+    blockTimestamp: Number(row.blockTimestamp),
+    txHash: row.txHash.toLowerCase() as Hex,
+    logIndex: row.logIndex,
+  };
+}
+
+function mapPredictCheckpointBroadcast(row: schema.PredictCheckpointRow): PredictCheckpointBroadcastInput {
+  return {
+    id: row.id,
+    deployment: row.deployment,
+    marketKey: row.marketKey,
+    marketId: row.marketId.toString(),
+    kind: mapPredictCheckpointKind(row.eventKind),
+    sampleCount: row.hitCount,
+    tickA: row.tickA,
+    tickB: row.tickB ?? null,
+    locked: row.locked,
+    actor: row.actor ? getAddress(row.actor) : null,
+    blockNumber: Number(row.blockNumber),
+    blockTimestamp: Number(row.blockTimestamp),
+    txHash: row.txHash.toLowerCase() as Hex,
+    logIndex: row.logIndex,
+  };
+}
+
+function mapPredictResolvedBroadcast(row: schema.PredictMarketRow): PredictResolvedBroadcastInput | null {
+  const outcome = mapPredictOutcome(row.outcome);
+  if (outcome === 'unresolved') return null;
+  const resolvedBlock = row.resolvedBlock !== null ? Number(row.resolvedBlock) : Number(row.createdBlock);
+  return {
+    id: `resolved:${row.id}:${resolvedBlock}`,
+    deployment: row.deployment,
+    marketKey: row.id,
+    marketId: row.marketId.toString(),
+    kind: mapPredictKind(row.kind),
+    outcome,
+    yesPoolKntq: row.yesPoolKntq,
+    noPoolKntq: row.noPoolKntq,
+    distributablePotKntq: row.distributablePotKntq,
+    burnFeeKntq: row.burnFeeKntq,
+    partnerFeeKntq: row.partnerFeeKntq,
+    resolvedBlock,
+    updatedAt: Number(row.updatedAt),
+  };
+}
+
+function computeUserPredictPosition(params: {
+  readonly market: schema.PredictMarketRow;
+  readonly account: Address;
+  readonly yesStakeKntq: string;
+  readonly noStakeKntq: string;
+  readonly claim: schema.PredictClaimRow | undefined;
+}): ApiPredictUserPosition {
+  const { market, account, yesStakeKntq, noStakeKntq, claim } = params;
+  const yesStake = BigInt(yesStakeKntq);
+  const noStake = BigInt(noStakeKntq);
+  const yesPool = BigInt(market.yesPoolKntq);
+  const noPool = BigInt(market.noPoolKntq);
+  const distributablePot = BigInt(market.distributablePotKntq);
+
+  let claimed = false;
+  let claimedPayoutKntq = '0';
+  let claimableKntq = '0';
+
+  if (claim) {
+    claimed = true;
+    claimedPayoutKntq = claim.payoutKntq;
+    claimableKntq = '0';
+  } else if (market.outcome === PREDICT_OUTCOME.REFUND) {
+    claimableKntq = (yesStake + noStake).toString();
+  } else if (market.outcome === PREDICT_OUTCOME.YES) {
+    claimableKntq = yesPool > 0n ? ((yesStake * distributablePot) / yesPool).toString() : '0';
+  } else if (market.outcome === PREDICT_OUTCOME.NO) {
+    claimableKntq = noPool > 0n ? ((noStake * distributablePot) / noPool).toString() : '0';
+  }
+
+  return {
+    marketId: market.marketId.toString(),
+    marketKey: market.id,
+    deployment: market.deployment,
+    user: getAddress(account),
+    yesStakeKntq,
+    noStakeKntq,
+    claimedKntq: claimedPayoutKntq,
+    claimedPayoutKntq,
+    claimableKntq,
+    claimed,
+    outcome: mapPredictOutcome(market.outcome),
+  };
+}
+
+function sortUserPredictPositions(
+  entries: Array<{ readonly pos: ApiPredictUserPosition; readonly createdBlock: bigint; readonly marketId: bigint }>,
+): ApiPredictUserPosition[] {
+  return entries
+    .sort((a, b) => {
+      const claimableA = BigInt(a.pos.claimableKntq) > 0n ? 0 : 1;
+      const claimableB = BigInt(b.pos.claimableKntq) > 0n ? 0 : 1;
+      if (claimableA !== claimableB) return claimableA - claimableB;
+      if (b.createdBlock !== a.createdBlock) return b.createdBlock > a.createdBlock ? 1 : -1;
+      if (b.marketId !== a.marketId) return b.marketId > a.marketId ? 1 : -1;
+      return a.pos.deployment.localeCompare(b.pos.deployment);
+    })
+    .map((entry) => entry.pos);
 }
 
 function extractSerializedBigInt(value: unknown): string {

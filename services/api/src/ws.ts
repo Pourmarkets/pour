@@ -4,10 +4,15 @@ import {
   type ArenaLeaderboard,
   type CanonicalStats,
   type ClaimEventItem,
+  DEFAULT_DEPLOYMENT_ID,
+  type PredictCheckpointKind,
+  type PredictMarketKind,
+  type PredictOutcome,
+  type PredictSide,
   type TokenSummary,
 } from '@pour/shared';
 import type { FastifyInstance } from 'fastify';
-import { type Address, getAddress } from 'viem';
+import { type Address, type Hex, getAddress } from 'viem';
 import type { RawData, WebSocket } from 'ws';
 import { z } from 'zod';
 
@@ -16,6 +21,7 @@ export const MAX_WS_SUBSCRIPTIONS_PER_CLIENT = 25;
 export const DEFAULT_MAX_WS_CLIENTS = 2000;
 export const DEFAULT_MAX_WS_CLIENTS_PER_IP = 10;
 export const DEFAULT_MAX_WS_TOKEN_CHANNELS = 250;
+export const DEFAULT_MAX_WS_PREDICT_CHANNELS = 250;
 export const DEFAULT_MAX_WS_BUFFERED_BYTES = 256 * 1024;
 export const DEFAULT_WS_MESSAGES_PER_WINDOW = 30;
 export const DEFAULT_WS_MESSAGE_WINDOW_MS = 10_000;
@@ -23,6 +29,8 @@ export const MAX_WS_CONSECUTIVE_RATE_VIOLATIONS = 3;
 export const DEFAULT_WS_HEARTBEAT_INTERVAL_MS = 30_000;
 
 const TOKEN_CHANNEL_PREFIX = 'token:';
+const PREDICT_CHANNEL_PREFIX = 'predict:';
+const PREDICT_CHANNEL_TARGET_PATTERN = /^(?:\d{1,30}|[a-z0-9][a-z0-9-]{0,31}:\d{1,30})$/;
 const NEGATIVE_TOKEN_CACHE_MAX = 1_000;
 const NEGATIVE_TOKEN_CACHE_TTL_MS = 60_000;
 
@@ -37,7 +45,8 @@ export const WsChannelSchema = z
       raw === 'launches' ||
       raw === 'trades' ||
       raw === 'dividend' ||
-      raw === 'claim'
+      raw === 'claim' ||
+      raw === 'predict'
     ) {
       return raw;
     }
@@ -46,6 +55,12 @@ export const WsChannelSchema = z
       const parsed = AddressSchema.safeParse(addrRaw);
       if (parsed.success) {
         return `${TOKEN_CHANNEL_PREFIX}${getAddress(parsed.data)}`;
+      }
+    }
+    if (raw.startsWith(PREDICT_CHANNEL_PREFIX)) {
+      const marketRef = raw.slice(PREDICT_CHANNEL_PREFIX.length);
+      if (PREDICT_CHANNEL_TARGET_PATTERN.test(marketRef)) {
+        return `${PREDICT_CHANNEL_PREFIX}${marketRef}`;
       }
     }
     ctx.addIssue({
@@ -65,6 +80,8 @@ export interface WsHubOptions {
   readonly maxClients?: number;
   readonly maxClientsPerIp?: number;
   readonly maxTokenChannels?: number;
+  readonly maxPredictChannels?: number;
+  readonly defaultDeploymentId?: string;
   readonly allowedOrigins?: readonly string[];
   readonly nodeEnv?: 'development' | 'test' | 'production';
   readonly tokenExists?: (address: Address) => Promise<boolean>;
@@ -104,6 +121,55 @@ export interface DividendBroadcastInput {
 
 export type ClaimBroadcastInput = ClaimEventItem;
 
+export interface PredictBetBroadcastInput {
+  readonly id: string;
+  readonly deployment: string;
+  readonly marketKey: string;
+  readonly marketId: string;
+  readonly bettor: Address;
+  readonly side: PredictSide;
+  readonly amountKntq: string;
+  readonly yesPoolKntq: string;
+  readonly noPoolKntq: string;
+  readonly blockNumber: number;
+  readonly blockTimestamp: number;
+  readonly txHash: Hex;
+  readonly logIndex: number;
+}
+
+export interface PredictCheckpointBroadcastInput {
+  readonly id: string;
+  readonly deployment: string;
+  readonly marketKey: string;
+  readonly marketId: string;
+  readonly kind: PredictCheckpointKind;
+  readonly sampleCount: number;
+  readonly tickA: number;
+  readonly tickB: number | null;
+  readonly locked: boolean;
+  readonly actor: Address | null;
+  readonly blockNumber: number;
+  readonly blockTimestamp: number;
+  readonly txHash: Hex;
+  readonly logIndex: number;
+}
+
+export interface PredictResolvedBroadcastInput {
+  readonly id: string;
+  readonly deployment: string;
+  readonly marketKey: string;
+  readonly marketId: string;
+  readonly kind: PredictMarketKind;
+  readonly outcome: Exclude<PredictOutcome, 'unresolved'>;
+  readonly yesPoolKntq: string;
+  readonly noPoolKntq: string;
+  readonly distributablePotKntq: string;
+  readonly burnFeeKntq: string;
+  readonly partnerFeeKntq: string;
+  readonly resolvedBlock: number;
+  readonly updatedAt: number;
+}
+
 export interface WsHub {
   registerRoute(app: FastifyInstance): void;
   handleSocket(socket: WebSocket, clientIp?: string): void;
@@ -114,9 +180,13 @@ export interface WsHub {
   broadcastTrade(tokenAddress: Address, swap: TradeBroadcastInput): void;
   broadcastDividend(dividend: DividendBroadcastInput): void;
   broadcastClaim(claim: ClaimBroadcastInput): void;
+  broadcastPredictBet(bet: PredictBetBroadcastInput): void;
+  broadcastPredictCheckpoint(checkpoint: PredictCheckpointBroadcastInput): void;
+  broadcastPredictResolved(resolution: PredictResolvedBroadcastInput): void;
   getClientCount(): number;
   getChannelSubscriberCount(channel: string): number;
   getSubscribedTokenAddresses(): readonly Address[];
+  getSubscribedPredictChannels(): readonly string[];
   closeAll(): void;
 }
 
@@ -167,6 +237,8 @@ export function createWsHub(options: WsHubOptions = {}): WsHub {
   const maxClients = options.maxClients ?? DEFAULT_MAX_WS_CLIENTS;
   const maxClientsPerIp = options.maxClientsPerIp ?? DEFAULT_MAX_WS_CLIENTS_PER_IP;
   const maxTokenChannels = options.maxTokenChannels ?? DEFAULT_MAX_WS_TOKEN_CHANNELS;
+  const maxPredictChannels = options.maxPredictChannels ?? DEFAULT_MAX_WS_PREDICT_CHANNELS;
+  const defaultDeploymentId = options.defaultDeploymentId ?? DEFAULT_DEPLOYMENT_ID;
   const nodeEnv = options.nodeEnv ?? 'development';
   const allowedOrigins = new Set(options.allowedOrigins ?? []);
   const tokenExists = options.tokenExists;
@@ -185,6 +257,7 @@ export function createWsHub(options: WsHubOptions = {}): WsHub {
   const negativeTokenCache = new Map<string, number>();
   const inFlightTokenChecks = new Map<string, Promise<boolean>>();
   let activeTokenChannelCount = 0;
+  let activePredictChannelCount = 0;
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 
   const stopHeartbeatIfIdle = (): void => {
@@ -202,6 +275,8 @@ export function createWsHub(options: WsHubOptions = {}): WsHub {
       channelSubscribers.delete(channel);
       if (channel.startsWith(TOKEN_CHANNEL_PREFIX)) {
         activeTokenChannelCount = Math.max(0, activeTokenChannelCount - 1);
+      } else if (channel.startsWith(PREDICT_CHANNEL_PREFIX)) {
+        activePredictChannelCount = Math.max(0, activePredictChannelCount - 1);
       }
     }
   };
@@ -364,6 +439,7 @@ export function createWsHub(options: WsHubOptions = {}): WsHub {
         return;
       }
       const isTokenChannel = channel.startsWith(TOKEN_CHANNEL_PREFIX);
+      const isPredictChannel = channel.startsWith(PREDICT_CHANNEL_PREFIX);
       let subs = channelSubscribers.get(channel);
       if (!subs) {
         if (isTokenChannel && activeTokenChannelCount >= maxTokenChannels) {
@@ -374,10 +450,20 @@ export function createWsHub(options: WsHubOptions = {}): WsHub {
           });
           return;
         }
+        if (isPredictChannel && activePredictChannelCount >= maxPredictChannels) {
+          sendJson(socket, {
+            type: 'error',
+            code: 'GLOBAL_CHANNEL_LIMIT_EXCEEDED',
+            message: `Maximum ${maxPredictChannels} active predict channels reached`,
+          });
+          return;
+        }
         subs = new Set<WebSocket>();
         channelSubscribers.set(channel, subs);
         if (isTokenChannel) {
           activeTokenChannelCount += 1;
+        } else if (isPredictChannel) {
+          activePredictChannelCount += 1;
         }
       }
       channels.add(channel);
@@ -683,6 +769,52 @@ export function createWsHub(options: WsHubOptions = {}): WsHub {
         }
       }
     },
+    broadcastPredictBet(bet: PredictBetBroadcastInput): void {
+      const data: PredictBetBroadcastInput = {
+        ...bet,
+        bettor: getAddress(bet.bettor),
+        txHash: bet.txHash.toLowerCase() as Hex,
+      };
+      const channels = ['predict', `${PREDICT_CHANNEL_PREFIX}${data.marketKey}`];
+      if (data.deployment === defaultDeploymentId) {
+        channels.push(`${PREDICT_CHANNEL_PREFIX}${data.marketId}`);
+      }
+      for (const channel of channels) {
+        const envelope = { type: 'predict_bet' as const, channel, data };
+        if (Buffer.byteLength(JSON.stringify(envelope), 'utf8') <= MAX_WS_MESSAGE_BYTES) {
+          broadcastChannel(channel, envelope);
+        }
+      }
+    },
+    broadcastPredictCheckpoint(checkpoint: PredictCheckpointBroadcastInput): void {
+      const data: PredictCheckpointBroadcastInput = {
+        ...checkpoint,
+        actor: checkpoint.actor ? getAddress(checkpoint.actor) : null,
+        txHash: checkpoint.txHash.toLowerCase() as Hex,
+      };
+      const channels = ['predict', `${PREDICT_CHANNEL_PREFIX}${data.marketKey}`];
+      if (data.deployment === defaultDeploymentId) {
+        channels.push(`${PREDICT_CHANNEL_PREFIX}${data.marketId}`);
+      }
+      for (const channel of channels) {
+        const envelope = { type: 'predict_checkpoint' as const, channel, data };
+        if (Buffer.byteLength(JSON.stringify(envelope), 'utf8') <= MAX_WS_MESSAGE_BYTES) {
+          broadcastChannel(channel, envelope);
+        }
+      }
+    },
+    broadcastPredictResolved(resolution: PredictResolvedBroadcastInput): void {
+      const channels = ['predict', `${PREDICT_CHANNEL_PREFIX}${resolution.marketKey}`];
+      if (resolution.deployment === defaultDeploymentId) {
+        channels.push(`${PREDICT_CHANNEL_PREFIX}${resolution.marketId}`);
+      }
+      for (const channel of channels) {
+        const envelope = { type: 'predict_resolved' as const, channel, data: resolution };
+        if (Buffer.byteLength(JSON.stringify(envelope), 'utf8') <= MAX_WS_MESSAGE_BYTES) {
+          broadcastChannel(channel, envelope);
+        }
+      }
+    },
     getClientCount(): number {
       return clientChannels.size;
     },
@@ -697,6 +829,15 @@ export function createWsHub(options: WsHubOptions = {}): WsHub {
         }
       }
       return addresses;
+    },
+    getSubscribedPredictChannels(): readonly string[] {
+      const channels: string[] = [];
+      for (const [channel, subs] of channelSubscribers.entries()) {
+        if (subs.size > 0 && channel.startsWith(PREDICT_CHANNEL_PREFIX)) {
+          channels.push(channel);
+        }
+      }
+      return channels;
     },
     closeAll(): void {
       if (heartbeatTimer !== null) {
