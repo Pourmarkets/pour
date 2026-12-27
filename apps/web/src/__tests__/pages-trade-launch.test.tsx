@@ -480,7 +480,7 @@ describe('ZapTradePanel', () => {
       expect(keepQuoteToggle).toHaveAttribute('aria-checked', 'true');
 
       // Mobile 390px quick-trade dock buttons exist
-      expect(screen.getByRole('button', { name: /Quick Buy HYPE/i })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /^Quick Buy$/i })).toBeInTheDocument();
     } finally {
       for (const [k, v] of Object.entries(prevEnv)) {
         if (v === undefined) delete process.env[k];

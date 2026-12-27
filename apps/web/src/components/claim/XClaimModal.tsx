@@ -2,7 +2,7 @@
 
 import { SOCIAL_FEE_VAULT_ABI, type UnclaimedXVault, getExplorerTxUrl } from '@pour/shared';
 import { useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, ExternalLink, KeyRound, ShieldCheck, Wallet, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ExternalLink, KeyRound, ShieldCheck, Wallet, X } from 'lucide-react';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { type Address, type Hex, zeroAddress } from 'viem';
 import {
@@ -65,9 +65,16 @@ export function XClaimModal({
   const { address, isConnected, chainId: accountChainId } = useAccount();
   const fallbackChainId = useChainId();
   const chainId = accountChainId ?? fallbackChainId;
+  const webConfig = getWebConfig();
   const { writeContractAsync, data: txHash, isPending: isWriting, reset: resetWrite } = useWriteContract();
-  const { isLoading: isConfirming, isSuccess: isConfirmed } = useWalletFirstReceipt({
+  const {
+    isLoading: isConfirming,
+    isSuccess: isConfirmed,
+    isError: isReceiptError,
+    error: receiptError,
+  } = useWalletFirstReceipt({
     hash: txHash,
+    chainId: webConfig.chainId,
   });
 
   useEffect(() => {
@@ -104,15 +111,20 @@ export function XClaimModal({
   }, []);
 
   const vaultKey = vault ? `${vault.handleHash}:${vault.token}:${vault.quoteAsset}` : null;
+  const vaultHandleHash = vault?.handleHash ?? null;
   useEffect(() => {
     if (vaultKey !== lastVaultKeyRef.current) {
       lastVaultKeyRef.current = vaultKey;
-      setAttestation(null);
+      setAttestation((prev) =>
+        vaultHandleHash && prev && prev.handleHash.toLowerCase() === vaultHandleHash.toLowerCase()
+          ? prev
+          : null,
+      );
       setFeedback(null);
       processedCallbackKeyRef.current = null;
-      resetWrite();
+      resetWrite?.();
     }
-  }, [resetWrite, vaultKey]);
+  }, [resetWrite, vaultHandleHash, vaultKey]);
 
   const handleClose = useCallback((): void => {
     setFeedback(null);
@@ -177,7 +189,6 @@ export function XClaimModal({
   }, [address, mounted, oauthCallback, open, vault]);
 
   const modalOpen = open && vault !== null;
-  const webConfig = getWebConfig();
   const vaultDeployment = resolveWebDeployment(webConfig, vault?.deployment);
   const vaultContract = vaultDeployment.contracts.socialFeeVault;
   const contractsReady =
@@ -248,6 +259,7 @@ export function XClaimModal({
     if (!vault) return;
     const targetVault = vault;
     setFeedback(null);
+    resetWrite?.();
     if (!walletConnected || !address) {
       setWalletModalOpen(true);
       setFeedback('Connect your recipient wallet first.');
@@ -459,26 +471,46 @@ export function XClaimModal({
                   click with no X sign-in.
                 </p>
 
-                {txHash && (
-                  <div
-                    role="status"
-                    className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-xs font-semibold text-[var(--pour-positive)]"
-                  >
-                    <span className="inline-flex items-center gap-1.5">
-                      <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-                      <span>{isConfirmed ? 'Handle linked & fees claimed!' : 'Claim pending...'}</span>
-                    </span>
-                    <a
-                      href={getExplorerTxUrl(txHash, webConfig.chainId)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 font-mono underline"
+                {txHash &&
+                  (isReceiptError ? (
+                    <div
+                      role="alert"
+                      className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs font-semibold text-[var(--pour-negative)]"
                     >
-                      <span>Explorer</span>
-                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                    </a>
-                  </div>
-                )}
+                      <span className="inline-flex items-center gap-1.5">
+                        <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <span>{receiptError?.message ?? 'On-chain claim failed.'}</span>
+                      </span>
+                      <a
+                        href={getExplorerTxUrl(txHash, webConfig.chainId)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 font-mono underline"
+                      >
+                        <span>Explorer</span>
+                        <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                      </a>
+                    </div>
+                  ) : (
+                    <div
+                      role="status"
+                      className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-xs font-semibold text-[var(--pour-positive)]"
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <span>{isConfirmed ? 'Handle linked & fees claimed!' : 'Claim pending...'}</span>
+                      </span>
+                      <a
+                        href={getExplorerTxUrl(txHash, webConfig.chainId)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 font-mono underline"
+                      >
+                        <span>Explorer</span>
+                        <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                      </a>
+                    </div>
+                  ))}
 
                 <button
                   type="button"

@@ -371,7 +371,8 @@ describe('Neutral migration copy regression guard', () => {
         const docsRender = renderWithProviders(<DocsView activeSlug={section.slug} />);
         expect(collectVisibleAndAriaText(docsRender.container)).not.toMatch(/montra/i);
         if (section.slug === 'contracts') {
-          expect(screen.getAllByText('Migration registry').length).toBeGreaterThanOrEqual(2);
+          expect(screen.getByText('Migration adapter')).toBeInTheDocument();
+          expect(screen.getByText('Migration registry')).toBeInTheDocument();
         }
         docsRender.unmount();
       }

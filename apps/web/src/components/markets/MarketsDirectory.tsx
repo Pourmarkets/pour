@@ -424,6 +424,7 @@ export function MarketsDirectory() {
             aria-label="Sort by"
             value={sort}
             onChange={(event) => setSort(event.target.value as MarketsSortId)}
+            className="appearance-none"
           >
             {MARKETS_SORTS.map((option) => (
               <option key={option.id} value={option.id}>

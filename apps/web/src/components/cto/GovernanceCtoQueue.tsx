@@ -28,6 +28,8 @@ import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { type Address, type Hex, getAddress, isAddress, zeroAddress } from 'viem';
 import {
+  useAccount,
+  useChainId,
   useReadContracts,
   useSignMessage,
   useWriteContract,
@@ -217,6 +219,10 @@ export function GovernanceCtoQueue({
 
   const webConfig = getWebConfig();
   const hookAddress = webConfig.contracts.launchHook;
+  const { chainId: accountChainId } = useAccount();
+  const fallbackChainId = useChainId();
+  const activeChainId = accountChainId ?? fallbackChainId;
+  const onConfiguredChain = activeChainId === webConfig.chainId;
   const queryClient = useQueryClient();
   const { signMessageAsync } = useSignMessage();
   const { writeContractAsync } = useWriteContract();
@@ -227,7 +233,7 @@ export function GovernanceCtoQueue({
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [pendingTx, setPendingTx] = useState<PendingTxInfo | null>(null);
   const [confirmedTxKey, setConfirmedTxKey] = useState<string | null>(null);
-  const [localNowSeconds, setLocalNowSeconds] = useState(() => Math.floor(Date.now() / 1000));
+  const [localNowSeconds, setLocalNowSeconds] = useState<number>(0);
   const handledConfirmedHashRef = useRef<Hex | null>(null);
 
   const txReceipt = useWalletFirstReceipt({
@@ -274,8 +280,9 @@ export function GovernanceCtoQueue({
         abi: MEME_TOKEN_ABI,
         functionName: 'balanceOf' as const,
         args: [getAddress(app.applicant)] as const,
+        chainId: webConfig.chainId,
       })),
-    [pendingApps],
+    [pendingApps, webConfig.chainId],
   );
 
   const liveBalancesQuery = useReadContracts({
@@ -289,8 +296,8 @@ export function GovernanceCtoQueue({
 
   const hasGovCountdown = proposedApps.length > 0 || lookupPendingProposal !== null;
   useEffect(() => {
-    if (!hasGovCountdown) return;
     setLocalNowSeconds(Math.floor(Date.now() / 1000));
+    if (!hasGovCountdown) return;
     const timer = setInterval(() => {
       setLocalNowSeconds(Math.floor(Date.now() / 1000));
     }, 1_000);
@@ -377,6 +384,20 @@ export function GovernanceCtoQueue({
       delete copy[app.id];
       return copy;
     });
+    if (hookAddress === zeroAddress) {
+      setErrorByKey((prev) => ({
+        ...prev,
+        [app.id]: 'LaunchHook contract is not configured for this deployment.',
+      }));
+      return;
+    }
+    if (!onConfiguredChain) {
+      setErrorByKey((prev) => ({
+        ...prev,
+        [app.id]: `Switch your wallet to ${webConfig.chain.name} (${webConfig.chainId}) first.`,
+      }));
+      return;
+    }
 
     const isMode4 = app.proposedSplits.length > 0;
     let confirmedSplits: Array<{ account: Address; bps: number }> = [];
@@ -457,6 +478,20 @@ export function GovernanceCtoQueue({
       delete copy[key];
       return copy;
     });
+    if (hookAddress === zeroAddress) {
+      setErrorByKey((prev) => ({
+        ...prev,
+        [key]: 'LaunchHook contract is not configured for this deployment.',
+      }));
+      return;
+    }
+    if (!onConfiguredChain) {
+      setErrorByKey((prev) => ({
+        ...prev,
+        [key]: `Switch your wallet to ${webConfig.chain.name} (${webConfig.chainId}) first.`,
+      }));
+      return;
+    }
     setBusyKey(key);
     try {
       const hash = await writeContractAsync({
@@ -487,6 +522,20 @@ export function GovernanceCtoQueue({
       delete copy[key];
       return copy;
     });
+    if (hookAddress === zeroAddress) {
+      setErrorByKey((prev) => ({
+        ...prev,
+        [key]: 'LaunchHook contract is not configured for this deployment.',
+      }));
+      return;
+    }
+    if (!onConfiguredChain) {
+      setErrorByKey((prev) => ({
+        ...prev,
+        [key]: `Switch your wallet to ${webConfig.chain.name} (${webConfig.chainId}) first.`,
+      }));
+      return;
+    }
     setBusyKey(key);
     try {
       const hash = await writeContractAsync({

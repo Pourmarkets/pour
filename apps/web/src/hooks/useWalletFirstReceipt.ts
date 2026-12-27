@@ -143,6 +143,7 @@ export function useWalletFirstReceipt(
 
     let cancelled = false;
     let timerId: ReturnType<typeof setTimeout> | null = null;
+    let attempt = 0;
     const deadlineAt = Date.now() + timeoutMs;
 
     setState({
@@ -153,7 +154,7 @@ export function useWalletFirstReceipt(
       error: null,
     });
 
-    const fetchOnce = async (): Promise<WalletFirstReceipt | null> => {
+    const fetchOnce = async (attemptIndex: number): Promise<WalletFirstReceipt | null> => {
       // 1. Wallet provider first so receipt polling does not consume public RPC quota.
       const activeConnector = connectorRef.current;
       if (activeConnector && typeof activeConnector.getProvider === 'function') {
@@ -171,8 +172,10 @@ export function useWalletFirstReceipt(
             if (normalized) {
               return normalized;
             }
-            // Wallet provider responded cleanly with null (tx still pending) — do not also hit public RPC.
-            return null;
+            // Skip public RPC on the first two empty wallet polls, then allow read-only fallback.
+            if (attemptIndex < 2) {
+              return null;
+            }
           }
         } catch {
           // Fall back to public client below when wallet provider is unavailable or errors.
@@ -195,9 +198,20 @@ export function useWalletFirstReceipt(
 
     const poll = async (): Promise<void> => {
       if (cancelled) return;
-      const receipt = await fetchOnce();
+      const receipt = await fetchOnce(attempt);
+      attempt += 1;
       if (cancelled) return;
       if (receipt) {
+        if (receipt.status === 'reverted') {
+          setState({
+            hash,
+            data: receipt,
+            isLoading: false,
+            isError: true,
+            error: new Error('Transaction reverted on-chain.'),
+          });
+          return;
+        }
         setState({
           hash,
           data: receipt,
@@ -213,7 +227,9 @@ export function useWalletFirstReceipt(
           data: undefined,
           isLoading: false,
           isError: true,
-          error: new Error('Transaction receipt timed out. Check the block explorer for status.'),
+          error: new Error(
+            'Transaction still pending or replaced in wallet. Check your wallet activity.',
+          ),
         });
         return;
       }
@@ -246,12 +262,18 @@ export function useWalletFirstReceipt(
             logs: Array.isArray(rawFallback.logs) ? [...rawFallback.logs] : [],
           }
         : undefined;
+    const fallbackReverted = fallbackData?.status === 'reverted';
     return {
       data: fallbackData,
       isLoading: Boolean(wagmiFallbackReceipt.isLoading),
-      isSuccess: Boolean(wagmiFallbackReceipt.isSuccess),
-      isError: Boolean(wagmiFallbackReceipt.isError),
-      error: wagmiFallbackReceipt.error instanceof Error ? wagmiFallbackReceipt.error : null,
+      isSuccess: Boolean(wagmiFallbackReceipt.isSuccess) && !fallbackReverted,
+      isError: Boolean(wagmiFallbackReceipt.isError) || fallbackReverted,
+      error:
+        wagmiFallbackReceipt.error instanceof Error
+          ? wagmiFallbackReceipt.error
+          : fallbackReverted
+            ? new Error('Transaction reverted on-chain.')
+            : null,
     };
   }
 
@@ -268,7 +290,7 @@ export function useWalletFirstReceipt(
   return {
     data: state.data,
     isLoading: state.isLoading,
-    isSuccess: state.data !== undefined,
+    isSuccess: state.data?.status === 'success',
     isError: state.isError,
     error: state.error,
   };

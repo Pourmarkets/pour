@@ -58,7 +58,7 @@ Every token locks its creator fee route immutably at launch across one of six no
 | **0** | **Hard-Asset Dividends** | Pays holders in the token's own pair asset, any of the 10 live Uniswap V4 routed assets (`HYPE`, `USDC`, `kHYPE`, `KNTQ`, `UBTC`, `wNVDAx`, `EQSPCX`, `wSPYx`, `EQTSLA`, `wQQQx`) with zero filler inventory, or any stocked `HardAssetFiller` asset with a fresh live rate. Additional pre-registered assets (`UETH`, `XAUt0`, `EQANT`, `EQNVDA`, `EQSPY`, `EQQQQ`, `EQAAPL`, `EQAMZN`, `EQGOOG`, `EQMETA`, `EQMSFT`, `EQMU`) stay hidden on `/launch` until stocked with a fresh rate or given a live swap route | Linearly streamed pro-rata `O(1)` pull claims (`HardAssetDividendVault`) |
 | **1** | **X Creator Vault** | Escrows creator fees to any `@handle` on X | Self-custodial wallet binding via EIP-712 attestation; 60-day unclaimed burn fallback |
 | **2** | **50/50 Combo** | Splits creator fees `50%` to holder hard-asset dividends and `50%` to an X `@handle` | Both pull-claim vaults settle independently |
-| **3** | **Buyback & Burn** | Uses `100%` of creator fees to buy the token from its own V4 pool and burn to `0x...dEaD` | Permissionless fee-exempt execution on `LaunchHook` |
+| **3** | **Buyback & Burn** | Uses `100%` of creator fees to buy the token from its own V4 pool and burn to `0x...dEaD` | Keeper-executed, fee-exempt, non-custodial execution on `LaunchHook` (zero withdraw path) |
 | **4** | **Team / CTO Split** | Splits creator fees across 1–5 wallets totaling `100%` | Auto-delivered via permissionless `LaunchHook.pushTeamFees` (manual pull claims also available in `/portfolio` via `LaunchHook.claimTeamFees`) |
 | **5** | **POUR Split (50/20/15/15)** | Paired with `KNTQ`: routes `50%` to `$POUR` buyback-and-burn (`PourBuybackVault`, buying `$POUR` directly with `KNTQ`), `20%` to `KNTQ` holder dividends (`HardAssetDividendVault`, zero swap), `15%` marketing wallet, `15%` treasury wallet | Immutable wallets receive `KNTQ` auto-delivered via permissionless `LaunchHook.pushTeamFees` (manual pull via `LaunchHook.claimTeamFees` in `/portfolio` also available); `KNTQ` dividends stream over 6h |
 
@@ -109,6 +109,7 @@ Every token locks its creator fee route immutably at launch across one of six no
 | [`services/indexer/`](services/indexer/) | Node 22 · Drizzle · Postgres | ~100 ms blocks Elysium event ingester, 11-table schema, adaptive log halving, atomic reorg rollback |
 | [`services/api/`](services/api/) | Fastify 5 · WebSocket | REST + live WebSocket broadcaster, image validator, X OAuth2 PKCE attestor, salt reservation |
 | [`services/keeper/`](services/keeper/) | TypeScript · Viem | Arena settlement, clipped dividend conversions, ERC-6909 flusher, `$POUR` buybacks |
+| [`services/backend/`](services/backend/) | Node 22 · Combined Runtime | Unified production entrypoint running API, Indexer, and Keeper in one process with a shared Postgres pool and `/healthz` readiness probe |
 | [`apps/web/`](apps/web/) | Next.js 15 · Wagmi · WebGL Hero Canvas | `pourmarkets.xyz` web app: Markets, Launch, Token Terminal, Portfolio, Arena, Fees, Claim, CTO, Docs |
 | [`docs/`](docs/) | Markdown | Mainnet pre-TGE launch checklist and DEX/social metadata submission guides |
 

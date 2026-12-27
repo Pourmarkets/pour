@@ -5,7 +5,7 @@
 POUR is designed around an immutable, walk-away smart contract architecture on Kinetiq Elysium (Chain ID `99901`):
 
 - **Non-Upgradeable Core:** Launched token contracts, pool hook logic, liquidity locks, and fee vaults are immutable and contain no proxy upgrade hooks, emergency pause switches, or admin fund-drain paths.
-- **Permissionless Settlement:** Dividend distribution, buyback execution, referral claims, social handle fee claims, and daily arena settlement operate on-chain without custodian control over user balances.
+- **Non-Custodial Settlement & Claims:** User dividend claims, referral claims, social handle fee claims, daily arena settlement, and 24-hour emergency dividend conversion fallbacks operate permissionlessly on-chain. Protocol buybacks (`PourBuybackVault` and `LaunchHook` Mode 3 buyback-and-burn) are keeper-executed, fee-exempt, and strictly non-custodial with zero withdraw path.
 - **Explicit Scope:** Core contracts under `contracts/src/` deployed to Kinetiq Elysium (`99901`) are in scope. Third-party dependencies (`contracts/lib/`), frontend clients, and off-chain indexers are tracked separately unless they impact on-chain fund safety or EIP-712 signature verification.
 
 ## Reporting a Vulnerability

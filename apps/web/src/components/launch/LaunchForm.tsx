@@ -921,7 +921,12 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     isPending: isApproveWriting,
     reset: resetApprove,
   } = useWriteContract();
-  const { isLoading: isApproveConfirming, isSuccess: isApproveConfirmed } = useWalletFirstReceipt({
+  const {
+    isLoading: isApproveConfirming,
+    isSuccess: isApproveConfirmed,
+    isError: isApproveReceiptError,
+    error: approveReceiptError,
+  } = useWalletFirstReceipt({
     hash: approveTxHash,
     chainId: webConfig.chainId,
   });
@@ -950,16 +955,21 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     writeContractAsync: writeLaunchAsync,
     data: launchTxHash,
     isPending: isWriting,
+    reset: resetLaunch,
   } = useWriteContract();
   const {
     data: receipt,
     isLoading: isConfirming,
     isSuccess: isConfirmed,
+    isError: isLaunchReceiptError,
+    error: launchReceiptError,
   } = useWalletFirstReceipt({ hash: launchTxHash, chainId: webConfig.chainId });
   const { signMessageAsync, isPending: isSigningImage } = useSignMessage();
 
+  const launchSucceeded = isConfirmed && !isLaunchReceiptError && receipt?.status !== 'reverted';
+
   const launchedEventData = useMemo(() => {
-    if (!receipt || !isConfirmed) {
+    if (!receipt || !launchSucceeded) {
       return { token: null as Address | null, poolId: null as `0x${string}` | null };
     }
     try {
@@ -979,7 +989,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
       // Fallback to predicted vanity address
     }
     return { token: vanitySalt?.predictedAddress ?? null, poolId: null };
-  }, [isConfirmed, receipt, vanitySalt?.predictedAddress]);
+  }, [launchSucceeded, receipt, vanitySalt?.predictedAddress]);
 
   const launchedTokenAddress = launchedEventData.token;
 
@@ -1045,7 +1055,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
 
   // Optimistic cache prepend + query invalidation once launch tx confirms.
   useEffect(() => {
-    if (!isConfirmed || !launchedTokenAddress) return;
+    if (!launchSucceeded || !launchedTokenAddress) return;
     if (prependedTokenRef.current !== launchedTokenAddress) {
       prependedTokenRef.current = launchedTokenAddress;
       const nowSec = Math.floor(Date.now() / 1000);
@@ -1103,7 +1113,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     address,
     antiSniperEnabled,
     dividendRewardAsset,
-    isConfirmed,
+    launchSucceeded,
     launchedEventData.poolId,
     launchedTokenAddress,
     name,
@@ -1204,7 +1214,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
   useEffect(() => {
     if (
       !mounted ||
-      !isConfirmed ||
+      !launchSucceeded ||
       !launchedTokenAddress ||
       !webConfig.apiUrl ||
       (!preparedIcon && !hasPendingMetadata) ||
@@ -1225,7 +1235,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
     handleIconUploadForToken,
     handleSaveMetadataForToken,
     hasPendingMetadata,
-    isConfirmed,
+    launchSucceeded,
     launchedTokenAddress,
     mounted,
     preparedIcon,
@@ -1342,6 +1352,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
 
   async function handleApproveQuote(): Promise<void> {
     setFormError(null);
+    resetApprove?.();
     if (!contractsReady || !isConnected || !address || !onConfiguredChain || devBuyWei <= 0n) {
       return;
     }
@@ -1360,6 +1371,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
   async function handleLaunchSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     setFormError(null);
+    resetLaunch?.();
 
     if (!mounted || !isConnected || !address) {
       setWalletOpen(true);
@@ -2012,7 +2024,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
               </p>
 
               {/* ERC-20 approval gate for non-HYPE dev buys */}
-              {!isConfirmed && allowanceInsufficient && (
+              {!launchSucceeded && allowanceInsufficient && (
                 <button
                   type="button"
                   disabled={txBusy}
@@ -2027,7 +2039,25 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                 </button>
               )}
 
-              {!isConfirmed && isApproveConfirmed && !allowanceInsufficient && devBuyWei > 0n && (
+              {!launchSucceeded && isApproveReceiptError && approveTxHash && (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-400/40 bg-red-500/15 px-3 py-2 text-xs font-medium text-red-200"
+                >
+                  <span>{approveReceiptError?.message ?? 'Token approval failed on-chain.'}</span>
+                  <a
+                    href={getExplorerTxUrl(approveTxHash, webConfig.chainId)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-mono underline"
+                  >
+                    <span>Explorer</span>
+                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                  </a>
+                </div>
+              )}
+
+              {!launchSucceeded && isApproveConfirmed && !allowanceInsufficient && devBuyWei > 0n && (
                 <div
                   role="status"
                   className="flex items-center gap-2 rounded-xl border border-emerald-400/35 bg-emerald-500/15 px-3 py-2 text-xs font-medium text-emerald-200"
@@ -2038,7 +2068,7 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
               )}
 
               {/* Success state */}
-              {isConfirmed && launchedTokenAddress ? (
+              {launchSucceeded && launchedTokenAddress ? (
                 <div className="pour-done" aria-live="polite" data-testid="launch-success-state">
                   <svg viewBox="0 0 100 100" role="img" aria-label="The Pour cat, awake">
                     <path d={CAT_BODY_PATH} fill="#F0A81C" />
@@ -2121,6 +2151,24 @@ export function LaunchForm({ className = '' }: LaunchFormProps) {
                 </div>
               ) : (
                 <>
+                  {isLaunchReceiptError && launchTxHash && (
+                    <div
+                      role="alert"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-400/40 bg-red-500/15 px-3 py-2 text-xs font-medium text-red-200"
+                    >
+                      <span>{launchReceiptError?.message ?? 'Launch transaction reverted on-chain.'}</span>
+                      <a
+                        href={getExplorerTxUrl(launchTxHash, webConfig.chainId)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 font-mono underline"
+                      >
+                        <span>Explorer</span>
+                        <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                      </a>
+                    </div>
+                  )}
+
                   {formError && (
                     <p className="pour-err" role="alert">
                       {formError}

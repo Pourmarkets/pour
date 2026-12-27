@@ -11,6 +11,7 @@ import {
 } from '@pour/shared';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  AlertTriangle,
   CheckCircle2,
   ExternalLink,
   ShieldAlert,
@@ -179,14 +180,13 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
 
   const derivedPool = useMemo(
     () =>
-      derivePoolKey({
-        tokenAddress,
-        quoteAsset: quoteAddress,
-        launchHook:
-          launchHookAddress !== zeroAddress
-            ? launchHookAddress
-            : getAddress('0x5555000000000000000000000000000000000001'),
-      }),
+      launchHookAddress === zeroAddress
+        ? null
+        : derivePoolKey({
+            tokenAddress,
+            quoteAsset: quoteAddress,
+            launchHook: launchHookAddress,
+          }),
     [launchHookAddress, quoteAddress, tokenAddress],
   );
 
@@ -300,6 +300,8 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
   const {
     isLoading: isApproveConfirming,
     isSuccess: isApproveConfirmed,
+    isError: isApproveReceiptError,
+    error: approveReceiptError,
   } = useWalletFirstReceipt({
     hash: approveTxHash,
     chainId: webConfig.chainId,
@@ -319,10 +321,18 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
     isPending: isWriting,
     reset: resetSwap,
   } = useWriteContract();
-  const { isLoading: isConfirming, isSuccess: isConfirmed } = useWalletFirstReceipt({
+  const {
+    isLoading: isConfirming,
+    isSuccess: isConfirmed,
+    isError: isSwapReceiptError,
+    error: swapReceiptError,
+  } = useWalletFirstReceipt({
     hash: swapTxHash,
     chainId: webConfig.chainId,
   });
+
+  const sideRef = useRef<'buy' | 'sell'>(side);
+  sideRef.current = side;
 
   useEffect(() => {
     if (!isConfirmed || !swapTxHash || handledSwapHashRef.current === swapTxHash) {
@@ -335,7 +345,9 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
       setSellAmountInput('');
       setExactSellWei(null);
     }
-    setDebouncedWei(0n);
+    if (sideRef.current === lastSubmittedSideRef.current) {
+      setDebouncedWei(0n);
+    }
     resetApprove();
     queryClient.removeQueries({ queryKey: ['zap-quote', tokenAddress] });
     void refetchNativeBalance?.();
@@ -358,7 +370,7 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
     tokenAddress,
   ]);
 
-  const resolvedPoolKey: V4PoolKey = useMemo(() => {
+  const resolvedPoolKey: V4PoolKey | null = useMemo(() => {
     if (Array.isArray(onChainPoolKeyData) && onChainPoolKeyData.length === 5) {
       const c0 = onChainPoolKeyData[0];
       const c1 = onChainPoolKeyData[1];
@@ -375,8 +387,8 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
         };
       }
     }
-    return derivedPool.poolKey;
-  }, [derivedPool.poolKey, onChainPoolKeyData]);
+    return derivedPool?.poolKey ?? null;
+  }, [derivedPool, onChainPoolKeyData]);
 
   const nativeBalanceLoaded = typeof nativeBalanceData?.value === 'bigint';
   const nativeBalanceWei = nativeBalanceLoaded ? nativeBalanceData.value : 0n;
@@ -463,8 +475,15 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
     if (quoteAddress === getAddress(ELYSIUM_ADDRESSES.WHYPE)) {
       return livePrice?.priceUsd ?? null;
     }
+    const mappedQuoteUsd = livePrice?.quoteUsdPrices?.[quoteAddress.toLowerCase()];
+    if (mappedQuoteUsd) {
+      const parsed = Number(mappedQuoteUsd);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        return parsed;
+      }
+    }
     return null;
-  }, [effectiveKeepQuote, livePrice?.priceUsd, quoteAddress]);
+  }, [effectiveKeepQuote, livePrice?.priceUsd, livePrice?.quoteUsdPrices, quoteAddress]);
 
   const quoteQuery = useQuery({
     queryKey: [
@@ -472,9 +491,9 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
       tokenAddress,
       webConfig.chainId,
       zapRouterAddress,
-      resolvedPoolKey.currency0,
-      resolvedPoolKey.currency1,
-      resolvedPoolKey.hooks,
+      resolvedPoolKey?.currency0 ?? '',
+      resolvedPoolKey?.currency1 ?? '',
+      resolvedPoolKey?.hooks ?? '',
       side,
       debouncedWei.toString(),
       effectiveKeepQuote,
@@ -487,6 +506,7 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
       mounted &&
       contractsReady &&
       Boolean(publicClient) &&
+      Boolean(resolvedPoolKey) &&
       debouncedWei > 0n &&
       !pairHasNoMarket &&
       !noSellBalance,
@@ -497,7 +517,7 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
     refetchOnReconnect: false,
     staleTime: 60_000,
     queryFn: async () => {
-      if (!publicClient) {
+      if (!publicClient || !resolvedPoolKey) {
         return { amountOut: 0n, priceImpactPct: null };
       }
       if (side === 'buy') {
@@ -671,7 +691,7 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
       }
       return;
     }
-    if (!contractsReady) {
+    if (!contractsReady || !resolvedPoolKey) {
       setFeedback('Live trading requires deployed POUR contracts on Elysium.');
       return;
     }
@@ -1161,47 +1181,87 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
           </div>
         )}
 
-        {approveTxHash && (
-          <div
-            role="status"
-            className="flex items-center justify-between gap-2 rounded-[14px] border border-[var(--up)]/30 bg-[color-mix(in_srgb,var(--up)_12%,var(--paper))] px-3.5 py-2.5 text-xs font-semibold text-[var(--up)]"
-          >
-            <span className="inline-flex items-center gap-1.5">
-              <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>{isApproveConfirmed ? 'Approval confirmed!' : 'Approval pending...'}</span>
-            </span>
-            <a
-              href={getExplorerTxUrl(approveTxHash, webConfig.chainId)}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 font-mono underline"
+        {approveTxHash &&
+          (isApproveReceiptError ? (
+            <div
+              role="alert"
+              className="flex items-center justify-between gap-2 rounded-[14px] border border-[var(--down)]/35 bg-[color-mix(in_srgb,var(--down)_12%,var(--paper))] px-3.5 py-2.5 text-xs font-semibold text-[var(--down)]"
             >
-              <span>Explorer</span>
-              <ExternalLink className="h-3 w-3" aria-hidden="true" />
-            </a>
-          </div>
-        )}
+              <span className="inline-flex items-center gap-1.5">
+                <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{approveReceiptError?.message ?? 'Approval transaction failed on-chain.'}</span>
+              </span>
+              <a
+                href={getExplorerTxUrl(approveTxHash, webConfig.chainId)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-mono underline"
+              >
+                <span>Explorer</span>
+                <ExternalLink className="h-3 w-3" aria-hidden="true" />
+              </a>
+            </div>
+          ) : (
+            <div
+              role="status"
+              className="flex items-center justify-between gap-2 rounded-[14px] border border-[var(--up)]/30 bg-[color-mix(in_srgb,var(--up)_12%,var(--paper))] px-3.5 py-2.5 text-xs font-semibold text-[var(--up)]"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{isApproveConfirmed ? 'Approval confirmed!' : 'Approval pending...'}</span>
+              </span>
+              <a
+                href={getExplorerTxUrl(approveTxHash, webConfig.chainId)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-mono underline"
+              >
+                <span>Explorer</span>
+                <ExternalLink className="h-3 w-3" aria-hidden="true" />
+              </a>
+            </div>
+          ))}
 
-        {swapTxHash && (
-          <div
-            role="status"
-            className="flex items-center justify-between gap-2 rounded-[14px] border border-[var(--up)]/30 bg-[color-mix(in_srgb,var(--up)_12%,var(--paper))] px-3.5 py-2.5 text-xs font-semibold text-[var(--up)]"
-          >
-            <span className="inline-flex items-center gap-1.5">
-              <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>{isConfirmed ? 'Swap confirmed!' : 'Swap pending...'}</span>
-            </span>
-            <a
-              href={getExplorerTxUrl(swapTxHash, webConfig.chainId)}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 font-mono underline"
+        {swapTxHash &&
+          (isSwapReceiptError ? (
+            <div
+              role="alert"
+              className="flex items-center justify-between gap-2 rounded-[14px] border border-[var(--down)]/35 bg-[color-mix(in_srgb,var(--down)_12%,var(--paper))] px-3.5 py-2.5 text-xs font-semibold text-[var(--down)]"
             >
-              <span>Explorer</span>
-              <ExternalLink className="h-3 w-3" aria-hidden="true" />
-            </a>
-          </div>
-        )}
+              <span className="inline-flex items-center gap-1.5">
+                <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{swapReceiptError?.message ?? 'Swap transaction failed on-chain.'}</span>
+              </span>
+              <a
+                href={getExplorerTxUrl(swapTxHash, webConfig.chainId)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-mono underline"
+              >
+                <span>Explorer</span>
+                <ExternalLink className="h-3 w-3" aria-hidden="true" />
+              </a>
+            </div>
+          ) : (
+            <div
+              role="status"
+              className="flex items-center justify-between gap-2 rounded-[14px] border border-[var(--up)]/30 bg-[color-mix(in_srgb,var(--up)_12%,var(--paper))] px-3.5 py-2.5 text-xs font-semibold text-[var(--up)]"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{isConfirmed ? 'Swap confirmed!' : 'Swap pending...'}</span>
+              </span>
+              <a
+                href={getExplorerTxUrl(swapTxHash, webConfig.chainId)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-mono underline"
+              >
+                <span>Explorer</span>
+                <ExternalLink className="h-3 w-3" aria-hidden="true" />
+              </a>
+            </div>
+          ))}
 
         {walletReady && onConfiguredChain && needsApproval && (
           <button
@@ -1267,7 +1327,7 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
         <div className="mx-auto flex max-w-md items-center justify-between gap-2">
           <div className="min-w-0">
             <p className="truncate text-[11px] font-bold text-[var(--ink2)]">${token.symbol}</p>
-            <p className="font-mono text-sm font-extrabold tabular-nums text-[var(--ink)]">
+            <p className="truncate font-mono text-sm font-extrabold tabular-nums text-[var(--ink)]">
               {livePrice
                 ? formatUsdForAsset(token.priceUsd, token.quoteAsset, livePrice)
                 : formatUsd(token.priceUsd)}
@@ -1279,7 +1339,7 @@ export function ZapTradePanel({ token, livePrice, className = '' }: ZapTradePane
               onClick={() => focusTradePanel('buy')}
               className="pour-btn pour-btn-solid pour-btn-sm"
             >
-              Quick Buy HYPE
+              Quick Buy
             </button>
             <button
               type="button"

@@ -2,7 +2,7 @@
 
 import { REFERRAL_VAULT_ABI, getExplorerTxUrl } from '@pour/shared';
 import { keepPreviousData } from '@tanstack/react-query';
-import { Check, CheckCircle2, Copy, ExternalLink, Gift, Share2 } from 'lucide-react';
+import { AlertTriangle, Check, CheckCircle2, Copy, ExternalLink, Gift, Share2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { type Address, getAddress, isAddress, zeroAddress } from 'viem';
 import {
@@ -114,8 +114,13 @@ export function ReferralShareBox({
     },
   });
 
-  const { writeContractAsync, data: txHash, isPending: isWriting } = useWriteContract();
-  const { isLoading: isConfirming, isSuccess: isConfirmed } = useWalletFirstReceipt({
+  const { writeContractAsync, data: txHash, isPending: isWriting, reset: resetWrite } = useWriteContract();
+  const {
+    isLoading: isConfirming,
+    isSuccess: isConfirmed,
+    isError: isReceiptError,
+    error: receiptError,
+  } = useWalletFirstReceipt({
     hash: txHash,
     chainId: webConfig.chainId,
   });
@@ -189,6 +194,7 @@ export function ReferralShareBox({
 
   async function handleClaimReferral(): Promise<void> {
     setFeedback(null);
+    resetWrite?.();
     if (!contractsReady) {
       setFeedback('Preview mode: referral claims open once POUR contracts deploy on Elysium.');
       return;
@@ -333,26 +339,46 @@ export function ReferralShareBox({
         </div>
       )}
 
-      {txHash && (
-        <div
-          role="status"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2 text-xs font-semibold text-[var(--pour-positive)]"
-        >
-          <span className="inline-flex items-center gap-1.5">
-            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>{isConfirmed ? 'Referral rewards claimed!' : 'Claim pending...'}</span>
-          </span>
-          <a
-            href={getExplorerTxUrl(txHash, webConfig.chainId)}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 font-mono underline"
+      {txHash &&
+        (isReceiptError ? (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-red-500/30 bg-red-500/10 px-3.5 py-2 text-xs font-semibold text-[var(--pour-negative)]"
           >
-            <span>Explorer</span>
-            <ExternalLink className="h-3 w-3" aria-hidden="true" />
-          </a>
-        </div>
-      )}
+            <span className="inline-flex items-center gap-1.5">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{receiptError?.message ?? 'Referral claim failed on-chain.'}</span>
+            </span>
+            <a
+              href={getExplorerTxUrl(txHash, webConfig.chainId)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 font-mono underline"
+            >
+              <span>Explorer</span>
+              <ExternalLink className="h-3 w-3" aria-hidden="true" />
+            </a>
+          </div>
+        ) : (
+          <div
+            role="status"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2 text-xs font-semibold text-[var(--pour-positive)]"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{isConfirmed ? 'Referral rewards claimed!' : 'Claim pending...'}</span>
+            </span>
+            <a
+              href={getExplorerTxUrl(txHash, webConfig.chainId)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 font-mono underline"
+            >
+              <span>Explorer</span>
+              <ExternalLink className="h-3 w-3" aria-hidden="true" />
+            </a>
+          </div>
+        ))}
     </section>
   );
 }

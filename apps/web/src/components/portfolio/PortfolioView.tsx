@@ -104,8 +104,8 @@ export function PortfolioView() {
   });
 
   const tokensQuery = useQuery({
-    queryKey: pourQueryKeys.tokens({ filter: 'all', sort: 'trending', limit: 24 }),
-    queryFn: () => fetchTokens({ filter: 'all', sort: 'trending', limit: 24 }),
+    queryKey: pourQueryKeys.tokens({ filter: 'all', sort: 'trending', limit: 100 }),
+    queryFn: () => fetchTokens({ filter: 'all', sort: 'trending', limit: 100 }),
     retry: false,
     placeholderData: keepPreviousData,
     refetchInterval: isVisible ? 20_000 : false,
@@ -351,7 +351,12 @@ export function PortfolioView() {
     isPending: isClaimWriting,
     reset: resetWrite,
   } = useWriteContract();
-  const { isLoading: isClaimConfirming, isSuccess: isClaimConfirmed } = useWalletFirstReceipt({
+  const {
+    isLoading: isClaimConfirming,
+    isSuccess: isClaimConfirmed,
+    isError: isClaimReceiptError,
+    error: claimReceiptError,
+  } = useWalletFirstReceipt({
     hash: claimTxHash,
     chainId: webConfig.chainId,
   });
@@ -574,30 +579,42 @@ export function PortfolioView() {
       setClaimError(`Switch your wallet to ${webConfig.chain.name} (${webConfig.chainId}) to claim.`);
       return;
     }
+    const targetAddress =
+      kind === 'dividend'
+        ? targetDeployment.contracts.dividendVault
+        : kind === 'referral'
+          ? targetDeployment.contracts.referralVault
+          : kind === 'arena'
+            ? targetDeployment.contracts.dailyArena
+            : targetDeployment.contracts.launchHook;
+    if (targetAddress === zeroAddress) {
+      setClaimError('Claim contract is not configured for this deployment.');
+      return;
+    }
     try {
       if (kind === 'dividend') {
         await writeContractAsync({
-          address: targetDeployment.contracts.dividendVault,
+          address: targetAddress,
           abi: HARD_ASSET_DIVIDEND_VAULT_ABI,
           functionName: 'claim',
           args: [assetAddress],
         });
       } else if (kind === 'referral') {
         await writeContractAsync({
-          address: targetDeployment.contracts.referralVault,
+          address: targetAddress,
           abi: REFERRAL_VAULT_ABI,
           functionName: 'claim',
           args: [assetAddress],
         });
       } else if (kind === 'arena') {
         await writeContractAsync({
-          address: targetDeployment.contracts.dailyArena,
+          address: targetAddress,
           abi: DAILY_ARENA_ABI,
           functionName: 'claimPrize',
         });
       } else {
         await writeContractAsync({
-          address: targetDeployment.contracts.launchHook,
+          address: targetAddress,
           abi: LAUNCH_HOOK_ABI,
           functionName: 'claimTeamFees',
           args: [assetAddress],
@@ -753,16 +770,29 @@ export function PortfolioView() {
               </div>
             </div>
 
-            {claimError && (
+            {(claimError || isClaimReceiptError) && (
               <div
                 role="alert"
-                className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-xs font-medium text-[var(--pour-negative)]"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-xs font-medium text-[var(--pour-negative)]"
               >
-                {claimError}
+                <span>
+                  {claimError ?? claimReceiptError?.message ?? 'Claim transaction failed on-chain.'}
+                </span>
+                {isClaimReceiptError && claimTxHash && (
+                  <a
+                    href={getExplorerTxUrl(claimTxHash, webConfig.chainId)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-mono underline"
+                  >
+                    <span>Explorer</span>
+                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                  </a>
+                )}
               </div>
             )}
 
-            {isClaimConfirmed && (
+            {isClaimConfirmed && !isClaimReceiptError && (
               <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs font-medium text-[var(--pour-positive)]">
                 <span>Claim confirmed on {webConfig.chain.name}.</span>
                 {claimTxHash && (

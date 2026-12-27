@@ -612,7 +612,7 @@ describe('NativeCtoFlow eligibility checks and submission', () => {
       navMock.search = `token=${TOKEN_MODE5}`;
       const mode5View = renderWithProviders(<CtoPage />);
       await waitFor(() => {
-        expect(screen.getByTestId('cto-block-reason')).toHaveTextContent(/POUR_SPLIT.*ineligible/i);
+        expect(screen.getByTestId('cto-block-reason')).toHaveTextContent(/\$POUR Split.*ineligible/i);
       });
       expect(screen.getByRole('button', { name: /Submit CTO Application/i })).toBeDisabled();
       mode5View.unmount();

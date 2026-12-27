@@ -107,6 +107,7 @@ export function HomeArenaSection() {
       return;
     }
 
+    setDisplayPot(formatArenaPotDisplay(targetPot));
     const node = potRef.current;
     if (!node) return;
 
@@ -156,7 +157,7 @@ export function HomeArenaSection() {
         <div className="pour-arena-copy">
           <WordReveal text="Today's Arena." as="h2" />
           <p>
-            Every day at midnight UTC, the top HYPE token and the day&apos;s top 5 referrers split
+            Every day at midnight UTC, the top token and the day&apos;s top 5 referrers split
             the pot. Score is fees times the square root of real buyers, so wash trading can&apos;t
             win back what it pays.
           </p>

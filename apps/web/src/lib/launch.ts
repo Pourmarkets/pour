@@ -1307,12 +1307,7 @@ export function buildLaunchContractArgs(input: BuildLaunchArgsInput): BuiltLaunc
   const usesXEscrow = input.vaultMode === 1 || input.vaultMode === 2;
   const usesTeamSplits = input.vaultMode === 4 || input.vaultMode === 5;
 
-  const dividendRewardAsset =
-    input.vaultMode === 5
-      ? zeroAddress
-      : usesDividends
-        ? getAddress(input.dividendRewardAsset)
-        : zeroAddress;
+  const dividendRewardAsset = usesDividends ? getAddress(input.dividendRewardAsset) : zeroAddress;
   if (
     usesDividends &&
     ((quoteAsset === zeroAddress && dividendRewardAsset === getAddress(ELYSIUM_ADDRESSES.WHYPE)) ||

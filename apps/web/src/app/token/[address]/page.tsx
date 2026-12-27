@@ -52,7 +52,7 @@ export default async function TokenDetailPage({ params }: TokenPageProps) {
 
   return (
     <div className="mx-auto w-full max-w-[1240px] px-6 pt-6 pb-24 lg:py-8">
-      <TokenDetailView address={validAddress} />
+      <TokenDetailView key={validAddress} address={validAddress} />
     </div>
   );
 }
