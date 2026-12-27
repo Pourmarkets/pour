@@ -218,18 +218,19 @@ export class KeeperTxManager {
             const racedReceipt = await this.waitForAnyReceipt(submittedHashes, this.pollIntervalMs);
             if (racedReceipt) {
               this.localNonce = nonce + 1;
-              if (racedReceipt.status !== 'success') {
-                throw new Error(`Transaction ${racedReceipt.transactionHash} reverted on-chain`);
-              }
               if (replaced && this.onResolveAlert) {
                 try {
+                  const outcome = racedReceipt.status === 'success' ? 'confirmed' : 'reverted';
                   await this.onResolveAlert(
                     alertKey,
-                    `${job.priority} tx ${job.label} (nonce ${nonce}) confirmed in ${racedReceipt.transactionHash}`,
+                    `${job.priority} tx ${job.label} (nonce ${nonce}) ${outcome} in ${racedReceipt.transactionHash}`,
                   );
                 } catch {
                   // Ignore resolve errors
                 }
+              }
+              if (racedReceipt.status !== 'success') {
+                throw new Error(`Transaction ${racedReceipt.transactionHash} reverted on-chain`);
               }
               return racedReceipt.transactionHash;
             }
@@ -268,18 +269,19 @@ export class KeeperTxManager {
             const racedReceipt = await this.waitForAnyReceipt(submittedHashes, this.pollIntervalMs);
             if (racedReceipt) {
               this.localNonce = nonce + 1;
-              if (racedReceipt.status !== 'success') {
-                throw new Error(`Transaction ${racedReceipt.transactionHash} reverted on-chain`);
-              }
               if (replaced && this.onResolveAlert) {
                 try {
+                  const outcome = racedReceipt.status === 'success' ? 'confirmed' : 'reverted';
                   await this.onResolveAlert(
                     alertKey,
-                    `${job.priority} tx ${job.label} (nonce ${nonce}) confirmed in ${racedReceipt.transactionHash}`,
+                    `${job.priority} tx ${job.label} (nonce ${nonce}) ${outcome} in ${racedReceipt.transactionHash}`,
                   );
                 } catch {
                   // Ignore resolve errors
                 }
+              }
+              if (racedReceipt.status !== 'success') {
+                throw new Error(`Transaction ${racedReceipt.transactionHash} reverted on-chain`);
               }
               return racedReceipt.transactionHash;
             }
@@ -293,18 +295,19 @@ export class KeeperTxManager {
       const receipt = await this.waitForAnyReceipt(submittedHashes, this.receiptTimeoutMs);
       if (receipt) {
         this.localNonce = nonce + 1;
-        if (receipt.status !== 'success') {
-          throw new Error(`Transaction ${receipt.transactionHash} reverted on-chain`);
-        }
         if (replaced && this.onResolveAlert) {
           try {
+            const outcome = receipt.status === 'success' ? 'confirmed' : 'reverted';
             await this.onResolveAlert(
               alertKey,
-              `${job.priority} tx ${job.label} (nonce ${nonce}) confirmed in ${receipt.transactionHash}`,
+              `${job.priority} tx ${job.label} (nonce ${nonce}) ${outcome} in ${receipt.transactionHash}`,
             );
           } catch {
             // Ignore resolve errors
           }
+        }
+        if (receipt.status !== 'success') {
+          throw new Error(`Transaction ${receipt.transactionHash} reverted on-chain`);
         }
         return receipt.transactionHash;
       }

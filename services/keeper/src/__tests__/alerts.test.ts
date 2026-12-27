@@ -198,4 +198,60 @@ describe('LowGasAlerter (< 0.25 HYPE Telegram ops alerts)', () => {
     const bucketMap = (alerter as unknown as { opsBuckets: Map<string, unknown> }).opsBuckets;
     expect(bucketMap.size).toBe(0);
   });
+
+  it('retries failed sendOpsAlert after 60s failureBackoffMs instead of 15m cooldown and prunes opsBuckets above 500 entries', async () => {
+    let now = 100_000_000;
+    let shouldFail = true;
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(
+        shouldFail
+          ? new Response('bad gateway', { status: 502 })
+          : new Response(JSON.stringify({ ok: true }), { status: 200 }),
+      ),
+    );
+
+    const alerter = new LowGasAlerter({
+      chainId: 99901,
+      opsCooldownMs: 15 * 60_000,
+      maxAlertsPerMinute: 1_000,
+      telegramBotToken: 'bot-token',
+      telegramChatId: '-100123',
+      nowMs: () => now,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      logger: { warn: vi.fn() },
+    });
+
+    // Initial delivery fails (postTelegram retries twice internally -> 2 fetch calls)
+    expect(await alerter.sendOpsAlert('tx stuck', 'tx-stuck:1')).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // 30s later (< 60s failureBackoffMs): suppressed without hitting Telegram
+    now += 30_000;
+    expect(await alerter.sendOpsAlert('tx stuck', 'tx-stuck:1')).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // 60s after failure (still well inside 15-minute cooldown): retries and succeeds
+    now += 30_000;
+    shouldFail = false;
+    expect(await alerter.sendOpsAlert('tx stuck', 'tx-stuck:1')).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    // Now that delivery succeeded, 60s later IS suppressed by the 15-minute cooldown
+    now += 60_000;
+    expect(await alerter.sendOpsAlert('tx stuck', 'tx-stuck:1')).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    // Map pruning: >500 stale buckets (>24h old) are pruned when size exceeds 500
+    for (let i = 0; i < 500; i += 1) {
+      await alerter.sendOpsAlert(`old alert ${i}`, `old-key:${i}`);
+    }
+    const bucketMap = (alerter as unknown as { opsBuckets: Map<string, unknown> }).opsBuckets;
+    expect(bucketMap.size).toBeLessThanOrEqual(500);
+
+    // Advance >24h and insert fresh alert -> stale >24h buckets drop cleanly
+    now += 25 * 60 * 60_000;
+    await alerter.sendOpsAlert('fresh alert', 'fresh-key');
+    expect(bucketMap.has('fresh-key')).toBe(true);
+    expect(bucketMap.size).toBeLessThanOrEqual(500);
+  });
 });

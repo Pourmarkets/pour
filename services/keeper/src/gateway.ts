@@ -20,7 +20,7 @@ import {
   decodeV4SqrtPriceX96,
   withRetry,
 } from '@pour/shared';
-import { and, asc, desc, eq, gt, gte, isNotNull, lt } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, isNotNull, lt, max } from 'drizzle-orm';
 import type { PgDatabase, PgQueryResultHKT } from 'drizzle-orm/pg-core';
 import type { PostgresJsQueryResultHKT } from 'drizzle-orm/postgres-js';
 import {
@@ -1518,6 +1518,7 @@ export async function queryRecentFillerFillsSummary<
 export const MAX_KEEPER_TARGET_TOKENS = 5_000;
 export const MAX_KEEPER_REFERRAL_TARGETS = 1_000;
 export const MAX_KEEPER_MISSED_ARENA_EPOCHS = 365;
+export const MAX_KEEPER_ARENA_CANDIDATES_PER_TYPE = 50;
 
 /** Reads active pools, tokens, referrers, and unfinalized arena epochs for a deployment from PostgreSQL. */
 export class PostgresKeeperTargetsProvider<TQueryResult extends PgQueryResultHKT = PostgresJsQueryResultHKT>
@@ -1577,12 +1578,14 @@ export class PostgresKeeperTargetsProvider<TQueryResult extends PgQueryResultHKT
     }
 
     const recentRefSwaps = await this.db
-      .selectDistinct({
+      .select({
         referrer: swaps.referrer,
         quoteAsset: swaps.quoteAsset,
       })
       .from(swaps)
       .where(and(eq(swaps.deployment, this.deploymentId), isNotNull(swaps.referrer)))
+      .groupBy(swaps.referrer, swaps.quoteAsset)
+      .orderBy(desc(max(swaps.blockNumber)))
       .limit(MAX_KEEPER_REFERRAL_TARGETS);
 
     const refKeys = new Set<string>();
@@ -1632,26 +1635,39 @@ export class PostgresKeeperTargetsProvider<TQueryResult extends PgQueryResultHKT
     const arenaEpochs = [...epochSet].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
     const prevEpochStr = (currentEpoch > 0n ? currentEpoch - 1n : 0n).toString();
-    const arenaEntries = await this.db
-      .select({
-        entryType: dailyArenaEntries.entryType,
-        address: dailyArenaEntries.address,
-      })
-      .from(dailyArenaEntries)
-      .where(and(eq(dailyArenaEntries.deployment, this.deploymentId), eq(dailyArenaEntries.epoch, prevEpochStr)))
-      .orderBy(desc(dailyArenaEntries.score))
-      .limit(50);
+    const [arenaTokenEntries, arenaReferrerEntries] = await Promise.all([
+      this.db
+        .select({
+          address: dailyArenaEntries.address,
+        })
+        .from(dailyArenaEntries)
+        .where(
+          and(
+            eq(dailyArenaEntries.deployment, this.deploymentId),
+            eq(dailyArenaEntries.epoch, prevEpochStr),
+            eq(dailyArenaEntries.entryType, 'token'),
+          ),
+        )
+        .orderBy(desc(dailyArenaEntries.score))
+        .limit(MAX_KEEPER_ARENA_CANDIDATES_PER_TYPE),
+      this.db
+        .select({
+          address: dailyArenaEntries.address,
+        })
+        .from(dailyArenaEntries)
+        .where(
+          and(
+            eq(dailyArenaEntries.deployment, this.deploymentId),
+            eq(dailyArenaEntries.epoch, prevEpochStr),
+            eq(dailyArenaEntries.entryType, 'referrer'),
+          ),
+        )
+        .orderBy(desc(dailyArenaEntries.score))
+        .limit(MAX_KEEPER_ARENA_CANDIDATES_PER_TYPE),
+    ]);
 
-    const arenaCandidateTokens: Address[] = [];
-    const arenaCandidateReferrers: Address[] = [];
-    for (const entry of arenaEntries) {
-      const addr = getAddress(entry.address);
-      if (entry.entryType === 'token') {
-        arenaCandidateTokens.push(addr);
-      } else {
-        arenaCandidateReferrers.push(addr);
-      }
-    }
+    const arenaCandidateTokens: Address[] = arenaTokenEntries.map((entry) => getAddress(entry.address));
+    const arenaCandidateReferrers: Address[] = arenaReferrerEntries.map((entry) => getAddress(entry.address));
 
     const quoteAssets = [...quoteSet];
     const erc20QuoteAssets = quoteAssets.filter((addr) => addr !== zeroAddress);

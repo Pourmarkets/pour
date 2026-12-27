@@ -1,5 +1,5 @@
 import { ELYSIUM_ADDRESSES } from '@pour/shared';
-import { type Address, type Hex, parseEther } from 'viem';
+import { type Address, type Hex, getAddress, parseEther } from 'viem';
 import { describe, expect, it, vi } from 'vitest';
 import {
   type ArenaAssetLoopGateway,
@@ -481,6 +481,131 @@ describe('runArenaAssetLoop (non-HYPE Arena batch conversion)', () => {
     callOrder.length = 0;
     await mkRunner(epochEnd + 120).runOnce();
     expect(callOrder).toEqual(['arenaLoop']);
+  });
+
+  it('checks non-HYPE winner buybacks past UTC midnight even when winner is no longer in previous-epoch arenaCandidateTokens', async () => {
+    const epochDay = 20_005;
+    const afterChallengeWindow = (epochDay + 1) * 86_400 + 3_600; // 1h past UTC midnight
+    const DELAYED_WINNER = getAddress('0x222222222222222222222222222222222222901d');
+    const HYPE_ONLY_TOKEN = getAddress('0x333333333333333333333333333333333333901d');
+
+    const checkedWinners: Address[] = [];
+    const sendDispatchWinnerBuyback = vi.fn().mockResolvedValue(TX_HASH);
+    const alerter = new LowGasAlerter({
+      chainId: 99901,
+      dryRun: true,
+    });
+
+    const runner = new KeeperRunner({
+      keeperAddress: null,
+      getKeeperBalance: vi.fn().mockResolvedValue(parseEther('1')),
+      lowGasAlerter: alerter,
+      targetsProvider: {
+        getTargets: vi.fn().mockResolvedValue({
+          quoteAssets: [],
+          erc20QuoteAssets: [KNTQ],
+          arenaEpochs: [BigInt(epochDay)],
+          poolIds: [],
+          referralTargets: [],
+          dividendTokens: [],
+          // Winner dropped out of currentEpoch-1 daily_arena_entries, but remains in launched non-HYPE tokens
+          buybackCandidates: [
+            { token: HYPE_ONLY_TOKEN, quoteAsset: '0x0000000000000000000000000000000000000000' },
+            { token: DELAYED_WINNER, quoteAsset: KNTQ },
+          ],
+          arenaCandidateTokens: [],
+          arenaCandidateReferrers: [],
+        }),
+      },
+      hookGateway: {
+        getPendingProtocolFees: vi.fn().mockResolvedValue({ pour: 0n, treasury: 0n }),
+        getPendingArenaPot: vi.fn().mockResolvedValue(0n),
+        getPendingPoolCreatorFees: vi.fn().mockResolvedValue(0n),
+        getPendingReferralFees: vi.fn().mockResolvedValue(0n),
+        getTokenBuybackState: vi.fn().mockResolvedValue({ pending: 0n, lastBuybackAt: 0 }),
+        getQuoteAssetConfig: vi.fn().mockResolvedValue(null),
+        quoteTokenBuybackOut: vi.fn().mockResolvedValue(0n),
+        sendFlushProtocolFees: vi.fn(),
+        sendFlushArenaPot: vi.fn(),
+        sendFlushPoolCreatorFees: vi.fn(),
+        sendFlushReferralFees: vi.fn(),
+        sendExecuteTokenBuybackBurn: vi.fn(),
+      },
+      dividendGateway: {
+        getTokenState: vi.fn().mockResolvedValue(null),
+        getQuoteAssetConfig: vi.fn().mockResolvedValue(null),
+        getPairRoute: vi.fn().mockResolvedValue(null),
+        getFillerQuoteState: vi.fn().mockResolvedValue(null),
+        quoteDexSwap: vi.fn().mockResolvedValue(0n),
+        sendConvertAndDistribute: vi.fn(),
+        sendEmergencyConvertWithTwap: vi.fn(),
+      },
+      arenaGateway: {
+        getEpochState: vi.fn().mockResolvedValue({
+          epoch: BigInt(epochDay),
+          finalized: true,
+          potHype: 0n,
+          leadingToken: '0x0000000000000000000000000000000000000000',
+          leadingTokenScore: 0n,
+          topReferrers: [],
+          pendingHookArenaPot: 0n,
+        }),
+        getTokenScore: vi.fn().mockResolvedValue(0n),
+        getReferrerScore: vi.fn().mockResolvedValue(0n),
+        sendFlushArenaPot: vi.fn(),
+        sendProposeTokenWinner: vi.fn(),
+        sendProposeTopReferrer: vi.fn(),
+        sendFinalizeEpoch: vi.fn(),
+      },
+      arenaAssetGateway: createArenaAssetGateway({
+        getPendingArenaAssetPot: vi.fn().mockResolvedValue(0n),
+        getPendingWinnerBuybackHype: vi.fn().mockImplementation((winner: Address) => {
+          checkedWinners.push(winner);
+          return Promise.resolve(winner.toLowerCase() === DELAYED_WINNER.toLowerCase() ? parseEther('1') : 0n);
+        }),
+        getTokenQuoteAsset: vi.fn().mockResolvedValue(KNTQ),
+        quoteSafeHypeToAssetMinOut: vi.fn().mockResolvedValue({
+          safeMinAssetOut: parseEther('295'),
+          spotAssetOut: parseEther('300'),
+        }),
+        quoteHypeToErc20Out: vi.fn().mockResolvedValue(parseEther('300')),
+        simulateDispatchWinnerBuyback: vi.fn().mockResolvedValue(undefined),
+        sendDispatchWinnerBuyback,
+      }),
+      buybackGateway: {
+        getVaultState: vi.fn().mockResolvedValue({
+          configLocked: false,
+          pourToken: '0x0000000000000000000000000000000000000000',
+          pourPoolId: `0x${'00'.repeat(32)}` as Hex,
+          pendingHype: 0n,
+          maxClipHype: 0n,
+          cooldownSeconds: 300,
+          lastBurnAt: 0,
+          whype: ELYSIUM_ADDRESSES.WHYPE,
+        }),
+        getPendingErc20State: vi.fn().mockResolvedValue({ pending: 0n, lastConvertAt: 0 }),
+        getQuoteAssetConfig: vi.fn().mockResolvedValue(null),
+        quoteErc20ToHypeOut: vi.fn().mockResolvedValue(0n),
+        quoteHypeToPourOut: vi.fn().mockResolvedValue(0n),
+        sendConvertErc20ToHype: vi.fn(),
+        sendExecuteBuybackBurn: vi.fn(),
+      },
+      loopIntervalMs: 15_000,
+      minFlushWei: 1n,
+      minBurnHypeWei: parseEther('1'),
+      slippageBps: 100,
+      txDeadlineSeconds: 120,
+      dryRun: false,
+      now: () => afterChallengeWindow,
+    });
+
+    const report = await runner.runOnce();
+    expect(checkedWinners).toEqual([DELAYED_WINNER]);
+    expect(sendDispatchWinnerBuyback).toHaveBeenCalledTimes(1);
+    expect(sendDispatchWinnerBuyback).toHaveBeenCalledWith(expect.objectContaining({ winner: DELAYED_WINNER }));
+    expect(
+      report.arenaAssetActions.some((a) => a.kind === 'dispatch_winner_buyback' && a.status === 'executed'),
+    ).toBe(true);
   });
 });
 

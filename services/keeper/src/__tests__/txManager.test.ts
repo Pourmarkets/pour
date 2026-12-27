@@ -120,6 +120,43 @@ describe('KeeperTxManager (single-key local nonce, arena priority, same-nonce fe
     expect(manager.getTrackedNonce()).toBe(8);
   });
 
+  it('resolves replacement ops alert even when the replacement tx receipt resolves as reverted', async () => {
+    const receipts = new Map<Hex, KeeperTxReceipt>();
+    const resolved: Array<{ key: string; message?: string }> = [];
+
+    const manager = new KeeperTxManager({
+      accountAddress: KEEPER,
+      maxFeePerGasWei: parseGwei('50'),
+      getPendingNonce: () => Promise.resolve(12),
+      getGasPrice: () => Promise.resolve(parseGwei('1')),
+      getTransactionReceipt: (hash) => Promise.resolve(receipts.get(hash) ?? null),
+      receiptTimeoutMs: 50,
+      pollIntervalMs: 15,
+      feeBumpBps: 12_500n,
+      maxReplacements: 3,
+      logger: { warn: vi.fn() },
+      onAlert: vi.fn(),
+      onResolveAlert: (key, message) => {
+        resolved.push({ key, message });
+      },
+    });
+
+    await expect(
+      manager.enqueue('routine', 'executeBuybackBurn', (params) => {
+        const hash = txHashFor(150 + params.attempt);
+        if (params.attempt === 1) {
+          receipts.set(hash, { transactionHash: hash, status: 'reverted' });
+        }
+        return Promise.resolve(hash);
+      }),
+    ).rejects.toThrow(/reverted on-chain/i);
+
+    expect(resolved).toHaveLength(1);
+    expect(resolved[0]?.key).toBe('tx-replaced:routine:12');
+    expect(resolved[0]?.message).toContain('reverted');
+    expect(manager.getTrackedNonce()).toBe(13);
+  });
+
   it('caps fee bumps at maxFeePerGasWei and aborts cleanly when ceiling is exhausted', async () => {
     const manager = new KeeperTxManager({
       accountAddress: KEEPER,

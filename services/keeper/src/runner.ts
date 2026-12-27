@@ -1,11 +1,12 @@
 import { CHALLENGE_WINDOW, DEFAULT_DEPLOYMENT_ID, EPOCH_DURATION } from '@pour/shared';
-import { type Address } from 'viem';
+import { type Address, getAddress, zeroAddress } from 'viem';
 import { type GasCheckResult, LowGasAlerter } from './alerts.js';
 import { DEFAULT_KEEPER_STALL_ALERT_SECONDS } from './config.js';
 import { formatKeeperError } from './errors.js';
 
 export const CONVERSION_STALL_ALERT_KEY = 'keeper:conversion_stall';
 const STALL_LOG_COOLDOWN_SECONDS = 900;
+const MAX_NON_HYPE_WINNER_CANDIDATES = 500;
 
 /** Returns the deployment-scoped ops alert key for keeper 6-hour liveness stall alerts. */
 export function keeperStallAlertKey(deploymentId: string): string {
@@ -243,11 +244,28 @@ export class KeeperRunner {
 
     const runArenaAssets = async (): Promise<void> => {
       if (!this.options.arenaAssetGateway) return;
+      // Merge previous-epoch Arena candidates with all non-HYPE launched tokens so delayed or multi-clip
+      // non-HYPE Arena winners continue dispatching cleanly past UTC midnight.
+      const winnerCandidateSet = new Set<Address>();
+      for (const addr of targets.arenaCandidateTokens) {
+        const normalized = getAddress(addr);
+        if (normalized !== zeroAddress) winnerCandidateSet.add(normalized);
+      }
+      let nonHypeAdded = 0;
+      for (const candidate of targets.buybackCandidates) {
+        if (nonHypeAdded >= MAX_NON_HYPE_WINNER_CANDIDATES) break;
+        if (getAddress(candidate.quoteAsset) === zeroAddress) continue;
+        const normalized = getAddress(candidate.token);
+        if (normalized !== zeroAddress && !winnerCandidateSet.has(normalized)) {
+          winnerCandidateSet.add(normalized);
+          nonHypeAdded += 1;
+        }
+      }
       try {
         arenaAssetActions = await runArenaAssetLoop({
           gateway: this.options.arenaAssetGateway,
           erc20QuoteAssets: targets.erc20QuoteAssets,
-          winnerCandidates: targets.arenaCandidateTokens,
+          winnerCandidates: [...winnerCandidateSet],
           txDeadlineSeconds: this.options.txDeadlineSeconds,
           slippageBps: this.options.slippageBps,
           dryRun: this.options.dryRun,
@@ -375,6 +393,7 @@ export class KeeperRunner {
           slippageBps: this.options.slippageBps,
           txDeadlineSeconds: this.options.txDeadlineSeconds,
           dryRun: this.options.dryRun,
+          supportsErc20PourQuote: this.options.supportsAutoPushTeamFees,
           now: tickNow,
         });
       } catch (error: unknown) {
