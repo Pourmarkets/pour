@@ -6,6 +6,10 @@ import {
   FIXED_SUPPLY,
   HARD_ASSET_CATALOG,
   MIN_BUYER_THRESHOLD,
+  PREDICT_DEFAULT_FEE_BPS,
+  PREDICT_MARKET_KIND,
+  PREDICT_OUTCOME,
+  PREDICT_SIDE,
   PROTOCOL_FEE_BPS,
   REFERRAL_BPS,
   computeEffectiveFeeBps,
@@ -42,6 +46,10 @@ import {
   indexedBlocks,
   indexedEvents,
   indexerState,
+  predictBets,
+  predictCheckpoints,
+  predictClaims,
+  predictMarkets,
   preminedSalts,
   swaps,
   tokens,
@@ -127,6 +135,16 @@ export interface TokenMetadataInput {
   readonly isCto?: boolean;
 }
 
+export interface PredictMarketMetadataInput {
+  readonly marketId: bigint;
+  readonly poolIdA: Hex;
+  readonly poolIdB: Hex | null;
+  readonly tokenAIsCurrency0: boolean;
+  readonly tokenBIsCurrency0: boolean;
+  readonly feeBps: number;
+  readonly partnerRecipient: Address;
+}
+
 export interface IndexerBatchInput {
   readonly deployment?: string;
   readonly chainId: number;
@@ -136,6 +154,7 @@ export interface IndexerBatchInput {
   readonly blocks: readonly BlockRecord[];
   readonly events: readonly DecodedPourEvent[];
   readonly tokenMetadata: ReadonlyMap<Hex, TokenMetadataInput>;
+  readonly predictMarketMetadata?: ReadonlyMap<string, PredictMarketMetadataInput>;
   readonly quoteUsdPrices: ReadonlyMap<Address, string>;
   readonly defaultQuoteUsdPrice?: string;
   readonly hypeUsdPrice?: string | null;
@@ -316,6 +335,96 @@ export interface DailyArenaEntryRecord {
   lastBlockNumber: bigint;
 }
 
+export interface PredictMarketRecord {
+  id: string;
+  deployment: string;
+  marketId: bigint;
+  kind: number;
+  tokenA: Address;
+  tokenB: Address | null;
+  poolIdA: Hex;
+  poolIdB: Hex | null;
+  tokenAIsCurrency0: boolean;
+  tokenBIsCurrency0: boolean;
+  startTickA: number;
+  startTickB: number;
+  targetTick: number;
+  targetTickOffset: number;
+  startAt: number;
+  betCloseAt: number;
+  resolveAt: number;
+  feeBps: number;
+  maxTotalPotKntq: string;
+  yesPoolKntq: string;
+  noPoolKntq: string;
+  distributablePotKntq: string;
+  burnFeeKntq: string;
+  partnerFeeKntq: string;
+  partnerRecipient: Address;
+  hitCount: number;
+  lastHitAt: number;
+  milestoneHit: boolean;
+  startSamplesCount: number;
+  lastStartSampleAt: number;
+  endSamplesCount: number;
+  lastEndSampleAt: number;
+  startLocked: boolean;
+  endLocked: boolean;
+  endTickA: number;
+  endTickB: number;
+  outcome: number;
+  createdBlock: bigint;
+  resolvedBlock: bigint | null;
+  updatedAt: number;
+}
+
+export interface PredictBetRecord {
+  id: string;
+  deployment: string;
+  marketKey: string;
+  marketId: bigint;
+  bettor: Address;
+  side: number;
+  amountKntq: string;
+  blockNumber: bigint;
+  blockTimestamp: number;
+  txHash: Hex;
+  logIndex: number;
+  claimed: boolean;
+  claimedPayoutKntq: string;
+  claimedBlock: bigint | null;
+}
+
+export interface PredictCheckpointRecord {
+  id: string;
+  deployment: string;
+  marketKey: string;
+  marketId: bigint;
+  eventKind: 'hit' | 'reset' | 'start_sample' | 'end_sample';
+  hitCount: number;
+  tickA: number;
+  tickB: number | null;
+  locked: boolean;
+  actor: Address | null;
+  blockNumber: bigint;
+  blockTimestamp: number;
+  txHash: Hex;
+  logIndex: number;
+}
+
+export interface PredictClaimRecord {
+  id: string;
+  deployment: string;
+  marketKey: string;
+  marketId: bigint;
+  claimer: Address;
+  payoutKntq: string;
+  blockNumber: bigint;
+  blockTimestamp: number;
+  txHash: Hex;
+  logIndex: number;
+}
+
 export interface IndexerStore {
   getState(): Promise<IndexerStateSnapshot | null>;
   getCursor(deploymentId?: string): Promise<DeploymentCursor | null>;
@@ -406,11 +515,13 @@ function extractEventIndexMeta(
   readonly handleHash: Hex | null;
   readonly epoch: string | null;
   readonly rolloverEpoch: string | null;
+  readonly predictMarketId: string | null;
 } {
   const tokenAddress = resolveEventTokenAddress(event, poolToToken);
   let handleHash: Hex | null = null;
   let epoch: string | null = null;
   let rolloverEpoch: string | null = null;
+  let predictMarketId: string | null = null;
 
   switch (event.kind) {
     case 'SocialFeeCredited':
@@ -438,11 +549,22 @@ function extractEventIndexMeta(
         rolloverEpoch = BigInt(Math.floor(event.blockTimestamp / Number(EPOCH_DURATION))).toString();
       }
       break;
+    case 'MilestoneMarketCreated':
+    case 'DeathmatchMarketCreated':
+    case 'BetPlaced':
+    case 'MilestoneCheckpointed':
+    case 'CheckpointReset':
+    case 'DeathmatchStartSampled':
+    case 'DeathmatchEndSampled':
+    case 'MarketResolved':
+    case 'WinningsClaimed':
+      predictMarketId = event.args.marketId.toString();
+      break;
     default:
       break;
   }
 
-  return { tokenAddress, handleHash, epoch, rolloverEpoch };
+  return { tokenAddress, handleHash, epoch, rolloverEpoch, predictMarketId };
 }
 
 function getQuotePrice(
@@ -1873,15 +1995,439 @@ function toCandleInputs(swapRecords: readonly SwapRecord[]): CandleSwapInput[] {
   }));
 }
 
+function predictMarketKey(deployment: string, marketId: bigint | string): string {
+  return `${deployment}:${marketId.toString()}`;
+}
+
+function predictClaimKey(deployment: string, marketId: bigint | string, claimer: Address): string {
+  return `${deployment}:${marketId.toString()}:${claimer.toLowerCase()}`;
+}
+
+function median3(a: number, b: number, c: number): number {
+  let x = a;
+  let y = b;
+  let z = c;
+  if (x > y) [x, y] = [y, x];
+  if (y > z) [y, z] = [z, y];
+  if (x > y) [x, y] = [y, x];
+  return y;
+}
+
+function buildInitialPredictMarket(
+  deploymentId: string,
+  event: Extract<DecodedPourEvent, { kind: 'MilestoneMarketCreated' | 'DeathmatchMarketCreated' }>,
+  tokensByAddress: ReadonlyMap<Address, TokenRecord>,
+  meta: PredictMarketMetadataInput | undefined,
+): PredictMarketRecord {
+  const marketId = event.args.marketId;
+  const id = predictMarketKey(deploymentId, marketId);
+  if (event.kind === 'MilestoneMarketCreated') {
+    const tokenA = getAddress(event.args.token);
+    const knownA = tokensByAddress.get(tokenA);
+    const tokenAIsCurrency0 =
+      meta?.tokenAIsCurrency0 ?? knownA?.tokenIsCurrency0 ?? event.args.targetTick >= event.args.startTick;
+    return {
+      id,
+      deployment: deploymentId,
+      marketId,
+      kind: PREDICT_MARKET_KIND.MILESTONE,
+      tokenA,
+      tokenB: null,
+      poolIdA: meta?.poolIdA ?? (event.args.poolId.toLowerCase() as Hex),
+      poolIdB: null,
+      tokenAIsCurrency0,
+      tokenBIsCurrency0: false,
+      startTickA: event.args.startTick,
+      startTickB: 0,
+      targetTick: event.args.targetTick,
+      targetTickOffset: Math.abs(event.args.targetTick - event.args.startTick),
+      startAt: event.blockTimestamp,
+      betCloseAt: event.args.betCloseAt,
+      resolveAt: event.args.resolveAt,
+      feeBps: meta?.feeBps ?? PREDICT_DEFAULT_FEE_BPS,
+      maxTotalPotKntq: event.args.maxTotalPotKntq.toString(),
+      yesPoolKntq: '0',
+      noPoolKntq: '0',
+      distributablePotKntq: '0',
+      burnFeeKntq: '0',
+      partnerFeeKntq: '0',
+      partnerRecipient: meta?.partnerRecipient ?? knownA?.creator ?? zeroAddress,
+      hitCount: 0,
+      lastHitAt: 0,
+      milestoneHit: false,
+      startSamplesCount: 0,
+      lastStartSampleAt: 0,
+      endSamplesCount: 0,
+      lastEndSampleAt: 0,
+      startLocked: false,
+      endLocked: false,
+      endTickA: 0,
+      endTickB: 0,
+      outcome: PREDICT_OUTCOME.UNRESOLVED,
+      createdBlock: event.blockNumber,
+      resolvedBlock: null,
+      updatedAt: event.blockTimestamp,
+    };
+  }
+
+  const tokenA = getAddress(event.args.tokenA);
+  const tokenB = getAddress(event.args.tokenB);
+  const knownA = tokensByAddress.get(tokenA);
+  const knownB = tokensByAddress.get(tokenB);
+  return {
+    id,
+    deployment: deploymentId,
+    marketId,
+    kind: PREDICT_MARKET_KIND.DEATHMATCH,
+    tokenA,
+    tokenB,
+    poolIdA: meta?.poolIdA ?? knownA?.poolId ?? zeroHash,
+    poolIdB: meta?.poolIdB ?? knownB?.poolId ?? null,
+    tokenAIsCurrency0: meta?.tokenAIsCurrency0 ?? knownA?.tokenIsCurrency0 ?? true,
+    tokenBIsCurrency0: meta?.tokenBIsCurrency0 ?? knownB?.tokenIsCurrency0 ?? true,
+    startTickA: 0,
+    startTickB: 0,
+    targetTick: 0,
+    targetTickOffset: 0,
+    startAt: event.blockTimestamp,
+    betCloseAt: event.args.betCloseAt,
+    resolveAt: event.args.resolveAt,
+    feeBps: meta?.feeBps ?? PREDICT_DEFAULT_FEE_BPS,
+    maxTotalPotKntq: event.args.maxTotalPotKntq.toString(),
+    yesPoolKntq: '0',
+    noPoolKntq: '0',
+    distributablePotKntq: '0',
+    burnFeeKntq: '0',
+    partnerFeeKntq: '0',
+    partnerRecipient: meta?.partnerRecipient ?? zeroAddress,
+    hitCount: 0,
+    lastHitAt: 0,
+    milestoneHit: false,
+    startSamplesCount: 0,
+    lastStartSampleAt: 0,
+    endSamplesCount: 0,
+    lastEndSampleAt: 0,
+    startLocked: false,
+    endLocked: false,
+    endTickA: 0,
+    endTickB: 0,
+    outcome: PREDICT_OUTCOME.UNRESOLVED,
+    createdBlock: event.blockNumber,
+    resolvedBlock: null,
+    updatedAt: event.blockTimestamp,
+  };
+}
+
+function reducePredictMarketState(
+  base: PredictMarketRecord,
+  marketEvents: readonly DecodedPourEvent[],
+): PredictMarketRecord {
+  const sorted = [...marketEvents].sort(compareEvents);
+  let yesPool = 0n;
+  let noPool = 0n;
+  let distributablePot = '0';
+  let burnFee = '0';
+  let partnerFee = '0';
+  let hitCount = 0;
+  let lastHitAt = 0;
+  let milestoneHit = false;
+  let startSamplesCount = 0;
+  let lastStartSampleAt = 0;
+  let endSamplesCount = 0;
+  let lastEndSampleAt = 0;
+  let startLocked = false;
+  let endLocked = false;
+  let startTickA = base.kind === PREDICT_MARKET_KIND.MILESTONE ? base.startTickA : 0;
+  let startTickB = 0;
+  let endTickA = 0;
+  let endTickB = 0;
+  let outcome: number = PREDICT_OUTCOME.UNRESOLVED;
+  let resolvedBlock: bigint | null = null;
+  let updatedAt = base.startAt;
+
+  const startTicksA: number[] = [];
+  const startTicksB: number[] = [];
+  const endTicksA: number[] = [];
+  const endTicksB: number[] = [];
+
+  for (const ev of sorted) {
+    switch (ev.kind) {
+      case 'MilestoneMarketCreated':
+        startTickA = ev.args.startTick;
+        updatedAt = ev.blockTimestamp;
+        break;
+      case 'DeathmatchMarketCreated':
+        updatedAt = ev.blockTimestamp;
+        break;
+      case 'BetPlaced':
+        if (ev.args.side === PREDICT_SIDE.YES) {
+          yesPool += ev.args.amountKntq;
+        } else if (ev.args.side === PREDICT_SIDE.NO) {
+          noPool += ev.args.amountKntq;
+        }
+        updatedAt = ev.blockTimestamp;
+        break;
+      case 'MilestoneCheckpointed':
+        hitCount = ev.args.hitCount;
+        lastHitAt = ev.blockTimestamp;
+        milestoneHit = ev.args.milestoneHit;
+        updatedAt = ev.blockTimestamp;
+        break;
+      case 'CheckpointReset':
+        hitCount = 0;
+        lastHitAt = 0;
+        updatedAt = ev.blockTimestamp;
+        break;
+      case 'DeathmatchStartSampled':
+        startSamplesCount = ev.args.sampleCount;
+        lastStartSampleAt = ev.blockTimestamp;
+        startTicksA.push(ev.args.tickA);
+        startTicksB.push(ev.args.tickB);
+        startLocked = ev.args.startLocked;
+        if (ev.args.startLocked && startTicksA.length >= 3 && startTicksB.length >= 3) {
+          startTickA = median3(startTicksA[0]!, startTicksA[1]!, startTicksA[2]!);
+          startTickB = median3(startTicksB[0]!, startTicksB[1]!, startTicksB[2]!);
+        }
+        updatedAt = ev.blockTimestamp;
+        break;
+      case 'DeathmatchEndSampled':
+        endSamplesCount = ev.args.sampleCount;
+        lastEndSampleAt = ev.blockTimestamp;
+        endTicksA.push(ev.args.tickA);
+        endTicksB.push(ev.args.tickB);
+        endLocked = ev.args.endLocked;
+        if (ev.args.endLocked && endTicksA.length >= 3 && endTicksB.length >= 3) {
+          endTickA = median3(endTicksA[0]!, endTicksA[1]!, endTicksA[2]!);
+          endTickB = median3(endTicksB[0]!, endTicksB[1]!, endTicksB[2]!);
+        }
+        updatedAt = ev.blockTimestamp;
+        break;
+      case 'MarketResolved':
+        outcome = ev.args.outcome;
+        distributablePot = ev.args.distributablePot.toString();
+        burnFee = ev.args.burnFee.toString();
+        partnerFee = ev.args.partnerFee.toString();
+        resolvedBlock = ev.blockNumber;
+        updatedAt = ev.blockTimestamp;
+        break;
+      case 'WinningsClaimed':
+        updatedAt = ev.blockTimestamp;
+        break;
+      default:
+        break;
+    }
+  }
+
+  return {
+    ...base,
+    startTickA,
+    startTickB,
+    yesPoolKntq: yesPool.toString(),
+    noPoolKntq: noPool.toString(),
+    distributablePotKntq: distributablePot,
+    burnFeeKntq: burnFee,
+    partnerFeeKntq: partnerFee,
+    hitCount,
+    lastHitAt,
+    milestoneHit,
+    startSamplesCount,
+    lastStartSampleAt,
+    endSamplesCount,
+    lastEndSampleAt,
+    startLocked,
+    endLocked,
+    endTickA,
+    endTickB,
+    outcome,
+    resolvedBlock,
+    updatedAt,
+  };
+}
+
+function rowToPredictMarketRecord(row: schema.PredictMarketRow): PredictMarketRecord {
+  return {
+    id: row.id,
+    deployment: row.deployment,
+    marketId: row.marketId,
+    kind: row.kind,
+    tokenA: getAddress(row.tokenA),
+    tokenB: row.tokenB ? getAddress(row.tokenB) : null,
+    poolIdA: row.poolIdA as Hex,
+    poolIdB: row.poolIdB ? (row.poolIdB as Hex) : null,
+    tokenAIsCurrency0: row.tokenAIsCurrency0,
+    tokenBIsCurrency0: row.tokenBIsCurrency0,
+    startTickA: row.startTickA,
+    startTickB: row.startTickB,
+    targetTick: row.targetTick,
+    targetTickOffset: row.targetTickOffset,
+    startAt: row.startAt,
+    betCloseAt: row.betCloseAt,
+    resolveAt: row.resolveAt,
+    feeBps: row.feeBps,
+    maxTotalPotKntq: row.maxTotalPotKntq,
+    yesPoolKntq: row.yesPoolKntq,
+    noPoolKntq: row.noPoolKntq,
+    distributablePotKntq: row.distributablePotKntq,
+    burnFeeKntq: row.burnFeeKntq,
+    partnerFeeKntq: row.partnerFeeKntq,
+    partnerRecipient: getAddress(row.partnerRecipient),
+    hitCount: row.hitCount,
+    lastHitAt: row.lastHitAt,
+    milestoneHit: row.milestoneHit,
+    startSamplesCount: row.startSamplesCount,
+    lastStartSampleAt: row.lastStartSampleAt,
+    endSamplesCount: row.endSamplesCount,
+    lastEndSampleAt: row.lastEndSampleAt,
+    startLocked: row.startLocked,
+    endLocked: row.endLocked,
+    endTickA: row.endTickA,
+    endTickB: row.endTickB,
+    outcome: row.outcome,
+    createdBlock: row.createdBlock,
+    resolvedBlock: row.resolvedBlock ?? null,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function extractPredictChildRecords(
+  deploymentId: string,
+  events: readonly DecodedPourEvent[],
+): {
+  readonly newBets: PredictBetRecord[];
+  readonly newCheckpoints: PredictCheckpointRecord[];
+  readonly newClaims: PredictClaimRecord[];
+} {
+  const newBets: PredictBetRecord[] = [];
+  const newCheckpoints: PredictCheckpointRecord[] = [];
+  const newClaims: PredictClaimRecord[] = [];
+
+  for (const ev of events) {
+    switch (ev.kind) {
+      case 'BetPlaced':
+        newBets.push({
+          id: ev.id,
+          deployment: deploymentId,
+          marketKey: predictMarketKey(deploymentId, ev.args.marketId),
+          marketId: ev.args.marketId,
+          bettor: getAddress(ev.args.bettor),
+          side: ev.args.side,
+          amountKntq: ev.args.amountKntq.toString(),
+          blockNumber: ev.blockNumber,
+          blockTimestamp: ev.blockTimestamp,
+          txHash: ev.txHash,
+          logIndex: ev.logIndex,
+          claimed: false,
+          claimedPayoutKntq: '0',
+          claimedBlock: null,
+        });
+        break;
+      case 'MilestoneCheckpointed':
+        newCheckpoints.push({
+          id: ev.id,
+          deployment: deploymentId,
+          marketKey: predictMarketKey(deploymentId, ev.args.marketId),
+          marketId: ev.args.marketId,
+          eventKind: 'hit',
+          hitCount: ev.args.hitCount,
+          tickA: ev.args.liveTick,
+          tickB: null,
+          locked: ev.args.milestoneHit,
+          actor: null,
+          blockNumber: ev.blockNumber,
+          blockTimestamp: ev.blockTimestamp,
+          txHash: ev.txHash,
+          logIndex: ev.logIndex,
+        });
+        break;
+      case 'CheckpointReset':
+        newCheckpoints.push({
+          id: ev.id,
+          deployment: deploymentId,
+          marketKey: predictMarketKey(deploymentId, ev.args.marketId),
+          marketId: ev.args.marketId,
+          eventKind: 'reset',
+          hitCount: 0,
+          tickA: ev.args.liveTick,
+          tickB: null,
+          locked: false,
+          actor: getAddress(ev.args.challenger),
+          blockNumber: ev.blockNumber,
+          blockTimestamp: ev.blockTimestamp,
+          txHash: ev.txHash,
+          logIndex: ev.logIndex,
+        });
+        break;
+      case 'DeathmatchStartSampled':
+        newCheckpoints.push({
+          id: ev.id,
+          deployment: deploymentId,
+          marketKey: predictMarketKey(deploymentId, ev.args.marketId),
+          marketId: ev.args.marketId,
+          eventKind: 'start_sample',
+          hitCount: ev.args.sampleCount,
+          tickA: ev.args.tickA,
+          tickB: ev.args.tickB,
+          locked: ev.args.startLocked,
+          actor: null,
+          blockNumber: ev.blockNumber,
+          blockTimestamp: ev.blockTimestamp,
+          txHash: ev.txHash,
+          logIndex: ev.logIndex,
+        });
+        break;
+      case 'DeathmatchEndSampled':
+        newCheckpoints.push({
+          id: ev.id,
+          deployment: deploymentId,
+          marketKey: predictMarketKey(deploymentId, ev.args.marketId),
+          marketId: ev.args.marketId,
+          eventKind: 'end_sample',
+          hitCount: ev.args.sampleCount,
+          tickA: ev.args.tickA,
+          tickB: ev.args.tickB,
+          locked: ev.args.endLocked,
+          actor: null,
+          blockNumber: ev.blockNumber,
+          blockTimestamp: ev.blockTimestamp,
+          txHash: ev.txHash,
+          logIndex: ev.logIndex,
+        });
+        break;
+      case 'WinningsClaimed': {
+        const claimer = getAddress(ev.args.claimer);
+        newClaims.push({
+          id: predictClaimKey(deploymentId, ev.args.marketId, claimer),
+          deployment: deploymentId,
+          marketKey: predictMarketKey(deploymentId, ev.args.marketId),
+          marketId: ev.args.marketId,
+          claimer,
+          payoutKntq: ev.args.payoutKntq.toString(),
+          blockNumber: ev.blockNumber,
+          blockTimestamp: ev.blockTimestamp,
+          txHash: ev.txHash,
+          logIndex: ev.logIndex,
+        });
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  return { newBets, newCheckpoints, newClaims };
+}
+
 function collectAffectedScopes(events: readonly DecodedPourEvent[]): {
   readonly handles: Set<Hex>;
   readonly epochs: Set<string>;
   readonly tokens: Set<Address>;
+  readonly predictMarketIds: Set<string>;
   readonly hadPourBurn: boolean;
 } {
   const handles = new Set<Hex>();
   const epochs = new Set<string>();
   const tokenSet = new Set<Address>();
+  const predictMarketIds = new Set<string>();
   let hadPourBurn = false;
 
   for (const event of events) {
@@ -1926,12 +2472,23 @@ function collectAffectedScopes(events: readonly DecodedPourEvent[]): {
       case 'PourBuybackBurned':
         hadPourBurn = true;
         break;
+      case 'MilestoneMarketCreated':
+      case 'DeathmatchMarketCreated':
+      case 'BetPlaced':
+      case 'MilestoneCheckpointed':
+      case 'CheckpointReset':
+      case 'DeathmatchStartSampled':
+      case 'DeathmatchEndSampled':
+      case 'MarketResolved':
+      case 'WinningsClaimed':
+        predictMarketIds.add(event.args.marketId.toString());
+        break;
       default:
         break;
     }
   }
 
-  return { handles, epochs, tokens: tokenSet, hadPourBurn };
+  return { handles, epochs, tokens: tokenSet, predictMarketIds, hadPourBurn };
 }
 
 /** Deterministic in-memory reference `IndexerStore` sharing identical event/rollback reducers with Postgres. */
@@ -1950,6 +2507,10 @@ export class InMemoryIndexerStore implements IndexerStore {
   readonly xVaultBalances = new Map<string, XVaultBalanceRecord>();
   readonly dailyArenaEpochs = new Map<string, DailyArenaEpochRecord>();
   readonly dailyArenaEntries = new Map<string, DailyArenaEntryRecord>();
+  readonly predictMarkets = new Map<string, PredictMarketRecord>();
+  readonly predictBets = new Map<string, PredictBetRecord>();
+  readonly predictCheckpoints = new Map<string, PredictCheckpointRecord>();
+  readonly predictClaims = new Map<string, PredictClaimRecord>();
   readonly deploymentStates = new Map<string, DeploymentCursor>();
   state: IndexerStateSnapshot | null = null;
   private lastVolumeDecayAt = 0;
@@ -2169,7 +2730,57 @@ export class InMemoryIndexerStore implements IndexerStore {
     }
     this.decayQuietVolumesIfDue(headTimestamp, touchedTokens);
 
-    const { handles, epochs } = collectAffectedScopes(newEvents);
+    const { handles, epochs, predictMarketIds } = collectAffectedScopes(newEvents);
+
+    if (newEvents.length > 0) {
+      const { newBets, newCheckpoints, newClaims } = extractPredictChildRecords(deploymentId, newEvents);
+      for (const bet of newBets) {
+        this.predictBets.set(bet.id, bet);
+      }
+      for (const cp of newCheckpoints) {
+        this.predictCheckpoints.set(cp.id, cp);
+      }
+      for (const claim of newClaims) {
+        this.predictClaims.set(claim.id, claim);
+        for (const bet of this.predictBets.values()) {
+          if (bet.marketKey === claim.marketKey && bet.bettor === claim.claimer) {
+            bet.claimed = true;
+            bet.claimedPayoutKntq = claim.payoutKntq;
+            bet.claimedBlock = claim.blockNumber;
+          }
+        }
+      }
+      for (const ev of newEvents) {
+        if (ev.kind === 'MilestoneMarketCreated' || ev.kind === 'DeathmatchMarketCreated') {
+          const key = predictMarketKey(deploymentId, ev.args.marketId);
+          if (!this.predictMarkets.has(key)) {
+            this.predictMarkets.set(
+              key,
+              buildInitialPredictMarket(
+                deploymentId,
+                ev,
+                deploymentTokens,
+                batch.predictMarketMetadata?.get(ev.args.marketId.toString()),
+              ),
+            );
+          }
+        }
+      }
+      if (predictMarketIds.size > 0) {
+        for (const mIdStr of predictMarketIds) {
+          const key = predictMarketKey(deploymentId, mIdStr);
+          const base = this.predictMarkets.get(key);
+          if (!base) continue;
+          const mEvents: DecodedPourEvent[] = [];
+          for (const entry of this.events.values()) {
+            if (entry.deployment === deploymentId && entry.meta.predictMarketId === mIdStr) {
+              mEvents.push(entry.event);
+            }
+          }
+          this.predictMarkets.set(key, reducePredictMarketState(base, mEvents));
+        }
+      }
+    }
 
     if (handles.size > 0) {
       const knownHandles = new Map<Hex, string>();
@@ -2313,6 +2924,31 @@ export class InMemoryIndexerStore implements IndexerStore {
       }
     }
 
+    for (const [id, market] of this.predictMarkets.entries()) {
+      if (matchesDep(market.deployment) && market.createdBlock >= fromBlock) {
+        this.predictMarkets.delete(id);
+      }
+    }
+    for (const [id, bet] of this.predictBets.entries()) {
+      if (matchesDep(bet.deployment) && bet.blockNumber >= fromBlock) {
+        this.predictBets.delete(id);
+      } else if (matchesDep(bet.deployment) && bet.claimedBlock !== null && bet.claimedBlock >= fromBlock) {
+        bet.claimed = false;
+        bet.claimedPayoutKntq = '0';
+        bet.claimedBlock = null;
+      }
+    }
+    for (const [id, cp] of this.predictCheckpoints.entries()) {
+      if (matchesDep(cp.deployment) && cp.blockNumber >= fromBlock) {
+        this.predictCheckpoints.delete(id);
+      }
+    }
+    for (const [id, claim] of this.predictClaims.entries()) {
+      if (matchesDep(claim.deployment) && claim.blockNumber >= fromBlock) {
+        this.predictClaims.delete(id);
+      }
+    }
+
     for (const [addr, token] of this.tokens.entries()) {
       if (matchesDep(token.deployment) && token.launchBlock >= fromBlock) {
         this.poolToToken.delete(token.poolId);
@@ -2321,7 +2957,13 @@ export class InMemoryIndexerStore implements IndexerStore {
       }
     }
 
-    const { handles, epochs, tokens: scopeTokens, hadPourBurn } = collectAffectedScopes(deletedEvents);
+    const {
+      handles,
+      epochs,
+      tokens: scopeTokens,
+      predictMarketIds,
+      hadPourBurn,
+    } = collectAffectedScopes(deletedEvents);
     for (const deletedEvent of deletedEvents) {
       if (
         deletedEvent.kind === 'PoolFeeLowered' ||
@@ -2362,6 +3004,23 @@ export class InMemoryIndexerStore implements IndexerStore {
       affectedDeployments.size > 0
         ? [...affectedDeployments]
         : [deploymentId ?? DEFAULT_DEPLOYMENT_ID];
+
+    if (predictMarketIds.size > 0) {
+      for (const dep of rebuildDeps) {
+        for (const mIdStr of predictMarketIds) {
+          const key = predictMarketKey(dep, mIdStr);
+          const surviving = this.predictMarkets.get(key);
+          if (!surviving) continue;
+          const mEvents: DecodedPourEvent[] = [];
+          for (const entry of this.events.values()) {
+            if (entry.deployment === dep && entry.meta.predictMarketId === mIdStr) {
+              mEvents.push(entry.event);
+            }
+          }
+          this.predictMarkets.set(key, reducePredictMarketState(surviving, mEvents));
+        }
+      }
+    }
 
     // Rebuild affected X-vault balances from remaining events per deployment
     if (handles.size > 0) {
@@ -2598,6 +3257,68 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
   private lastVolumeDecayAt = 0;
 
   constructor(private readonly db: PgDatabase<TQueryResult, typeof schema>) {}
+
+  private async recomputePredictMarkets(
+    tx: Pick<PgDatabase<TQueryResult, typeof schema>, 'select' | 'update'>,
+    dep: string,
+    marketIds: readonly string[],
+  ): Promise<void> {
+    if (marketIds.length === 0) return;
+    const marketKeys = marketIds.map((mId) => predictMarketKey(dep, mId));
+    const survivingRows = await tx
+      .select()
+      .from(predictMarkets)
+      .where(inArray(predictMarkets.id, marketKeys));
+    if (survivingRows.length === 0) return;
+
+    const survivingIds = survivingRows.map((r) => r.marketId.toString());
+    const eventRows = await tx
+      .select()
+      .from(indexedEvents)
+      .where(and(eq(indexedEvents.deployment, dep), inArray(indexedEvents.predictMarketId, survivingIds)))
+      .orderBy(asc(indexedEvents.blockNumber), asc(indexedEvents.logIndex));
+
+    const eventsByMarket = new Map<string, DecodedPourEvent[]>();
+    for (const row of eventRows) {
+      if (!row.predictMarketId) continue;
+      const list = eventsByMarket.get(row.predictMarketId) ?? [];
+      list.push(deserializeEvent(row.payloadJson));
+      eventsByMarket.set(row.predictMarketId, list);
+    }
+
+    for (const row of survivingRows) {
+      const reduced = reducePredictMarketState(
+        rowToPredictMarketRecord(row),
+        eventsByMarket.get(row.marketId.toString()) ?? [],
+      );
+      await tx
+        .update(predictMarkets)
+        .set({
+          startTickA: reduced.startTickA,
+          startTickB: reduced.startTickB,
+          yesPoolKntq: reduced.yesPoolKntq,
+          noPoolKntq: reduced.noPoolKntq,
+          distributablePotKntq: reduced.distributablePotKntq,
+          burnFeeKntq: reduced.burnFeeKntq,
+          partnerFeeKntq: reduced.partnerFeeKntq,
+          hitCount: reduced.hitCount,
+          lastHitAt: reduced.lastHitAt,
+          milestoneHit: reduced.milestoneHit,
+          startSamplesCount: reduced.startSamplesCount,
+          lastStartSampleAt: reduced.lastStartSampleAt,
+          endSamplesCount: reduced.endSamplesCount,
+          lastEndSampleAt: reduced.lastEndSampleAt,
+          startLocked: reduced.startLocked,
+          endLocked: reduced.endLocked,
+          endTickA: reduced.endTickA,
+          endTickB: reduced.endTickB,
+          outcome: reduced.outcome,
+          resolvedBlock: reduced.resolvedBlock,
+          updatedAt: reduced.updatedAt,
+        })
+        .where(eq(predictMarkets.id, row.id));
+    }
+  }
 
   private async decayQuietVolumesIfDue(
     tx: Pick<PgDatabase<TQueryResult, typeof schema>, 'select' | 'update'>,
@@ -3012,6 +3733,7 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
             handleHash: meta.handleHash,
             epoch: meta.epoch,
             rolloverEpoch: meta.rolloverEpoch,
+            predictMarketId: meta.predictMarketId,
             payloadJson: serializeEvent(event),
           };
         });
@@ -3254,7 +3976,48 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
           }
         }
 
-        const { handles, epochs } = collectAffectedScopes(newEvents);
+        const { handles, epochs, predictMarketIds } = collectAffectedScopes(newEvents);
+
+        const { newBets, newCheckpoints, newClaims } = extractPredictChildRecords(deploymentId, newEvents);
+        for (const betChunk of chunkArray(newBets)) {
+          await tx.insert(predictBets).values(betChunk).onConflictDoNothing();
+        }
+        for (const cpChunk of chunkArray(newCheckpoints)) {
+          await tx.insert(predictCheckpoints).values(cpChunk).onConflictDoNothing();
+        }
+        for (const claimChunk of chunkArray(newClaims)) {
+          await tx.insert(predictClaims).values(claimChunk).onConflictDoNothing();
+        }
+        for (const claim of newClaims) {
+          await tx
+            .update(predictBets)
+            .set({
+              claimed: true,
+              claimedPayoutKntq: claim.payoutKntq,
+              claimedBlock: claim.blockNumber,
+            })
+            .where(and(eq(predictBets.marketKey, claim.marketKey), eq(predictBets.bettor, claim.claimer)));
+        }
+
+        const newMarketBases: PredictMarketRecord[] = [];
+        for (const ev of newEvents) {
+          if (ev.kind === 'MilestoneMarketCreated' || ev.kind === 'DeathmatchMarketCreated') {
+            newMarketBases.push(
+              buildInitialPredictMarket(
+                deploymentId,
+                ev,
+                tokensByAddress,
+                batch.predictMarketMetadata?.get(ev.args.marketId.toString()),
+              ),
+            );
+          }
+        }
+        for (const marketChunk of chunkArray(newMarketBases)) {
+          await tx.insert(predictMarkets).values(marketChunk).onConflictDoNothing();
+        }
+        if (predictMarketIds.size > 0) {
+          await this.recomputePredictMarkets(tx, deploymentId, [...predictMarketIds]);
+        }
 
         if (handles.size > 0) {
           const handleList = [...handles];
@@ -3392,6 +4155,26 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
         deploymentId !== undefined
           ? and(eq(tokens.deployment, deploymentId), gte(tokens.launchBlock, fromBlock))
           : gte(tokens.launchBlock, fromBlock);
+      const predictMarketsWhere =
+        deploymentId !== undefined
+          ? and(eq(predictMarkets.deployment, deploymentId), gte(predictMarkets.createdBlock, fromBlock))
+          : gte(predictMarkets.createdBlock, fromBlock);
+      const predictBetsWhere =
+        deploymentId !== undefined
+          ? and(eq(predictBets.deployment, deploymentId), gte(predictBets.blockNumber, fromBlock))
+          : gte(predictBets.blockNumber, fromBlock);
+      const predictBetsClaimedWhere =
+        deploymentId !== undefined
+          ? and(eq(predictBets.deployment, deploymentId), gte(predictBets.claimedBlock, fromBlock))
+          : gte(predictBets.claimedBlock, fromBlock);
+      const predictCheckpointsWhere =
+        deploymentId !== undefined
+          ? and(eq(predictCheckpoints.deployment, deploymentId), gte(predictCheckpoints.blockNumber, fromBlock))
+          : gte(predictCheckpoints.blockNumber, fromBlock);
+      const predictClaimsWhere =
+        deploymentId !== undefined
+          ? and(eq(predictClaims.deployment, deploymentId), gte(predictClaims.blockNumber, fromBlock))
+          : gte(predictClaims.blockNumber, fromBlock);
 
       const deletedEventRows = await tx.select().from(indexedEvents).where(eventsWhere);
       const deletedEvents = deletedEventRows.map((r) => deserializeEvent(r.payloadJson));
@@ -3426,6 +4209,14 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
       await tx.delete(dividendConversions).where(divsWhere);
       await tx.delete(fillerFills).where(fillsWhere);
       await tx.delete(tokens).where(tokensWhere);
+      await tx.delete(predictMarkets).where(predictMarketsWhere);
+      await tx.delete(predictBets).where(predictBetsWhere);
+      await tx.delete(predictCheckpoints).where(predictCheckpointsWhere);
+      await tx.delete(predictClaims).where(predictClaimsWhere);
+      await tx
+        .update(predictBets)
+        .set({ claimed: false, claimedPayoutKntq: '0', claimedBlock: null })
+        .where(predictBetsClaimedWhere);
 
       if (deploymentId === undefined) {
         await tx.delete(indexedBlocks).where(gte(indexedBlocks.blockNumber, fromBlock));
@@ -3503,11 +4294,18 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
         }
       }
 
-      const { handles, epochs, hadPourBurn } = collectAffectedScopes(deletedEvents);
+      const { handles, epochs, predictMarketIds, hadPourBurn } = collectAffectedScopes(deletedEvents);
       const rebuildDeps =
         affectedDeployments.size > 0
           ? [...affectedDeployments]
           : [deploymentId ?? DEFAULT_DEPLOYMENT_ID];
+
+      if (predictMarketIds.size > 0) {
+        const marketIdList = [...predictMarketIds];
+        for (const dep of rebuildDeps) {
+          await this.recomputePredictMarkets(tx, dep, marketIdList);
+        }
+      }
 
       if (handles.size > 0) {
         const handleList = [...handles];
