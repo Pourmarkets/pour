@@ -76,6 +76,7 @@ interface IPourPredict {
         uint8 hitCount;
         uint8 startSampleCount;
         uint8 endSampleCount;
+        uint16 feeBps;
         uint40 createdAt;
         uint40 betCloseAt;
         uint40 resolveAt;
@@ -107,9 +108,6 @@ interface IPourPredict {
 
     /// @notice Thrown when a required address argument is zero.
     error ZeroAddress();
-
-    /// @notice Thrown when a required amount argument is zero.
-    error ZeroAmount();
 
     /// @notice Thrown when a market or risk configuration parameter is out of bounds.
     error InvalidParams();

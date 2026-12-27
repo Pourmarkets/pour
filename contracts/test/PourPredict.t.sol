@@ -1110,7 +1110,7 @@ contract PourPredictTest is Test {
 
         // Refund market where Alice bet both sides returns exact sum yes + no.
         vm.prank(curator);
-        uint256 m2 = predict.createDeathmatchMarket(address(tokenHype), address(tokenKntq), 120, 600);
+        uint256 m2 = predict.createDeathmatchMarket(address(tokenHype), address(tokenKntq), 120, 1200);
         IPourPredict.Market memory market2 = predict.getMarket(m2);
         vm.startPrank(alice);
         predict.bet(m2, IPourPredict.Side.YES, 40 ether);
@@ -1146,5 +1146,75 @@ contract PourPredictTest is Test {
         vm.prank(curator);
         vm.expectRevert(IPourPredict.InsufficientPoolDepth.selector);
         predict.createMilestoneMarket(address(thinToken), 4055, 300, 1800);
+    }
+
+    function test_deathmatch_rejectsRaceDurationAtOrBelowStartGrace() public {
+        uint32 grace = uint32(predict.START_GRACE());
+        vm.startPrank(curator);
+        vm.expectRevert(IPourPredict.InvalidParams.selector);
+        predict.createDeathmatchMarket(address(tokenHype), address(tokenKntq), 300, 600);
+        vm.expectRevert(IPourPredict.InvalidParams.selector);
+        predict.createDeathmatchMarket(address(tokenHype), address(tokenKntq), 300, grace);
+        // Strictly above START_GRACE succeeds.
+        uint256 marketId = predict.createDeathmatchMarket(address(tokenHype), address(tokenKntq), 300, grace + 1);
+        vm.stopPrank();
+
+        IPourPredict.Market memory m = predict.getMarket(marketId);
+        assertGt(uint256(m.resolveAt), uint256(m.betCloseAt) + predict.START_GRACE());
+    }
+
+    function test_marketFeeBps_snapshottedAtCreation() public {
+        // Create milestone market while feeBps is 300 (3%).
+        vm.prank(curator);
+        uint256 marketId = predict.createMilestoneMarket(address(tokenHype), 4055, 120, 600);
+        IPourPredict.Market memory m = predict.getMarket(marketId);
+
+        vm.prank(alice);
+        predict.bet(marketId, IPourPredict.Side.YES, 100 ether);
+        vm.prank(bob);
+        predict.bet(marketId, IPourPredict.Side.NO, 100 ether);
+
+        // Governance raises global feeBps to 500 (5%) BEFORE market resolves.
+        vm.prank(governance);
+        predict.setParams(500, 2500, 5 ether, MIN_DEPTH_KNTQ, GLOBAL_POT_CEILING_KNTQ);
+
+        vm.warp(m.resolveAt);
+        uint256 vaultBefore = buybackVault.pendingErc20(address(kntq));
+        predict.resolve(marketId);
+
+        // Must use snapshotted 3% fee (6 KNTQ: 4 burn + 2 partner, 194 distributable), NOT 5% (10 KNTQ).
+        m = predict.getMarket(marketId);
+        assertEq(m.distributablePot, 194 ether);
+        assertEq(buybackVault.pendingErc20(address(kntq)) - vaultBefore, 4 ether);
+        assertEq(predict.feeClaimable(creatorHype), 2 ether);
+    }
+
+    function test_bet_extremeAmountAndSingleSidedStuffingGuards() public {
+        vm.prank(curator);
+        uint256 marketId = predict.createMilestoneMarket(address(tokenHype), 4055, 300, 1800);
+        uint256 cap = predict.getMarket(marketId).maxTotalPotKntq;
+        uint256 minBet = predict.minBetKntq();
+
+        // Single-sided stuffing past (maxTotalPotKntq - minBetKntq) reverts cleanly.
+        kntq.mint(alice, cap);
+        vm.prank(alice);
+        vm.expectRevert(IPourPredict.PotCapExceeded.selector);
+        predict.bet(marketId, IPourPredict.Side.YES, cap - minBet + 1);
+
+        // Normal two-sided betting up to exact maxTotalPotKntq succeeds.
+        vm.prank(alice);
+        predict.bet(marketId, IPourPredict.Side.YES, cap - minBet);
+
+        // Extreme amount on a non-empty pot reverts cleanly with PotCapExceeded (not arithmetic overflow panic).
+        vm.prank(bob);
+        vm.expectRevert(IPourPredict.PotCapExceeded.selector);
+        predict.bet(marketId, IPourPredict.Side.NO, type(uint256).max);
+
+        // Opposing side still has room for minBetKntq, filling the pot to exact cap.
+        vm.prank(bob);
+        predict.bet(marketId, IPourPredict.Side.NO, minBet);
+
+        IPourPredict.Market memory m = predict.getMarket(marketId);
+        assertEq(m.yesPool + m.noPool, cap);
     }
 }

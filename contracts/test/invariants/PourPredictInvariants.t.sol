@@ -292,7 +292,7 @@ contract PourPredictHandler is Test {
         // forge-lint: disable-next-line(unsafe-typecast)
         uint32 betWindow = uint32(bound(betWindowSeed, 60, 600));
         // forge-lint: disable-next-line(unsafe-typecast)
-        uint32 raceDuration = uint32(bound(raceSeed, 300, 1800));
+        uint32 raceDuration = uint32(bound(raceSeed, 960, 1800));
 
         vm.prank(curator);
         predict.createMilestoneMarket(token, offset, betWindow, raceDuration);
@@ -306,7 +306,7 @@ contract PourPredictHandler is Test {
         // forge-lint: disable-next-line(unsafe-typecast)
         uint32 betWindow = uint32(bound(betWindowSeed, 60, 600));
         // forge-lint: disable-next-line(unsafe-typecast)
-        uint32 raceDuration = uint32(bound(raceSeed, 300, 1800));
+        uint32 raceDuration = uint32(bound(raceSeed, 960, 1800));
 
         vm.prank(curator);
         predict.createDeathmatchMarket(tokA, tokB, betWindow, raceDuration);
@@ -323,9 +323,13 @@ contract PourPredictHandler is Test {
 
         uint256 remaining = m.maxTotalPotKntq - (m.yesPool + m.noPool);
         uint256 minBet = predict.minBetKntq();
-        if (remaining < minBet) return;
+        uint256 sidePool = isYes ? m.yesPool : m.noPool;
+        uint256 sideCap = m.maxTotalPotKntq > minBet ? m.maxTotalPotKntq - minBet : m.maxTotalPotKntq;
+        uint256 sideRemaining = sideCap > sidePool ? sideCap - sidePool : 0;
+        uint256 allowed = remaining < sideRemaining ? remaining : sideRemaining;
+        if (allowed < minBet) return;
 
-        uint256 maxStake = remaining < 2000 ether ? remaining : 2000 ether;
+        uint256 maxStake = allowed < 2000 ether ? allowed : 2000 ether;
         uint256 amount = bound(amountSeed, minBet, maxStake);
         address actor = bettors[actorSeed % bettors.length];
 
@@ -762,7 +766,7 @@ contract PourPredictInvariants is StdInvariant, Test {
         handler.claimWinnings(1, 0);
         handler.claimPartner(0);
 
-        handler.createDeathmatch(0, 120, 600);
+        handler.createDeathmatch(0, 120, 1200);
         handler.placeBet(2, 2, true, 100 ether);
         handler.placeBet(2, 3, false, 150 ether);
         handler.warpTime(120);
@@ -771,7 +775,7 @@ contract PourPredictInvariants is StdInvariant, Test {
         handler.sampleDeathmatchStart(2);
         handler.warpTime(60);
         handler.sampleDeathmatchStart(2);
-        handler.warpTime(600);
+        handler.warpTime(1200);
         handler.movePoolTick(1, 3000);
         handler.sampleDeathmatchEnd(2);
         handler.warpTime(60);

@@ -269,6 +269,7 @@ contract PourPredict is IPourPredict, ReentrancyGuard {
         Market storage m = _markets[marketId];
         m.kind = MarketKind.MILESTONE;
         m.isToken0A = snap.isToken0;
+        m.feeBps = feeBps;
         m.createdAt = nowTs;
         m.betCloseAt = betCloseAt;
         m.resolveAt = resolveAt;
@@ -294,6 +295,7 @@ contract PourPredict is IPourPredict, ReentrancyGuard {
         if (creationPaused) revert CreationPaused();
         if (tokenA == tokenB) revert SameToken();
         _validateDurations(betWindow, raceDuration);
+        if (raceDuration <= START_GRACE) revert InvalidParams();
         if (activeDeathmatches >= MAX_ACTIVE_DEATHMATCHES) revert MaxActiveDeathmatchesReached();
 
         PoolDepthSnapshot memory snapA = _inspectPoolAndDepth(tokenA, DEATHMATCH_DEPTH_TICK_OFFSET);
@@ -315,6 +317,7 @@ contract PourPredict is IPourPredict, ReentrancyGuard {
         m.kind = MarketKind.DEATHMATCH;
         m.isToken0A = snapA.isToken0;
         m.isToken0B = snapB.isToken0;
+        m.feeBps = feeBps;
         m.createdAt = nowTs;
         m.betCloseAt = betCloseAt;
         m.resolveAt = resolveAt;
@@ -341,7 +344,12 @@ contract PourPredict is IPourPredict, ReentrancyGuard {
         // forge-lint: disable-next-line(block-timestamp)
         if (block.timestamp >= m.betCloseAt) revert BettingClosed();
         if (amountKntq < minBetKntq) revert BetBelowMinimum();
-        if (m.yesPool + m.noPool + amountKntq > m.maxTotalPotKntq) revert PotCapExceeded();
+        uint256 totalPot = m.yesPool + m.noPool;
+        if (amountKntq > m.maxTotalPotKntq - totalPot) revert PotCapExceeded();
+        uint256 nextSidePool = (side == Side.YES ? m.yesPool : m.noPool) + amountKntq;
+        if (m.maxTotalPotKntq > minBetKntq && nextSidePool > m.maxTotalPotKntq - minBetKntq) {
+            revert PotCapExceeded();
+        }
 
         uint256 balBefore = kntq.balanceOf(address(this));
         kntq.safeTransferFrom(msg.sender, address(this), amountKntq);
@@ -529,7 +537,7 @@ contract PourPredict is IPourPredict, ReentrancyGuard {
             return;
         }
 
-        uint256 totalFee = Math.mulDiv(totalPot, feeBps, BPS_DENOMINATOR);
+        uint256 totalFee = Math.mulDiv(totalPot, m.feeBps, BPS_DENOMINATOR);
         uint256 burnFee = Math.mulDiv(totalFee, 2, 3);
         uint256 partnerFee = totalFee - burnFee;
         uint256 distributable = totalPot - totalFee;
