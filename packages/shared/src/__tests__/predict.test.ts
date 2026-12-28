@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -48,8 +48,11 @@ interface ForgeArtifact {
   readonly abi: Abi;
 }
 
-function loadCompiledPourPredictAbi(): Abi {
+function loadCompiledPourPredictAbi(): Abi | null {
   const artifactPath = resolve(REPO_ROOT, 'contracts/out/PourPredict.sol/PourPredict.json');
+  if (!existsSync(artifactPath)) {
+    return null;
+  }
   const raw = JSON.parse(readFileSync(artifactPath, 'utf8')) as ForgeArtifact;
   return raw.abi;
 }
@@ -72,13 +75,41 @@ function makeBaseDeploymentContracts(prefix: string) {
 
 describe('POUR_PREDICT_ABI parity with compiled PourPredict.sol artifact', () => {
   it('matches every function, event, error selector, and Market struct tuple component', () => {
-    const compiledAbi = loadCompiledPourPredictAbi();
-    const compiledNonCtor = compiledAbi.filter((item) => item.type !== 'constructor');
+    const sharedFunctions = POUR_PREDICT_ABI.filter((item) => item.type === 'function');
+    const sharedEvents = POUR_PREDICT_ABI.filter((item) => item.type === 'event');
+    const sharedErrors = POUR_PREDICT_ABI.filter((item) => item.type === 'error');
+    const sharedGetMarket = sharedFunctions.find((item) => item.name === 'getMarket')!;
+    const sharedTuple = sharedGetMarket.outputs[0] as { components: ReadonlyArray<{ name: string; type: string }> };
 
+    // Always verify against tracked Solidity interface source (runs on JS-only CI without contracts/out/)
+    const ifaceSrc = readSoliditySource('interfaces/IPourPredict.sol');
+    for (const evName of [
+      'MilestoneMarketCreated',
+      'DeathmatchMarketCreated',
+      'BetPlaced',
+      'MilestoneCheckpointed',
+      'CheckpointReset',
+      'DeathmatchStartSampled',
+      'DeathmatchEndSampled',
+      'MarketResolved',
+      'WinningsClaimed',
+      'PartnerFeesClaimed',
+    ]) {
+      expect(ifaceSrc).toContain(`event ${evName}(`);
+      expect(sharedEvents.some((item) => item.name === evName)).toBe(true);
+    }
+    expect(ifaceSrc).toContain('uint16 feeBps;');
+    expect(sharedTuple.components.some((c) => c.name === 'feeBps' && c.type === 'uint16')).toBe(true);
+
+    const compiledAbi = loadCompiledPourPredictAbi();
+    if (!compiledAbi) {
+      return;
+    }
+
+    const compiledNonCtor = compiledAbi.filter((item) => item.type !== 'constructor');
     expect(POUR_PREDICT_ABI.length).toBe(compiledNonCtor.length);
 
     const compiledFunctions = compiledNonCtor.filter((item) => item.type === 'function');
-    const sharedFunctions = POUR_PREDICT_ABI.filter((item) => item.type === 'function');
     expect(sharedFunctions.length).toBe(compiledFunctions.length);
 
     for (const fn of compiledFunctions) {
@@ -89,7 +120,6 @@ describe('POUR_PREDICT_ABI parity with compiled PourPredict.sol artifact', () =>
     }
 
     const compiledEvents = compiledNonCtor.filter((item) => item.type === 'event');
-    const sharedEvents = POUR_PREDICT_ABI.filter((item) => item.type === 'event');
     expect(sharedEvents.length).toBe(compiledEvents.length);
 
     for (const ev of compiledEvents) {
@@ -102,7 +132,6 @@ describe('POUR_PREDICT_ABI parity with compiled PourPredict.sol artifact', () =>
     }
 
     const compiledErrors = compiledNonCtor.filter((item) => item.type === 'error');
-    const sharedErrors = POUR_PREDICT_ABI.filter((item) => item.type === 'error');
     expect(sharedErrors.length).toBe(compiledErrors.length);
 
     for (const err of compiledErrors) {
@@ -116,14 +145,11 @@ describe('POUR_PREDICT_ABI parity with compiled PourPredict.sol artifact', () =>
 
     // Verify getMarket Market tuple struct components verbatim (including feeBps)
     const compiledGetMarket = compiledFunctions.find((item) => item.name === 'getMarket')!;
-    const sharedGetMarket = sharedFunctions.find((item) => item.name === 'getMarket')!;
     const compiledTuple = compiledGetMarket.outputs[0] as { components: ReadonlyArray<{ name: string; type: string }> };
-    const sharedTuple = sharedGetMarket.outputs[0] as { components: ReadonlyArray<{ name: string; type: string }> };
 
     expect(sharedTuple.components.map((c) => ({ name: c.name, type: c.type }))).toEqual(
       compiledTuple.components.map((c) => ({ name: c.name, type: c.type })),
     );
-    expect(sharedTuple.components.some((c) => c.name === 'feeBps' && c.type === 'uint16')).toBe(true);
   });
 
   it('encodes core calls and decodes BetPlaced, MarketResolved, and custom errors cleanly', () => {
