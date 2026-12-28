@@ -41,6 +41,7 @@ const RawDeploymentContractsSchema = z.object({
   poolManager: OptionalAddressSchema.default(null),
   pourToken: OptionalAddressSchema.default(null),
   pourPredict: OptionalAddressSchema.default(null),
+  pourAlphaVaultFactory: OptionalAddressSchema.default(null),
 });
 
 const RawStartBlockSchema = z
@@ -75,6 +76,7 @@ export interface PourDeploymentContracts {
   readonly poolManager: Address | null;
   readonly pourToken: Address | null;
   readonly pourPredict: Address | null;
+  readonly pourAlphaVaultFactory?: Address | null;
 }
 
 export interface PourDeploymentConfig {
