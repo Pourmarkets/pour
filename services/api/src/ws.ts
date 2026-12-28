@@ -1,6 +1,7 @@
 import type {} from '@fastify/websocket';
 import {
   AddressSchema,
+  type AlphaVaultWsEvent,
   type ArenaLeaderboard,
   type CanonicalStats,
   type ClaimEventItem,
@@ -10,6 +11,7 @@ import {
   type PredictOutcome,
   type PredictSide,
   type TokenSummary,
+  alphaVaultWsEventSchema,
 } from '@pour/shared';
 import type { FastifyInstance } from 'fastify';
 import { type Address, type Hex, getAddress } from 'viem';
@@ -22,6 +24,7 @@ export const DEFAULT_MAX_WS_CLIENTS = 2000;
 export const DEFAULT_MAX_WS_CLIENTS_PER_IP = 10;
 export const DEFAULT_MAX_WS_TOKEN_CHANNELS = 250;
 export const DEFAULT_MAX_WS_PREDICT_CHANNELS = 250;
+export const DEFAULT_MAX_WS_VAULT_CHANNELS = 250;
 export const DEFAULT_MAX_WS_BUFFERED_BYTES = 256 * 1024;
 export const DEFAULT_WS_MESSAGES_PER_WINDOW = 30;
 export const DEFAULT_WS_MESSAGE_WINDOW_MS = 10_000;
@@ -30,6 +33,7 @@ export const DEFAULT_WS_HEARTBEAT_INTERVAL_MS = 30_000;
 
 const TOKEN_CHANNEL_PREFIX = 'token:';
 const PREDICT_CHANNEL_PREFIX = 'predict:';
+const VAULT_CHANNEL_PREFIX = 'vault:';
 const PREDICT_CHANNEL_TARGET_PATTERN = /^(?:\d{1,30}|[a-z0-9][a-z0-9-]{0,31}:\d{1,30})$/;
 const NEGATIVE_TOKEN_CACHE_MAX = 1_000;
 const NEGATIVE_TOKEN_CACHE_TTL_MS = 60_000;
@@ -46,7 +50,8 @@ export const WsChannelSchema = z
       raw === 'trades' ||
       raw === 'dividend' ||
       raw === 'claim' ||
-      raw === 'predict'
+      raw === 'predict' ||
+      raw === 'vaults'
     ) {
       return raw;
     }
@@ -61,6 +66,13 @@ export const WsChannelSchema = z
       const marketRef = raw.slice(PREDICT_CHANNEL_PREFIX.length);
       if (PREDICT_CHANNEL_TARGET_PATTERN.test(marketRef)) {
         return `${PREDICT_CHANNEL_PREFIX}${marketRef}`;
+      }
+    }
+    if (raw.startsWith(VAULT_CHANNEL_PREFIX)) {
+      const addrRaw = raw.slice(VAULT_CHANNEL_PREFIX.length);
+      const parsed = AddressSchema.safeParse(addrRaw);
+      if (parsed.success) {
+        return `${VAULT_CHANNEL_PREFIX}${getAddress(parsed.data)}`;
       }
     }
     ctx.addIssue({
@@ -81,6 +93,7 @@ export interface WsHubOptions {
   readonly maxClientsPerIp?: number;
   readonly maxTokenChannels?: number;
   readonly maxPredictChannels?: number;
+  readonly maxVaultChannels?: number;
   readonly defaultDeploymentId?: string;
   readonly allowedOrigins?: readonly string[];
   readonly nodeEnv?: 'development' | 'test' | 'production';
@@ -183,10 +196,12 @@ export interface WsHub {
   broadcastPredictBet(bet: PredictBetBroadcastInput): void;
   broadcastPredictCheckpoint(checkpoint: PredictCheckpointBroadcastInput): void;
   broadcastPredictResolved(resolution: PredictResolvedBroadcastInput): void;
+  broadcastAlphaVaultEvent?(event: AlphaVaultWsEvent): void;
   getClientCount(): number;
   getChannelSubscriberCount(channel: string): number;
   getSubscribedTokenAddresses(): readonly Address[];
   getSubscribedPredictChannels(): readonly string[];
+  getSubscribedVaultAddresses?(): readonly Address[];
   closeAll(): void;
 }
 
@@ -238,6 +253,7 @@ export function createWsHub(options: WsHubOptions = {}): WsHub {
   const maxClientsPerIp = options.maxClientsPerIp ?? DEFAULT_MAX_WS_CLIENTS_PER_IP;
   const maxTokenChannels = options.maxTokenChannels ?? DEFAULT_MAX_WS_TOKEN_CHANNELS;
   const maxPredictChannels = options.maxPredictChannels ?? DEFAULT_MAX_WS_PREDICT_CHANNELS;
+  const maxVaultChannels = options.maxVaultChannels ?? DEFAULT_MAX_WS_VAULT_CHANNELS;
   const defaultDeploymentId = options.defaultDeploymentId ?? DEFAULT_DEPLOYMENT_ID;
   const nodeEnv = options.nodeEnv ?? 'development';
   const allowedOrigins = new Set(options.allowedOrigins ?? []);
@@ -258,6 +274,7 @@ export function createWsHub(options: WsHubOptions = {}): WsHub {
   const inFlightTokenChecks = new Map<string, Promise<boolean>>();
   let activeTokenChannelCount = 0;
   let activePredictChannelCount = 0;
+  let activeVaultChannelCount = 0;
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 
   const stopHeartbeatIfIdle = (): void => {
@@ -277,6 +294,8 @@ export function createWsHub(options: WsHubOptions = {}): WsHub {
         activeTokenChannelCount = Math.max(0, activeTokenChannelCount - 1);
       } else if (channel.startsWith(PREDICT_CHANNEL_PREFIX)) {
         activePredictChannelCount = Math.max(0, activePredictChannelCount - 1);
+      } else if (channel.startsWith(VAULT_CHANNEL_PREFIX)) {
+        activeVaultChannelCount = Math.max(0, activeVaultChannelCount - 1);
       }
     }
   };
@@ -440,6 +459,7 @@ export function createWsHub(options: WsHubOptions = {}): WsHub {
       }
       const isTokenChannel = channel.startsWith(TOKEN_CHANNEL_PREFIX);
       const isPredictChannel = channel.startsWith(PREDICT_CHANNEL_PREFIX);
+      const isVaultChannel = channel.startsWith(VAULT_CHANNEL_PREFIX);
       let subs = channelSubscribers.get(channel);
       if (!subs) {
         if (isTokenChannel && activeTokenChannelCount >= maxTokenChannels) {
@@ -458,12 +478,22 @@ export function createWsHub(options: WsHubOptions = {}): WsHub {
           });
           return;
         }
+        if (isVaultChannel && activeVaultChannelCount >= maxVaultChannels) {
+          sendJson(socket, {
+            type: 'error',
+            code: 'GLOBAL_CHANNEL_LIMIT_EXCEEDED',
+            message: `Maximum ${maxVaultChannels} active vault channels reached`,
+          });
+          return;
+        }
         subs = new Set<WebSocket>();
         channelSubscribers.set(channel, subs);
         if (isTokenChannel) {
           activeTokenChannelCount += 1;
         } else if (isPredictChannel) {
           activePredictChannelCount += 1;
+        } else if (isVaultChannel) {
+          activeVaultChannelCount += 1;
         }
       }
       channels.add(channel);
@@ -815,6 +845,19 @@ export function createWsHub(options: WsHubOptions = {}): WsHub {
         }
       }
     },
+    broadcastAlphaVaultEvent(event: AlphaVaultWsEvent): void {
+      const validated = alphaVaultWsEventSchema.parse({
+        ...event,
+        vaultAddress: getAddress(event.vaultAddress),
+      });
+      const channels = ['vaults', `${VAULT_CHANNEL_PREFIX}${validated.vaultAddress}`];
+      for (const channel of channels) {
+        const envelope = { type: validated.type, channel, data: validated };
+        if (Buffer.byteLength(JSON.stringify(envelope), 'utf8') <= MAX_WS_MESSAGE_BYTES) {
+          broadcastChannel(channel, envelope);
+        }
+      }
+    },
     getClientCount(): number {
       return clientChannels.size;
     },
@@ -838,6 +881,15 @@ export function createWsHub(options: WsHubOptions = {}): WsHub {
         }
       }
       return channels;
+    },
+    getSubscribedVaultAddresses(): readonly Address[] {
+      const addresses: Address[] = [];
+      for (const [channel, subs] of channelSubscribers.entries()) {
+        if (subs.size > 0 && channel.startsWith(VAULT_CHANNEL_PREFIX)) {
+          addresses.push(getAddress(channel.slice(VAULT_CHANNEL_PREFIX.length)));
+        }
+      }
+      return addresses;
     },
     closeAll(): void {
       if (heartbeatTimer !== null) {

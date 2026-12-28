@@ -27,6 +27,7 @@ export * from './routes/tokens.js';
 export * from './routes/cto.js';
 export * from './routes/arena.js';
 export * from './routes/predict.js';
+export * from './routes/vaults.js';
 export * from './routes/social.js';
 export * from './routes/salts.js';
 
