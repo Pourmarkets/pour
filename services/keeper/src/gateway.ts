@@ -1856,7 +1856,8 @@ export function createViemKeeperGateway(
             return out;
           }
 
-          if (!vaultFactoryKntqCache) {
+          let kntqAddress = vaultFactoryKntqCache;
+          if (!kntqAddress) {
             try {
               const factoryKntq = await boundedRead(() =>
                 publicClient.readContract({
@@ -1865,12 +1866,13 @@ export function createViemKeeperGateway(
                   functionName: 'kntq',
                 }),
               );
-              vaultFactoryKntqCache = getAddress(factoryKntq);
+              kntqAddress = getAddress(factoryKntq);
+              vaultFactoryKntqCache = kntqAddress;
             } catch {
-              vaultFactoryKntqCache = getAddress(ELYSIUM_ADDRESSES.KNTQ);
+              kntqAddress = getAddress(ELYSIUM_ADDRESSES.KNTQ);
             }
           }
-          const kntqLower = vaultFactoryKntqCache.toLowerCase();
+          const kntqLower = kntqAddress.toLowerCase();
 
           // Cache per-token dividend rewardAsset once so non-KNTQ or non-dividend tokens are skipped cleanly
           const uncachedTokens: Address[] = [];

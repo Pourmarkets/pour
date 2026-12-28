@@ -279,17 +279,21 @@ describe('PourAlphaAgentClient', () => {
     expect(writeContract).toHaveBeenCalledTimes(3);
   });
 
-  it('subscribes to WS channels, dispatches parsed events, reconnects on drop, and cleans up on unsubscribe', () => {
+  it('subscribes to WS channels using default /ws URL, dispatches parsed events, reconnects on drop or factory throw, and cleans up on unsubscribe', () => {
     vi.useFakeTimers();
     const sockets: FakeWebSocket[] = [];
+    let failFirstConnect = true;
     const { publicClient, walletClient } = createMockClients();
     const client = new PourAlphaAgentClient({
       vaultAddress: VAULT_ADDR,
       rpcUrl: 'https://rpc.example.invalid',
-      wsUrl: 'wss://api.pourmarkets.xyz/v1/ws',
       publicClient,
       walletClient,
       webSocketFactory: (url) => {
+        if (failFirstConnect) {
+          failFirstConnect = false;
+          throw new Error('transient WS constructor failure');
+        }
         const ws = new FakeWebSocket(url);
         sockets.push(ws);
         return ws;
@@ -303,8 +307,11 @@ describe('PourAlphaAgentClient', () => {
       events.push(ev);
     });
 
+    // Initial constructor threw synchronously -> reconnect scheduled cleanly
+    expect(sockets).toHaveLength(0);
+    vi.advanceTimersByTime(100);
     expect(sockets).toHaveLength(1);
-    expect(sockets[0]!.url).toBe('wss://api.pourmarkets.xyz/v1/ws');
+    expect(sockets[0]!.url).toBe('wss://api.pourmarkets.xyz/ws');
 
     sockets[0]!.triggerOpen();
     expect(sockets[0]!.sent).toEqual([

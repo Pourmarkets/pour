@@ -19,11 +19,12 @@ import {
 import { privateKeyToAccount } from 'viem/accounts';
 
 export const DEFAULT_POUR_API_BASE_URL = 'https://api.pourmarkets.xyz';
-export const DEFAULT_POUR_WS_URL = 'wss://api.pourmarkets.xyz/v1/ws';
+export const DEFAULT_POUR_WS_URL = 'wss://api.pourmarkets.xyz/ws';
 const BPS_DENOMINATOR = 10_000n;
 const DEFAULT_DEADLINE_SECONDS = 120;
 const DEFAULT_RECONNECT_BASE_DELAY_MS = 500;
 const DEFAULT_RECONNECT_MAX_DELAY_MS = 30_000;
+const MAX_RECONNECT_EXPONENT = 30;
 const WS_OPEN_READY_STATE = 1;
 
 export interface AgentWebSocketLike {
@@ -351,8 +352,11 @@ export class PourAlphaAgentClient {
 
     const scheduleReconnect = (): void => {
       if (closed || reconnectTimer !== null) return;
-      const delay = Math.min(this.reconnectBaseDelayMs * 2 ** attempt, this.reconnectMaxDelayMs);
-      attempt += 1;
+      const delay = Math.min(
+        this.reconnectBaseDelayMs * 2 ** Math.min(attempt, MAX_RECONNECT_EXPONENT),
+        this.reconnectMaxDelayMs,
+      );
+      attempt = Math.min(attempt + 1, MAX_RECONNECT_EXPONENT);
       reconnectTimer = setTimeout(() => {
         reconnectTimer = null;
         if (!closed) {
@@ -363,7 +367,13 @@ export class PourAlphaAgentClient {
 
     const connect = (): void => {
       if (closed) return;
-      const ws = this.webSocketFactory(this.wsUrl);
+      let ws: AgentWebSocketLike;
+      try {
+        ws = this.webSocketFactory(this.wsUrl);
+      } catch {
+        scheduleReconnect();
+        return;
+      }
       socket = ws;
 
       ws.onopen = () => {

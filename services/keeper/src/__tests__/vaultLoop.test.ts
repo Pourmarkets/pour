@@ -617,4 +617,62 @@ describe('runVaultCycle', () => {
     expect(readClient.simulateContract).not.toHaveBeenCalled();
     expect(writeContract).toHaveBeenCalledTimes(2);
   });
+
+  it('retries factory.kntq() on subsequent calls after a transient RPC error instead of pinning fallback', async () => {
+    const dividendVaultAddr = getAddress('0x5555000000000000000000000000000000000005');
+    const customKntq = getAddress('0x9999000000000000000000000000000000009999');
+    let failKntq = true;
+    let kntqCalls = 0;
+
+    const cfg = loadKeeperConfig({
+      NODE_ENV: 'test',
+      DRY_RUN: 'true',
+      HARD_ASSET_DIVIDEND_VAULT_ADDRESS: dividendVaultAddr,
+      POUR_ALPHA_VAULT_FACTORY_ADDRESS: FACTORY_ADDR,
+    });
+
+    const readClient = {
+      readContract: vi.fn(({ functionName }: { functionName: string }) => {
+        if (functionName === 'kntq') {
+          kntqCalls += 1;
+          if (failKntq) {
+            return Promise.reject(new Error('transient RPC timeout'));
+          }
+          return Promise.resolve(customKntq);
+        }
+        return Promise.resolve(0n);
+      }),
+      multicall: vi.fn(({ contracts }: { contracts: readonly { functionName: string }[] }) => {
+        if (contracts[0]?.functionName === 'tokenStates') {
+          return Promise.resolve([
+            {
+              status: 'success',
+              result: [customKntq, customKntq, 0n, 1n, 0n, 0n, 0n, 0, 0, true] as const,
+            },
+          ]);
+        }
+        if (contracts[0]?.functionName === 'pendingReward') {
+          return Promise.resolve([{ status: 'success', result: parseEther('4') }]);
+        }
+        return Promise.resolve([]);
+      }),
+      getBalance: vi.fn(() => Promise.resolve(parseEther('1'))),
+      getBlock: vi.fn(() => Promise.resolve({ timestamp: 1_700_002_000n })),
+      simulateContract: vi.fn(),
+    } as unknown as PublicClient;
+
+    const bundle = createViemKeeperGateway(cfg, createZeroQuoteProvider(), undefined, readClient);
+    const vg = bundle.vaultGateway!;
+
+    // Call 1: factory.kntq() fails transiently -> uses fallback for this call without pinning cache
+    const first = await vg.getPendingDividends([{ vault: VAULT_A, token: TOKEN_A }]);
+    expect(first.has(vaultDividendPairKey(VAULT_A, TOKEN_A))).toBe(false);
+    const callsAfterFirst = kntqCalls;
+
+    // Call 2: factory.kntq() is retried, succeeds with customKntq, and matches TOKEN_A
+    failKntq = false;
+    const second = await vg.getPendingDividends([{ vault: VAULT_A, token: TOKEN_A }]);
+    expect(second.get(vaultDividendPairKey(VAULT_A, TOKEN_A))).toBe(parseEther('4'));
+    expect(kntqCalls).toBe(callsAfterFirst + 1);
+  });
 });
