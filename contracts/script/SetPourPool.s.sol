@@ -8,6 +8,7 @@ import {AssetRegistry} from "../src/AssetRegistry.sol";
 import {LaunchFactory} from "../src/LaunchFactory.sol";
 import {LaunchHook} from "../src/LaunchHook.sol";
 import {PourBuybackVault} from "../src/PourBuybackVault.sol";
+import {VaultMode} from "../src/interfaces/IPourInterfaces.sol";
 
 /// @title SetPourPool
 /// @notice Governance-only script that validates and permanently locks the `$POUR` pool on `PourBuybackVault`
@@ -54,8 +55,12 @@ contract SetPourPool is Script {
     /// @notice Validates governance authority, unlocked vault state, and all `_validatePourPool`-equivalent checks.
     function validateConfig(SetPourPoolInput memory input) public view returns (ValidatedSetConfig memory cfg) {
         address vaultAddr = input.pourBuybackVault;
-        if (vaultAddr == address(0) && input.launchHook != address(0) && input.launchHook.code.length > 0) {
-            vaultAddr = address(LaunchHook(payable(input.launchHook)).pourBuybackVault());
+        address resolvedHook = input.launchHook;
+        if (resolvedHook == address(0) && input.launchFactory != address(0) && input.launchFactory.code.length > 0) {
+            resolvedHook = address(LaunchFactory(payable(input.launchFactory)).launchHook());
+        }
+        if (vaultAddr == address(0) && resolvedHook != address(0) && resolvedHook.code.length > 0) {
+            vaultAddr = address(LaunchHook(payable(resolvedHook)).pourBuybackVault());
         }
         require(vaultAddr != address(0) && vaultAddr.code.length > 0, "SET_POUR_POOL:ZERO_VAULT");
 
@@ -96,8 +101,9 @@ contract SetPourPool is Script {
 
         // Remaining PoolConfig tuple fields are not required for pool lock validation.
         // forge-lint: disable-next-line(unused-return)
-        (address cfgToken, address quoteAsset,,,,,,,,,,) = hook.poolConfigs(resolvedId);
+        (address cfgToken, address quoteAsset,,,,,,,, VaultMode vaultMode,,) = hook.poolConfigs(resolvedId);
         require(cfgToken == input.pourToken, "SET_POUR_POOL:CFG_TOKEN_MISMATCH");
+        require(vaultMode == VaultMode.POUR_SPLIT, "SET_POUR_POOL:NOT_POUR_SPLIT");
 
         address expectedQuote = LaunchFactory(payable(factoryAddr)).pourQuoteAsset();
         require(expectedQuote != address(0) && quoteAsset == expectedQuote, "SET_POUR_POOL:QUOTE_MUST_BE_KNTQ");

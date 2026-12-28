@@ -332,6 +332,10 @@ contract LaunchPour is Script {
             return (predictedToken, bytes32(0), false);
         }
 
+        if (cfg.devBuyHype > 0) {
+            require(cfg.launcher.balance >= cfg.devBuyHype, "POUR_LAUNCH:INSUFFICIENT_LAUNCHER_HYPE");
+        }
+
         if (input.launcherPk != 0) {
             vm.startBroadcast(input.launcherPk);
         } else {
@@ -515,10 +519,16 @@ contract LaunchPour is Script {
         console2.log("Call:                  PourBuybackVault.setPourPoolOnce(pourToken, poolId)");
         console2.log("  pourToken:          ", pourToken);
         console2.log("  poolId:             ", vm.toString(poolId));
+        string memory vaultPrefix =
+            buybackVault != address(0) ? string.concat("POUR_BUYBACK_VAULT=", vm.toString(buybackVault), " ") : "";
         console2.log(
             string.concat(
-                "Command:               POUR_TOKEN_ADDRESS=",
+                "Command:               ",
+                vaultPrefix,
+                "POUR_TOKEN_ADDRESS=",
                 vm.toString(pourToken),
+                " POUR_POOL_ID=",
+                vm.toString(poolId),
                 " CONFIRM_SET_POUR_POOL=yes forge script script/SetPourPool.s.sol:SetPourPool --rpc-url $ELYSIUM_RPC_URL --broadcast"
             )
         );
@@ -530,7 +540,7 @@ contract LaunchPour is Script {
         bytes32 userSalt,
         address predictedToken,
         bytes32 predictedPoolId
-    ) internal pure {
+    ) internal view {
         console2.log("=== POUR_SPLIT Launch Summary ===");
         console2.log("Factory:              ", cfg.factory);
         console2.log("LaunchHook:           ", cfg.hook);
@@ -558,6 +568,7 @@ contract LaunchPour is Script {
         console2.log("User salt:            ", vm.toString(userSalt));
         console2.log("Predicted token:      ", predictedToken);
         console2.log("Predicted poolId:     ", vm.toString(predictedPoolId));
-        _logSetPourPoolNextStep(address(0), predictedToken, predictedPoolId);
+        address buybackVault = address(LaunchHook(payable(cfg.hook)).pourBuybackVault());
+        _logSetPourPoolNextStep(buybackVault, predictedToken, predictedPoolId);
     }
 }
