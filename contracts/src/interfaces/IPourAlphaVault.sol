@@ -60,6 +60,7 @@ interface IPourAlphaVault {
     error NothingToClaim();
     error NothingToRedeem();
     error InsufficientShares();
+    error ZeroShares();
     error SharesLocked();
     error ManagerFloorViolated();
     error PositionsStillOpen();

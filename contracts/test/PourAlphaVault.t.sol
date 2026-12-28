@@ -449,7 +449,7 @@ contract PourAlphaVaultTest is Test {
         });
         poolManager.initialize(key, TickMath.getSqrtPriceAtTick(0));
         vm.prank(lpProvider);
-        v4Helper.addLiquidity(key, -30_000, 30_000, 10_000 ether);
+        v4Helper.addLiquidity(key, -60_000, 60_000, 10_000 ether);
         mockHook.registerPool(key, address(token), quoteAsset, creator_, mode, rewardAsset, uint40(block.timestamp));
     }
 
@@ -969,21 +969,30 @@ contract PourAlphaVaultTest is Test {
         assertEq(vault.navPerShare(), 6e17); // 300 KNTQ liquid / 500 shares = 0.6 KNTQ/share
     }
 
-    function test_TradeAgainstRealLaunchHookKntqPool() public {
+    function deployRealStackHelper()
+        external
+        returns (
+            LaunchHook realHook,
+            LaunchFactory realFactory,
+            HardAssetDividendVault realDivVault,
+            PourBuybackVault realBuyback,
+            MemeToken memeImpl
+        )
+    {
         MockAlphaWHYPE hWhype = new MockAlphaWHYPE();
         MockAlphaV3Router hV3 = new MockAlphaV3Router();
         MockAlphaMontraRegistry montra = new MockAlphaMontraRegistry();
         ReferralVault refVault = new ReferralVault();
         SocialFeeVault socVault = new SocialFeeVault(governance, makeAddr("attestor"));
         HardAssetFiller filler = new HardAssetFiller(governance, makeAddr("treasury"), keeper);
-        HardAssetDividendVault realDivVault = new HardAssetDividendVault(
+        realDivVault = new HardAssetDividendVault(
             governance, keeper, address(registry), address(poolManager), address(hV3), address(hWhype), address(filler)
         );
         DailyArena arena = new DailyArena(governance, keeper, address(registry), address(poolManager), address(filler));
-        PourBuybackVault realBuyback = new PourBuybackVault(
+        realBuyback = new PourBuybackVault(
             governance, keeper, address(registry), address(poolManager), address(hV3), address(hWhype), 50 ether, 300
         );
-        MemeToken memeImpl = new MemeToken();
+        memeImpl = new MemeToken();
         MockAlphaCreate2Deployer c2 = new MockAlphaCreate2Deployer();
 
         bytes memory initCode = abi.encodePacked(
@@ -1010,9 +1019,9 @@ contract PourAlphaVaultTest is Test {
                 break;
             }
         }
-        LaunchHook realHook = LaunchHook(payable(c2.deploy(salt, initCode)));
+        realHook = LaunchHook(payable(c2.deploy(salt, initCode)));
         ZapRouter zap = new ZapRouter(address(poolManager), address(realHook), address(hV3), address(hWhype));
-        LaunchFactory realFactory = new LaunchFactory(
+        realFactory = new LaunchFactory(
             address(poolManager),
             address(registry),
             address(realHook),
@@ -1051,6 +1060,16 @@ contract PourAlphaVaultTest is Test {
                 v3FeeTier: 3000
             })
         );
+    }
+
+    function test_TradeAgainstRealLaunchHookKntqPool() public {
+        (
+            LaunchHook realHook,
+            LaunchFactory realFactory,
+            HardAssetDividendVault realDivVault,
+            PourBuybackVault realBuyback,
+            MemeToken memeImpl
+        ) = this.deployRealStackHelper();
 
         bytes32 userSalt;
         for (uint256 i = 1; i < 500_000; ++i) {
@@ -1147,5 +1166,205 @@ contract PourAlphaVaultTest is Test {
         assertEq(PourAlphaVaultFactory(fac).vaultImplementation(), impl);
         assertEq(PourAlphaVaultFactory(fac).governance(), governance);
         assertEq(PourAlphaVaultFactory(fac).kntq(), address(kntq));
+    }
+
+    function test_DonationOfOpenTokenCannotBlockSettleEpoch() public {
+        PourAlphaVault vault = _createDefaultVault(false, operator, 200 ether);
+
+        vm.prank(manager);
+        vault.trade(address(burnToken), true, 20 ether, 1, vm.getBlockTimestamp() + 60);
+
+        uint256 tracked = vault.positionTokenBalance(address(burnToken));
+        assertGt(tracked, 0);
+        assertEq(burnToken.balanceOf(address(vault)), tracked);
+
+        // Attacker donates 1 wei directly to the vault to try pinning `openPositions`.
+        burnToken.mint(alice, 1);
+        vm.prank(alice);
+        assertTrue(burnToken.transfer(address(vault), 1));
+        assertEq(burnToken.balanceOf(address(vault)), tracked + 1);
+
+        // Closing the accounted position succeeds, empties `openPositions`, and unblocks `settleEpoch()`.
+        vm.prank(manager);
+        vault.trade(address(burnToken), false, tracked, 1, vm.getBlockTimestamp() + 60);
+
+        assertEq(vault.positionTokenBalance(address(burnToken)), 0);
+        assertEq(vault.positionCostBasisKntq(address(burnToken)), 0);
+        assertEq(vault.totalOpenCostBasisKntq(), 0);
+        assertEq(vault.getOpenPositions().length, 0);
+        assertEq(burnToken.balanceOf(address(vault)), 1); // dust remains ignored
+        assertTrue(vault.canSettleEpoch());
+        vault.settleEpoch();
+    }
+
+    function test_HarvestDividendsRevertsOnZeroSharesAndInvalidPool() public {
+        PourAlphaVault vault = _createDefaultVault(false, operator, 100 ether);
+
+        // Reject unauthorized, non-KNTQ quote, non-dividend, and HYPE-dividend pools.
+        vm.expectRevert(IPourAlphaVault.PoolNotAuthorized.selector);
+        vault.harvestDividends(makeAddr("unregistered"));
+        vm.expectRevert(IPourAlphaVault.UnsupportedQuoteAsset.selector);
+        vault.harvestDividends(address(otherQuoteToken));
+        vm.expectRevert(IPourAlphaVault.UnsupportedDividendAsset.selector);
+        vault.harvestDividends(address(burnToken));
+        vm.expectRevert(IPourAlphaVault.UnsupportedDividendAsset.selector);
+        vault.harvestDividends(address(hypeDivToken));
+
+        // Solo manager redeems 100% -> `totalShares == 0`.
+        vm.warp(vm.getBlockTimestamp() + 24 hours);
+        uint256 mgrShares = vault.sharesOf(manager);
+        vm.prank(manager);
+        vault.requestRedeem(mgrShares);
+        vault.settleEpoch();
+        assertEq(vault.totalShares(), 0);
+
+        kntq.mint(address(dividendVault), 10 ether);
+        dividendVault.setClaimable(address(kntqDivToken), address(vault), 10 ether);
+        vm.expectRevert(IPourAlphaVault.ZeroShares.selector);
+        vault.harvestDividends(address(kntqDivToken));
+    }
+
+    function test_ProportionalDayStartEquityAfterFiveXIntradayGain() public {
+        PourAlphaVault vault = _createDefaultVault(false, operator, 1000 ether);
+
+        // Create a dedicated deep pool so a 25% buy + pump cleanly produces a >= 5x intraday gain.
+        (MockAlphaERC20 moonTok, PoolKey memory moonKey) =
+            _deployAndRegisterPool("MoonTok", "MOON", address(kntq), VaultMode.BUYBACK_BURN, address(0), tokenCreator);
+        vm.warp(vm.getBlockTimestamp() + 120);
+
+        vm.prank(manager);
+        vault.trade(address(moonTok), true, 250 ether, 1, vm.getBlockTimestamp() + 60);
+
+        // Pump price heavily to realize >= 5x equity in a single UTC day.
+        uint256 hugePump = 40_000 ether;
+        kntq.mint(whale, hugePump);
+        bool zfoPump = Currency.unwrap(moonKey.currency0) == address(kntq);
+        vm.prank(whale);
+        v4Helper.swapExactIn(moonKey, zfoPump, hugePump, whale);
+
+        uint256 held = vault.positionTokenBalance(address(moonTok));
+        vm.prank(manager);
+        vault.trade(address(moonTok), false, held, 1, vm.getBlockTimestamp() + 60);
+
+        uint256 preFeeTrading = vault.tradingKntq();
+        assertGe(preFeeTrading, 5000 ether, "expected >= 5x intraday gain");
+        assertEq(vault.dayStartEquityKntq(), 1000 ether);
+
+        vault.settleEpoch();
+        uint256 postFeeTrading = vault.tradingKntq();
+        uint256 expectedDayStart = (1000 ether * postFeeTrading) / preFeeTrading;
+        assertEq(vault.dayStartEquityKntq(), expectedDayStart);
+        assertGt(expectedDayStart, 800 ether);
+
+        // Intraday drawdowns on fresh pools drop equity below 85% of proportional `dayStartEquityKntq`
+        // (while still well above what old subtraction `1000 - totalFee` would have produced) and trip pause.
+        for (uint256 i; i < 12; ++i) {
+            if (vault.operatorPaused()) break;
+            _runSingleLossTrade(vault, i);
+        }
+
+        assertTrue(vault.operatorPaused(), "expected drawdown breaker to trip after fee crystallization");
+        assertGt(vault.tradingKntq(), 250 ether);
+    }
+
+    function _runSingleLossTrade(PourAlphaVault vault, uint256 idx) internal {
+        (MockAlphaERC20 lossTok, PoolKey memory lossKey) = _deployAndRegisterPool(
+            string.concat("Loss", vm.toString(idx)),
+            string.concat("L", vm.toString(idx)),
+            address(kntq),
+            VaultMode.BUYBACK_BURN,
+            address(0),
+            tokenCreator
+        );
+        uint256 t = vm.getBlockTimestamp() + 120;
+        vm.warp(t);
+        uint256 buyAmt = (vault.tradingKntq() * 2500) / 10_000;
+        vm.prank(operator);
+        vault.trade(address(lossTok), true, buyAmt, 1, t + 60);
+        _dumpPoolPrice(lossKey, lossTok, 25_000 ether);
+        uint256 sellBal = vault.positionTokenBalance(address(lossTok));
+        vm.prank(operator);
+        vault.trade(address(lossTok), false, sellBal, 1, t + 60);
+    }
+
+    function test_BatchTruncatedManagerRedeemCannotInflateDepositCap() public {
+        PourAlphaVault vault = _createDefaultVault(false, operator, 200 ether);
+
+        // 50 external users deposit 10 KNTQ each (500 total) + alice deposits 300 KNTQ -> total 1000 KNTQ.
+        address[] memory batchUsers = new address[](50);
+        for (uint256 i; i < 50; ++i) {
+            address u = address(uint160(0xB47C0000 + i));
+            batchUsers[i] = u;
+            kntq.mint(u, 10 ether);
+            vm.startPrank(u);
+            kntq.approve(address(vault), 10 ether);
+            vault.requestDeposit(10 ether);
+            vm.stopPrank();
+        }
+        vm.startPrank(alice);
+        kntq.approve(address(vault), 300 ether);
+        vault.requestDeposit(300 ether);
+        vm.stopPrank();
+
+        vault.settleEpoch();
+        vault.settleEpoch();
+        assertEq(vault.totalShares(), 1000 ether);
+        assertEq(vault.tradingKntq(), 1000 ether);
+
+        vm.warp(vm.getBlockTimestamp() + 24 hours);
+        // Queue 50 external redeems at indices 0..49, then manager redeem at index 50 (past `MAX_SETTLE_BATCH`).
+        for (uint256 i; i < 50; ++i) {
+            vm.prank(batchUsers[i]);
+            vault.requestRedeem(10 ether);
+        }
+        vm.prank(manager);
+        vault.requestRedeem(100 ether);
+
+        // Bob queues 1000 KNTQ deposit.
+        vm.startPrank(bob);
+        kntq.approve(address(vault), 1000 ether);
+        vault.requestDeposit(1000 ether);
+        vm.stopPrank();
+
+        // Call 1 settles indices 0..49 (500 KNTQ out), leaving manager's 100 KNTQ redeem pending.
+        // Capacity must use `sharesOf[manager]` (100) only: maxAllowed = 1000, remainingCap = 500.
+        vault.settleEpoch();
+        assertEq(vault.pendingRedeemShares(manager), 100 ether);
+        assertEq(vault.pendingDepositKntq(bob), 500 ether);
+        assertEq(vault.tradingKntq(), 1000 ether);
+
+        // Call 2 settles manager's 100 KNTQ redeem cleanly while preserving 10% floor and 10x cap.
+        vault.settleEpoch();
+        assertEq(vault.pendingRedeemShares(manager), 0);
+        assertGe(vault.sharesOf(manager) * 10, vault.totalShares());
+        uint256 mgrEquity = (vault.sharesOf(manager) * (vault.tradingKntq() + vault.VIRTUAL_ASSETS()))
+            / (vault.totalShares() + vault.VIRTUAL_SHARES());
+        assertLe(vault.tradingKntq(), mgrEquity * 10);
+    }
+
+    function test_PartialSellProportionalCostBasisAndTokenBalance() public {
+        PourAlphaVault vault = _createDefaultVault(false, operator, 200 ether);
+
+        vm.prank(manager);
+        vault.trade(address(burnToken), true, 40 ether, 1, vm.getBlockTimestamp() + 60);
+
+        uint256 tok0 = vault.positionTokenBalance(address(burnToken));
+        uint256 cost0 = vault.positionCostBasisKntq(address(burnToken));
+        assertEq(cost0, 40 ether);
+
+        // Unsolicited donation must not skew partial sell cost basis math.
+        burnToken.mint(alice, 50 ether);
+        vm.prank(alice);
+        assertTrue(burnToken.transfer(address(vault), 50 ether));
+
+        uint256 sellAmt = tok0 / 4;
+        vm.prank(manager);
+        vault.trade(address(burnToken), false, sellAmt, 1, vm.getBlockTimestamp() + 60);
+
+        uint256 expectedCostSold = (cost0 * sellAmt) / tok0;
+        assertEq(vault.positionTokenBalance(address(burnToken)), tok0 - sellAmt);
+        assertEq(vault.positionCostBasisKntq(address(burnToken)), cost0 - expectedCostSold);
+        assertEq(vault.totalOpenCostBasisKntq(), cost0 - expectedCostSold);
+        assertEq(vault.getOpenPositions().length, 1);
     }
 }

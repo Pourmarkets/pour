@@ -315,7 +315,7 @@ contract AlphaVaultHandler is Test {
             vault.resumeOperator();
         }
         address tok = tokens[tokenSeed % tokens.length];
-        uint256 bal = IERC20(tok).balanceOf(address(vault));
+        uint256 bal = vault.positionTokenBalance(tok);
         if (bal < 1e12) return;
         uint256 sellAmt = (bal * bound(bpsSeed, 1000, 10_000)) / 10_000;
         if (sellAmt == 0) return;
@@ -351,13 +351,26 @@ contract AlphaVaultHandler is Test {
         }
     }
 
-    function harvestDividends(uint256 tokenSeed, uint256 amountSeed) external {
-        address tok = tokens[tokenSeed % tokens.length];
+    function harvestDividends(uint256, uint256 amountSeed) external {
+        if (vault.totalShares() == 0) return;
+        address tok = tokens[0]; // Registered HARD_ASSET_DIVIDEND pool with KNTQ reward.
         uint256 amt = bound(amountSeed, 1 ether, 25 ether);
         kntq.mint(address(divVault), amt);
         divVault.setClaimable(tok, address(vault), amt);
         vault.harvestDividends(tok);
         ghostTotalIn += amt;
+    }
+
+    function donateDust(uint256 kindSeed, uint256 tokenSeed, uint256 amountSeed) external {
+        if (kindSeed % 2 == 0) {
+            uint256 amt = bound(amountSeed, 1, 1 ether);
+            kntq.mint(address(vault), amt);
+            ghostTotalIn += amt;
+        } else {
+            address tok = tokens[tokenSeed % tokens.length];
+            uint256 amt = bound(amountSeed, 1, 10 ether);
+            InvAlphaERC20(tok).mint(address(vault), amt);
+        }
     }
 
     function settleEpoch() external {
@@ -520,7 +533,7 @@ contract PourAlphaVaultInvariantsTest is StdInvariant, Test {
             vault, kntq, divVault, buybackVault, v4Helper, manager, operator, whale, actors, tokens, keys, seed
         );
 
-        bytes4[] memory selectors = new bytes4[](13);
+        bytes4[] memory selectors = new bytes4[](14);
         selectors[0] = AlphaVaultHandler.requestDeposit.selector;
         selectors[1] = AlphaVaultHandler.cancelDeposit.selector;
         selectors[2] = AlphaVaultHandler.requestRedeem.selector;
@@ -534,6 +547,7 @@ contract PourAlphaVaultInvariantsTest is StdInvariant, Test {
         selectors[10] = AlphaVaultHandler.claimManagerFees.selector;
         selectors[11] = AlphaVaultHandler.emergencyExit.selector;
         selectors[12] = AlphaVaultHandler.warpTime.selector;
+        selectors[13] = AlphaVaultHandler.donateDust.selector;
 
         targetContract(address(handler));
         targetSelector(FuzzSelector({addr: address(handler), selectors: selectors}));
@@ -546,7 +560,19 @@ contract PourAlphaVaultInvariantsTest is StdInvariant, Test {
         assertEq(
             kntq.balanceOf(address(vault)) + handler.ghostTotalOut(), handler.ghostTotalIn(), "KNTQ conservation broken"
         );
-        assertLe(vault.getOpenPositions().length, vault.MAX_OPEN_POSITIONS(), "max open positions breached");
+        address[] memory openPos = vault.getOpenPositions();
+        assertLe(openPos.length, vault.MAX_OPEN_POSITIONS(), "max open positions breached");
+        uint256 sumCostBasis;
+        for (uint256 i; i < openPos.length; ++i) {
+            address posTok = openPos[i];
+            sumCostBasis += vault.positionCostBasisKntq(posTok);
+            assertGe(
+                IERC20(posTok).balanceOf(address(vault)),
+                vault.positionTokenBalance(posTok),
+                "open token balance undercollateralized"
+            );
+        }
+        assertEq(vault.totalOpenCostBasisKntq(), sumCostBasis, "open cost basis ledger drift");
     }
 
     function invariant_pendingDepositsSegregated() public view {

@@ -89,6 +89,7 @@ contract PourAlphaVault is IPourAlphaVault, IUnlockCallback, ReentrancyGuard {
     address[] public openPositions;
     mapping(address token => uint256) private _openPositionIndexPlusOne;
     mapping(address token => uint256) public positionCostBasisKntq;
+    mapping(address token => uint256) public positionTokenBalance;
     uint256 public totalOpenCostBasisKntq;
 
     modifier onlyManager() {
@@ -302,9 +303,10 @@ contract PourAlphaVault is IPourAlphaVault, IUnlockCallback, ReentrancyGuard {
 
         uint256 gainPerShare = currentNav - hwm;
         uint256 grossProfit = Math.mulDiv(gainPerShare, totalShares, NAV_PRECISION);
-        uint256 totalFee = (grossProfit * TOTAL_PERF_FEE_BPS) / BPS_DENOMINATOR;
-        if (totalFee > tradingKntq) {
-            totalFee = tradingKntq;
+        uint256 totalFee = Math.mulDiv(grossProfit, TOTAL_PERF_FEE_BPS, BPS_DENOMINATOR);
+        uint256 preFeeTrading = tradingKntq;
+        if (totalFee > preFeeTrading) {
+            totalFee = preFeeTrading;
         }
         if (totalFee == 0) {
             highWaterMarkNavPerShare = currentNav;
@@ -313,9 +315,11 @@ contract PourAlphaVault is IPourAlphaVault, IUnlockCallback, ReentrancyGuard {
 
         burnFee = totalFee / 4;
         managerFee = totalFee - burnFee;
-        tradingKntq -= totalFee;
+        uint256 postFeeTrading = preFeeTrading - totalFee;
+        tradingKntq = postFeeTrading;
         managerFeeClaimable += managerFee;
-        dayStartEquityKntq = dayStartEquityKntq > totalFee ? dayStartEquityKntq - totalFee : 0;
+        // Scale proportionally so fee crystallization preserves the daily drawdown ratio after large gains.
+        dayStartEquityKntq = preFeeTrading > 0 ? Math.mulDiv(dayStartEquityKntq, postFeeTrading, preFeeTrading) : 0;
 
         uint256 postFeeNav = _currentNavPerShare();
         if (postFeeNav > hwm) {
@@ -372,7 +376,8 @@ contract PourAlphaVault is IPourAlphaVault, IUnlockCallback, ReentrancyGuard {
 
             uint256 fillAmount = pending;
             if (user != mgr) {
-                uint256 managerShares = sharesOf[mgr] + pendingRedeemShares[mgr];
+                // Exclude exiting `pendingRedeemShares[mgr]` so batch-truncated redeems cannot inflate deposit capacity.
+                uint256 managerShares = sharesOf[mgr];
                 uint256 managerEquityKntq =
                     Math.mulDiv(managerShares, tradingKntq + VIRTUAL_ASSETS, totalShares + VIRTUAL_SHARES);
                 uint256 maxAllowedTradingKntq = managerEquityKntq * 10;
@@ -456,11 +461,17 @@ contract PourAlphaVault is IPourAlphaVault, IUnlockCallback, ReentrancyGuard {
         // Iterate backwards so swap-and-pop removals never skip an element; bounded by `MAX_OPEN_POSITIONS = 8`.
         for (uint256 i = openPositions.length; i > 0; --i) {
             address posToken = openPositions[i - 1];
+            uint256 trackedBal = positionTokenBalance[posToken];
             // Loop is strictly bounded by `MAX_OPEN_POSITIONS = 8`.
             // forge-lint: disable-next-line(calls-loop)
-            uint256 tokenBal = IERC20(posToken).balanceOf(address(this));
-            uint256 tokenSlice = Math.mulDiv(tokenBal, shares, totalBefore);
-            uint256 costSlice = Math.mulDiv(positionCostBasisKntq[posToken], shares, totalBefore);
+            uint256 actualBal = IERC20(posToken).balanceOf(address(this));
+            uint256 trackedSlice = Math.mulDiv(trackedBal, shares, totalBefore);
+            uint256 tokenSlice = trackedSlice < actualBal ? trackedSlice : actualBal;
+            uint256 costSlice = totalAfter == 0
+                ? positionCostBasisKntq[posToken]
+                : Math.mulDiv(positionCostBasisKntq[posToken], shares, totalBefore);
+            uint256 newTrackedBal = totalAfter == 0 ? 0 : trackedBal - trackedSlice;
+            positionTokenBalance[posToken] = newTrackedBal;
             positionCostBasisKntq[posToken] -= costSlice;
             totalOpenCostBasisKntq -= costSlice;
 
@@ -468,9 +479,7 @@ contract PourAlphaVault is IPourAlphaVault, IUnlockCallback, ReentrancyGuard {
                 IERC20(posToken).safeTransfer(msg.sender, tokenSlice);
                 ++positionsSliced;
             }
-            // Loop is strictly bounded by `MAX_OPEN_POSITIONS = 8`; zero check confirms full exit.
-            // forge-lint: disable-next-line(calls-loop,incorrect-strict-equality)
-            if (IERC20(posToken).balanceOf(address(this)) == 0) {
+            if (newTrackedBal == 0) {
                 _removeOpenPosition(posToken);
             }
         }
@@ -590,6 +599,22 @@ contract PourAlphaVault is IPourAlphaVault, IUnlockCallback, ReentrancyGuard {
 
     /// @inheritdoc IPourAlphaVault
     function harvestDividends(address token) external override nonReentrant {
+        if (totalShares == 0) revert ZeroShares();
+
+        ILaunchHookAlpha hook = ILaunchHookAlpha(launchHook);
+        PoolId poolId = hook.tokenToPoolId(token);
+        if (!hook.poolAuthorized(poolId)) revert PoolNotAuthorized();
+
+        // Unused PoolConfig fields are intentionally ignored during dividend asset validation.
+        // forge-lint: disable-start(unused-return)
+        (, address quoteAsset,,,,,,,, VaultMode vaultMode, address dividendRewardAsset,) = hook.poolConfigs(poolId);
+        // forge-lint: disable-end(unused-return)
+
+        if (quoteAsset != kntq) revert UnsupportedQuoteAsset();
+        bool isDividendMode = vaultMode == VaultMode.HARD_ASSET_DIVIDEND || vaultMode == VaultMode.COMBO_50_50
+            || vaultMode == VaultMode.POUR_SPLIT;
+        if (!isDividendMode || dividendRewardAsset != kntq) revert UnsupportedDividendAsset();
+
         address quote = kntq;
         uint256 kntqBefore = IERC20(quote).balanceOf(address(this));
         IHardAssetDividendVaultClaim(dividendVault).claim(token);
@@ -712,7 +737,7 @@ contract PourAlphaVault is IPourAlphaVault, IUnlockCallback, ReentrancyGuard {
             if (positionCostBasisKntq[token] + amountIn > (totalBookKntq * maxTokenWeightBps) / BPS_DENOMINATOR) {
                 revert MaxTokenWeightExceeded();
             }
-        } else if (amountIn > tokenBalBefore) {
+        } else if (amountIn > positionTokenBalance[token] || amountIn > tokenBalBefore) {
             revert InsufficientTokenBalance();
         }
     }
@@ -722,26 +747,31 @@ contract PourAlphaVault is IPourAlphaVault, IUnlockCallback, ReentrancyGuard {
         bool isBuy,
         uint256 actualIn,
         uint256 actualOut,
-        uint256 tokenBalBefore
-    ) internal {
+        uint256 /* tokenBalBefore */
+    )
+        internal
+    {
         if (isBuy) {
             tradingKntq -= actualIn;
             if (_openPositionIndexPlusOne[token] == 0) {
                 openPositions.push(token);
                 _openPositionIndexPlusOne[token] = openPositions.length;
             }
+            positionTokenBalance[token] += actualOut;
             positionCostBasisKntq[token] += actualIn;
             totalOpenCostBasisKntq += actualIn;
             return;
         }
 
         tradingKntq += actualOut;
-        uint256 tokenBalAfter = IERC20(token).balanceOf(address(this));
+        uint256 prevTokBal = positionTokenBalance[token];
+        uint256 newTokBal = prevTokBal - actualIn;
+        positionTokenBalance[token] = newTokBal;
         uint256 prevCost = positionCostBasisKntq[token];
-        uint256 costSold = tokenBalAfter == 0 ? prevCost : Math.mulDiv(prevCost, actualIn, tokenBalBefore);
+        uint256 costSold = newTokBal == 0 ? prevCost : Math.mulDiv(prevCost, actualIn, prevTokBal);
         positionCostBasisKntq[token] = prevCost - costSold;
         totalOpenCostBasisKntq -= costSold;
-        if (tokenBalAfter == 0) {
+        if (newTokBal == 0) {
             _removeOpenPosition(token);
         }
 
