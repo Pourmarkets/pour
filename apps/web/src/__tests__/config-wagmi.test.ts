@@ -28,6 +28,7 @@ describe('getWebConfig and contract helpers', () => {
       montraRegistry: zeroAddress,
       pourLens: zeroAddress,
       pourPredict: zeroAddress,
+      pourAlphaVaultFactory: zeroAddress,
     });
   });
 

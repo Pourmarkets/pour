@@ -3,6 +3,7 @@ import {
   PredictMarketKindSchema,
   PredictOutcomeSchema,
   PredictSideSchema,
+  alphaVaultWsEventSchema,
 } from '@pour/shared';
 import { getAddress, isAddress } from 'viem';
 import { z } from 'zod';
@@ -28,8 +29,10 @@ export type WsChannel =
   | 'dividend'
   | 'claim'
   | 'predict'
+  | 'vaults'
   | `token:${string}`
-  | `predict:${string}`;
+  | `predict:${string}`
+  | `vault:${string}`;
 export type WsConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'closed';
 
 export const WsTradeDataSchema = z.object({
@@ -181,6 +184,21 @@ const WsBroadcastMessageSchema = z.discriminatedUnion('type', [
     channel: z.union([z.literal('predict'), z.string().startsWith('predict:')]),
     data: WsPredictResolvedDataSchema,
   }),
+  z.object({
+    type: z.literal('vault_trade'),
+    channel: z.union([z.literal('vaults'), z.string().startsWith('vault:')]),
+    data: alphaVaultWsEventSchema,
+  }),
+  z.object({
+    type: z.literal('vault_settled'),
+    channel: z.union([z.literal('vaults'), z.string().startsWith('vault:')]),
+    data: alphaVaultWsEventSchema,
+  }),
+  z.object({
+    type: z.literal('vault_paused'),
+    channel: z.union([z.literal('vaults'), z.string().startsWith('vault:')]),
+    data: alphaVaultWsEventSchema,
+  }),
 ]);
 
 export type WsServerMessage = z.infer<typeof WsBroadcastMessageSchema>;
@@ -201,7 +219,8 @@ export function normalizeWsChannel(raw: string): WsChannel {
     raw === 'trades' ||
     raw === 'dividend' ||
     raw === 'claim' ||
-    raw === 'predict'
+    raw === 'predict' ||
+    raw === 'vaults'
   ) {
     return raw;
   }
@@ -209,6 +228,12 @@ export function normalizeWsChannel(raw: string): WsChannel {
     const rawAddr = raw.slice('token:'.length);
     if (isAddress(rawAddr)) {
       return `token:${getAddress(rawAddr)}`;
+    }
+  }
+  if (raw.startsWith('vault:')) {
+    const rawAddr = raw.slice('vault:'.length);
+    if (isAddress(rawAddr)) {
+      return `vault:${getAddress(rawAddr)}`;
     }
   }
   if (/^predict:(?:\d{1,30}|[a-z0-9][a-z0-9-]{0,31}:\d{1,30})$/.test(raw)) {
@@ -353,7 +378,10 @@ export class PourWsClient {
         parsed.data.type === 'claim' ||
         parsed.data.type === 'predict_bet' ||
         parsed.data.type === 'predict_checkpoint' ||
-        parsed.data.type === 'predict_resolved'
+        parsed.data.type === 'predict_resolved' ||
+        parsed.data.type === 'vault_trade' ||
+        parsed.data.type === 'vault_settled' ||
+        parsed.data.type === 'vault_paused'
           ? { ...parsed.data, channel: channelKey }
           : parsed.data;
 
