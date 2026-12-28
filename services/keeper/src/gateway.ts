@@ -21,6 +21,8 @@ import {
   HARD_ASSET_FILLER_ABI,
   LAUNCH_HOOK_ABI,
   POOL_MANAGER_ABI,
+  POUR_ALPHA_VAULT_ABI,
+  POUR_ALPHA_VAULT_FACTORY_ABI,
   POUR_BUYBACK_VAULT_ABI,
   POUR_PREDICT_ABI,
   PREDICT_OUTCOME,
@@ -65,6 +67,12 @@ import type {
   TokenBuybackCandidate,
 } from './hookLoop.js';
 import type { PredictLoopGateway, PredictMarketOnChainState } from './predictLoop.js';
+import {
+  type VaultDividendPair,
+  type VaultLoopGateway,
+  type VaultOnChainSnapshot,
+  vaultDividendPairKey,
+} from './vaultLoop.js';
 import { createOnChainQuoteProvider } from './quoter.js';
 import type { KeeperTargetsProvider, KeeperTargetsSnapshot } from './runner.js';
 import {
@@ -143,6 +151,7 @@ export interface ViemKeeperGatewayBundle {
   readonly buybackGateway: BuybackLoopGateway;
   readonly fillerGateway: FillerLoopGateway;
   readonly predictGateway: PredictLoopGateway | null;
+  readonly vaultGateway: VaultLoopGateway | null;
 }
 
 /** Aborts keeper tx submission if current chain gas price exceeds the configured gwei ceiling. */
@@ -1706,6 +1715,277 @@ export function createViemKeeperGateway(
       }
     : null;
 
+  const pourAlphaVaultFactoryAddr =
+    contracts.pourAlphaVaultFactory && getAddress(contracts.pourAlphaVaultFactory) !== zeroAddress
+      ? getAddress(contracts.pourAlphaVaultFactory)
+      : null;
+
+  let vaultFactoryKntqCache: Address | null = null;
+  const staticVaultDividendTokenCache = new Map<
+    string,
+    { readonly registered: boolean; readonly rewardAsset: Address }
+  >();
+  const VAULT_DISCOVERY_CHUNK_SIZE = 50;
+  const VAULT_SNAPSHOT_CHUNK_SIZE = 12;
+  const VAULT_DIVIDEND_CHUNK_SIZE = 50;
+
+  const vaultGateway: VaultLoopGateway | null = pourAlphaVaultFactoryAddr
+    ? {
+        async getVaultCount(): Promise<number> {
+          return memoizeTick('alphaVaultCount', async () => {
+            const count = await boundedRead(() =>
+              publicClient.readContract({
+                address: pourAlphaVaultFactoryAddr,
+                abi: POUR_ALPHA_VAULT_FACTORY_ABI,
+                functionName: 'vaultCount',
+              }),
+            );
+            return Number(count);
+          });
+        },
+        async getVaultsAt(indices: readonly number[]): Promise<readonly Address[]> {
+          if (indices.length === 0) return [];
+          const out: Address[] = [];
+          for (let i = 0; i < indices.length; i += VAULT_DISCOVERY_CHUNK_SIZE) {
+            const chunk = indices.slice(i, i + VAULT_DISCOVERY_CHUNK_SIZE);
+            const results = await boundedRead(() =>
+              publicClient.multicall({
+                allowFailure: false,
+                contracts: chunk.map((index) => ({
+                  address: pourAlphaVaultFactoryAddr,
+                  abi: POUR_ALPHA_VAULT_FACTORY_ABI,
+                  functionName: 'vaultAt' as const,
+                  args: [BigInt(index)] as const,
+                })),
+              }),
+            );
+            for (const addr of results) {
+              out.push(getAddress(addr));
+            }
+          }
+          return out;
+        },
+        async getVaultSnapshots(
+          vaults: readonly Address[],
+        ): Promise<ReadonlyMap<Address, VaultOnChainSnapshot>> {
+          const out = new Map<Address, VaultOnChainSnapshot>();
+          if (vaults.length === 0) return out;
+          for (let i = 0; i < vaults.length; i += VAULT_SNAPSHOT_CHUNK_SIZE) {
+            const chunk = vaults.slice(i, i + VAULT_SNAPSHOT_CHUNK_SIZE).map((v) => getAddress(v));
+            const calls = chunk.flatMap((vault) => [
+              { address: vault, abi: POUR_ALPHA_VAULT_ABI, functionName: 'getOpenPositions' as const },
+              { address: vault, abi: POUR_ALPHA_VAULT_ABI, functionName: 'canSettleEpoch' as const },
+              { address: vault, abi: POUR_ALPHA_VAULT_ABI, functionName: 'totalShares' as const },
+              { address: vault, abi: POUR_ALPHA_VAULT_ABI, functionName: 'tradingKntq' as const },
+              {
+                address: vault,
+                abi: POUR_ALPHA_VAULT_ABI,
+                functionName: 'highWaterMarkNavPerShare' as const,
+              },
+              {
+                address: vault,
+                abi: POUR_ALPHA_VAULT_ABI,
+                functionName: 'totalPendingDepositsKntq' as const,
+              },
+              {
+                address: vault,
+                abi: POUR_ALPHA_VAULT_ABI,
+                functionName: 'pendingQueueLengths' as const,
+              },
+              { address: vault, abi: POUR_ALPHA_VAULT_ABI, functionName: 'navPerShare' as const },
+            ]);
+            const results = await boundedRead(() =>
+              publicClient.multicall({
+                allowFailure: true,
+                contracts: calls,
+              }),
+            );
+            for (let j = 0; j < chunk.length; j += 1) {
+              const base = j * 8;
+              const openPosRes = results[base];
+              const canSettleRes = results[base + 1];
+              const totalSharesRes = results[base + 2];
+              const tradingKntqRes = results[base + 3];
+              const hwmRes = results[base + 4];
+              const pendingDepRes = results[base + 5];
+              const queueLenRes = results[base + 6];
+              const navRes = results[base + 7];
+              if (
+                !openPosRes ||
+                !canSettleRes ||
+                !totalSharesRes ||
+                !tradingKntqRes ||
+                !hwmRes ||
+                !pendingDepRes ||
+                !queueLenRes ||
+                !navRes ||
+                openPosRes.status !== 'success' ||
+                canSettleRes.status !== 'success' ||
+                totalSharesRes.status !== 'success' ||
+                tradingKntqRes.status !== 'success' ||
+                hwmRes.status !== 'success' ||
+                pendingDepRes.status !== 'success' ||
+                queueLenRes.status !== 'success' ||
+                navRes.status !== 'success'
+              ) {
+                continue;
+              }
+              const vault = chunk[j]!;
+              const queueTuple = queueLenRes.result as readonly [bigint, bigint];
+              out.set(vault, {
+                vault,
+                openPositions: (openPosRes.result as readonly Address[]).map((t) => getAddress(t)),
+                canSettleEpoch: canSettleRes.result as boolean,
+                totalShares: totalSharesRes.result as bigint,
+                tradingKntq: tradingKntqRes.result as bigint,
+                highWaterMarkNavPerShare: hwmRes.result as bigint,
+                totalPendingDepositsKntq: pendingDepRes.result as bigint,
+                pendingDepositQueueLength: queueTuple[0],
+                pendingRedeemQueueLength: queueTuple[1],
+                navPerShare: navRes.result as bigint,
+              });
+            }
+          }
+          return out;
+        },
+        async getPendingDividends(
+          pairs: readonly VaultDividendPair[],
+        ): Promise<ReadonlyMap<string, bigint>> {
+          const out = new Map<string, bigint>();
+          if (contracts.dividendVault === zeroAddress || pairs.length === 0) {
+            return out;
+          }
+
+          if (!vaultFactoryKntqCache) {
+            try {
+              const factoryKntq = await boundedRead(() =>
+                publicClient.readContract({
+                  address: pourAlphaVaultFactoryAddr,
+                  abi: POUR_ALPHA_VAULT_FACTORY_ABI,
+                  functionName: 'kntq',
+                }),
+              );
+              vaultFactoryKntqCache = getAddress(factoryKntq);
+            } catch {
+              vaultFactoryKntqCache = getAddress(ELYSIUM_ADDRESSES.KNTQ);
+            }
+          }
+          const kntqLower = vaultFactoryKntqCache.toLowerCase();
+
+          // Cache per-token dividend rewardAsset once so non-KNTQ or non-dividend tokens are skipped cleanly
+          const uncachedTokens: Address[] = [];
+          const seenUncached = new Set<string>();
+          for (const pair of pairs) {
+            const tokenAddr = getAddress(pair.token);
+            const key = tokenAddr.toLowerCase();
+            if (!staticVaultDividendTokenCache.has(key) && !seenUncached.has(key)) {
+              seenUncached.add(key);
+              uncachedTokens.push(tokenAddr);
+            }
+          }
+
+          for (let i = 0; i < uncachedTokens.length; i += VAULT_DIVIDEND_CHUNK_SIZE) {
+            const chunk = uncachedTokens.slice(i, i + VAULT_DIVIDEND_CHUNK_SIZE);
+            const stateResults = await boundedRead(() =>
+              publicClient.multicall({
+                allowFailure: true,
+                contracts: chunk.map((token) => ({
+                  address: contracts.dividendVault,
+                  abi: HARD_ASSET_DIVIDEND_VAULT_ABI,
+                  functionName: 'tokenStates' as const,
+                  args: [token] as const,
+                })),
+              }),
+            );
+            for (let j = 0; j < chunk.length; j += 1) {
+              const res = stateResults[j];
+              if (!res || res.status !== 'success') continue;
+              const tuple = res.result as readonly [
+                Address,
+                Address,
+                bigint,
+                bigint,
+                bigint,
+                bigint,
+                bigint,
+                number,
+                number,
+                boolean,
+              ];
+              staticVaultDividendTokenCache.set(chunk[j]!.toLowerCase(), {
+                registered: tuple[9],
+                rewardAsset: getAddress(tuple[1]),
+              });
+            }
+          }
+
+          const eligiblePairs = pairs.filter((pair) => {
+            const meta = staticVaultDividendTokenCache.get(pair.token.toLowerCase());
+            return Boolean(meta && meta.registered && meta.rewardAsset.toLowerCase() === kntqLower);
+          });
+
+          for (let i = 0; i < eligiblePairs.length; i += VAULT_DIVIDEND_CHUNK_SIZE) {
+            const chunk = eligiblePairs.slice(i, i + VAULT_DIVIDEND_CHUNK_SIZE);
+            const pendingResults = await boundedRead(() =>
+              publicClient.multicall({
+                allowFailure: true,
+                contracts: chunk.map((pair) => ({
+                  address: contracts.dividendVault,
+                  abi: HARD_ASSET_DIVIDEND_VAULT_ABI,
+                  functionName: 'pendingReward' as const,
+                  args: [getAddress(pair.token), getAddress(pair.vault)] as const,
+                })),
+              }),
+            );
+            for (let j = 0; j < chunk.length; j += 1) {
+              const res = pendingResults[j];
+              if (!res || res.status !== 'success') continue;
+              const pair = chunk[j]!;
+              out.set(vaultDividendPairKey(pair.vault, pair.token), res.result as bigint);
+            }
+          }
+
+          return out;
+        },
+        sendHarvestDividends: (vault: Address, token: Address) =>
+          sendTx(
+            async (client, tx) => {
+              const vaultAddr = getAddress(vault);
+              const tokenAddr = getAddress(token);
+              const { request } = await sendPublicClient.simulateContract({
+                account: account!,
+                address: vaultAddr,
+                abi: POUR_ALPHA_VAULT_ABI,
+                functionName: 'harvestDividends',
+                args: [tokenAddr],
+                nonce: tx.nonce,
+                gasPrice: tx.gasPrice,
+              });
+              return client.writeContract(request);
+            },
+            'routine',
+            `vault:harvestDividends:${getAddress(vault)}:${getAddress(token)}`,
+          ),
+        sendSettleEpoch: (vault: Address) =>
+          sendTx(
+            async (client, tx) => {
+              const vaultAddr = getAddress(vault);
+              const { request } = await sendPublicClient.simulateContract({
+                account: account!,
+                address: vaultAddr,
+                abi: POUR_ALPHA_VAULT_ABI,
+                functionName: 'settleEpoch',
+                nonce: tx.nonce,
+                gasPrice: tx.gasPrice,
+              });
+              return client.writeContract(request);
+            },
+            'routine',
+            `vault:settleEpoch:${getAddress(vault)}`,
+          ),
+      }
+    : null;
+
   return {
     beginTick,
     getKeeperBalance: (address) => {
@@ -1728,6 +2008,7 @@ export function createViemKeeperGateway(
     buybackGateway,
     fillerGateway,
     predictGateway,
+    vaultGateway,
   };
 }
 

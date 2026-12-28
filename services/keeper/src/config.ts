@@ -26,6 +26,10 @@ import {
   DEFAULT_PREDICT_MILESTONE_RACE_DURATION_SEC,
   DEFAULT_PREDICT_MILESTONE_TARGET_TICK_OFFSET,
 } from './predictLoop.js';
+import {
+  DEFAULT_VAULT_HARVEST_MIN_KNTQ_WEI,
+  DEFAULT_VAULT_SETTLE_MIN_PROFIT_KNTQ_WEI,
+} from './vaultLoop.js';
 
 const PUBLIC_ELYSIUM_RPC_HOSTS: ReadonlySet<string> = new Set([
   'rpc.elysium.kinetiq.xyz',
@@ -148,6 +152,15 @@ const RawKeeperEnvSchema = z.object({
   ZAP_ROUTER_ADDRESS: AddressSchema.default(zeroAddress),
   POUR_PREDICT_ADDRESS: z.union([AddressSchema, z.literal('')]).optional(),
   POUR_TOKEN_ADDRESS: z.union([AddressSchema, z.literal('')]).optional(),
+  POUR_ALPHA_VAULT_FACTORY_ADDRESS: z.union([AddressSchema, z.literal('')]).optional(),
+  KEEPER_VAULT_HARVEST_MIN_KNTQ_WEI: z
+    .string()
+    .regex(/^\d+$/)
+    .default(DEFAULT_VAULT_HARVEST_MIN_KNTQ_WEI.toString()),
+  KEEPER_VAULT_SETTLE_MIN_PROFIT_KNTQ_WEI: z
+    .string()
+    .regex(/^\d+$/)
+    .default(DEFAULT_VAULT_SETTLE_MIN_PROFIT_KNTQ_WEI.toString()),
   PREDICT_AUTO_CREATE_ENABLED: z.enum(['true', 'false']).default('false'),
   PREDICT_MILESTONE_TARGET_TICK_OFFSET: z.coerce
     .number()
@@ -197,6 +210,7 @@ export interface KeeperContractAddresses {
   readonly zapRouter: Address;
   readonly pourPredict: Address | null;
   readonly pourToken: Address | null;
+  readonly pourAlphaVaultFactory: Address | null;
 }
 
 export interface KeeperDeploymentConfig {
@@ -238,6 +252,8 @@ export interface KeeperConfig {
   readonly predictDeathmatchBetWindowSec: number;
   readonly predictDeathmatchRaceDurationSec: number;
   readonly predictMaxConcurrentDeathmatches: number;
+  readonly vaultHarvestMinKntqWei: bigint;
+  readonly vaultSettleMinProfitKntqWei: bigint;
   readonly stallAlertSeconds: number;
   readonly arenaAssetStallAlertSeconds: number;
   readonly telegramBotToken: string | null;
@@ -314,6 +330,7 @@ export function loadKeeperConfig(env: NodeJS.ProcessEnv = process.env): KeeperCo
         zapRouter: entry.contracts.zapRouter ?? zeroAddress,
         pourPredict: entry.contracts.pourPredict,
         pourToken: entry.contracts.pourToken,
+        pourAlphaVaultFactory: entry.contracts.pourAlphaVaultFactory ?? null,
       },
     }));
   } else {
@@ -321,6 +338,8 @@ export function loadKeeperConfig(env: NodeJS.ProcessEnv = process.env): KeeperCo
     const normalizedPredict = rawPredict ? getAddress(rawPredict) : null;
     const rawPourToken = optionalNonEmpty(parsed.POUR_TOKEN_ADDRESS);
     const normalizedPourToken = rawPourToken ? getAddress(rawPourToken) : null;
+    const rawAlphaVaultFactory = optionalNonEmpty(parsed.POUR_ALPHA_VAULT_FACTORY_ADDRESS);
+    const normalizedAlphaVaultFactory = rawAlphaVaultFactory ? getAddress(rawAlphaVaultFactory) : null;
     const flatContracts: KeeperContractAddresses = {
       launchHook: getAddress(parsed.LAUNCH_HOOK_ADDRESS),
       assetRegistry: getAddress(parsed.ASSET_REGISTRY_ADDRESS),
@@ -333,6 +352,10 @@ export function loadKeeperConfig(env: NodeJS.ProcessEnv = process.env): KeeperCo
       zapRouter: getAddress(parsed.ZAP_ROUTER_ADDRESS),
       pourPredict: normalizedPredict && normalizedPredict !== zeroAddress ? normalizedPredict : null,
       pourToken: normalizedPourToken && normalizedPourToken !== zeroAddress ? normalizedPourToken : null,
+      pourAlphaVaultFactory:
+        normalizedAlphaVaultFactory && normalizedAlphaVaultFactory !== zeroAddress
+          ? normalizedAlphaVaultFactory
+          : null,
     };
 
     if (parsed.NODE_ENV === 'production') {
@@ -413,6 +436,8 @@ export function loadKeeperConfig(env: NodeJS.ProcessEnv = process.env): KeeperCo
     predictDeathmatchBetWindowSec: parsed.PREDICT_DEATHMATCH_BET_WINDOW_SEC,
     predictDeathmatchRaceDurationSec: parsed.PREDICT_DEATHMATCH_RACE_DURATION_SEC,
     predictMaxConcurrentDeathmatches: parsed.PREDICT_MAX_CONCURRENT_DEATHMATCHES,
+    vaultHarvestMinKntqWei: BigInt(parsed.KEEPER_VAULT_HARVEST_MIN_KNTQ_WEI),
+    vaultSettleMinProfitKntqWei: BigInt(parsed.KEEPER_VAULT_SETTLE_MIN_PROFIT_KNTQ_WEI),
     stallAlertSeconds: parsed.KEEPER_STALL_ALERT_SECONDS,
     arenaAssetStallAlertSeconds: parsed.ARENA_ASSET_STALL_ALERT_SECONDS,
     telegramBotToken,
