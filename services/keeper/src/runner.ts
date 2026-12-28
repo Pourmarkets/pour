@@ -588,8 +588,20 @@ export class KeeperRunner {
         a.status === 'failed',
     ).length;
 
+    const pendingBuybackCount = params.buybackActions.filter(
+      (a) =>
+        a.status === 'dry_run' ||
+        a.status === 'skipped_zero_min_out' ||
+        a.status === 'skipped_invalid_clip_config' ||
+        a.status === 'failed',
+    ).length;
+
     const totalPending =
-      pendingConversionCount + pendingArenaEpochCount + pendingHookCount + pendingArenaAssetCount;
+      pendingConversionCount +
+      pendingArenaEpochCount +
+      pendingHookCount +
+      pendingArenaAssetCount +
+      pendingBuybackCount;
 
     if (totalPending > 0) {
       const stallAlertSeconds = this.options.stallAlertSeconds ?? DEFAULT_KEEPER_STALL_ALERT_SECONDS;
@@ -608,6 +620,9 @@ export class KeeperRunner {
         }
         if (pendingArenaAssetCount > 0) {
           pendingParts.push(`${pendingArenaAssetCount} arena asset conversion(s)`);
+        }
+        if (pendingBuybackCount > 0) {
+          pendingParts.push(`${pendingBuybackCount} $POUR buyback action(s)`);
         }
         const alertMessage = `[ALERT][keeper] deployment=${this.deploymentId} No keeper transaction sent for ${stalledSeconds}s while ${pendingParts.join(', ')} are pending`;
         if (

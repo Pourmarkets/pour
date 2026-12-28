@@ -598,6 +598,8 @@ function resolveEventTokenAddress(
       return event.args.winningToken !== zeroAddress ? getAddress(event.args.winningToken) : null;
     case 'TokenWinnerProposed':
       return getAddress(event.args.token);
+    case 'PourBuybackBurned':
+      return getAddress(event.args.pourToken);
     default:
       return null;
   }
@@ -944,6 +946,14 @@ function applyTokenMetadataEvent(
     const token = tokensByAddress.get(getAddress(event.args.token));
     if (token) {
       token.totalBurnedTokens = (BigInt(token.totalBurnedTokens) + event.args.tokenBurned).toString();
+    }
+    return;
+  }
+
+  if (event.kind === 'PourBuybackBurned') {
+    const token = tokensByAddress.get(getAddress(event.args.pourToken));
+    if (token) {
+      token.totalBurnedTokens = (BigInt(token.totalBurnedTokens) + event.args.pourBurned).toString();
     }
     return;
   }
@@ -1518,6 +1528,8 @@ function reconstructTokenStateFromEvents(
       totalFeeBps = ev.args.lockedFeeBps;
     } else if (ev.kind === 'TokenBuybackBurned') {
       totalBurnedTokens += ev.args.tokenBurned;
+    } else if (ev.kind === 'PourBuybackBurned') {
+      totalBurnedTokens += ev.args.pourBurned;
     } else if (ev.kind === 'PoolInitialized' || ev.kind === 'PoolSwap') {
       sqrtPriceX96 = ev.args.sqrtPriceX96.toString();
       currentTick = ev.args.tick;

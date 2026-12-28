@@ -311,6 +311,12 @@ export function loadKeeperConfig(env: NodeJS.ProcessEnv = process.env): KeeperCo
   const rawDeploymentsJson = optionalNonEmpty(parsed.POUR_DEPLOYMENTS_JSON);
   let deployments: readonly KeeperDeploymentConfig[];
 
+  const rawPourTokenFallback = optionalNonEmpty(parsed.POUR_TOKEN_ADDRESS);
+  const fallbackPourToken =
+    rawPourTokenFallback && getAddress(rawPourTokenFallback) !== zeroAddress
+      ? getAddress(rawPourTokenFallback)
+      : null;
+
   if (rawDeploymentsJson) {
     const parsedDeployments = parsePourDeploymentsJson(rawDeploymentsJson, 'POUR_DEPLOYMENTS_JSON');
     deployments = parsedDeployments.map((entry) => ({
@@ -329,7 +335,7 @@ export function loadKeeperConfig(env: NodeJS.ProcessEnv = process.env): KeeperCo
         pourBuybackVault: entry.contracts.pourBuybackVault ?? zeroAddress,
         zapRouter: entry.contracts.zapRouter ?? zeroAddress,
         pourPredict: entry.contracts.pourPredict,
-        pourToken: entry.contracts.pourToken,
+        pourToken: entry.contracts.pourToken ?? (entry.isDefault ? fallbackPourToken : null),
         pourAlphaVaultFactory: entry.contracts.pourAlphaVaultFactory ?? null,
       },
     }));

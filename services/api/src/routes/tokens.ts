@@ -101,12 +101,20 @@ function extractBinaryBody(body: unknown): Buffer {
 export function registerTokenRoutes(app: FastifyInstance, deps: TokenRouteDeps): void {
   app.get('/v1/claims', async (request, reply) => {
     const query = ClaimsQuerySchema.parse(request.query);
-    const items = await deps.repo.listRecentClaims({
-      account: query.account ? getAddress(query.account) : undefined,
-      token: query.token ? getAddress(query.token) : undefined,
-      limit: query.limit,
-    });
-    return reply.code(200).send(ClaimsResponseSchema.parse({ items }));
+    const account = query.account ? getAddress(query.account) : undefined;
+    const token = query.token ? getAddress(query.token) : undefined;
+    const cacheKey = `claims:${account ?? ''}:${token ?? ''}:${query.limit}`;
+    const load = async () =>
+      ClaimsResponseSchema.parse({
+        items: await deps.repo.listRecentClaims({
+          account,
+          token,
+          limit: query.limit,
+        }),
+      });
+    const payload = deps.readCache ? await deps.readCache.getOrLoad(cacheKey, load) : await load();
+    reply.header('Cache-Control', HOT_ROUTE_CACHE_CONTROL);
+    return reply.code(200).send(payload);
   });
 
   app.get('/v1/tokens', async (request, reply) => {
@@ -155,15 +163,20 @@ export function registerTokenRoutes(app: FastifyInstance, deps: TokenRouteDeps):
       throw new ApiError(400, 'INVALID_TIME_RANGE', '"from" timestamp must be less than or equal to "to"');
     }
 
-    const result = await deps.repo.getTokenCandles(addr, query);
-    if (!result) {
-      throw new ApiError(404, 'TOKEN_NOT_FOUND', `Token ${addr} was not found`);
-    }
-
-    return reply.code(200).send({
-      token: TokenSummarySchema.parse(result.token),
-      candles: z.array(Candle1mSchema).parse(result.candles),
-    });
+    const cacheKey = `candles:${addr}:${query.from ?? ''}:${query.to ?? ''}:${query.limit}`;
+    const load = async () => {
+      const result = await deps.repo.getTokenCandles(addr, query);
+      if (!result) {
+        throw new ApiError(404, 'TOKEN_NOT_FOUND', `Token ${addr} was not found`);
+      }
+      return {
+        token: TokenSummarySchema.parse(result.token),
+        candles: z.array(Candle1mSchema).parse(result.candles),
+      };
+    };
+    const payload = deps.readCache ? await deps.readCache.getOrLoad(cacheKey, load) : await load();
+    reply.header('Cache-Control', HOT_ROUTE_CACHE_CONTROL);
+    return reply.code(200).send(payload);
   });
 
   app.get<{ Params: { addr: string }; Querystring: { v?: string } }>(

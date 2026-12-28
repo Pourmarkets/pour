@@ -169,6 +169,10 @@ export function loadIndexerConfig(env: NodeJS.ProcessEnv = process.env): Indexer
   if (rawDeploymentsJson && rawDeploymentsJson.length > 0) {
     const parsedDeployments = parsePourDeploymentsJson(rawDeploymentsJson, 'POUR_DEPLOYMENTS_JSON');
     const fallbackPoolManager = getAddress(parsed.POOL_MANAGER_ADDRESS);
+    const fallbackPourToken =
+      parsed.POUR_TOKEN_ADDRESS && getAddress(parsed.POUR_TOKEN_ADDRESS) !== zeroAddress
+        ? getAddress(parsed.POUR_TOKEN_ADDRESS)
+        : null;
     deployments = parsedDeployments.map((entry) => ({
       id: entry.id,
       startBlock: entry.startBlock,
@@ -187,7 +191,7 @@ export function loadIndexerConfig(env: NodeJS.ProcessEnv = process.env): Indexer
         zapRouter: entry.contracts.zapRouter,
         assetRegistry: entry.contracts.assetRegistry,
         hardAssetFiller: entry.contracts.hardAssetFiller,
-        pourToken: entry.contracts.pourToken,
+        pourToken: entry.contracts.pourToken ?? (entry.isDefault ? fallbackPourToken : null),
         pourPredict: entry.contracts.pourPredict,
         pourAlphaVaultFactory: entry.contracts.pourAlphaVaultFactory ?? null,
       },

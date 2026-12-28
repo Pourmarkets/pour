@@ -228,7 +228,9 @@ export function createRealtimeBroadcaster(
               for (const swap of freshGlobalSwaps) {
                 recordBounded(seenGlobalSwaps, swap.id, MAX_SEEN_EVENTS);
                 // Evict stale server cache before broadcasting so immediate client refetches never read pre-swap state.
-                readCache?.delete(`token:${getAddress(swap.token)}`);
+                const checksummedSwapToken = getAddress(swap.token);
+                readCache?.delete(`token:${checksummedSwapToken}`);
+                readCache?.deleteByPrefix(`candles:${checksummedSwapToken}:`);
                 readCache?.deleteByPrefix('tokens:');
                 readCache?.delete('stats');
                 if (hasTradesSubscribers) {
@@ -274,7 +276,9 @@ export function createRealtimeBroadcaster(
               const newSwaps = detail.recentSwaps.filter((swap) => !seen.has(swap.id)).reverse();
               for (const swap of newSwaps) {
                 seen.add(swap.id);
-                readCache?.delete(`token:${getAddress(tokenAddress)}`);
+                const checksummedToken = getAddress(tokenAddress);
+                readCache?.delete(`token:${checksummedToken}`);
+                readCache?.deleteByPrefix(`candles:${checksummedToken}:`);
                 readCache?.deleteByPrefix('tokens:');
                 readCache?.delete('stats');
                 wsHub.broadcastTokenSwap(tokenAddress, swap);
