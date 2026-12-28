@@ -1128,4 +1128,274 @@ describe('/v1/vaults REST routes & realtime WebSocket against PGlite PostgreSQL'
     const events = await memRepo.listRecentAlphaVaultEvents(0, 50);
     expect(events).toEqual([]);
   });
+
+  it('rewinds cursor without querying or broadcasting on indexedBlock rollback (505 -> 500) and resumes on subsequent advance (500 -> 502)', async () => {
+    await seedLeaderboardVaults();
+    await db
+      .update(schema.indexerState)
+      .set({ lastIndexedBlock: 505n, headBlock: 505n, updatedAt: currentNow })
+      .where(eq(schema.indexerState.id, 1));
+
+    const listVaultEventsSpy = vi.spyOn(repo, 'listRecentAlphaVaultEvents');
+    const { app, wsHub } = buildApiApp({ config: createTestConfig(), repo });
+    const address = await app.listen({ host: '127.0.0.1', port: 0 });
+    const wsUrl = `${address.replace(/^http/, 'ws')}/ws`;
+    const broadcaster = createRealtimeBroadcaster({ repo, wsHub, pollIntervalMs: 0 });
+
+    const wsGlobal = new WebSocketClient(wsUrl);
+    await new Promise<void>((res) => wsGlobal.once('open', () => res()));
+    const qGlobal = createMessageQueue(wsGlobal);
+
+    try {
+      wsGlobal.send(JSON.stringify({ type: 'subscribe', channel: 'vaults' }));
+      expect(await qGlobal.next()).toEqual({ type: 'subscribed', channel: 'vaults' });
+
+      // Poll 1: seed baseline at block 505
+      await broadcaster.pollOnce();
+      expect(listVaultEventsSpy).toHaveBeenCalledTimes(1);
+      expect(qGlobal.drain()).toEqual([]);
+
+      // Simulate reorg rollback: indexedBlock drops 505 -> 500 while an older block-499 trade exists
+      await db.insert(schema.alphaVaultTrades).values({
+        deployment: 'v4',
+        txHash: b32(950),
+        logIndex: 0,
+        vaultAddress: VAULT_AI_QUAL,
+        caller: OPERATOR_AI,
+        token: TOKEN_A,
+        isBuy: true,
+        amountIn: (50n * E18).toString(),
+        amountOut: (1_000n * E18).toString(),
+        tradingKntqAfter: (5_950n * E18).toString(),
+        openPositionsCount: 1,
+        blockNumber: 499n,
+        timestamp: currentNow - 5,
+      });
+      await db
+        .update(schema.indexerState)
+        .set({ lastIndexedBlock: 500n, headBlock: 500n, updatedAt: currentNow + 1 })
+        .where(eq(schema.indexerState.id, 1));
+
+      // Poll 2: rollback MUST NOT query or broadcast historical events!
+      await broadcaster.pollOnce();
+      expect(listVaultEventsSpy).toHaveBeenCalledTimes(1);
+      expect(qGlobal.drain()).toEqual([]);
+
+      // Re-index advances 500 -> 502 with a new trade at block 502
+      await db.insert(schema.alphaVaultTrades).values({
+        deployment: 'v4',
+        txHash: b32(952),
+        logIndex: 0,
+        vaultAddress: VAULT_AI_QUAL,
+        caller: OPERATOR_AI,
+        token: TOKEN_A,
+        isBuy: false,
+        amountIn: (500n * E18).toString(),
+        amountOut: (60n * E18).toString(),
+        tradingKntqAfter: (6_010n * E18).toString(),
+        openPositionsCount: 1,
+        blockNumber: 502n,
+        timestamp: currentNow + 2,
+      });
+      await db
+        .update(schema.indexerState)
+        .set({ lastIndexedBlock: 502n, headBlock: 502n, updatedAt: currentNow + 2 })
+        .where(eq(schema.indexerState.id, 1));
+
+      // Poll 3: cleanly picks up block 502 event (> rewound block 500)
+      await broadcaster.pollOnce();
+      expect(listVaultEventsSpy).toHaveBeenCalledTimes(2);
+      const frame = await qGlobal.next();
+      expect(frame.type).toBe('vault_trade');
+      expect(alphaVaultWsEventSchema.parse(frame.data)).toMatchObject({
+        vaultAddress: VAULT_AI_QUAL,
+        blockNumber: 502,
+      });
+      expect(qGlobal.drain()).toEqual([]);
+    } finally {
+      wsGlobal.close();
+      await app.close();
+    }
+  });
+
+  it('listRecentAlphaVaultEvents returns the newest limit events in chronological order without tail starvation on both Postgres and InMemory repos', async () => {
+    await seedLeaderboardVaults();
+
+    const tradeSeeds: schema.NewAlphaVaultTradeRow[] = [];
+    for (let i = 1; i <= 5; i += 1) {
+      tradeSeeds.push({
+        deployment: 'v4',
+        txHash: b32(1000 + i),
+        logIndex: 0,
+        vaultAddress: VAULT_AI_QUAL,
+        caller: OPERATOR_AI,
+        token: TOKEN_A,
+        isBuy: true,
+        amountIn: (10n * E18).toString(),
+        amountOut: (100n * E18).toString(),
+        tradingKntqAfter: (5_000n * E18).toString(),
+        openPositionsCount: 1,
+        blockNumber: BigInt(600 + i),
+        timestamp: currentNow + i,
+      });
+    }
+    await db.insert(schema.alphaVaultTrades).values(tradeSeeds);
+
+    // Asking for limit=3 since block 600 MUST return newest 3 (blocks 603, 604, 605) in chronological order (NOT 601, 602, 603!)
+    const pgEvents = await repo.listRecentAlphaVaultEvents(600, 3);
+    expect(pgEvents.map((e) => e.blockNumber)).toEqual([603, 604, 605]);
+
+    const memRepo = new InMemoryApiRepository({ hypeUsdPrice: '25', now: () => currentNow });
+    for (const seed of tradeSeeds) {
+      memRepo.alphaVaultTradesList.push(seed);
+    }
+    memRepo.alphaVaultIndexedEventsList.push({
+      id: `${b32(1099)}:1`,
+      deployment: 'v4',
+      blockNumber: 606n,
+      blockTimestamp: currentNow + 6,
+      txHash: b32(1099),
+      logIndex: 1,
+      kind: 'OperatorPausedByDrawdown',
+      tokenAddress: null,
+      handleHash: null,
+      epoch: null,
+      rolloverEpoch: null,
+      predictMarketId: null,
+      alphaVaultAddress: VAULT_AI_QUAL,
+      payloadJson: serializeIndexedEvent({
+        id: `${b32(1099)}:1`,
+        kind: 'OperatorPausedByDrawdown',
+        blockNumber: 606n,
+        blockTimestamp: currentNow + 6,
+        txHash: b32(1099),
+        logIndex: 1,
+        address: VAULT_AI_QUAL,
+        args: {
+          dayStartEquityKntq: 8_000n * E18,
+          currentBookEquityKntq: 7_000n * E18,
+          dailyDrawdownLimitBps: 1000,
+        },
+      }),
+    });
+
+    const memEvents = await memRepo.listRecentAlphaVaultEvents(600, 3);
+    expect(memEvents.map((e) => [e.blockNumber, e.event.type])).toEqual([
+      [604, 'vault_trade'],
+      [605, 'vault_trade'],
+      [606, 'vault_paused'],
+    ]);
+  });
+
+  it('getAlphaVaultDetail computes accurate roi7dBps from <= cutoff7d baseline even when >200 newer snapshots exist, and guards emergencyExitAt when pendingRedeemShares is 0', async () => {
+    await seedBaseStateAndToken();
+
+    await db.insert(schema.alphaVaults).values({
+      deployment: 'v4',
+      address: VAULT_AI_QUAL,
+      name: 'High Freq Vault',
+      manager: MANAGER_AI,
+      operator: OPERATOR_AI,
+      isAiAgent: true,
+      managerSeedKntq: (1_000n * E18).toString(),
+      maxTokenWeightBps: 2500,
+      dailyDrawdownLimitBps: 1000,
+      minTokenAgeSec: 300,
+      tradingKntq: (6_000n * E18).toString(),
+      totalOpenCostBasisKntq: '0',
+      totalShares: (6_000n * E18).toString(),
+      managerShares: (1_000n * E18).toString(),
+      navPerShare: (132n * 10n ** 16n).toString(),
+      highWaterMarkNavPerShare: (132n * 10n ** 16n).toString(),
+      epochId: 10,
+      tradeCount: 215,
+      openPositionsCount: 0,
+      operatorPaused: false,
+      pendingDepositsKntq: '0',
+      pendingRedeemShares: '0',
+      managerFeeClaimable: '0',
+      peakNavPerShare: (132n * 10n ** 16n).toString(),
+      maxDrawdownBps: 0,
+      createdBlock: 100n,
+      createdAt: currentNow - 10 * DAY_SEC,
+      updatedBlock: 500n,
+      updatedAt: currentNow - 10,
+    });
+
+    // 1 baseline snapshot at now - 8d (nav = 1.10) + 210 newer snapshots within last 7d (latest = 1.32)
+    // Exact expected roi7dBps = ((1.32 - 1.10) / 1.10) * 10000 = +2000 bps
+    const snaps: schema.NewAlphaVaultSnapshotRow[] = [
+      {
+        deployment: 'v4',
+        vaultAddress: VAULT_AI_QUAL,
+        blockNumber: 100n,
+        logIndex: 0,
+        epochId: 0,
+        navPerShare: E18.toString(),
+        tradingKntq: (1_000n * E18).toString(),
+        totalOpenCostBasisKntq: '0',
+        tvlKntq: (1_000n * E18).toString(),
+        timestamp: currentNow - 10 * DAY_SEC,
+      },
+      {
+        deployment: 'v4',
+        vaultAddress: VAULT_AI_QUAL,
+        blockNumber: 150n,
+        logIndex: 0,
+        epochId: 1,
+        navPerShare: (110n * 10n ** 16n).toString(),
+        tradingKntq: (5_000n * E18).toString(),
+        totalOpenCostBasisKntq: '0',
+        tvlKntq: (5_000n * E18).toString(),
+        timestamp: currentNow - 8 * DAY_SEC,
+      },
+    ];
+    for (let i = 0; i < 210; i += 1) {
+      const navVal = i === 209 ? 132n * 10n ** 16n : 120n * 10n ** 16n;
+      snaps.push({
+        deployment: 'v4',
+        vaultAddress: VAULT_AI_QUAL,
+        blockNumber: BigInt(200 + i),
+        logIndex: 0,
+        epochId: 2,
+        navPerShare: navVal.toString(),
+        tradingKntq: (6_000n * E18).toString(),
+        totalOpenCostBasisKntq: '0',
+        tvlKntq: (6_000n * E18).toString(),
+        timestamp: currentNow - 5 * DAY_SEC + i * 1_000,
+      });
+    }
+    await db.insert(schema.alphaVaultSnapshots).values(snaps);
+
+    // Also test stale redeemRequestedAt with pendingRedeemShares === '0' -> emergencyExitAt must be 0
+    await db.insert(schema.alphaVaultRequests).values({
+      deployment: 'v4',
+      vaultAddress: VAULT_AI_QUAL,
+      account: ALICE,
+      shares: (100n * E18).toString(),
+      shareUnlockAt: currentNow - 100,
+      pendingDepositKntq: '0',
+      depositQueueOrder: null,
+      pendingRedeemShares: '0',
+      redeemRequestedAt: currentNow - ALPHA_VAULT_EMERGENCY_EXIT_SECONDS - 100,
+      redeemQueueOrder: null,
+      claimableRedeemKntq: '0',
+      updatedBlock: 400n,
+      updatedAt: currentNow - 100,
+    });
+
+    const detail = await repo.getAlphaVaultDetail(VAULT_AI_QUAL);
+    expect(detail).not.toBeNull();
+    expect(detail!.snapshots).toHaveLength(200);
+    expect(detail!.snapshots[0]!.blockNumber).toBe(210);
+    expect(detail!.snapshots[199]!.blockNumber).toBe(409);
+    expect(detail!.vault.roi7dBps).toBe(2000);
+
+    const list = await repo.listAlphaVaults({ type: 'all', sort: 'roi', limit: 50, offset: 0 });
+    expect(list.vaults[0]?.roi7dBps).toBe(2000);
+
+    const user = await repo.getAlphaVaultUserPositions(ALICE);
+    expect(user.positions[0]?.emergencyExitAt).toBe(0);
+    expect(user.positions[0]?.emergencyExitReady).toBe(false);
+  });
 });

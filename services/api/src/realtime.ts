@@ -372,16 +372,24 @@ export function createRealtimeBroadcaster(
         wsHub.getChannelSubscriberCount('vaults') > 0 || subscribedVaultAddresses.length > 0;
       const hasVaultReader = typeof repo.listRecentAlphaVaultEvents === 'function';
 
-      if (hasVaultReader && hasVaultSubscribers) {
-        const vaultBlockAdvanced =
-          lastVaultPolledBlock === null || stats.indexedBlock !== lastVaultPolledBlock;
-        if (!vaultsInitialized || vaultBlockAdvanced) {
+      if (!hasVaultSubscribers) {
+        vaultsInitialized = false;
+        lastVaultPolledBlock = null;
+      } else if (hasVaultReader) {
+        if (
+          vaultsInitialized &&
+          lastVaultPolledBlock !== null &&
+          stats.indexedBlock < lastVaultPolledBlock
+        ) {
+          // Reorg rollback: rewind cursor silently without re-querying or broadcasting stale rows.
+          lastVaultPolledBlock = stats.indexedBlock;
+        } else if (
+          !vaultsInitialized ||
+          lastVaultPolledBlock === null ||
+          stats.indexedBlock > lastVaultPolledBlock
+        ) {
           const sinceBlock =
-            vaultsInitialized &&
-            lastVaultPolledBlock !== null &&
-            stats.indexedBlock > lastVaultPolledBlock
-              ? lastVaultPolledBlock
-              : undefined;
+            vaultsInitialized && lastVaultPolledBlock !== null ? lastVaultPolledBlock : undefined;
           const recentVaultEvents = await repo.listRecentAlphaVaultEvents!(
             sinceBlock,
             MAX_EVENT_BATCH,

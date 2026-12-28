@@ -2587,25 +2587,47 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
       };
     }
 
-    const snapshotRows = query.deployment
-      ? await this.db
-          .select()
-          .from(alphaVaultSnapshots)
-          .where(eq(alphaVaultSnapshots.deployment, query.deployment))
-          .orderBy(asc(alphaVaultSnapshots.blockNumber), asc(alphaVaultSnapshots.logIndex))
-      : await this.db
-          .select()
-          .from(alphaVaultSnapshots)
-          .orderBy(asc(alphaVaultSnapshots.blockNumber), asc(alphaVaultSnapshots.logIndex));
+    const cutoff7d = nowSec - ALPHA_VAULT_SEVEN_DAYS_SEC;
+    const recentConditions: SQL[] = [gte(alphaVaultSnapshots.timestamp, cutoff7d)];
+    const baselineConditions: SQL[] = [lte(alphaVaultSnapshots.timestamp, cutoff7d)];
+    if (query.deployment) {
+      recentConditions.push(eq(alphaVaultSnapshots.deployment, query.deployment));
+      baselineConditions.push(eq(alphaVaultSnapshots.deployment, query.deployment));
+    }
 
-    const snapshotsByVault = groupAlphaVaultSnapshots(snapshotRows);
-    const allSummaries = vaultRows.map((row) =>
-      computeAlphaVaultSummary(
+    const [recentSnapshotRows, baselineSnapshotRows] = await Promise.all([
+      this.db
+        .select()
+        .from(alphaVaultSnapshots)
+        .where(and(...recentConditions))
+        .orderBy(asc(alphaVaultSnapshots.blockNumber), asc(alphaVaultSnapshots.logIndex)),
+      this.db
+        .selectDistinctOn([alphaVaultSnapshots.deployment, alphaVaultSnapshots.vaultAddress])
+        .from(alphaVaultSnapshots)
+        .where(and(...baselineConditions))
+        .orderBy(
+          asc(alphaVaultSnapshots.deployment),
+          asc(alphaVaultSnapshots.vaultAddress),
+          desc(alphaVaultSnapshots.blockNumber),
+          desc(alphaVaultSnapshots.logIndex),
+        ),
+    ]);
+
+    const snapshotsByVault = groupAlphaVaultSnapshots(recentSnapshotRows);
+    const baselineByVault = new Map<string, schema.AlphaVaultSnapshotRow>();
+    for (const snap of baselineSnapshotRows) {
+      baselineByVault.set(alphaVaultKey(snap.deployment, snap.vaultAddress), snap);
+    }
+
+    const allSummaries = vaultRows.map((row) => {
+      const key = alphaVaultKey(row.deployment, row.address);
+      return computeAlphaVaultSummary(
         row,
-        snapshotsByVault.get(alphaVaultKey(row.deployment, row.address)) ?? [],
+        snapshotsByVault.get(key) ?? [],
         nowSec,
-      ),
-    );
+        baselineByVault.get(key) ?? null,
+      );
+    });
 
     const kpi = computeHumansVsAiKpi(allSummaries);
     const filtered = filterAlphaVaultSummaries(allSummaries, typeFilter);
@@ -2640,14 +2662,14 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
     const vaultRow = pickAlphaVaultRow(matchedVaults);
     if (!vaultRow) return null;
 
-    const [positionRows, tradeRows, snapshotRows] = await Promise.all([
+    const [positionRows, tradeRows, recentSnapshotsDesc] = await Promise.all([
       this.db
         .select()
         .from(alphaVaultPositions)
         .where(
           and(
             eq(alphaVaultPositions.deployment, vaultRow.deployment),
-            eq(sql<string>`lower(${alphaVaultPositions.vaultAddress})`, addressLower),
+            eq(alphaVaultPositions.vaultAddress, vaultRow.address),
           ),
         ),
       this.db
@@ -2656,7 +2678,7 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
         .where(
           and(
             eq(alphaVaultTrades.deployment, vaultRow.deployment),
-            eq(sql<string>`lower(${alphaVaultTrades.vaultAddress})`, addressLower),
+            eq(alphaVaultTrades.vaultAddress, vaultRow.address),
           ),
         )
         .orderBy(desc(alphaVaultTrades.blockNumber), desc(alphaVaultTrades.logIndex))
@@ -2667,11 +2689,32 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
         .where(
           and(
             eq(alphaVaultSnapshots.deployment, vaultRow.deployment),
-            eq(sql<string>`lower(${alphaVaultSnapshots.vaultAddress})`, addressLower),
+            eq(alphaVaultSnapshots.vaultAddress, vaultRow.address),
           ),
         )
-        .orderBy(asc(alphaVaultSnapshots.blockNumber), asc(alphaVaultSnapshots.logIndex)),
+        .orderBy(desc(alphaVaultSnapshots.blockNumber), desc(alphaVaultSnapshots.logIndex))
+        .limit(ALPHA_VAULT_DETAIL_SNAPSHOT_LIMIT),
     ]);
+
+    const snapshotRows = [...recentSnapshotsDesc].reverse();
+    const cutoff7d = nowSec - ALPHA_VAULT_SEVEN_DAYS_SEC;
+    let baselineSnapshot: schema.AlphaVaultSnapshotRow | null = null;
+    const earliestLoaded = snapshotRows[0];
+    if (!earliestLoaded || Number(earliestLoaded.timestamp) > cutoff7d) {
+      const [priorRow] = await this.db
+        .select()
+        .from(alphaVaultSnapshots)
+        .where(
+          and(
+            eq(alphaVaultSnapshots.deployment, vaultRow.deployment),
+            eq(alphaVaultSnapshots.vaultAddress, vaultRow.address),
+            lte(alphaVaultSnapshots.timestamp, cutoff7d),
+          ),
+        )
+        .orderBy(desc(alphaVaultSnapshots.blockNumber), desc(alphaVaultSnapshots.logIndex))
+        .limit(1);
+      baselineSnapshot = priorRow ?? null;
+    }
 
     const tokenAddrLowers = new Set<string>();
     for (const pos of positionRows) tokenAddrLowers.add(pos.token.toLowerCase());
@@ -2699,6 +2742,7 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
       snapshotRows,
       tokenMetaMap,
       nowSec,
+      baselineSnapshot,
     );
   }
 
@@ -2767,7 +2811,7 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
             .select()
             .from(alphaVaultTrades)
             .where(gt(alphaVaultTrades.blockNumber, BigInt(sinceBlock)))
-            .orderBy(asc(alphaVaultTrades.blockNumber), asc(alphaVaultTrades.logIndex))
+            .orderBy(desc(alphaVaultTrades.blockNumber), desc(alphaVaultTrades.logIndex))
             .limit(safeLimit)
         : this.db
             .select()
@@ -2786,7 +2830,7 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
                 gt(indexedEvents.blockNumber, BigInt(sinceBlock)),
               ),
             )
-            .orderBy(asc(indexedEvents.blockNumber), asc(indexedEvents.logIndex))
+            .orderBy(desc(indexedEvents.blockNumber), desc(indexedEvents.logIndex))
             .limit(safeLimit)
         : this.db
             .select()
@@ -2809,7 +2853,7 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
       }
     }
 
-    return mergeAlphaVaultWsEvents(tradeRows, eventRows, symbolMap, sinceBlock !== undefined, safeLimit);
+    return mergeAlphaVaultWsEvents(tradeRows, eventRows, symbolMap, safeLimit);
   }
 }
 
@@ -4001,7 +4045,7 @@ export class InMemoryApiRepository implements PourApiRepository {
     }
 
     return Promise.resolve(
-      mergeAlphaVaultWsEvents(tradeRows, eventRows, symbolMap, sinceBlock !== undefined, safeLimit),
+      mergeAlphaVaultWsEvents(tradeRows, eventRows, symbolMap, safeLimit),
     );
   }
 }
@@ -4496,6 +4540,7 @@ function computeAlphaVaultSummary(
   row: schema.AlphaVaultRow,
   snapshotsAsc: readonly schema.AlphaVaultSnapshotRow[],
   nowSec: number,
+  baselineSnapshot?: schema.AlphaVaultSnapshotRow | null,
 ): AlphaVaultSummary {
   const tradingKntq = BigInt(row.tradingKntq);
   const totalOpenCostBasisKntq = BigInt(row.totalOpenCostBasisKntq);
@@ -4510,12 +4555,15 @@ function computeAlphaVaultSummary(
       : Number(((navPerShare - ALPHA_VAULT_NAV_PRECISION) * 10_000n) / ALPHA_VAULT_NAV_PRECISION);
 
   const cutoff7d = nowSec - ALPHA_VAULT_SEVEN_DAYS_SEC;
-  let priorNav: bigint | null = null;
-  for (const snap of snapshotsAsc) {
-    if (Number(snap.timestamp) <= cutoff7d) {
-      priorNav = BigInt(snap.navPerShare);
-    } else {
-      break;
+  let priorNav: bigint | null =
+    baselineSnapshot != null ? BigInt(baselineSnapshot.navPerShare) : null;
+  if (priorNav === null) {
+    for (const snap of snapshotsAsc) {
+      if (Number(snap.timestamp) <= cutoff7d) {
+        priorNav = BigInt(snap.navPerShare);
+      } else {
+        break;
+      }
     }
   }
   const baseNav =
@@ -4599,13 +4647,13 @@ function computeHumansVsAiKpi(allSummaries: readonly AlphaVaultSummary[]): Alpha
     minTrades: ALPHA_VAULT_KPI_MIN_TRADES,
     ai: {
       qualifiedCount: aiCount,
-      avgRoi7dBps: aiCount > 0 ? Math.round(aiRoiSum / aiCount) : 0,
+      avgRoi7dBps: aiCount > 0 ? Math.round(aiRoiSum / aiCount) || 0 : 0,
       totalTvlKntq: aiTvl.toString(),
       totalTrades: aiTrades,
     },
     human: {
       qualifiedCount: humanCount,
-      avgRoi7dBps: humanCount > 0 ? Math.round(humanRoiSum / humanCount) : 0,
+      avgRoi7dBps: humanCount > 0 ? Math.round(humanRoiSum / humanCount) || 0 : 0,
       totalTvlKntq: humanTvl.toString(),
       totalTrades: humanTrades,
     },
@@ -4663,8 +4711,9 @@ function buildAlphaVaultDetailResponse(
   snapshotsAsc: readonly schema.AlphaVaultSnapshotRow[],
   tokenMetaMap: ReadonlyMap<string, { readonly symbol: string; readonly name: string }>,
   nowSec: number,
+  baselineSnapshot?: schema.AlphaVaultSnapshotRow | null,
 ): AlphaVaultDetailResponse {
-  const vault = computeAlphaVaultSummary(vaultRow, snapshotsAsc, nowSec);
+  const vault = computeAlphaVaultSummary(vaultRow, snapshotsAsc, nowSec, baselineSnapshot);
   const tvlKntq = BigInt(vault.tvlKntq);
 
   const positions: AlphaVaultPosition[] = positionRows
@@ -4784,7 +4833,9 @@ function buildAlphaVaultUserResponse(
         ? Number(req.redeemRequestedAt)
         : 0;
     const emergencyExitAt =
-      redeemRequestedAt > 0 ? redeemRequestedAt + ALPHA_VAULT_EMERGENCY_EXIT_SECONDS : 0;
+      pendingRedeemShares > 0n && redeemRequestedAt > 0
+        ? redeemRequestedAt + ALPHA_VAULT_EMERGENCY_EXIT_SECONDS
+        : 0;
     const emergencyExitReady =
       pendingRedeemShares > 0n && redeemRequestedAt > 0 && nowSec >= emergencyExitAt;
 
@@ -4909,7 +4960,6 @@ function mergeAlphaVaultWsEvents(
   tradeRows: readonly schema.AlphaVaultTradeRow[],
   indexedEventRows: readonly schema.IndexedEventRow[],
   symbolMap: ReadonlyMap<string, string>,
-  hasSinceBlock: boolean,
   safeLimit: number,
 ): AlphaVaultWsEventRecord[] {
   const merged: AlphaVaultWsEventRecord[] = [];
@@ -4949,9 +4999,8 @@ function mergeAlphaVaultWsEvents(
   }
 
   merged.sort(
-    (a, b) => a.blockNumber - b.blockNumber || a.logIndex - b.logIndex || a.id.localeCompare(b.id),
+    (a, b) => b.blockNumber - a.blockNumber || b.logIndex - a.logIndex || b.id.localeCompare(a.id),
   );
 
-  if (merged.length <= safeLimit) return merged;
-  return hasSinceBlock ? merged.slice(0, safeLimit) : merged.slice(-safeLimit);
+  return merged.slice(0, safeLimit).reverse();
 }
