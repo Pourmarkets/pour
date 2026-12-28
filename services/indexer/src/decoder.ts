@@ -5,6 +5,8 @@ import {
   LAUNCH_FACTORY_ABI,
   LAUNCH_HOOK_ABI,
   POOL_MANAGER_ABI,
+  POUR_ALPHA_VAULT_ABI,
+  POUR_ALPHA_VAULT_FACTORY_ABI,
   POUR_BUYBACK_VAULT_ABI,
   POUR_PREDICT_ABI,
   REFERRAL_VAULT_ABI,
@@ -25,6 +27,8 @@ export interface DecoderContracts {
   readonly zapRouter?: Address | null;
   readonly hardAssetFiller?: Address | null;
   readonly pourPredict?: Address | null;
+  readonly pourAlphaVaultFactory?: Address | null;
+  readonly alphaVaults?: ReadonlySet<Address>;
 }
 
 export interface RawRpcLog {
@@ -578,6 +582,129 @@ export type DecodedPourEvent = EventEnvelope &
           readonly amountKntq: bigint;
         };
       }
+    | {
+        readonly kind: 'VaultCreated';
+        readonly args: {
+          readonly vault: Address;
+          readonly manager: Address;
+          readonly operator: Address;
+          readonly isAiAgent: boolean;
+          readonly name: string;
+          readonly managerSeedKntq: bigint;
+          readonly maxTokenWeightBps: number;
+          readonly dailyDrawdownLimitBps: number;
+          readonly minTokenAgeSec: number;
+        };
+      }
+    | {
+        readonly kind: 'DepositRequested';
+        readonly args: {
+          readonly user: Address;
+          readonly amount: bigint;
+          readonly totalPending: bigint;
+        };
+      }
+    | {
+        readonly kind: 'DepositCancelled';
+        readonly args: {
+          readonly user: Address;
+          readonly amount: bigint;
+        };
+      }
+    | {
+        readonly kind: 'RedeemRequested';
+        readonly args: {
+          readonly user: Address;
+          readonly shares: bigint;
+          readonly totalPendingShares: bigint;
+        };
+      }
+    | {
+        readonly kind: 'RedeemCancelled';
+        readonly args: {
+          readonly user: Address;
+          readonly shares: bigint;
+        };
+      }
+    | {
+        readonly kind: 'EpochSettled';
+        readonly args: {
+          readonly epochId: bigint;
+          readonly navPerShare: bigint;
+          readonly highWaterMarkNavPerShare: bigint;
+          readonly tradingKntq: bigint;
+          readonly totalShares: bigint;
+          readonly managerFeeKntq: bigint;
+          readonly burnFeeKntq: bigint;
+          readonly depositsFilledKntq: bigint;
+          readonly redemptionsFilledKntq: bigint;
+        };
+      }
+    | {
+        readonly kind: 'RedeemClaimed';
+        readonly args: {
+          readonly user: Address;
+          readonly kntqOut: bigint;
+        };
+      }
+    | {
+        readonly kind: 'ManagerFeesClaimed';
+        readonly args: {
+          readonly manager: Address;
+          readonly kntqOut: bigint;
+        };
+      }
+    | {
+        readonly kind: 'EmergencyProRataRedeemed';
+        readonly args: {
+          readonly user: Address;
+          readonly sharesBurned: bigint;
+          readonly kntqOut: bigint;
+          readonly positionsSliced: bigint;
+        };
+      }
+    | {
+        readonly kind: 'OperatorPausedByDrawdown';
+        readonly args: {
+          readonly dayStartEquityKntq: bigint;
+          readonly currentBookEquityKntq: bigint;
+          readonly dailyDrawdownLimitBps: number;
+        };
+      }
+    | {
+        readonly kind: 'VaultTradeExecuted';
+        readonly args: {
+          readonly caller: Address;
+          readonly token: Address;
+          readonly isBuy: boolean;
+          readonly amountIn: bigint;
+          readonly amountOut: bigint;
+          readonly tradingKntqAfter: bigint;
+          readonly openPositionsCount: number;
+        };
+      }
+    | {
+        readonly kind: 'DividendsHarvested';
+        readonly args: {
+          readonly token: Address;
+          readonly kntqHarvested: bigint;
+          readonly tradingKntqAfter: bigint;
+        };
+      }
+    | {
+        readonly kind: 'OperatorUpdated';
+        readonly args: {
+          readonly oldOperator: Address;
+          readonly newOperator: Address;
+        };
+      }
+    | {
+        readonly kind: 'OperatorResumed';
+        readonly args: {
+          readonly manager: Address;
+          readonly resetEquityKntq: bigint;
+        };
+      }
   );
 
 type ContractRole =
@@ -591,7 +718,9 @@ type ContractRole =
   | 'dailyArena'
   | 'pourBuybackVault'
   | 'hardAssetFiller'
-  | 'pourPredict';
+  | 'pourPredict'
+  | 'pourAlphaVaultFactory'
+  | 'alphaVault';
 
 function resolveRole(address: Address, contracts: DecoderContracts): ContractRole | null {
   const normalized = getAddress(address);
@@ -606,6 +735,10 @@ function resolveRole(address: Address, contracts: DecoderContracts): ContractRol
   if (contracts.pourBuybackVault && normalized === getAddress(contracts.pourBuybackVault)) return 'pourBuybackVault';
   if (contracts.hardAssetFiller && normalized === getAddress(contracts.hardAssetFiller)) return 'hardAssetFiller';
   if (contracts.pourPredict && normalized === getAddress(contracts.pourPredict)) return 'pourPredict';
+  if (contracts.pourAlphaVaultFactory && normalized === getAddress(contracts.pourAlphaVaultFactory)) {
+    return 'pourAlphaVaultFactory';
+  }
+  if (contracts.alphaVaults?.has(normalized)) return 'alphaVault';
   return null;
 }
 
@@ -631,6 +764,14 @@ export function getWatchedAddresses(contracts: DecoderContracts): Address[] {
   }
   if (contracts.pourPredict) {
     unique.add(getAddress(contracts.pourPredict));
+  }
+  if (contracts.pourAlphaVaultFactory) {
+    unique.add(getAddress(contracts.pourAlphaVaultFactory));
+  }
+  if (contracts.alphaVaults) {
+    for (const vault of contracts.alphaVaults) {
+      unique.add(getAddress(vault));
+    }
   }
   return [...unique];
 }
@@ -1418,6 +1559,170 @@ export function decodePourLog(
             args: {
               recipient: getAddress(d.args.recipient as Address),
               amountKntq: d.args.amountKntq as bigint,
+            },
+          };
+        default:
+          return null;
+      }
+    }
+
+    case 'pourAlphaVaultFactory': {
+      const d = tryDecode(POUR_ALPHA_VAULT_FACTORY_ABI, log);
+      if (!d || d.eventName !== 'VaultCreated') return null;
+      return {
+        ...envelope,
+        kind: 'VaultCreated',
+        args: {
+          vault: getAddress(d.args.vault as Address),
+          manager: getAddress(d.args.manager as Address),
+          operator: getAddress(d.args.operator as Address),
+          isAiAgent: Boolean(d.args.isAiAgent),
+          name: String(d.args.name),
+          managerSeedKntq: d.args.managerSeedKntq as bigint,
+          maxTokenWeightBps: Number(d.args.maxTokenWeightBps),
+          dailyDrawdownLimitBps: Number(d.args.dailyDrawdownLimitBps),
+          minTokenAgeSec: Number(d.args.minTokenAgeSec),
+        },
+      };
+    }
+
+    case 'alphaVault': {
+      const d = tryDecode(POUR_ALPHA_VAULT_ABI, log);
+      if (!d) return null;
+      switch (d.eventName) {
+        case 'DepositRequested':
+          return {
+            ...envelope,
+            kind: 'DepositRequested',
+            args: {
+              user: getAddress(d.args.user as Address),
+              amount: d.args.amount as bigint,
+              totalPending: d.args.totalPending as bigint,
+            },
+          };
+        case 'DepositCancelled':
+          return {
+            ...envelope,
+            kind: 'DepositCancelled',
+            args: {
+              user: getAddress(d.args.user as Address),
+              amount: d.args.amount as bigint,
+            },
+          };
+        case 'RedeemRequested':
+          return {
+            ...envelope,
+            kind: 'RedeemRequested',
+            args: {
+              user: getAddress(d.args.user as Address),
+              shares: d.args.shares as bigint,
+              totalPendingShares: d.args.totalPendingShares as bigint,
+            },
+          };
+        case 'RedeemCancelled':
+          return {
+            ...envelope,
+            kind: 'RedeemCancelled',
+            args: {
+              user: getAddress(d.args.user as Address),
+              shares: d.args.shares as bigint,
+            },
+          };
+        case 'EpochSettled':
+          return {
+            ...envelope,
+            kind: 'EpochSettled',
+            args: {
+              epochId: d.args.epochId as bigint,
+              navPerShare: d.args.navPerShare as bigint,
+              highWaterMarkNavPerShare: d.args.highWaterMarkNavPerShare as bigint,
+              tradingKntq: d.args.tradingKntq as bigint,
+              totalShares: d.args.totalShares as bigint,
+              managerFeeKntq: d.args.managerFeeKntq as bigint,
+              burnFeeKntq: d.args.burnFeeKntq as bigint,
+              depositsFilledKntq: d.args.depositsFilledKntq as bigint,
+              redemptionsFilledKntq: d.args.redemptionsFilledKntq as bigint,
+            },
+          };
+        case 'RedeemClaimed':
+          return {
+            ...envelope,
+            kind: 'RedeemClaimed',
+            args: {
+              user: getAddress(d.args.user as Address),
+              kntqOut: d.args.kntqOut as bigint,
+            },
+          };
+        case 'ManagerFeesClaimed':
+          return {
+            ...envelope,
+            kind: 'ManagerFeesClaimed',
+            args: {
+              manager: getAddress(d.args.manager as Address),
+              kntqOut: d.args.kntqOut as bigint,
+            },
+          };
+        case 'EmergencyProRataRedeemed':
+          return {
+            ...envelope,
+            kind: 'EmergencyProRataRedeemed',
+            args: {
+              user: getAddress(d.args.user as Address),
+              sharesBurned: d.args.sharesBurned as bigint,
+              kntqOut: d.args.kntqOut as bigint,
+              positionsSliced: d.args.positionsSliced as bigint,
+            },
+          };
+        case 'OperatorPausedByDrawdown':
+          return {
+            ...envelope,
+            kind: 'OperatorPausedByDrawdown',
+            args: {
+              dayStartEquityKntq: d.args.dayStartEquityKntq as bigint,
+              currentBookEquityKntq: d.args.currentBookEquityKntq as bigint,
+              dailyDrawdownLimitBps: Number(d.args.dailyDrawdownLimitBps),
+            },
+          };
+        case 'VaultTradeExecuted':
+          return {
+            ...envelope,
+            kind: 'VaultTradeExecuted',
+            args: {
+              caller: getAddress(d.args.caller as Address),
+              token: getAddress(d.args.token as Address),
+              isBuy: Boolean(d.args.isBuy),
+              amountIn: d.args.amountIn as bigint,
+              amountOut: d.args.amountOut as bigint,
+              tradingKntqAfter: d.args.tradingKntqAfter as bigint,
+              openPositionsCount: Number(d.args.openPositionsCount),
+            },
+          };
+        case 'DividendsHarvested':
+          return {
+            ...envelope,
+            kind: 'DividendsHarvested',
+            args: {
+              token: getAddress(d.args.token as Address),
+              kntqHarvested: d.args.kntqHarvested as bigint,
+              tradingKntqAfter: d.args.tradingKntqAfter as bigint,
+            },
+          };
+        case 'OperatorUpdated':
+          return {
+            ...envelope,
+            kind: 'OperatorUpdated',
+            args: {
+              oldOperator: getAddress(d.args.oldOperator as Address),
+              newOperator: getAddress(d.args.newOperator as Address),
+            },
+          };
+        case 'OperatorResumed':
+          return {
+            ...envelope,
+            kind: 'OperatorResumed',
+            args: {
+              manager: getAddress(d.args.manager as Address),
+              resetEquityKntq: d.args.resetEquityKntq as bigint,
             },
           };
         default:

@@ -1,4 +1,5 @@
 import {
+  ALPHA_VAULT_LOCKUP_SECONDS,
   DEFAULT_DEPLOYMENT_ID,
   EPOCH_DURATION,
   CHALLENGE_WINDOW,
@@ -15,6 +16,8 @@ import {
   computeEffectiveFeeBps,
   computeReferrerScore,
   computeTokenScore,
+  computeVaultCapacityRemaining,
+  computeVaultNavPerShare,
   type FreshnessState,
 } from '@pour/shared';
 import { and, asc, desc, eq, gt, gte, inArray, lt, lte, ne, or, sql } from 'drizzle-orm';
@@ -36,6 +39,11 @@ import {
 } from './candles.js';
 import * as schema from './db/schema.js';
 import {
+  alphaVaultPositions,
+  alphaVaultRequests,
+  alphaVaults,
+  alphaVaultSnapshots,
+  alphaVaultTrades,
   candles1m,
   ctoApplications,
   dailyArenaEntries,
@@ -425,10 +433,98 @@ export interface PredictClaimRecord {
   logIndex: number;
 }
 
+export interface AlphaVaultRecord {
+  deployment: string;
+  address: Address;
+  name: string;
+  manager: Address;
+  operator: Address;
+  isAiAgent: boolean;
+  managerSeedKntq: string;
+  maxTokenWeightBps: number;
+  dailyDrawdownLimitBps: number;
+  minTokenAgeSec: number;
+  tradingKntq: string;
+  totalOpenCostBasisKntq: string;
+  totalShares: string;
+  managerShares: string;
+  navPerShare: string;
+  highWaterMarkNavPerShare: string;
+  epochId: number;
+  tradeCount: number;
+  openPositionsCount: number;
+  operatorPaused: boolean;
+  pendingDepositsKntq: string;
+  pendingRedeemShares: string;
+  managerFeeClaimable: string;
+  peakNavPerShare: string;
+  maxDrawdownBps: number;
+  createdBlock: bigint;
+  createdAt: number;
+  updatedBlock: bigint;
+  updatedAt: number;
+}
+
+export interface AlphaVaultPositionRecord {
+  deployment: string;
+  vaultAddress: Address;
+  token: Address;
+  tokenBalance: string;
+  costBasisKntq: string;
+  updatedBlock: bigint;
+  updatedAt: number;
+}
+
+export interface AlphaVaultTradeRecord {
+  deployment: string;
+  txHash: Hex;
+  logIndex: number;
+  vaultAddress: Address;
+  caller: Address;
+  token: Address;
+  isBuy: boolean;
+  amountIn: string;
+  amountOut: string;
+  tradingKntqAfter: string;
+  openPositionsCount: number;
+  blockNumber: bigint;
+  timestamp: number;
+}
+
+export interface AlphaVaultRequestRecord {
+  deployment: string;
+  vaultAddress: Address;
+  account: Address;
+  shares: string;
+  shareUnlockAt: number;
+  pendingDepositKntq: string;
+  depositQueueOrder: bigint | null;
+  pendingRedeemShares: string;
+  redeemRequestedAt: number | null;
+  redeemQueueOrder: bigint | null;
+  claimableRedeemKntq: string;
+  updatedBlock: bigint;
+  updatedAt: number;
+}
+
+export interface AlphaVaultSnapshotRecord {
+  deployment: string;
+  vaultAddress: Address;
+  blockNumber: bigint;
+  logIndex: number;
+  epochId: number;
+  navPerShare: string;
+  tradingKntq: string;
+  totalOpenCostBasisKntq: string;
+  tvlKntq: string;
+  timestamp: number;
+}
+
 export interface IndexerStore {
   getState(): Promise<IndexerStateSnapshot | null>;
   getCursor(deploymentId?: string): Promise<DeploymentCursor | null>;
   getKnownPoolIds?(deploymentId?: string): Promise<ReadonlySet<Hex>>;
+  getKnownAlphaVaults?(deploymentId?: string): Promise<ReadonlySet<Address>>;
   getBlock(blockNumber: bigint): Promise<IndexedBlockRecord | null>;
   getRecentBlocksAtOrBefore?(blockNumber: bigint, limit: number): Promise<readonly IndexedBlockRecord[]>;
   getEarliestBlockNumber(): Promise<bigint | null>;
@@ -507,6 +603,29 @@ function resolveEventTokenAddress(
   }
 }
 
+function resolveEventAlphaVaultAddress(event: DecodedPourEvent): Address | null {
+  switch (event.kind) {
+    case 'VaultCreated':
+      return getAddress(event.args.vault);
+    case 'DepositRequested':
+    case 'DepositCancelled':
+    case 'RedeemRequested':
+    case 'RedeemCancelled':
+    case 'EpochSettled':
+    case 'RedeemClaimed':
+    case 'ManagerFeesClaimed':
+    case 'EmergencyProRataRedeemed':
+    case 'OperatorPausedByDrawdown':
+    case 'VaultTradeExecuted':
+    case 'DividendsHarvested':
+    case 'OperatorUpdated':
+    case 'OperatorResumed':
+      return getAddress(event.address);
+    default:
+      return null;
+  }
+}
+
 function extractEventIndexMeta(
   event: DecodedPourEvent,
   poolToToken: ReadonlyMap<Hex, Address>,
@@ -516,8 +635,10 @@ function extractEventIndexMeta(
   readonly epoch: string | null;
   readonly rolloverEpoch: string | null;
   readonly predictMarketId: string | null;
+  readonly alphaVaultAddress: Address | null;
 } {
   const tokenAddress = resolveEventTokenAddress(event, poolToToken);
+  const alphaVaultAddress = resolveEventAlphaVaultAddress(event);
   let handleHash: Hex | null = null;
   let epoch: string | null = null;
   let rolloverEpoch: string | null = null;
@@ -564,7 +685,7 @@ function extractEventIndexMeta(
       break;
   }
 
-  return { tokenAddress, handleHash, epoch, rolloverEpoch, predictMarketId };
+  return { tokenAddress, handleHash, epoch, rolloverEpoch, predictMarketId, alphaVaultAddress };
 }
 
 function getQuotePrice(
@@ -2417,17 +2538,499 @@ function extractPredictChildRecords(
   return { newBets, newCheckpoints, newClaims };
 }
 
+const ALPHA_VAULT_VIRTUAL_SHARES = 1_000n;
+const ALPHA_VAULT_VIRTUAL_ASSETS = 1_000n;
+const ALPHA_VAULT_MAX_SETTLE_BATCH = 50;
+
+function alphaVaultMapKey(deployment: string, vaultAddress: Address): string {
+  return `${deployment}:${vaultAddress}`;
+}
+
+interface ReducedAlphaVaultResult {
+  readonly vault: AlphaVaultRecord;
+  readonly positions: AlphaVaultPositionRecord[];
+  readonly trades: AlphaVaultTradeRecord[];
+  readonly requests: AlphaVaultRequestRecord[];
+  readonly snapshots: AlphaVaultSnapshotRecord[];
+}
+
+function reduceAlphaVaultEvents(
+  deploymentId: string,
+  events: readonly DecodedPourEvent[],
+): ReducedAlphaVaultResult | null {
+  const sorted = [...events].sort(compareEvents);
+  const createEvent = sorted.find(
+    (ev): ev is Extract<DecodedPourEvent, { kind: 'VaultCreated' }> => ev.kind === 'VaultCreated',
+  );
+  if (!createEvent) return null;
+
+  const vaultAddress = getAddress(createEvent.args.vault);
+  const manager = getAddress(createEvent.args.manager);
+  let operator = getAddress(createEvent.args.operator);
+  const seed = createEvent.args.managerSeedKntq;
+  let tradingKntq = seed;
+  let totalShares = seed;
+  let navPerShare = computeVaultNavPerShare(tradingKntq, totalShares);
+  let highWaterMarkNavPerShare = navPerShare;
+  let peakNavPerShare = navPerShare;
+  let maxDrawdownBps = 0;
+  let epochId = 0;
+  let tradeCount = 0;
+  let openPositionsCount = 0;
+  let operatorPaused = false;
+  let managerFeeClaimable = 0n;
+  let updatedBlock = createEvent.blockNumber;
+  let updatedAt = createEvent.blockTimestamp;
+
+  const positions = new Map<
+    Address,
+    { tokenBalance: bigint; costBasisKntq: bigint; updatedBlock: bigint; updatedAt: number }
+  >();
+  const trades: AlphaVaultTradeRecord[] = [];
+  const snapshots: AlphaVaultSnapshotRecord[] = [];
+  const reqs = new Map<
+    Address,
+    {
+      shares: bigint;
+      shareUnlockAt: number;
+      pendingDepositKntq: bigint;
+      pendingRedeemShares: bigint;
+      redeemRequestedAt: number | null;
+      claimableRedeemKntq: bigint;
+      updatedBlock: bigint;
+      updatedAt: number;
+    }
+  >();
+
+  const depositQueue: Address[] = [];
+  let depositHead = 0;
+  const inDepositQueue = new Set<Address>();
+  const redeemQueue: Address[] = [];
+  let redeemHead = 0;
+  const inRedeemQueue = new Set<Address>();
+
+  const ensureReq = (account: Address, blockNumber: bigint, timestamp: number) => {
+    let row = reqs.get(account);
+    if (!row) {
+      row = {
+        shares: 0n,
+        shareUnlockAt: 0,
+        pendingDepositKntq: 0n,
+        pendingRedeemShares: 0n,
+        redeemRequestedAt: null,
+        claimableRedeemKntq: 0n,
+        updatedBlock: blockNumber,
+        updatedAt: timestamp,
+      };
+      reqs.set(account, row);
+    }
+    return row;
+  };
+
+  const sumOpenCostBasis = (): bigint => {
+    let sum = 0n;
+    for (const pos of positions.values()) {
+      sum += pos.costBasisKntq;
+    }
+    return sum;
+  };
+
+  const updateDrawdown = (nav: bigint): void => {
+    if (nav > peakNavPerShare) {
+      peakNavPerShare = nav;
+    }
+    if (peakNavPerShare > nav) {
+      const dd = Number(((peakNavPerShare - nav) * 10_000n) / peakNavPerShare);
+      const clamped = dd > 10_000 ? 10_000 : dd;
+      if (clamped > maxDrawdownBps) {
+        maxDrawdownBps = clamped;
+      }
+    }
+  };
+
+  const pushSnapshot = (blockNumber: bigint, logIndex: number, timestamp: number): void => {
+    const costBasis = sumOpenCostBasis();
+    const tvlKntq = tradingKntq + costBasis;
+    snapshots.push({
+      deployment: deploymentId,
+      vaultAddress,
+      blockNumber,
+      logIndex,
+      epochId,
+      navPerShare: navPerShare.toString(),
+      tradingKntq: tradingKntq.toString(),
+      totalOpenCostBasisKntq: costBasis.toString(),
+      tvlKntq: tvlKntq.toString(),
+      timestamp,
+    });
+  };
+
+  // Seed manager position matching PourAlphaVault.initialize.
+  const managerReq = ensureReq(manager, createEvent.blockNumber, createEvent.blockTimestamp);
+  managerReq.shares = totalShares;
+  managerReq.shareUnlockAt = createEvent.blockTimestamp + ALPHA_VAULT_LOCKUP_SECONDS;
+  pushSnapshot(createEvent.blockNumber, createEvent.logIndex, createEvent.blockTimestamp);
+
+  for (const ev of sorted) {
+    if (ev.kind === 'VaultCreated') continue;
+    updatedBlock = ev.blockNumber;
+    updatedAt = ev.blockTimestamp;
+
+    switch (ev.kind) {
+      case 'DepositRequested': {
+        const user = getAddress(ev.args.user);
+        const req = ensureReq(user, ev.blockNumber, ev.blockTimestamp);
+        req.pendingDepositKntq = ev.args.totalPending;
+        req.updatedBlock = ev.blockNumber;
+        req.updatedAt = ev.blockTimestamp;
+        if (!inDepositQueue.has(user)) {
+          inDepositQueue.add(user);
+          depositQueue.push(user);
+        }
+        break;
+      }
+      case 'DepositCancelled': {
+        const user = getAddress(ev.args.user);
+        const req = ensureReq(user, ev.blockNumber, ev.blockTimestamp);
+        req.pendingDepositKntq = 0n;
+        req.updatedBlock = ev.blockNumber;
+        req.updatedAt = ev.blockTimestamp;
+        // _inDepositQueue intentionally remains true until popped, matching PourAlphaVault.cancelDeposit.
+        break;
+      }
+      case 'RedeemRequested': {
+        const user = getAddress(ev.args.user);
+        const req = ensureReq(user, ev.blockNumber, ev.blockTimestamp);
+        req.shares = req.shares > ev.args.shares ? req.shares - ev.args.shares : 0n;
+        if (req.pendingRedeemShares === 0n) {
+          req.redeemRequestedAt = ev.blockTimestamp;
+        }
+        req.pendingRedeemShares = ev.args.totalPendingShares;
+        req.updatedBlock = ev.blockNumber;
+        req.updatedAt = ev.blockTimestamp;
+        if (!inRedeemQueue.has(user)) {
+          inRedeemQueue.add(user);
+          redeemQueue.push(user);
+        }
+        break;
+      }
+      case 'RedeemCancelled': {
+        const user = getAddress(ev.args.user);
+        const req = ensureReq(user, ev.blockNumber, ev.blockTimestamp);
+        req.pendingRedeemShares = 0n;
+        req.redeemRequestedAt = null;
+        req.shares += ev.args.shares;
+        req.updatedBlock = ev.blockNumber;
+        req.updatedAt = ev.blockTimestamp;
+        break;
+      }
+      case 'EpochSettled': {
+        const totalFee = ev.args.managerFeeKntq + ev.args.burnFeeKntq;
+        tradingKntq = tradingKntq > totalFee ? tradingKntq - totalFee : 0n;
+        managerFeeClaimable += ev.args.managerFeeKntq;
+
+        // 1. Replay FIFO redeem queue (up to MAX_SETTLE_BATCH = 50).
+        const redeemRemaining = redeemQueue.length - redeemHead;
+        const redeemToVisit =
+          redeemRemaining > ALPHA_VAULT_MAX_SETTLE_BATCH ? ALPHA_VAULT_MAX_SETTLE_BATCH : redeemRemaining;
+        for (let i = 0; i < redeemToVisit; i += 1) {
+          const user = redeemQueue[redeemHead + i]!;
+          const req = ensureReq(user, ev.blockNumber, ev.blockTimestamp);
+          const shares = req.pendingRedeemShares;
+          if (shares > 0n) {
+            const totalBefore = totalShares;
+            let kntqOut =
+              (shares * (tradingKntq + ALPHA_VAULT_VIRTUAL_ASSETS)) / (totalBefore + ALPHA_VAULT_VIRTUAL_SHARES);
+            if (kntqOut > tradingKntq) {
+              kntqOut = tradingKntq;
+            }
+            totalShares = totalBefore > shares ? totalBefore - shares : 0n;
+            tradingKntq -= kntqOut;
+            req.claimableRedeemKntq += kntqOut;
+            req.pendingRedeemShares = 0n;
+            req.redeemRequestedAt = null;
+            req.updatedBlock = ev.blockNumber;
+            req.updatedAt = ev.blockTimestamp;
+          }
+          inRedeemQueue.delete(user);
+        }
+        redeemHead += redeemToVisit;
+
+        // 2. Replay FIFO deposit queue enforcing 10x cap against active manager shares only.
+        const depositRemaining = depositQueue.length - depositHead;
+        const depositToVisit =
+          depositRemaining > ALPHA_VAULT_MAX_SETTLE_BATCH ? ALPHA_VAULT_MAX_SETTLE_BATCH : depositRemaining;
+        for (let i = 0; i < depositToVisit; i += 1) {
+          const user = depositQueue[depositHead + i]!;
+          const req = ensureReq(user, ev.blockNumber, ev.blockTimestamp);
+          const pending = req.pendingDepositKntq;
+          if (pending === 0n) {
+            inDepositQueue.delete(user);
+            continue;
+          }
+
+          let fillAmount = pending;
+          if (user !== manager) {
+            const activeManagerShares = reqs.get(manager)?.shares ?? 0n;
+            const cap = computeVaultCapacityRemaining(tradingKntq, totalShares, activeManagerShares);
+            if (fillAmount > cap.remainingCapacityKntq) {
+              fillAmount = cap.remainingCapacityKntq;
+            }
+          }
+
+          if (fillAmount > 0n) {
+            const minted =
+              (fillAmount * (totalShares + ALPHA_VAULT_VIRTUAL_SHARES)) / (tradingKntq + ALPHA_VAULT_VIRTUAL_ASSETS);
+            req.shares += minted;
+            totalShares += minted;
+            tradingKntq += fillAmount;
+            req.pendingDepositKntq = pending - fillAmount;
+            req.shareUnlockAt = ev.blockTimestamp + ALPHA_VAULT_LOCKUP_SECONDS;
+            req.updatedBlock = ev.blockNumber;
+            req.updatedAt = ev.blockTimestamp;
+          }
+
+          if (req.pendingDepositKntq === 0n) {
+            inDepositQueue.delete(user);
+          } else {
+            depositQueue.push(user);
+          }
+        }
+        depositHead += depositToVisit;
+
+        // 3. Anchor authoritative settlement fields from event.
+        epochId = Number(ev.args.epochId);
+        tradingKntq = ev.args.tradingKntq;
+        totalShares = ev.args.totalShares;
+        navPerShare = ev.args.navPerShare;
+        highWaterMarkNavPerShare = ev.args.highWaterMarkNavPerShare;
+        updateDrawdown(navPerShare);
+        pushSnapshot(ev.blockNumber, ev.logIndex, ev.blockTimestamp);
+        break;
+      }
+      case 'RedeemClaimed': {
+        const user = getAddress(ev.args.user);
+        const req = ensureReq(user, ev.blockNumber, ev.blockTimestamp);
+        req.claimableRedeemKntq =
+          req.claimableRedeemKntq > ev.args.kntqOut ? req.claimableRedeemKntq - ev.args.kntqOut : 0n;
+        req.updatedBlock = ev.blockNumber;
+        req.updatedAt = ev.blockTimestamp;
+        break;
+      }
+      case 'ManagerFeesClaimed': {
+        managerFeeClaimable = managerFeeClaimable > ev.args.kntqOut ? managerFeeClaimable - ev.args.kntqOut : 0n;
+        break;
+      }
+      case 'EmergencyProRataRedeemed': {
+        const user = getAddress(ev.args.user);
+        const req = ensureReq(user, ev.blockNumber, ev.blockTimestamp);
+        const prevPending = req.pendingRedeemShares;
+        const burned = ev.args.sharesBurned;
+        req.pendingRedeemShares = prevPending > burned ? prevPending - burned : 0n;
+        req.redeemRequestedAt = null;
+        req.updatedBlock = ev.blockNumber;
+        req.updatedAt = ev.blockTimestamp;
+
+        const totalBefore = totalShares;
+        const totalAfter = totalBefore > burned ? totalBefore - burned : 0n;
+        totalShares = totalAfter;
+        tradingKntq = tradingKntq > ev.args.kntqOut ? tradingKntq - ev.args.kntqOut : 0n;
+
+        for (const [token, pos] of [...positions.entries()]) {
+          if (totalBefore === 0n || totalAfter === 0n) {
+            positions.delete(token);
+            continue;
+          }
+          const trackedSlice = (pos.tokenBalance * burned) / totalBefore;
+          const costSlice = (pos.costBasisKntq * burned) / totalBefore;
+          const newBal = pos.tokenBalance - trackedSlice;
+          if (newBal === 0n) {
+            positions.delete(token);
+          } else {
+            pos.tokenBalance = newBal;
+            pos.costBasisKntq = pos.costBasisKntq > costSlice ? pos.costBasisKntq - costSlice : 0n;
+            pos.updatedBlock = ev.blockNumber;
+            pos.updatedAt = ev.blockTimestamp;
+          }
+        }
+        openPositionsCount = positions.size;
+        navPerShare = computeVaultNavPerShare(tradingKntq + sumOpenCostBasis(), totalShares);
+        updateDrawdown(navPerShare);
+        pushSnapshot(ev.blockNumber, ev.logIndex, ev.blockTimestamp);
+        break;
+      }
+      case 'VaultTradeExecuted': {
+        const token = getAddress(ev.args.token);
+        if (ev.args.isBuy) {
+          const existing = positions.get(token);
+          if (existing) {
+            existing.tokenBalance += ev.args.amountOut;
+            existing.costBasisKntq += ev.args.amountIn;
+            existing.updatedBlock = ev.blockNumber;
+            existing.updatedAt = ev.blockTimestamp;
+          } else {
+            positions.set(token, {
+              tokenBalance: ev.args.amountOut,
+              costBasisKntq: ev.args.amountIn,
+              updatedBlock: ev.blockNumber,
+              updatedAt: ev.blockTimestamp,
+            });
+          }
+        } else {
+          const existing = positions.get(token);
+          if (existing) {
+            const prevBal = existing.tokenBalance;
+            const prevCost = existing.costBasisKntq;
+            const newBal = prevBal > ev.args.amountIn ? prevBal - ev.args.amountIn : 0n;
+            const costSold = newBal === 0n || prevBal === 0n ? prevCost : (prevCost * ev.args.amountIn) / prevBal;
+            if (newBal === 0n) {
+              positions.delete(token);
+            } else {
+              existing.tokenBalance = newBal;
+              existing.costBasisKntq = prevCost - costSold;
+              existing.updatedBlock = ev.blockNumber;
+              existing.updatedAt = ev.blockTimestamp;
+            }
+          }
+        }
+
+        tradingKntq = ev.args.tradingKntqAfter;
+        openPositionsCount = ev.args.openPositionsCount;
+        tradeCount += 1;
+        navPerShare = computeVaultNavPerShare(tradingKntq + sumOpenCostBasis(), totalShares);
+        updateDrawdown(navPerShare);
+        trades.push({
+          deployment: deploymentId,
+          txHash: ev.txHash,
+          logIndex: ev.logIndex,
+          vaultAddress,
+          caller: getAddress(ev.args.caller),
+          token,
+          isBuy: ev.args.isBuy,
+          amountIn: ev.args.amountIn.toString(),
+          amountOut: ev.args.amountOut.toString(),
+          tradingKntqAfter: ev.args.tradingKntqAfter.toString(),
+          openPositionsCount: ev.args.openPositionsCount,
+          blockNumber: ev.blockNumber,
+          timestamp: ev.blockTimestamp,
+        });
+        pushSnapshot(ev.blockNumber, ev.logIndex, ev.blockTimestamp);
+        break;
+      }
+      case 'DividendsHarvested': {
+        tradingKntq = ev.args.tradingKntqAfter;
+        navPerShare = computeVaultNavPerShare(tradingKntq + sumOpenCostBasis(), totalShares);
+        updateDrawdown(navPerShare);
+        pushSnapshot(ev.blockNumber, ev.logIndex, ev.blockTimestamp);
+        break;
+      }
+      case 'OperatorPausedByDrawdown': {
+        operatorPaused = true;
+        break;
+      }
+      case 'OperatorResumed': {
+        operatorPaused = false;
+        break;
+      }
+      case 'OperatorUpdated': {
+        operator = getAddress(ev.args.newOperator);
+        break;
+      }
+    }
+  }
+
+  let pendingDepositsKntq = 0n;
+  let pendingRedeemShares = 0n;
+  const requests: AlphaVaultRequestRecord[] = [];
+  for (const [account, req] of reqs.entries()) {
+    pendingDepositsKntq += req.pendingDepositKntq;
+    pendingRedeemShares += req.pendingRedeemShares;
+    const depIdx = req.pendingDepositKntq > 0n ? depositQueue.indexOf(account, depositHead) : -1;
+    const redIdx = req.pendingRedeemShares > 0n ? redeemQueue.indexOf(account, redeemHead) : -1;
+    requests.push({
+      deployment: deploymentId,
+      vaultAddress,
+      account,
+      shares: req.shares.toString(),
+      shareUnlockAt: req.shareUnlockAt,
+      pendingDepositKntq: req.pendingDepositKntq.toString(),
+      depositQueueOrder: depIdx !== -1 ? BigInt(depIdx) : null,
+      pendingRedeemShares: req.pendingRedeemShares.toString(),
+      redeemRequestedAt: req.redeemRequestedAt,
+      redeemQueueOrder: redIdx !== -1 ? BigInt(redIdx) : null,
+      claimableRedeemKntq: req.claimableRedeemKntq.toString(),
+      updatedBlock: req.updatedBlock,
+      updatedAt: req.updatedAt,
+    });
+  }
+
+  const positionRecords: AlphaVaultPositionRecord[] = [];
+  for (const [token, pos] of positions.entries()) {
+    positionRecords.push({
+      deployment: deploymentId,
+      vaultAddress,
+      token,
+      tokenBalance: pos.tokenBalance.toString(),
+      costBasisKntq: pos.costBasisKntq.toString(),
+      updatedBlock: pos.updatedBlock,
+      updatedAt: pos.updatedAt,
+    });
+  }
+
+  const vault: AlphaVaultRecord = {
+    deployment: deploymentId,
+    address: vaultAddress,
+    name: createEvent.args.name,
+    manager,
+    operator,
+    isAiAgent: createEvent.args.isAiAgent,
+    managerSeedKntq: seed.toString(),
+    maxTokenWeightBps: createEvent.args.maxTokenWeightBps,
+    dailyDrawdownLimitBps: createEvent.args.dailyDrawdownLimitBps,
+    minTokenAgeSec: createEvent.args.minTokenAgeSec,
+    tradingKntq: tradingKntq.toString(),
+    totalOpenCostBasisKntq: sumOpenCostBasis().toString(),
+    totalShares: totalShares.toString(),
+    managerShares: (reqs.get(manager)?.shares ?? 0n).toString(),
+    navPerShare: navPerShare.toString(),
+    highWaterMarkNavPerShare: highWaterMarkNavPerShare.toString(),
+    epochId,
+    tradeCount,
+    openPositionsCount,
+    operatorPaused,
+    pendingDepositsKntq: pendingDepositsKntq.toString(),
+    pendingRedeemShares: pendingRedeemShares.toString(),
+    managerFeeClaimable: managerFeeClaimable.toString(),
+    peakNavPerShare: peakNavPerShare.toString(),
+    maxDrawdownBps,
+    createdBlock: createEvent.blockNumber,
+    createdAt: createEvent.blockTimestamp,
+    updatedBlock,
+    updatedAt,
+  };
+
+  return {
+    vault,
+    positions: positionRecords,
+    trades,
+    requests,
+    snapshots,
+  };
+}
+
 function collectAffectedScopes(events: readonly DecodedPourEvent[]): {
   readonly handles: Set<Hex>;
   readonly epochs: Set<string>;
   readonly tokens: Set<Address>;
   readonly predictMarketIds: Set<string>;
+  readonly alphaVaultAddresses: Set<Address>;
   readonly hadPourBurn: boolean;
 } {
   const handles = new Set<Hex>();
   const epochs = new Set<string>();
   const tokenSet = new Set<Address>();
   const predictMarketIds = new Set<string>();
+  const alphaVaultAddresses = new Set<Address>();
   let hadPourBurn = false;
 
   for (const event of events) {
@@ -2483,12 +3086,30 @@ function collectAffectedScopes(events: readonly DecodedPourEvent[]): {
       case 'WinningsClaimed':
         predictMarketIds.add(event.args.marketId.toString());
         break;
+      case 'VaultCreated':
+        alphaVaultAddresses.add(getAddress(event.args.vault));
+        break;
+      case 'DepositRequested':
+      case 'DepositCancelled':
+      case 'RedeemRequested':
+      case 'RedeemCancelled':
+      case 'EpochSettled':
+      case 'RedeemClaimed':
+      case 'ManagerFeesClaimed':
+      case 'EmergencyProRataRedeemed':
+      case 'OperatorPausedByDrawdown':
+      case 'VaultTradeExecuted':
+      case 'DividendsHarvested':
+      case 'OperatorUpdated':
+      case 'OperatorResumed':
+        alphaVaultAddresses.add(getAddress(event.address));
+        break;
       default:
         break;
     }
   }
 
-  return { handles, epochs, tokens: tokenSet, predictMarketIds, hadPourBurn };
+  return { handles, epochs, tokens: tokenSet, predictMarketIds, alphaVaultAddresses, hadPourBurn };
 }
 
 /** Deterministic in-memory reference `IndexerStore` sharing identical event/rollback reducers with Postgres. */
@@ -2511,6 +3132,11 @@ export class InMemoryIndexerStore implements IndexerStore {
   readonly predictBets = new Map<string, PredictBetRecord>();
   readonly predictCheckpoints = new Map<string, PredictCheckpointRecord>();
   readonly predictClaims = new Map<string, PredictClaimRecord>();
+  readonly alphaVaults = new Map<string, AlphaVaultRecord>();
+  readonly alphaVaultPositions = new Map<string, AlphaVaultPositionRecord>();
+  readonly alphaVaultTrades = new Map<string, AlphaVaultTradeRecord>();
+  readonly alphaVaultRequests = new Map<string, AlphaVaultRequestRecord>();
+  readonly alphaVaultSnapshots = new Map<string, AlphaVaultSnapshotRecord>();
   readonly deploymentStates = new Map<string, DeploymentCursor>();
   state: IndexerStateSnapshot | null = null;
   private lastVolumeDecayAt = 0;
@@ -2635,6 +3261,65 @@ export class InMemoryIndexerStore implements IndexerStore {
     return Promise.resolve(out);
   }
 
+  getKnownAlphaVaults(deploymentId: string = DEFAULT_DEPLOYMENT_ID): Promise<ReadonlySet<Address>> {
+    const out = new Set<Address>();
+    for (const vault of this.alphaVaults.values()) {
+      if (vault.deployment === deploymentId) {
+        out.add(getAddress(vault.address));
+      }
+    }
+    return Promise.resolve(out);
+  }
+
+  private recomputeAlphaVaultsInMemory(deploymentId: string, vaultAddresses: ReadonlySet<Address>): void {
+    for (const vaultAddr of vaultAddresses) {
+      const vaultKey = alphaVaultMapKey(deploymentId, vaultAddr);
+      this.alphaVaults.delete(vaultKey);
+      for (const [k, row] of this.alphaVaultPositions.entries()) {
+        if (row.deployment === deploymentId && row.vaultAddress === vaultAddr) {
+          this.alphaVaultPositions.delete(k);
+        }
+      }
+      for (const [k, row] of this.alphaVaultTrades.entries()) {
+        if (row.deployment === deploymentId && row.vaultAddress === vaultAddr) {
+          this.alphaVaultTrades.delete(k);
+        }
+      }
+      for (const [k, row] of this.alphaVaultRequests.entries()) {
+        if (row.deployment === deploymentId && row.vaultAddress === vaultAddr) {
+          this.alphaVaultRequests.delete(k);
+        }
+      }
+      for (const [k, row] of this.alphaVaultSnapshots.entries()) {
+        if (row.deployment === deploymentId && row.vaultAddress === vaultAddr) {
+          this.alphaVaultSnapshots.delete(k);
+        }
+      }
+
+      const vEvents: DecodedPourEvent[] = [];
+      for (const entry of this.events.values()) {
+        if (entry.deployment === deploymentId && entry.meta.alphaVaultAddress === vaultAddr) {
+          vEvents.push(entry.event);
+        }
+      }
+      const reduced = reduceAlphaVaultEvents(deploymentId, vEvents);
+      if (!reduced) continue;
+      this.alphaVaults.set(vaultKey, reduced.vault);
+      for (const pos of reduced.positions) {
+        this.alphaVaultPositions.set(`${deploymentId}:${vaultAddr}:${pos.token}`, pos);
+      }
+      for (const tr of reduced.trades) {
+        this.alphaVaultTrades.set(`${deploymentId}:${tr.txHash}:${tr.logIndex}`, tr);
+      }
+      for (const req of reduced.requests) {
+        this.alphaVaultRequests.set(`${deploymentId}:${vaultAddr}:${req.account}`, req);
+      }
+      for (const snap of reduced.snapshots) {
+        this.alphaVaultSnapshots.set(`${deploymentId}:${vaultAddr}:${snap.blockNumber}:${snap.logIndex}`, snap);
+      }
+    }
+  }
+
   getEarliestBlockNumber(): Promise<bigint | null> {
     let min: bigint | null = null;
     for (const blockNum of this.blocks.keys()) {
@@ -2730,7 +3415,7 @@ export class InMemoryIndexerStore implements IndexerStore {
     }
     this.decayQuietVolumesIfDue(headTimestamp, touchedTokens);
 
-    const { handles, epochs, predictMarketIds } = collectAffectedScopes(newEvents);
+    const { handles, epochs, predictMarketIds, alphaVaultAddresses } = collectAffectedScopes(newEvents);
 
     if (newEvents.length > 0) {
       const { newBets, newCheckpoints, newClaims } = extractPredictChildRecords(deploymentId, newEvents);
@@ -2780,6 +3465,10 @@ export class InMemoryIndexerStore implements IndexerStore {
           this.predictMarkets.set(key, reducePredictMarketState(base, mEvents));
         }
       }
+    }
+
+    if (alphaVaultAddresses.size > 0) {
+      this.recomputeAlphaVaultsInMemory(deploymentId, alphaVaultAddresses);
     }
 
     if (handles.size > 0) {
@@ -2962,6 +3651,7 @@ export class InMemoryIndexerStore implements IndexerStore {
       epochs,
       tokens: scopeTokens,
       predictMarketIds,
+      alphaVaultAddresses,
       hadPourBurn,
     } = collectAffectedScopes(deletedEvents);
     for (const deletedEvent of deletedEvents) {
@@ -3019,6 +3709,18 @@ export class InMemoryIndexerStore implements IndexerStore {
           }
           this.predictMarkets.set(key, reducePredictMarketState(surviving, mEvents));
         }
+      }
+    }
+
+    for (const [k, row] of this.alphaVaults.entries()) {
+      if (matchesDep(row.deployment) && row.createdBlock >= fromBlock) {
+        alphaVaultAddresses.add(row.address);
+        this.alphaVaults.delete(k);
+      }
+    }
+    if (alphaVaultAddresses.size > 0) {
+      for (const dep of rebuildDeps) {
+        this.recomputeAlphaVaultsInMemory(dep, alphaVaultAddresses);
       }
     }
 
@@ -3437,6 +4139,76 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
     return null;
   }
 
+  private async recomputeAlphaVaults(
+    tx: Pick<PgDatabase<TQueryResult, typeof schema>, 'select' | 'insert' | 'delete'>,
+    dep: string,
+    vaultAddresses: readonly Address[],
+  ): Promise<void> {
+    if (vaultAddresses.length === 0) return;
+    const normalized = [...new Set(vaultAddresses.map((addr) => getAddress(addr)))];
+    await tx
+      .delete(alphaVaultPositions)
+      .where(and(eq(alphaVaultPositions.deployment, dep), inArray(alphaVaultPositions.vaultAddress, normalized)));
+    await tx
+      .delete(alphaVaultTrades)
+      .where(and(eq(alphaVaultTrades.deployment, dep), inArray(alphaVaultTrades.vaultAddress, normalized)));
+    await tx
+      .delete(alphaVaultRequests)
+      .where(and(eq(alphaVaultRequests.deployment, dep), inArray(alphaVaultRequests.vaultAddress, normalized)));
+    await tx
+      .delete(alphaVaultSnapshots)
+      .where(and(eq(alphaVaultSnapshots.deployment, dep), inArray(alphaVaultSnapshots.vaultAddress, normalized)));
+    await tx
+      .delete(alphaVaults)
+      .where(and(eq(alphaVaults.deployment, dep), inArray(alphaVaults.address, normalized)));
+
+    const eventRows = await tx
+      .select()
+      .from(indexedEvents)
+      .where(and(eq(indexedEvents.deployment, dep), inArray(indexedEvents.alphaVaultAddress, normalized)))
+      .orderBy(asc(indexedEvents.blockNumber), asc(indexedEvents.logIndex));
+
+    const eventsByVault = new Map<Address, DecodedPourEvent[]>();
+    for (const row of eventRows) {
+      if (!row.alphaVaultAddress) continue;
+      const addr = getAddress(row.alphaVaultAddress);
+      const list = eventsByVault.get(addr) ?? [];
+      list.push(deserializeEvent(row.payloadJson));
+      eventsByVault.set(addr, list);
+    }
+
+    const vaultRows: AlphaVaultRecord[] = [];
+    const posRows: AlphaVaultPositionRecord[] = [];
+    const tradeRows: AlphaVaultTradeRecord[] = [];
+    const reqRows: AlphaVaultRequestRecord[] = [];
+    const snapRows: AlphaVaultSnapshotRecord[] = [];
+    for (const addr of normalized) {
+      const reduced = reduceAlphaVaultEvents(dep, eventsByVault.get(addr) ?? []);
+      if (!reduced) continue;
+      vaultRows.push(reduced.vault);
+      posRows.push(...reduced.positions);
+      tradeRows.push(...reduced.trades);
+      reqRows.push(...reduced.requests);
+      snapRows.push(...reduced.snapshots);
+    }
+
+    for (const chunk of chunkArray(vaultRows)) {
+      await tx.insert(alphaVaults).values(chunk);
+    }
+    for (const chunk of chunkArray(posRows)) {
+      await tx.insert(alphaVaultPositions).values(chunk);
+    }
+    for (const chunk of chunkArray(tradeRows)) {
+      await tx.insert(alphaVaultTrades).values(chunk);
+    }
+    for (const chunk of chunkArray(reqRows)) {
+      await tx.insert(alphaVaultRequests).values(chunk);
+    }
+    for (const chunk of chunkArray(snapRows)) {
+      await tx.insert(alphaVaultSnapshots).values(chunk);
+    }
+  }
+
   async getKnownPoolIds(deploymentId: string = DEFAULT_DEPLOYMENT_ID): Promise<ReadonlySet<Hex>> {
     const rows = await this.db
       .select({ poolId: tokens.poolId })
@@ -3445,6 +4217,18 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
     const out = new Set<Hex>();
     for (const row of rows) {
       out.add(row.poolId.toLowerCase() as Hex);
+    }
+    return out;
+  }
+
+  async getKnownAlphaVaults(deploymentId: string = DEFAULT_DEPLOYMENT_ID): Promise<ReadonlySet<Address>> {
+    const rows = await this.db
+      .select({ address: alphaVaults.address })
+      .from(alphaVaults)
+      .where(eq(alphaVaults.deployment, deploymentId));
+    const out = new Set<Address>();
+    for (const row of rows) {
+      out.add(getAddress(row.address));
     }
     return out;
   }
@@ -3734,6 +4518,7 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
             epoch: meta.epoch,
             rolloverEpoch: meta.rolloverEpoch,
             predictMarketId: meta.predictMarketId,
+            alphaVaultAddress: meta.alphaVaultAddress,
             payloadJson: serializeEvent(event),
           };
         });
@@ -3976,7 +4761,7 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
           }
         }
 
-        const { handles, epochs, predictMarketIds } = collectAffectedScopes(newEvents);
+        const { handles, epochs, predictMarketIds, alphaVaultAddresses } = collectAffectedScopes(newEvents);
 
         const { newBets, newCheckpoints, newClaims } = extractPredictChildRecords(deploymentId, newEvents);
         for (const betChunk of chunkArray(newBets)) {
@@ -4017,6 +4802,9 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
         }
         if (predictMarketIds.size > 0) {
           await this.recomputePredictMarkets(tx, deploymentId, [...predictMarketIds]);
+        }
+        if (alphaVaultAddresses.size > 0) {
+          await this.recomputeAlphaVaults(tx, deploymentId, [...alphaVaultAddresses]);
         }
 
         if (handles.size > 0) {
@@ -4294,16 +5082,30 @@ export class PostgresIndexerStore<TQueryResult extends PgQueryResultHKT = Postgr
         }
       }
 
-      const { handles, epochs, predictMarketIds, hadPourBurn } = collectAffectedScopes(deletedEvents);
+      const { handles, epochs, predictMarketIds, alphaVaultAddresses, hadPourBurn } =
+        collectAffectedScopes(deletedEvents);
       const rebuildDeps =
         affectedDeployments.size > 0
           ? [...affectedDeployments]
           : [deploymentId ?? DEFAULT_DEPLOYMENT_ID];
 
+      for (const row of deletedEventRows) {
+        if (row.alphaVaultAddress) {
+          alphaVaultAddresses.add(getAddress(row.alphaVaultAddress));
+        }
+      }
+
       if (predictMarketIds.size > 0) {
         const marketIdList = [...predictMarketIds];
         for (const dep of rebuildDeps) {
           await this.recomputePredictMarkets(tx, dep, marketIdList);
+        }
+      }
+
+      if (alphaVaultAddresses.size > 0) {
+        const vaultList = [...alphaVaultAddresses];
+        for (const dep of rebuildDeps) {
+          await this.recomputeAlphaVaults(tx, dep, vaultList);
         }
       }
 
