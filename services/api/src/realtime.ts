@@ -1,4 +1,5 @@
-import type { Address } from 'viem';
+import { type Address, getAddress } from 'viem';
+import type { SingleFlightTtlCache } from './cache.js';
 import type { PourApiRepository } from './store.js';
 import type { WsHub } from './ws.js';
 
@@ -14,6 +15,7 @@ const MISSING_TOKEN_CACHE_TTL_MS = 60_000;
 export interface RealtimeBroadcasterOptions {
   readonly repo: PourApiRepository;
   readonly wsHub: WsHub;
+  readonly readCache?: SingleFlightTtlCache;
   readonly pollIntervalMs?: number;
   readonly statsHeartbeatMs?: number;
   readonly nowMs?: () => number;
@@ -30,7 +32,7 @@ export interface RealtimeBroadcaster {
 export function createRealtimeBroadcaster(
   options: RealtimeBroadcasterOptions,
 ): RealtimeBroadcaster {
-  const { repo, wsHub } = options;
+  const { repo, wsHub, readCache } = options;
   const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_REALTIME_POLL_MS;
   const statsHeartbeatMs = options.statsHeartbeatMs ?? DEFAULT_STATS_HEARTBEAT_MS;
   const getNowMs = options.nowMs ?? (() => Date.now());
@@ -173,6 +175,8 @@ export function createRealtimeBroadcaster(
             .reverse();
           for (const token of fresh) {
             recordSeenLaunch(token.address.toLowerCase());
+            readCache?.deleteByPrefix('tokens:');
+            readCache?.delete('stats');
             wsHub.broadcastLaunch(token);
           }
         }
@@ -192,6 +196,7 @@ export function createRealtimeBroadcaster(
         const arenaChanged = arenaKey !== lastArenaKey;
         lastArenaKey = arenaKey;
         if (initialized && arenaChanged) {
+          readCache?.deleteByPrefix('arena:');
           wsHub.broadcastArena(arena);
         }
       }
@@ -222,6 +227,10 @@ export function createRealtimeBroadcaster(
                 .reverse();
               for (const swap of freshGlobalSwaps) {
                 recordBounded(seenGlobalSwaps, swap.id, MAX_SEEN_EVENTS);
+                // Evict stale server cache before broadcasting so immediate client refetches never read pre-swap state.
+                readCache?.delete(`token:${getAddress(swap.token)}`);
+                readCache?.deleteByPrefix('tokens:');
+                readCache?.delete('stats');
                 if (hasTradesSubscribers) {
                   wsHub.broadcastTrade(swap.token, swap);
                 }
@@ -265,6 +274,9 @@ export function createRealtimeBroadcaster(
               const newSwaps = detail.recentSwaps.filter((swap) => !seen.has(swap.id)).reverse();
               for (const swap of newSwaps) {
                 seen.add(swap.id);
+                readCache?.delete(`token:${getAddress(tokenAddress)}`);
+                readCache?.deleteByPrefix('tokens:');
+                readCache?.delete('stats');
                 wsHub.broadcastTokenSwap(tokenAddress, swap);
                 wsHub.broadcastTrade(tokenAddress, swap);
               }
@@ -291,6 +303,8 @@ export function createRealtimeBroadcaster(
           const freshDividends = recentDividends.filter((div) => !seenDividends.has(div.id)).reverse();
           for (const div of freshDividends) {
             recordBounded(seenDividends, div.id, MAX_SEEN_EVENTS);
+            readCache?.delete(`token:${getAddress(div.token)}`);
+            readCache?.delete('stats');
             wsHub.broadcastDividend(div);
           }
         }
@@ -310,6 +324,10 @@ export function createRealtimeBroadcaster(
           const freshClaims = recentClaims.filter((claim) => !seenClaims.has(claim.id)).reverse();
           for (const claim of freshClaims) {
             recordBounded(seenClaims, claim.id, MAX_SEEN_EVENTS);
+            if (claim.token) {
+              readCache?.delete(`token:${getAddress(claim.token)}`);
+            }
+            readCache?.delete('stats');
             wsHub.broadcastClaim(claim);
           }
         }
@@ -342,20 +360,23 @@ export function createRealtimeBroadcaster(
             predictInitialized = true;
           } else {
             const freshBets = recentPredict.bets.filter((bet) => !seenPredictBets.has(bet.id)).reverse();
+            const freshCheckpoints = recentPredict.checkpoints
+              .filter((cp) => !seenPredictCheckpoints.has(cp.id))
+              .reverse();
+            const freshResolutions = recentPredict.resolutions
+              .filter((res) => !seenPredictResolutions.has(res.id))
+              .reverse();
+            if (freshBets.length > 0 || freshCheckpoints.length > 0 || freshResolutions.length > 0) {
+              readCache?.deleteByPrefix('predict:');
+            }
             for (const bet of freshBets) {
               recordBounded(seenPredictBets, bet.id, MAX_SEEN_EVENTS);
               wsHub.broadcastPredictBet?.(bet);
             }
-            const freshCheckpoints = recentPredict.checkpoints
-              .filter((cp) => !seenPredictCheckpoints.has(cp.id))
-              .reverse();
             for (const cp of freshCheckpoints) {
               recordBounded(seenPredictCheckpoints, cp.id, MAX_SEEN_EVENTS);
               wsHub.broadcastPredictCheckpoint?.(cp);
             }
-            const freshResolutions = recentPredict.resolutions
-              .filter((res) => !seenPredictResolutions.has(res.id))
-              .reverse();
             for (const res of freshResolutions) {
               recordBounded(seenPredictResolutions, res.id, MAX_SEEN_EVENTS);
               wsHub.broadcastPredictResolved?.(res);
@@ -404,6 +425,9 @@ export function createRealtimeBroadcaster(
             const freshVaultEvents = recentVaultEvents.filter(
               (item) => !seenVaultEvents.has(item.id),
             );
+            if (freshVaultEvents.length > 0) {
+              readCache?.deleteByPrefix('vaults:');
+            }
             for (const item of freshVaultEvents) {
               recordBounded(seenVaultEvents, item.id, MAX_SEEN_EVENTS);
               wsHub.broadcastAlphaVaultEvent?.(item.event);

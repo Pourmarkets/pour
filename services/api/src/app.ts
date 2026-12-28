@@ -53,6 +53,7 @@ export interface BuildApiAppDeps {
 export interface BuiltApiApp {
   readonly app: FastifyInstance;
   readonly wsHub: WsHub;
+  readonly readCache: SingleFlightTtlCache;
 }
 
 function isFastifyError(error: unknown): error is FastifyError {
@@ -231,8 +232,15 @@ export function buildApiApp(deps: BuildApiAppDeps): BuiltApiApp {
     return Promise.resolve();
   });
 
+  const getHealthNowMs = () => (deps.now ? deps.now() * 1_000 : Date.now());
+  const readCacheTtlMs =
+    deps.readCacheTtlMs ?? (deps.config.nodeEnv === 'test' ? 0 : DEFAULT_HOT_ROUTE_CACHE_TTL_MS);
+  const readCache = new SingleFlightTtlCache({
+    ttlMs: readCacheTtlMs,
+    nowMs: getHealthNowMs,
+  });
+
   app.after(() => {
-    const getHealthNowMs = () => (deps.now ? deps.now() * 1_000 : Date.now());
     const healthCacheTtlMs =
       deps.healthCacheTtlMs ?? (deps.config.nodeEnv === 'test' ? 0 : DEFAULT_HEALTHZ_CACHE_TTL_MS);
     type HealthResponse = Awaited<ReturnType<typeof deps.repo.healthCheck>>;
@@ -379,13 +387,6 @@ export function buildApiApp(deps: BuildApiAppDeps): BuiltApiApp {
       });
     });
 
-    const readCacheTtlMs =
-      deps.readCacheTtlMs ?? (deps.config.nodeEnv === 'test' ? 0 : DEFAULT_HOT_ROUTE_CACHE_TTL_MS);
-    const readCache = new SingleFlightTtlCache({
-      ttlMs: readCacheTtlMs,
-      nowMs: getHealthNowMs,
-    });
-
     registerStatsRoutes(app, { repo: deps.repo, readCache });
     registerFillerRoutes(app, {
       config: deps.config,
@@ -420,5 +421,5 @@ export function buildApiApp(deps: BuildApiAppDeps): BuiltApiApp {
     wsHub.registerRoute(app);
   });
 
-  return { app, wsHub };
+  return { app, wsHub, readCache };
 }

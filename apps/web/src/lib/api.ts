@@ -234,6 +234,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
     try {
       res = await fetchFn(buildUrl(baseUrl, params.path, params.search), {
         method: 'GET',
+        cache: 'no-store',
         signal: AbortSignal.timeout(READ_TIMEOUT_MS),
       });
     } catch {

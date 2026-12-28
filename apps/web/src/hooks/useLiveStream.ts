@@ -14,7 +14,11 @@ import {
 } from '@/lib/liveFeed';
 import { getAssetDecimals } from '@/lib/pool';
 import type { CandlesQuery, ClaimsQuery, TokensQuery, UnclaimedXVaultsQuery } from '@/lib/api';
-import type { TokenSummary } from '@/lib/schemas';
+import {
+  TokenSwapItemSchema,
+  type TokenDetail,
+  type TokenSummary,
+} from '@/lib/schemas';
 import {
   PourWsClient,
   type WsClaimData,
@@ -215,6 +219,55 @@ function formatTradeQuoteAmount(rawAmountQuote: string, decimals: number): strin
   if (val >= 0.01) return val.toFixed(2).replace(/0$/, '');
   if (val >= 0.0001) return val.toFixed(4).replace(/0+$/, '');
   return val.toFixed(6).replace(/0+$/, '');
+}
+
+/** Immediately prepends a verified WS swap into cached tokenDetail.recentSwaps before HTTP refetch settles. */
+export function prependTokenSwapToDetailCache(
+  queryClient: QueryClient,
+  tokenAddress: string,
+  rawSwap: unknown,
+): void {
+  const parsed = TokenSwapItemSchema.safeParse(rawSwap);
+  if (!parsed.success) return;
+  const swap = parsed.data;
+  const rawRecord = rawSwap as { marketCapUsd?: unknown; volume24hUsd?: unknown };
+  const nextMc = typeof rawRecord.marketCapUsd === 'string' ? rawRecord.marketCapUsd : null;
+  const nextVol24h = typeof rawRecord.volume24hUsd === 'string' ? rawRecord.volume24hUsd : null;
+
+  queryClient.setQueryData<{ data: TokenDetail; isPreview: boolean } | undefined>(
+    pourQueryKeys.tokenDetail(tokenAddress),
+    (existing) => {
+      if (!existing?.data) return existing;
+      if (existing.data.recentSwaps.some((item) => item.id === swap.id)) {
+        return existing;
+      }
+      const nextPrice = Number.parseFloat(swap.priceUsd);
+      const validPrice = Number.isFinite(nextPrice) && nextPrice > 0;
+      const prevVol = Number.parseFloat(existing.data.token.volume24hUsd);
+      const swapVol = Number.parseFloat(swap.volumeUsd);
+      const computedVol =
+        nextVol24h ??
+        ((Number.isFinite(prevVol) ? prevVol : 0) + (Number.isFinite(swapVol) ? swapVol : 0)).toFixed(6);
+      const computedMc =
+        nextMc ??
+        (validPrice ? (nextPrice * FIXED_TOKEN_SUPPLY).toFixed(2) : existing.data.token.marketCapUsd);
+
+      return {
+        ...existing,
+        isPreview: false,
+        data: {
+          ...existing.data,
+          token: {
+            ...existing.data.token,
+            priceUsd: validPrice ? swap.priceUsd : existing.data.token.priceUsd,
+            marketCapUsd: computedMc,
+            volume24hUsd: computedVol,
+          },
+          recentSwaps: [swap, ...existing.data.recentSwaps].slice(0, 50),
+        },
+      };
+    },
+  );
 }
 
 /** Patches a single token in every cached tokens query in place without triggering a full refetch. */
@@ -558,6 +611,7 @@ export function useLiveStream(options: UseLiveStreamOptions = {}): UseLiveStream
     const unsubToken = normalizedToken
       ? client.subscribe(`token:${normalizedToken}`, (msg) => {
           if (msg.type === 'swap') {
+            prependTokenSwapToDetailCache(queryClient, normalizedToken, msg.data);
             void queryClient.invalidateQueries({
               queryKey: pourQueryKeys.tokenDetail(normalizedToken),
             });

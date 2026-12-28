@@ -170,7 +170,7 @@ export async function startApiService(
     }
   };
 
-  const { app, wsHub } = buildApiApp({
+  const { app, wsHub, readCache } = buildApiApp({
     config,
     repo,
     xOAuthClient,
@@ -190,6 +190,7 @@ export async function startApiService(
   const realtime = createRealtimeBroadcaster({
     repo,
     wsHub,
+    readCache,
     onError: (error) => {
       app.log.warn({ err: sanitizeErrorMessage(error) }, 'realtime broadcast poll failed');
     },

@@ -192,11 +192,18 @@ export interface RecentGlobalSwapItem {
   readonly logIndex: number;
   readonly blockTimestamp: number;
   readonly txHash: Hex;
+  readonly trader?: Address;
+  readonly referrer?: Address | null;
   readonly isBuy: boolean;
+  readonly amountToken?: string;
   readonly amountQuote: string;
   readonly priceQuote: string;
   readonly priceUsd: string;
   readonly volumeUsd: string;
+  readonly protocolFee?: string;
+  readonly creatorFee?: string;
+  readonly referrerFee?: string;
+  readonly effectiveFeeBps?: number;
   readonly marketCapUsd?: string;
   readonly volume24hUsd?: string;
 }
@@ -2102,11 +2109,18 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
       logIndex: swap.logIndex,
       blockTimestamp: swap.blockTimestamp,
       txHash: swap.txHash as Hex,
+      trader: getAddress(swap.trader),
+      referrer: swap.referrer ? getAddress(swap.referrer) : null,
       isBuy: swap.isBuy,
+      amountToken: swap.amountToken,
       amountQuote: swap.amountQuote,
       priceQuote: normalizeDecimalString(swap.priceQuote),
       priceUsd: normalizeDecimalString(swap.priceUsd),
       volumeUsd: normalizeDecimalString(swap.volumeUsd),
+      protocolFee: swap.protocolFee,
+      creatorFee: swap.creatorFee,
+      referrerFee: swap.referrerFee,
+      effectiveFeeBps: swap.effectiveFeeBps,
       ...(marketCapUsd !== null ? { marketCapUsd: normalizeDecimalString(marketCapUsd) } : {}),
       ...(volume24hUsd !== null ? { volume24hUsd: normalizeDecimalString(volume24hUsd) } : {}),
     }));
@@ -3521,11 +3535,18 @@ export class InMemoryApiRepository implements PourApiRepository {
           logIndex: row.logIndex,
           blockTimestamp: row.blockTimestamp,
           txHash: row.txHash,
+          trader: getAddress(row.trader),
+          referrer: row.referrer ? getAddress(row.referrer) : null,
           isBuy: row.isBuy,
+          amountToken: row.amountToken,
           amountQuote: row.amountQuote,
           priceQuote: normalizeDecimalString(row.priceQuote),
           priceUsd: normalizeDecimalString(row.priceUsd),
           volumeUsd: normalizeDecimalString(row.volumeUsd),
+          protocolFee: row.protocolFee,
+          creatorFee: row.creatorFee,
+          referrerFee: row.referrerFee,
+          effectiveFeeBps: row.effectiveFeeBps,
           ...(marketCapUsd !== undefined ? { marketCapUsd } : {}),
           ...(volume24hUsd !== undefined ? { volume24hUsd } : {}),
         });

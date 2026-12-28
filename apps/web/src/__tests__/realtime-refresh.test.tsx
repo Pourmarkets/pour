@@ -12,6 +12,8 @@ import {
   useBlockChainRefresh,
 } from '@/hooks/useChainRefresh';
 import { pourQueryKeys, useLiveStream } from '@/hooks/useLiveStream';
+import { createApiClient } from '@/lib/api';
+import type { TokenDetail } from '@/lib/schemas';
 import { formatWalletError } from '@/lib/walletError';
 import type { WsLike } from '@/lib/ws';
 
@@ -308,6 +310,140 @@ describe('Block-driven chain refresh and dividend/claim WS topics (M2)', () => {
     });
     expect(formatWalletError(rpcErr, 'Launch transaction failed.')).toBe(
       'The network is busy. Wait a moment and try again.',
+    );
+  });
+
+  it('immediately prepends incoming WS swap into cached tokenDetail.recentSwaps and bypasses browser HTTP cache on API reads', async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const initialDetail: TokenDetail = {
+      token: {
+        address: TOKEN_A,
+        poolId: `0x${'11'.repeat(32)}`,
+        name: 'Pour COIN',
+        symbol: 'COIN',
+        creator: HOLDER,
+        quoteAsset: USDC,
+        vaultMode: 0,
+        dividendRewardAsset: USDC,
+        xHandleHash: `0x${'00'.repeat(32)}`,
+        xHandle: null,
+        isCto: false,
+        ctoOriginAddress: null,
+        totalFeeBps: 100,
+        feeLocked: false,
+        antiSniperEnabled: false,
+        launchedAt: 1_765_400_000,
+        priceUsd: '0.00000255',
+        price24hRefUsd: '0.00000255',
+        marketCapUsd: '2550',
+        volume24hUsd: '6.85',
+        totalDividendsUsd: '0',
+        imageUrl: null,
+        deployment: 'v5',
+        pendingCto: null,
+        ctoVetoCooldownUntil: null,
+      },
+      metadata: null,
+      recentSwaps: [
+        {
+          id: 'swap-buy-1',
+          blockNumber: 100,
+          blockTimestamp: 1_765_400_010,
+          txHash: `0x${'aa'.repeat(32)}`,
+          logIndex: 1,
+          trader: HOLDER,
+          referrer: null,
+          isBuy: true,
+          amountToken: '2000000000000000000000000',
+          amountQuote: '36000000000000000000',
+          priceQuote: '0.000018',
+          priceUsd: '0.00000255',
+          volumeUsd: '6.85',
+          protocolFee: '100',
+          creatorFee: '200',
+          referrerFee: '0',
+          effectiveFeeBps: 100,
+        },
+      ],
+      recentConversions: [],
+    };
+    client.setQueryData(pourQueryKeys.tokenDetail(TOKEN_A), {
+      data: initialDetail,
+      isPreview: false,
+    });
+
+    function TokenStreamHarness() {
+      useLiveStream({
+        wsUrl: 'ws://127.0.0.1:4001/ws',
+        tokenAddress: TOKEN_A,
+        subscribeArena: false,
+        WebSocketImpl: FakeWs,
+      });
+      return null;
+    }
+
+    render(<TokenStreamHarness />, { wrapper: makeWrapper(client) });
+    await waitFor(() => expect(FakeWs.instances).toHaveLength(1));
+    const ws = FakeWs.instances[0]!;
+    act(() => {
+      ws.emitOpen();
+    });
+
+    act(() => {
+      ws.emitMessage({
+        type: 'swap',
+        channel: `token:${TOKEN_A}`,
+        data: {
+          id: 'swap-sell-2',
+          token: TOKEN_A,
+          blockNumber: 101,
+          blockTimestamp: 1_765_400_030,
+          txHash: `0x${'bb'.repeat(32)}`,
+          logIndex: 2,
+          trader: HOLDER,
+          referrer: null,
+          isBuy: false,
+          amountToken: '1000000000000000000000000',
+          amountQuote: '18000000000000000000',
+          priceQuote: '0.000017',
+          priceUsd: '0.00000254',
+          volumeUsd: '3.40',
+          marketCapUsd: '2540',
+          volume24hUsd: '10.25',
+          protocolFee: '50',
+          creatorFee: '100',
+          referrerFee: '0',
+          effectiveFeeBps: 100,
+        },
+      });
+    });
+
+    const cached = client.getQueryData<{ data: TokenDetail; isPreview: boolean }>(
+      pourQueryKeys.tokenDetail(TOKEN_A),
+    );
+    expect(cached?.data.recentSwaps).toHaveLength(2);
+    expect(cached?.data.recentSwaps[0]?.id).toBe('swap-sell-2');
+    expect(cached?.data.recentSwaps[0]?.isBuy).toBe(false);
+    expect(cached?.data.token.priceUsd).toBe('0.00000254');
+
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(
+        new Response(JSON.stringify(initialDetail), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      ),
+    );
+    const api = createApiClient({
+      apiUrl: 'https://api.pourmarkets.xyz',
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    await api.fetchTokenDetail(TOKEN_A);
+    expect(fetchMock).toHaveBeenCalledWith(
+      `https://api.pourmarkets.xyz/v1/tokens/${TOKEN_A}`,
+      expect.objectContaining({ method: 'GET', cache: 'no-store' }),
     );
   });
 });

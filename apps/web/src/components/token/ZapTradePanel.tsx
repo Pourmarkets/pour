@@ -371,6 +371,13 @@ export function ZapTradePanel({
     void queryClient.invalidateQueries({ queryKey: pourQueryKeys.stats() });
     void queryClient.invalidateQueries({ queryKey: pourQueryKeys.arenaAll() });
     void queryClient.invalidateQueries({ queryKey: pourQueryKeys.unclaimedXAll() });
+    // Single follow-up refresh catches newly indexed swaps (~1.5s indexer cycle) if WS is reconnecting.
+    const followUpTimer = setTimeout(() => {
+      void queryClient.invalidateQueries({ queryKey: pourQueryKeys.tokenDetail(tokenAddress) });
+      void queryClient.invalidateQueries({ queryKey: pourQueryKeys.tokenCandlesAll(tokenAddress) });
+      void queryClient.invalidateQueries({ queryKey: pourQueryKeys.tokensAll() });
+    }, 2_200);
+    return () => clearTimeout(followUpTimer);
   }, [
     isConfirmed,
     queryClient,

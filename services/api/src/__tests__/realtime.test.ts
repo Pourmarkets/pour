@@ -1,8 +1,15 @@
 import type { ArenaLeaderboard, CanonicalStats, ClaimEventItem, TokenSummary } from '@pour/shared';
 import { type Address, getAddress, zeroAddress, zeroHash } from 'viem';
 import { describe, expect, it, vi } from 'vitest';
+import { SingleFlightTtlCache } from '../cache.js';
 import { MAX_EVENT_BATCH, createRealtimeBroadcaster } from '../realtime.js';
-import type { PourApiRepository, RecentDividendConversion, TokenDetailResult, TokenSwapItem } from '../store.js';
+import {
+  InMemoryApiRepository,
+  type PourApiRepository,
+  type RecentDividendConversion,
+  type TokenDetailResult,
+  type TokenSwapItem,
+} from '../store.js';
 import type { WsHub } from '../ws.js';
 
 const TOKEN_A = getAddress('0x000000000000000000000000000000000001901d');
@@ -461,5 +468,95 @@ describe('createRealtimeBroadcaster', () => {
     expect(listRecentDividendConversions).toHaveBeenCalledTimes(2);
     expect(listRecentClaims).toHaveBeenCalledTimes(2);
     expect(getTokenDetail).not.toHaveBeenCalled();
+  });
+
+  it('evicts stale token/tokens/stats readCache entries BEFORE broadcasting fresh swaps and returns full TokenSwapItem fields from listRecentSwaps', async () => {
+    const readCache = new SingleFlightTtlCache({ ttlMs: 10_000 });
+    await readCache.getOrLoad(`token:${TOKEN_A}`, () => Promise.resolve({ stale: true }));
+    await readCache.getOrLoad('tokens:all:trending:24::', () => Promise.resolve({ stale: true }));
+    await readCache.getOrLoad('stats', () => Promise.resolve({ stale: true }));
+
+    const swap1 = {
+      id: 'swap-cache-1',
+      token: TOKEN_A,
+      blockNumber: 200,
+      logIndex: 1,
+      blockTimestamp: 1_765_500_000,
+      txHash: `0x${'11'.repeat(32)}` as const,
+      trader: TOKEN_B,
+      referrer: null,
+      isBuy: true,
+      amountToken: '1000000000000000000000',
+      amountQuote: '1000000000000000000',
+      priceQuote: '0.001',
+      priceUsd: '0.05',
+      volumeUsd: '50',
+      protocolFee: '4000000000000000',
+      creatorFee: '6000000000000000',
+      referrerFee: '0',
+      effectiveFeeBps: 100,
+    };
+    const swap2 = {
+      ...swap1,
+      id: 'swap-cache-2',
+      blockNumber: 201,
+      logIndex: 2,
+      isBuy: false,
+      txHash: `0x${'22'.repeat(32)}` as const,
+    };
+
+    let block = 200;
+    let globalSwaps = [swap1];
+    const repo = {
+      getCanonicalStats: vi.fn(() => Promise.resolve(makeStats({ indexedBlock: block }))),
+      listTokens: vi.fn(() => Promise.resolve({ items: [], nextCursor: null, hasMore: false, limit: 10 })),
+      getArenaLeaderboard: vi.fn(() =>
+        Promise.resolve({ epoch: 1, potHype: '0', finalized: false, tokens: [], referrers: [] }),
+      ),
+      getTokenDetail: vi.fn(() => Promise.resolve(null)),
+      listRecentSwaps: vi.fn(() => Promise.resolve(globalSwaps)),
+      listRecentDividendConversions: vi.fn(() => Promise.resolve([])),
+      listRecentClaims: vi.fn(() => Promise.resolve([])),
+    } as unknown as PourApiRepository;
+
+    const cacheLoaderAtBroadcast = vi.fn(() => Promise.resolve({ stale: false }));
+    const wsHub = {
+      getClientCount: () => 1,
+      getChannelSubscriberCount: () => 1,
+      getSubscribedTokenAddresses: () => [TOKEN_A],
+      broadcastStats: vi.fn(),
+      broadcastArena: vi.fn(),
+      broadcastLaunch: vi.fn(),
+      broadcastTokenSwap: vi.fn(() => {
+        void readCache.getOrLoad(`token:${TOKEN_A}`, cacheLoaderAtBroadcast);
+      }),
+      broadcastTrade: vi.fn(),
+      broadcastDividend: vi.fn(),
+      broadcastClaim: vi.fn(),
+    } as unknown as WsHub;
+
+    const broadcaster = createRealtimeBroadcaster({ repo, wsHub, readCache });
+    await broadcaster.pollOnce();
+
+    block = 201;
+    globalSwaps = [swap2, swap1];
+    await broadcaster.pollOnce();
+
+    expect(cacheLoaderAtBroadcast).toHaveBeenCalledTimes(1);
+    const refreshedList = await readCache.getOrLoad('tokens:all:trending:24::', () =>
+      Promise.resolve({ stale: false }),
+    );
+    expect(refreshedList).toEqual({ stale: false });
+
+    const memRepo = new InMemoryApiRepository();
+    memRepo.seedToken(makeToken(TOKEN_A, 'A'));
+    memRepo.swapsByToken.set(TOKEN_A, [swap2]);
+    const listed = await memRepo.listRecentSwaps(5);
+    expect(listed[0]).toMatchObject({
+      id: 'swap-cache-2',
+      trader: TOKEN_B,
+      amountToken: '1000000000000000000000',
+      effectiveFeeBps: 100,
+    });
   });
 });
