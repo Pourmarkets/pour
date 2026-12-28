@@ -35,7 +35,7 @@ import { useDocumentVisible } from '@/hooks/useDocumentVisible';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
 import { useMounted } from '@/hooks/useMounted';
 import { useWalletFirstReceipt } from '@/hooks/useWalletFirstReceipt';
-import { getWebConfig } from '@/lib/config';
+import { getAlphaVaultsFactoryAddress, getWebConfig } from '@/lib/config';
 import { shortenAddress } from '@/lib/format';
 import {
   decodeAlphaVaultError,
@@ -67,10 +67,6 @@ export function VaultDetailView({ address }: VaultDetailViewProps) {
   const isVisible = useDocumentVisible();
   const queryClient = useQueryClient();
   const webConfig = getWebConfig();
-  const factoryAddress = webConfig.contracts.pourAlphaVaultFactory;
-  const factoryConfigured = factoryAddress !== zeroAddress;
-  const vaultConfigured = vaultAddress !== zeroAddress && factoryConfigured;
-
   const { address: account, isConnected, chainId: accountChainId, connector: activeConnector } = useAccount();
   const fallbackChainId = useChainId();
   const chainId = accountChainId ?? fallbackChainId;
@@ -98,6 +94,10 @@ export function VaultDetailView({ address }: VaultDetailViewProps) {
   const trades = detail?.trades ?? [];
   const snapshots = detail?.snapshots ?? [];
 
+  const factoryAddress = getAlphaVaultsFactoryAddress(webConfig, vault?.deployment);
+  const factoryConfigured = factoryAddress !== zeroAddress;
+  const vaultConfigured = vaultAddress !== zeroAddress && factoryConfigured;
+
   useEffect(() => {
     if (!mounted) {
       setNowSeconds(null);
@@ -109,8 +109,65 @@ export function VaultDetailView({ address }: VaultDetailViewProps) {
     return () => window.clearInterval(timer);
   }, [mounted]);
 
+  const vaultRiskContracts = useMemo(() => {
+    if (!vaultConfigured) return [];
+    return [
+      {
+        address: vaultAddress,
+        abi: POUR_ALPHA_VAULT_ABI,
+        functionName: 'dayStartEquityKntq' as const,
+        chainId: webConfig.chainId,
+      },
+      {
+        address: vaultAddress,
+        abi: POUR_ALPHA_VAULT_ABI,
+        functionName: 'tradingKntq' as const,
+        chainId: webConfig.chainId,
+      },
+      {
+        address: vaultAddress,
+        abi: POUR_ALPHA_VAULT_ABI,
+        functionName: 'totalOpenCostBasisKntq' as const,
+        chainId: webConfig.chainId,
+      },
+      {
+        address: vaultAddress,
+        abi: POUR_ALPHA_VAULT_ABI,
+        functionName: 'lastDrawdownDay' as const,
+        chainId: webConfig.chainId,
+      },
+    ];
+  }, [vaultAddress, vaultConfigured, webConfig.chainId]);
+
+  const vaultRiskReads = useReadContracts({
+    contracts: vaultRiskContracts as never,
+    query: {
+      enabled: vaultRiskContracts.length > 0,
+      placeholderData: keepPreviousData,
+      refetchInterval: vaultRiskContracts.length > 0 && isVisible ? WALLET_POLL_MS : false,
+      refetchIntervalInBackground: false,
+      refetchOnWindowFocus: false,
+      retry: false,
+    },
+  });
+
+  const riskBatch = vaultRiskReads.data as
+    | readonly { readonly status?: string; readonly result?: unknown }[]
+    | undefined;
+  const readRiskBigInt = (idx: number): { readonly loaded: boolean; readonly value: bigint } => {
+    const entry = riskBatch?.[idx];
+    if (entry?.status === 'success' && typeof entry.result === 'bigint') {
+      return { loaded: true, value: entry.result };
+    }
+    return { loaded: false, value: 0n };
+  };
+  const dayStartEquityRead = readRiskBigInt(0);
+  const onChainTradingKntqRead = readRiskBigInt(1);
+  const onChainCostBasisRead = readRiskBigInt(2);
+  const lastDrawdownDayRead = readRiskBigInt(3);
+
   const walletContracts = useMemo(() => {
-    if (!walletReady || !account || vaultAddress === zeroAddress) return [];
+    if (!walletReady || !account || !vaultConfigured) return [];
     return [
       {
         address: KNTQ_ADDRESS,
@@ -175,7 +232,7 @@ export function VaultDetailView({ address }: VaultDetailViewProps) {
         chainId: webConfig.chainId,
       },
     ];
-  }, [account, vaultAddress, walletReady, webConfig.chainId]);
+  }, [account, vaultAddress, vaultConfigured, walletReady, webConfig.chainId]);
 
   const walletReads = useReadContracts({
     contracts: walletContracts as never,
@@ -497,18 +554,35 @@ export function VaultDetailView({ address }: VaultDetailViewProps) {
   const idleWei = BigInt(vault.tradingKntq);
   const idlePct = tvlWei > 0n ? Math.min(100, Number((idleWei * 1000n) / tvlWei) / 10) : 100;
   const allocSegments = [
-    { label: 'KNTQ Idle', pct: idlePct, color: '#F0A81C' },
+    { key: 'kntq-idle', label: 'KNTQ Idle', pct: idlePct, color: '#F0A81C' },
     ...positions.map((pos, idx) => ({
+      key: pos.token,
       label: `$${pos.symbol}`,
       pct: Math.min(100, pos.weightBps / 100),
       color: SEGMENT_COLORS[(idx + 1) % SEGMENT_COLORS.length]!,
     })),
   ];
 
-  // Daily drawdown gauge
+  // Live intraday drawdown gauge computed from on-chain day-start equity vs current book equity
   const ddLimitPct = vault.dailyDrawdownLimitBps / 100;
-  const currentDdPct = Math.max(0, vault.maxDrawdownBps / 100);
-  const ddFillPct = ddLimitPct > 0 ? Math.min(100, (currentDdPct / ddLimitPct) * 100) : 0;
+  const riskLoaded =
+    dayStartEquityRead.loaded &&
+    onChainTradingKntqRead.loaded &&
+    onChainCostBasisRead.loaded &&
+    lastDrawdownDayRead.loaded &&
+    nowSeconds !== null;
+  const utcDay = nowSeconds !== null ? BigInt(Math.floor(nowSeconds / 86_400)) : 0n;
+  const bookEquity = onChainTradingKntqRead.value + onChainCostBasisRead.value;
+  const intradayDdBps =
+    riskLoaded &&
+    lastDrawdownDayRead.value === utcDay &&
+    dayStartEquityRead.value > 0n &&
+    dayStartEquityRead.value > bookEquity
+      ? Number(((dayStartEquityRead.value - bookEquity) * 10_000n) / dayStartEquityRead.value)
+      : 0;
+  const currentDdPct = Math.max(0, intradayDdBps / 100);
+  const ddFillPct = riskLoaded && ddLimitPct > 0 ? Math.min(100, (currentDdPct / ddLimitPct) * 100) : 0;
+  const ddDanger = vault.operatorPaused || (riskLoaded && ddFillPct >= 80);
 
   return (
     <>
@@ -568,7 +642,7 @@ export function VaultDetailView({ address }: VaultDetailViewProps) {
             </div>
           </div>
 
-          <div className="pour-stats">
+          <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
             <div className="pour-stat border border-[var(--line)]">
               <span>TVL (KNTQ)</span>
               <b className="font-mono text-xl tabular-nums">{formatKntq(vault.tvlKntq, 0)}</b>
@@ -593,6 +667,12 @@ export function VaultDetailView({ address }: VaultDetailViewProps) {
               </b>
             </div>
             <div className="pour-stat border border-[var(--line)]">
+              <span>All-Time Max DD</span>
+              <b className="font-mono text-xl tabular-nums text-[var(--down)]">
+                -{(vault.maxDrawdownBps / 100).toFixed(2)}%
+              </b>
+            </div>
+            <div className="pour-stat border border-[var(--line)] col-span-2 sm:col-span-1">
               <span>10× Capacity Left</span>
               <b className="font-mono text-xl tabular-nums text-[var(--pour-accent-text)]">
                 {capacityInfo ? `${formatKntq(capacityInfo.remainingCapacityKntq, 0)} KNTQ` : '--'}
@@ -712,7 +792,7 @@ export function VaultDetailView({ address }: VaultDetailViewProps) {
                 >
                   {allocSegments.map((seg) => (
                     <div
-                      key={seg.label}
+                      key={seg.key}
                       className="h-full first:rounded-l-full last:rounded-r-full"
                       style={{
                         width: `${Math.max(seg.pct, 0)}%`,
@@ -725,7 +805,7 @@ export function VaultDetailView({ address }: VaultDetailViewProps) {
 
                 <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-[11px] text-[var(--ink2)]">
                   {allocSegments.map((seg) => (
-                    <span key={seg.label} className="inline-flex items-center gap-1.5">
+                    <span key={seg.key} className="inline-flex items-center gap-1.5">
                       <span
                         className="inline-block h-2 w-2 rounded-full"
                         style={{ backgroundColor: seg.color }}
@@ -747,19 +827,24 @@ export function VaultDetailView({ address }: VaultDetailViewProps) {
                 <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-xs tabular-nums">
                   <span className="font-bold text-[var(--ink)]">DAILY DRAWDOWN CIRCUIT BREAKER</span>
                   <span
+                    data-testid="vault-drawdown-value"
                     className={`font-bold ${
-                      vault.operatorPaused || ddFillPct >= 80
+                      ddDanger
                         ? 'text-[var(--down)]'
-                        : 'text-[var(--up)]'
+                        : riskLoaded
+                          ? 'text-[var(--up)]'
+                          : 'text-[var(--ink2)]'
                     }`}
                   >
-                    -{currentDdPct.toFixed(1)}% / -{ddLimitPct.toFixed(1)}% LIMIT
+                    {riskLoaded
+                      ? `${currentDdPct > 0 ? '-' : ''}${currentDdPct.toFixed(1)}% / -${ddLimitPct.toFixed(1)}% LIMIT`
+                      : `-- / -${ddLimitPct.toFixed(1)}% LIMIT`}
                   </span>
                 </div>
                 <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--sand)]">
                   <div
                     className={`h-full rounded-full transition-all ${
-                      vault.operatorPaused || ddFillPct >= 80 ? 'bg-[var(--down)]' : 'bg-[var(--up)]'
+                      ddDanger ? 'bg-[var(--down)]' : 'bg-[var(--up)]'
                     }`}
                     style={{ width: `${ddFillPct}%` }}
                   />
@@ -777,11 +862,11 @@ export function VaultDetailView({ address }: VaultDetailViewProps) {
                     {isManager && (
                       <button
                         type="button"
-                        disabled={txBusy}
+                        disabled={!vaultConfigured || txBusy}
                         onClick={() => {
                           void runVaultWrite('resumeOperator');
                         }}
-                        className="pour-btn pour-btn-solid pour-btn-sm text-xs"
+                        className="pour-btn pour-btn-solid pour-btn-sm text-xs disabled:opacity-50"
                       >
                         Resume Operator
                       </button>
@@ -837,10 +922,10 @@ export function VaultDetailView({ address }: VaultDetailViewProps) {
                             ${trade.symbol}
                           </td>
                           <td className="px-3 py-2.5 text-right text-[var(--ink2)]">
-                            {formatKntq(trade.amountIn, 2)}
+                            {formatKntq(trade.amountIn, 2)} {trade.isBuy ? 'KNTQ' : `$${trade.symbol}`}
                           </td>
                           <td className="px-3 py-2.5 text-right text-[var(--ink2)]">
-                            {formatKntq(trade.amountOut, 2)}
+                            {formatKntq(trade.amountOut, 2)} {trade.isBuy ? `$${trade.symbol}` : 'KNTQ'}
                           </td>
                           <td className="px-3 py-2.5 text-right text-[var(--ink)]">
                             {formatKntq(trade.tradingKntqAfter, 0)} KNTQ
@@ -1000,11 +1085,11 @@ export function VaultDetailView({ address }: VaultDetailViewProps) {
                     </div>
                     <button
                       type="button"
-                      disabled={txBusy}
+                      disabled={!vaultConfigured || txBusy}
                       onClick={() => {
                         void runVaultWrite('cancelDeposit');
                       }}
-                      className="pour-btn pour-btn-sm w-full text-xs"
+                      className="pour-btn pour-btn-sm w-full text-xs disabled:opacity-50"
                     >
                       Cancel Pending Deposit
                     </button>
@@ -1107,11 +1192,11 @@ export function VaultDetailView({ address }: VaultDetailViewProps) {
                     </div>
                     <button
                       type="button"
-                      disabled={txBusy}
+                      disabled={!vaultConfigured || txBusy}
                       onClick={() => {
                         void runVaultWrite('cancelRedeem');
                       }}
-                      className="pour-btn pour-btn-sm w-full text-xs"
+                      className="pour-btn pour-btn-sm w-full text-xs disabled:opacity-50"
                     >
                       Cancel Pending Redeem
                     </button>
@@ -1121,11 +1206,11 @@ export function VaultDetailView({ address }: VaultDetailViewProps) {
                 {claimableRead.value > 0n && (
                   <button
                     type="button"
-                    disabled={txBusy}
+                    disabled={!vaultConfigured || txBusy}
                     onClick={() => {
                       void runVaultWrite('claimRedeem');
                     }}
-                    className="pour-btn pour-btn-solid pour-btn-sm w-full text-xs"
+                    className="pour-btn pour-btn-solid pour-btn-sm w-full text-xs disabled:opacity-50"
                   >
                     Claim Settled KNTQ ({formatKntq(claimableRead.value, 2)})
                   </button>
@@ -1134,11 +1219,11 @@ export function VaultDetailView({ address }: VaultDetailViewProps) {
                 {isManager && mgrFeeRead.value > 0n && (
                   <button
                     type="button"
-                    disabled={txBusy}
+                    disabled={!vaultConfigured || txBusy}
                     onClick={() => {
                       void runVaultWrite('claimManagerFees');
                     }}
-                    className="pour-btn pour-btn-sm w-full text-xs"
+                    className="pour-btn pour-btn-sm w-full text-xs disabled:opacity-50"
                   >
                     Claim Performance Fees ({formatKntq(mgrFeeRead.value, 2)} KNTQ)
                   </button>
@@ -1165,11 +1250,11 @@ export function VaultDetailView({ address }: VaultDetailViewProps) {
                 {escapeReady ? (
                   <button
                     type="button"
-                    disabled={txBusy}
+                    disabled={!vaultConfigured || txBusy}
                     onClick={() => {
                       void runVaultWrite('emergencyProRataRedeem');
                     }}
-                    className="pour-btn pour-btn-solid pour-btn-sm w-full bg-[var(--down)] border-[var(--down)] text-white"
+                    className="pour-btn pour-btn-solid pour-btn-sm w-full bg-[var(--down)] border-[var(--down)] text-white disabled:opacity-50"
                   >
                     Emergency Pro-Rata Exit
                   </button>
@@ -1186,11 +1271,11 @@ export function VaultDetailView({ address }: VaultDetailViewProps) {
             {canSettleEpoch && (
               <button
                 type="button"
-                disabled={txBusy}
+                disabled={!vaultConfigured || txBusy}
                 onClick={() => {
                   void runVaultWrite('settleEpoch');
                 }}
-                className="pour-btn pour-btn-sm w-full text-xs"
+                className="pour-btn pour-btn-sm w-full text-xs disabled:opacity-50"
               >
                 Settle Epoch
               </button>

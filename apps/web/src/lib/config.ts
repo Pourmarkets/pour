@@ -161,12 +161,29 @@ export function isContractsConfigured(contracts: WebContractAddresses): boolean 
   return hasCoreContracts(contracts) && contracts.pourLens !== zeroAddress;
 }
 
+/**
+ * Resolves the Alpha Vault factory address for a deployment, falling back to the default
+ * deployment's factory and then the first deployment with a non-zero factory when omitted.
+ */
+export function getAlphaVaultsFactoryAddress(
+  config: WebConfig = getWebConfig(),
+  deploymentId?: string | null,
+): Address {
+  if (deploymentId && deploymentId.trim().length > 0) {
+    return resolveWebDeployment(config, deploymentId).contracts.pourAlphaVaultFactory;
+  }
+  if (config.contracts.pourAlphaVaultFactory !== zeroAddress) {
+    return config.contracts.pourAlphaVaultFactory;
+  }
+  return (
+    config.deployments.find((entry) => entry.contracts.pourAlphaVaultFactory !== zeroAddress)
+      ?.contracts.pourAlphaVaultFactory ?? zeroAddress
+  );
+}
+
 /** Returns true when a deployment configures a non-zero Alpha Vault factory address. */
 export function hasAlphaVaultsFactory(config: WebConfig = getWebConfig()): boolean {
-  return (
-    config.contracts.pourAlphaVaultFactory !== zeroAddress ||
-    config.deployments.some((entry) => entry.contracts.pourAlphaVaultFactory !== zeroAddress)
-  );
+  return getAlphaVaultsFactoryAddress(config) !== zeroAddress;
 }
 
 /** Resolves a deployment config by internal id, falling back to the default deployment when absent or unknown. */

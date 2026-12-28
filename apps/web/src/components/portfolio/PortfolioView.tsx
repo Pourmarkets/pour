@@ -50,6 +50,7 @@ import { fetchClaims, fetchStats, fetchTokens } from '@/lib/api';
 import {
   type WebDeploymentConfig,
   getWebConfig,
+  hasAlphaVaultsFactory,
   hasCoreContracts,
   resolveWebDeployment,
 } from '@/lib/config';
@@ -141,7 +142,8 @@ export function PortfolioView() {
     [predictPositionsQuery.data],
   );
   const vaultPositionsQuery = useUserVaultPositions(address, {
-    enabled: showConnected && Boolean(address) && webConfig.appLive,
+    enabled:
+      showConnected && Boolean(address) && webConfig.appLive && hasAlphaVaultsFactory(webConfig),
   });
   const vaultPositions = useMemo(
     () => vaultPositionsQuery.data?.positions ?? [],

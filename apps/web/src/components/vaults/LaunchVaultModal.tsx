@@ -185,7 +185,8 @@ export function LaunchVaultModal({ open, onClose, factoryAddress }: LaunchVaultM
   }
 
   const trimmedName = name.trim();
-  const nameValid = trimmedName.length >= 1 && trimmedName.length <= 48;
+  const nameBytes = new TextEncoder().encode(trimmedName).length;
+  const nameValid = nameBytes >= 1 && nameBytes <= 48;
 
   const seedWei = useMemo(() => {
     const trimmed = seedInput.trim();
@@ -214,10 +215,12 @@ export function LaunchVaultModal({ open, onClose, factoryAddress }: LaunchVaultM
   const drawdownValid = drawdownBps >= 500 && drawdownBps <= 3000;
 
   const parsedMinAgeSec = useMemo(() => {
-    const num = Number.parseInt(minTokenAgeSec, 10);
-    return Number.isFinite(num) ? num : -1;
+    const trimmed = minTokenAgeSec.trim();
+    if (!/^\d+$/.test(trimmed)) return -1;
+    const val = Number(trimmed);
+    return Number.isSafeInteger(val) ? val : -1;
   }, [minTokenAgeSec]);
-  const minAgeValid = parsedMinAgeSec >= 60;
+  const minAgeValid = parsedMinAgeSec >= 60 && parsedMinAgeSec <= 4_294_967_295;
 
   const resolvedOperator: Address | null = useMemo(() => {
     if (!isAiAgent) {
@@ -543,6 +546,11 @@ export function LaunchVaultModal({ open, onClose, factoryAddress }: LaunchVaultM
             </div>
           </div>
 
+          {trimmedName.length > 0 && nameBytes > 48 && (
+            <p role="alert" className="text-xs font-semibold text-[var(--down)]">
+              Vault name must be 48 UTF-8 bytes or fewer ({nameBytes}/48 bytes).
+            </p>
+          )}
           {!seedValid && (
             <p role="alert" className="text-xs font-semibold text-[var(--down)]">
               Manager seed must be at least 100 KNTQ.
@@ -555,8 +563,8 @@ export function LaunchVaultModal({ open, onClose, factoryAddress }: LaunchVaultM
           )}
           {(!maxWeightValid || !drawdownValid || !minAgeValid) && (
             <p role="alert" className="text-xs font-semibold text-[var(--down)]">
-              Guardrails must stay within 5%-25% token weight, 5%-30% daily drawdown, and &ge;60s
-              token age.
+              Guardrails must stay within 5%-25% token weight, 5%-30% daily drawdown, and an
+              integer 60s to 4,294,967,295s token age.
             </p>
           )}
 

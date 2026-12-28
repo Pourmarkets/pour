@@ -369,10 +369,19 @@ export function applyVaultWsMessageToCache(
     }
   }
 
+  const vaultAddrLower = vaultAddr.toLowerCase();
   void queryClient.invalidateQueries({
-    queryKey: pourQueryKeys.vaultDetail(vaultAddr, msg.data.deployment),
+    predicate: (query) => {
+      const key = query.queryKey;
+      return (
+        key[0] === 'pour' &&
+        key[1] === 'vaults' &&
+        key[2] === 'detail' &&
+        typeof key[4] === 'string' &&
+        key[4].toLowerCase() === vaultAddrLower
+      );
+    },
   });
-  void queryClient.invalidateQueries({ queryKey: ['pour', 'vaults', 'detail'] });
   void queryClient.invalidateQueries({ queryKey: ['pour', 'vaults', 'list'] });
   if (msg.type === 'vault_settled') {
     void queryClient.invalidateQueries({ queryKey: ['pour', 'vaults', 'user'] });

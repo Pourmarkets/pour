@@ -6,7 +6,7 @@ import Link from 'next/link';
 import { useState } from 'react';
 import { zeroAddress } from 'viem';
 import { LaunchVaultModal } from '@/components/vaults/LaunchVaultModal';
-import { getWebConfig, hasAlphaVaultsFactory } from '@/lib/config';
+import { getAlphaVaultsFactoryAddress, getWebConfig } from '@/lib/config';
 import {
   type AlphaVaultFilterType,
   type AlphaVaultSortType,
@@ -108,8 +108,8 @@ function VaultStatePill({ vault }: { readonly vault: AlphaVaultSummary }) {
 /** Editorial /vaults leaderboard comparing AI Agents vs Humans with sparklines, 10x capacity bars, and Launch Vault modal. */
 export function VaultsDirectory() {
   const webConfig = getWebConfig();
-  const factoryAddress = webConfig.contracts.pourAlphaVaultFactory;
-  const factoryReady = hasAlphaVaultsFactory(webConfig) && factoryAddress !== zeroAddress;
+  const factoryAddress = getAlphaVaultsFactoryAddress(webConfig);
+  const factoryReady = factoryAddress !== zeroAddress;
 
   const [filterType, setFilterType] = useState<AlphaVaultFilterType>('all');
   const [sortBy, setSortBy] = useState<AlphaVaultSortType>('roi');

@@ -24,7 +24,12 @@ import { Navbar } from '@/components/layout/Navbar';
 import { PortfolioView } from '@/components/portfolio/PortfolioView';
 import { VaultDetailView } from '@/components/vaults/VaultDetailView';
 import { VaultsDirectory } from '@/components/vaults/VaultsDirectory';
-import { getWebConfig, hasAlphaVaultsFactory, resolveWebDeployment } from '@/lib/config';
+import {
+  getAlphaVaultsFactoryAddress,
+  getWebConfig,
+  hasAlphaVaultsFactory,
+  resolveWebDeployment,
+} from '@/lib/config';
 import {
   applyVaultWsMessageToCache,
   decodeAlphaVaultError,
@@ -303,6 +308,10 @@ const wagmiState = vi.hoisted(() => ({
   redeemRequestedAtSec: 0n,
   claimableRedeemKntqWei: 0n,
   managerFeeClaimableWei: 0n,
+  dayStartEquityKntqWei: 100_000n * 10n ** 18n,
+  tradingKntqWei: 76_000n * 10n ** 18n,
+  totalOpenCostBasisKntqWei: 64_000n * 10n ** 18n,
+  lastDrawdownDay: BigInt(Math.floor(Date.now() / 1000 / 86_400)),
   walletReadsPending: false,
   writeContractAsync: vi.fn(),
   simulateContract: vi.fn(),
@@ -378,6 +387,14 @@ vi.mock('wagmi', async (importOriginal) => {
             return { status: 'success', result: wagmiState.claimableRedeemKntqWei };
           case 'managerFeeClaimable':
             return { status: 'success', result: wagmiState.managerFeeClaimableWei };
+          case 'dayStartEquityKntq':
+            return { status: 'success', result: wagmiState.dayStartEquityKntqWei };
+          case 'tradingKntq':
+            return { status: 'success', result: wagmiState.tradingKntqWei };
+          case 'totalOpenCostBasisKntq':
+            return { status: 'success', result: wagmiState.totalOpenCostBasisKntqWei };
+          case 'lastDrawdownDay':
+            return { status: 'success', result: wagmiState.lastDrawdownDay };
           case 'getAccountPortfolio':
             return {
               status: 'success',
@@ -468,6 +485,10 @@ describe('Task 6: KNTQ Alpha Vaults Web UI', () => {
     wagmiState.redeemRequestedAtSec = 0n;
     wagmiState.claimableRedeemKntqWei = 0n;
     wagmiState.managerFeeClaimableWei = 0n;
+    wagmiState.dayStartEquityKntqWei = parseEther('100000');
+    wagmiState.tradingKntqWei = parseEther('76000');
+    wagmiState.totalOpenCostBasisKntqWei = parseEther('64000');
+    wagmiState.lastDrawdownDay = BigInt(Math.floor(Date.now() / 1000 / 86_400));
     wagmiState.walletReadsPending = false;
     wagmiState.writeContractAsync.mockReset();
     wagmiState.simulateContract.mockReset();
@@ -774,6 +795,8 @@ describe('Task 6: KNTQ Alpha Vaults Web UI', () => {
     expect(decodeAlphaVaultError({ data: errData }, 'Fallback')).toMatch(/self-created|creator/i);
 
     const qc = new QueryClient();
+    qc.setQueryData(['pour', 'vaults', 'detail', 'default', VAULT_AI_ADDR.toLowerCase()], { id: 'ai' });
+    qc.setQueryData(['pour', 'vaults', 'detail', 'default', VAULT_HUM_ADDR.toLowerCase()], { id: 'hum' });
     const invalidateSpy = vi.spyOn(qc, 'invalidateQueries');
     const wsClient = new PourWsClient('wss://api.pourmarkets.test/ws', {
       WebSocketImpl: MockVaultSocket as unknown as typeof WebSocket,
@@ -800,6 +823,84 @@ describe('Task 6: KNTQ Alpha Vaults Web UI', () => {
     });
 
     expect(invalidateSpy).toHaveBeenCalled();
+    expect(qc.getQueryState(['pour', 'vaults', 'detail', 'default', VAULT_AI_ADDR.toLowerCase()])?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(['pour', 'vaults', 'detail', 'default', VAULT_HUM_ADDR.toLowerCase()])?.isInvalidated).toBe(false);
     wsClient.close();
+  });
+
+  it('shows 0.0% intraday drawdown (not falsely red) on a vault with -12% All-Time Max DD when recovered above dayStartEquityKntq, and resolves multi-deployment vault factory by deploymentId', async () => {
+    const recoveredDetail = makeVaultDetailResponse({
+      deployment: 'v6',
+      maxDrawdownBps: 1200,
+      dailyDrawdownLimitBps: 1500,
+      operatorPaused: false,
+    });
+    const secondaryFactory = getAddress('0x6666000000000000000000000000000000000066');
+    const multiDeployments = [
+      {
+        id: 'v5',
+        startBlock: 100,
+        isDefault: true,
+        supportsCto: true,
+        supportsMultiAssetArena: true,
+        contracts: {
+          ...DEPLOYMENTS_WITH_VAULTS[0]!.contracts,
+          pourAlphaVaultFactory: zeroAddress,
+        },
+      },
+      {
+        id: 'v6',
+        startBlock: 300,
+        isDefault: false,
+        supportsCto: true,
+        supportsMultiAssetArena: true,
+        contracts: {
+          launchFactory: getAddress('0x6666000000000000000000000000000000000001'),
+          launchHook: getAddress('0x6666000000000000000000000000000000000002'),
+          zapRouter: getAddress('0x6666000000000000000000000000000000000003'),
+          dividendVault: getAddress('0x6666000000000000000000000000000000000004'),
+          socialFeeVault: getAddress('0x6666000000000000000000000000000000000005'),
+          referralVault: getAddress('0x6666000000000000000000000000000000000006'),
+          dailyArena: getAddress('0x6666000000000000000000000000000000000007'),
+          pourLens: getAddress('0x6666000000000000000000000000000000000008'),
+          pourAlphaVaultFactory: secondaryFactory,
+        },
+      },
+    ];
+    process.env.NEXT_PUBLIC_POUR_DEPLOYMENTS_JSON = JSON.stringify(multiDeployments);
+    const cfg = getWebConfig();
+    expect(hasAlphaVaultsFactory(cfg)).toBe(true);
+    expect(getAlphaVaultsFactoryAddress(cfg)).toBe(secondaryFactory);
+    expect(getAlphaVaultsFactoryAddress(cfg, 'v5')).toBe(zeroAddress);
+    expect(getAlphaVaultsFactoryAddress(cfg, 'v6')).toBe(secondaryFactory);
+
+    // Day start equity is below current book equity (76k + 64k = 140k) -> intraday DD must be 0.0%
+    wagmiState.dayStartEquityKntqWei = parseEther('130000');
+    wagmiState.tradingKntqWei = parseEther('76000');
+    wagmiState.totalOpenCostBasisKntqWei = parseEther('64000');
+    wagmiState.kntqAllowanceWei = parseEther('500');
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = new URL(String(input));
+      if (url.pathname === `/v1/vaults/${VAULT_AI_ADDR}`) {
+        return Promise.resolve(new Response(JSON.stringify(recoveredDetail), { status: 200 }));
+      }
+      return Promise.resolve(new Response('{}', { status: 404 }));
+    });
+
+    renderWithQc(<VaultDetailView address={VAULT_AI_ADDR} />);
+    expect(await screen.findByText('All-Time Max DD')).toBeInTheDocument();
+    expect(screen.getByText('-12.00%')).toBeInTheDocument();
+    await waitFor(() => {
+      const ddValue = screen.getByTestId('vault-drawdown-value');
+      expect(ddValue).toHaveTextContent('0.0% / -15.0% LIMIT');
+      expect(ddValue.className).toContain('text-[var(--up)]');
+      expect(ddValue.className).not.toContain('text-[var(--down)]');
+    });
+    // Swap tape displays explicit units
+    expect(screen.getByTestId('vault-trades-tape')).toHaveTextContent('8,400 KNTQ');
+    expect(screen.getByTestId('vault-trades-tape')).toHaveTextContent('210,000 $POUR');
+    // Request Deposit is enabled because vault.deployment ('v6') resolved to secondaryFactory
+    fireEvent.change(screen.getByLabelText(/Deposit Amount \(KNTQ\)/i), { target: { value: '100' } });
+    expect(screen.getByRole('button', { name: /Request Deposit/i })).toBeEnabled();
   });
 });
