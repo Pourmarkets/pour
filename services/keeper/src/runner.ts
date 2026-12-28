@@ -45,6 +45,12 @@ import {
   type PredictLoopGateway,
   runPredictLoop,
 } from './predictLoop.js';
+import {
+  type VaultActionReport,
+  type VaultLoopGateway,
+  createVaultLoopState,
+  runVaultCycle,
+} from './vaultLoop.js';
 
 export interface KeeperTargetsSnapshot {
   readonly quoteAssets: readonly Address[];
@@ -77,6 +83,7 @@ export interface KeeperTickReport {
   readonly fillerActions: readonly FillerRateActionReport[];
   readonly fillerLowStockWarnings: readonly FillerLowStockWarning[];
   readonly predictActions: readonly PredictActionReport[];
+  readonly vaultActions: readonly VaultActionReport[];
   readonly errors: readonly string[];
 }
 
@@ -107,6 +114,10 @@ export interface KeeperRunnerOptions {
   readonly predictDeathmatchBetWindowSec?: number;
   readonly predictDeathmatchRaceDurationSec?: number;
   readonly predictMaxConcurrentDeathmatches?: number;
+  readonly pourAlphaVaultFactory?: Address | null;
+  readonly vaultGateway?: VaultLoopGateway | null;
+  readonly vaultHarvestMinKntqWei?: bigint;
+  readonly vaultSettleMinProfitKntqWei?: bigint;
   readonly loopIntervalMs: number;
   readonly minFlushWei: bigint;
   readonly minBurnHypeWei: bigint;
@@ -168,6 +179,7 @@ export class KeeperRunner {
   private readonly arenaAssetSkipTracker = new Map<Address, ArenaAssetSkipTrackerEntry>();
   private readonly winnerBuybackSkipTracker = new Map<Address, ArenaAssetSkipTrackerEntry>();
   private readonly collarEdgeAlertActive = new Set<Address>();
+  private readonly vaultLoopState = createVaultLoopState();
 
   constructor(private readonly options: KeeperRunnerOptions) {
     this.deploymentId = options.deploymentId ?? DEFAULT_DEPLOYMENT_ID;
@@ -228,6 +240,7 @@ export class KeeperRunner {
     let fillerActions: readonly FillerRateActionReport[] = [];
     let fillerLowStockWarnings: readonly FillerLowStockWarning[] = [];
     let predictActions: readonly PredictActionReport[] = [];
+    let vaultActions: readonly VaultActionReport[] = [];
 
     if (this.options.keeperAddress) {
       try {
@@ -256,6 +269,7 @@ export class KeeperRunner {
         fillerActions,
         fillerLowStockWarnings,
         predictActions,
+        vaultActions,
         errors,
       };
       this.notifyTickComplete(report);
@@ -445,6 +459,22 @@ export class KeeperRunner {
       }
     }
 
+    if (this.options.pourAlphaVaultFactory && this.options.vaultGateway) {
+      try {
+        const vaultRes = await runVaultCycle({
+          pourAlphaVaultFactory: this.options.pourAlphaVaultFactory,
+          gateway: this.options.vaultGateway,
+          state: this.vaultLoopState,
+          vaultHarvestMinKntqWei: this.options.vaultHarvestMinKntqWei,
+          vaultSettleMinProfitKntqWei: this.options.vaultSettleMinProfitKntqWei,
+          dryRun: this.options.dryRun,
+        });
+        vaultActions = vaultRes.actions;
+      } catch (error: unknown) {
+        errors.push(`vault_loop: ${formatKeeperError(error)}`);
+      }
+    }
+
     await this.evaluateStallAlert({
       stallCheckNow: tickNow(),
       hookActions,
@@ -454,6 +484,7 @@ export class KeeperRunner {
       buybackActions,
       fillerActions,
       predictActions,
+      vaultActions,
       hasLoopErrors: errors.length > 0,
     });
 
@@ -470,6 +501,7 @@ export class KeeperRunner {
       fillerActions,
       fillerLowStockWarnings,
       predictActions,
+      vaultActions,
       errors,
     };
     this.notifyTickComplete(report);
@@ -485,6 +517,7 @@ export class KeeperRunner {
     readonly buybackActions: readonly BuybackActionReport[];
     readonly fillerActions: readonly FillerRateActionReport[];
     readonly predictActions: readonly PredictActionReport[];
+    readonly vaultActions: readonly VaultActionReport[];
     readonly hasLoopErrors: boolean;
   }): Promise<void> {
     const sentTxThisTick =
@@ -494,7 +527,8 @@ export class KeeperRunner {
       params.arenaAssetActions.some((a) => Boolean(a.txHash)) ||
       params.buybackActions.some((a) => Boolean(a.txHash)) ||
       params.fillerActions.some((a) => Boolean(a.txHash)) ||
-      params.predictActions.some((a) => Boolean(a.txHash));
+      params.predictActions.some((a) => Boolean(a.txHash)) ||
+      params.vaultActions.some((a) => Boolean(a.txHash));
 
     const stallKey = keeperStallAlertKey(this.deploymentId);
 

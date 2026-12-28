@@ -339,6 +339,7 @@ export const indexedEvents = pgTable(
     epoch: numeric('epoch', { precision: 78, scale: 0 }),
     rolloverEpoch: numeric('rollover_epoch', { precision: 78, scale: 0 }),
     predictMarketId: numeric('predict_market_id', { precision: 78, scale: 0 }),
+    alphaVaultAddress: text('alpha_vault_address'),
     payloadJson: text('payload_json').notNull(),
   },
   (table) => [
@@ -349,6 +350,7 @@ export const indexedEvents = pgTable(
     index('indexed_events_epoch_idx').on(table.epoch, table.blockNumber, table.logIndex),
     index('indexed_events_rollover_epoch_idx').on(table.rolloverEpoch, table.blockNumber, table.logIndex),
     index('indexed_events_predict_market_idx').on(table.deployment, table.predictMarketId, table.blockNumber, table.logIndex),
+    index('indexed_events_alpha_vault_idx').on(table.deployment, table.alphaVaultAddress, table.blockNumber, table.logIndex),
     index('indexed_events_deployment_block_idx').on(table.deployment, table.blockNumber, table.logIndex),
   ],
 );
@@ -509,6 +511,134 @@ export const predictClaims = pgTable(
   ],
 );
 
+/** 18. PourAlphaVault clone summary and live accounting state keyed by `(deployment, address)`. */
+export const alphaVaults = pgTable(
+  'alpha_vaults',
+  {
+    deployment: text('deployment').notNull(),
+    address: text('address').notNull(),
+    name: text('name').notNull(),
+    manager: text('manager').notNull(),
+    operator: text('operator').notNull(),
+    isAiAgent: boolean('is_ai_agent').notNull(),
+    managerSeedKntq: numeric('manager_seed_kntq', { precision: 78, scale: 0 }).notNull(),
+    maxTokenWeightBps: integer('max_token_weight_bps').notNull(),
+    dailyDrawdownLimitBps: integer('daily_drawdown_limit_bps').notNull(),
+    minTokenAgeSec: integer('min_token_age_sec').notNull(),
+    tradingKntq: numeric('trading_kntq', { precision: 78, scale: 0 }).notNull(),
+    totalOpenCostBasisKntq: numeric('total_open_cost_basis_kntq', { precision: 78, scale: 0 }).notNull().default('0'),
+    totalShares: numeric('total_shares', { precision: 78, scale: 0 }).notNull(),
+    managerShares: numeric('manager_shares', { precision: 78, scale: 0 }).notNull(),
+    navPerShare: numeric('nav_per_share', { precision: 78, scale: 0 }).notNull(),
+    highWaterMarkNavPerShare: numeric('high_water_mark_nav_per_share', { precision: 78, scale: 0 }).notNull(),
+    epochId: integer('epoch_id').notNull().default(0),
+    tradeCount: integer('trade_count').notNull().default(0),
+    openPositionsCount: integer('open_positions_count').notNull().default(0),
+    operatorPaused: boolean('operator_paused').notNull().default(false),
+    pendingDepositsKntq: numeric('pending_deposits_kntq', { precision: 78, scale: 0 }).notNull().default('0'),
+    pendingRedeemShares: numeric('pending_redeem_shares', { precision: 78, scale: 0 }).notNull().default('0'),
+    managerFeeClaimable: numeric('manager_fee_claimable', { precision: 78, scale: 0 }).notNull().default('0'),
+    peakNavPerShare: numeric('peak_nav_per_share', { precision: 78, scale: 0 }).notNull(),
+    maxDrawdownBps: integer('max_drawdown_bps').notNull().default(0),
+    createdBlock: bigint('created_block', { mode: 'bigint' }).notNull(),
+    createdAt: bigint('created_at', { mode: 'number' }).notNull(),
+    updatedBlock: bigint('updated_block', { mode: 'bigint' }).notNull(),
+    updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.deployment, table.address] }),
+    index('alpha_vaults_deployment_created_idx').on(table.deployment, table.createdBlock),
+    index('alpha_vaults_deployment_ai_idx').on(table.deployment, table.isAiAgent),
+  ],
+);
+
+/** 19. PourAlphaVault active open token positions keyed by `(deployment, vaultAddress, token)`. */
+export const alphaVaultPositions = pgTable(
+  'alpha_vault_positions',
+  {
+    deployment: text('deployment').notNull(),
+    vaultAddress: text('vault_address').notNull(),
+    token: text('token').notNull(),
+    tokenBalance: text('token_balance').notNull(),
+    costBasisKntq: text('cost_basis_kntq').notNull(),
+    updatedBlock: bigint('updated_block', { mode: 'bigint' }).notNull(),
+    updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.deployment, table.vaultAddress, table.token] }),
+    index('alpha_vault_positions_vault_idx').on(table.deployment, table.vaultAddress),
+  ],
+);
+
+/** 20. PourAlphaVault executed trade ledger keyed by `(deployment, txHash, logIndex)`. */
+export const alphaVaultTrades = pgTable(
+  'alpha_vault_trades',
+  {
+    deployment: text('deployment').notNull(),
+    txHash: text('tx_hash').notNull(),
+    logIndex: integer('log_index').notNull(),
+    vaultAddress: text('vault_address').notNull(),
+    caller: text('caller').notNull(),
+    token: text('token').notNull(),
+    isBuy: boolean('is_buy').notNull(),
+    amountIn: numeric('amount_in', { precision: 78, scale: 0 }).notNull(),
+    amountOut: numeric('amount_out', { precision: 78, scale: 0 }).notNull(),
+    tradingKntqAfter: numeric('trading_kntq_after', { precision: 78, scale: 0 }).notNull(),
+    openPositionsCount: integer('open_positions_count').notNull(),
+    blockNumber: bigint('block_number', { mode: 'bigint' }).notNull(),
+    timestamp: bigint('timestamp', { mode: 'number' }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.deployment, table.txHash, table.logIndex] }),
+    index('alpha_vault_trades_vault_block_idx').on(table.deployment, table.vaultAddress, table.blockNumber, table.logIndex),
+  ],
+);
+
+/** 21. PourAlphaVault per-account shares, queued deposits/redeems, and claimable balances. */
+export const alphaVaultRequests = pgTable(
+  'alpha_vault_requests',
+  {
+    deployment: text('deployment').notNull(),
+    vaultAddress: text('vault_address').notNull(),
+    account: text('account').notNull(),
+    shares: numeric('shares', { precision: 78, scale: 0 }).notNull().default('0'),
+    shareUnlockAt: bigint('share_unlock_at', { mode: 'number' }).notNull().default(0),
+    pendingDepositKntq: numeric('pending_deposit_kntq', { precision: 78, scale: 0 }).notNull().default('0'),
+    depositQueueOrder: bigint('deposit_queue_order', { mode: 'bigint' }),
+    pendingRedeemShares: numeric('pending_redeem_shares', { precision: 78, scale: 0 }).notNull().default('0'),
+    redeemRequestedAt: bigint('redeem_requested_at', { mode: 'number' }),
+    redeemQueueOrder: bigint('redeem_queue_order', { mode: 'bigint' }),
+    claimableRedeemKntq: numeric('claimable_redeem_kntq', { precision: 78, scale: 0 }).notNull().default('0'),
+    updatedBlock: bigint('updated_block', { mode: 'bigint' }).notNull(),
+    updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.deployment, table.vaultAddress, table.account] }),
+    index('alpha_vault_requests_account_idx').on(table.account, table.deployment),
+  ],
+);
+
+/** 22. PourAlphaVault equity curve snapshots keyed by `(deployment, vaultAddress, blockNumber, logIndex)`. */
+export const alphaVaultSnapshots = pgTable(
+  'alpha_vault_snapshots',
+  {
+    deployment: text('deployment').notNull(),
+    vaultAddress: text('vault_address').notNull(),
+    blockNumber: bigint('block_number', { mode: 'bigint' }).notNull(),
+    logIndex: integer('log_index').notNull(),
+    epochId: integer('epoch_id').notNull(),
+    navPerShare: numeric('nav_per_share', { precision: 78, scale: 0 }).notNull(),
+    tradingKntq: numeric('trading_kntq', { precision: 78, scale: 0 }).notNull(),
+    totalOpenCostBasisKntq: numeric('total_open_cost_basis_kntq', { precision: 78, scale: 0 }).notNull(),
+    tvlKntq: numeric('tvl_kntq', { precision: 78, scale: 0 }).notNull(),
+    timestamp: bigint('timestamp', { mode: 'number' }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.deployment, table.vaultAddress, table.blockNumber, table.logIndex] }),
+    index('alpha_vault_snapshots_vault_time_idx').on(table.deployment, table.vaultAddress, table.timestamp),
+  ],
+);
+
 export type IndexerStateRow = typeof indexerState.$inferSelect;
 export type NewIndexerStateRow = typeof indexerState.$inferInsert;
 export type DeploymentIndexerStateRow = typeof deploymentIndexerState.$inferSelect;
@@ -549,3 +679,13 @@ export type PredictCheckpointRow = typeof predictCheckpoints.$inferSelect;
 export type NewPredictCheckpointRow = typeof predictCheckpoints.$inferInsert;
 export type PredictClaimRow = typeof predictClaims.$inferSelect;
 export type NewPredictClaimRow = typeof predictClaims.$inferInsert;
+export type AlphaVaultRow = typeof alphaVaults.$inferSelect;
+export type NewAlphaVaultRow = typeof alphaVaults.$inferInsert;
+export type AlphaVaultPositionRow = typeof alphaVaultPositions.$inferSelect;
+export type NewAlphaVaultPositionRow = typeof alphaVaultPositions.$inferInsert;
+export type AlphaVaultTradeRow = typeof alphaVaultTrades.$inferSelect;
+export type NewAlphaVaultTradeRow = typeof alphaVaultTrades.$inferInsert;
+export type AlphaVaultRequestRow = typeof alphaVaultRequests.$inferSelect;
+export type NewAlphaVaultRequestRow = typeof alphaVaultRequests.$inferInsert;
+export type AlphaVaultSnapshotRow = typeof alphaVaultSnapshots.$inferSelect;
+export type NewAlphaVaultSnapshotRow = typeof alphaVaultSnapshots.$inferInsert;

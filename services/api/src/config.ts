@@ -207,6 +207,7 @@ const RawEnvSchema = z.object({
   SOCIAL_FEE_VAULT_ADDRESS: OptionalAddressEnvSchema,
   HARD_ASSET_FILLER_ADDRESS: OptionalAddressEnvSchema,
   POUR_PREDICT_ADDRESS: OptionalAddressOrUndefinedEnvSchema,
+  POUR_ALPHA_VAULT_FACTORY_ADDRESS: OptionalAddressOrUndefinedEnvSchema,
   MEME_TOKEN_IMPLEMENTATION_ADDRESS: OptionalAddressOrUndefinedEnvSchema,
   MEME_TOKEN_IMPL_ADDRESS: OptionalAddressOrUndefinedEnvSchema,
   FILLER_LOW_STOCK_DAYS: z.coerce.number().int().min(1).max(365).default(DEFAULT_FILLER_LOW_STOCK_DAYS),
@@ -235,6 +236,7 @@ export interface ApiContractAddresses {
   readonly memeTokenImplementation: Address;
   readonly hardAssetFiller: Address;
   readonly pourPredict: Address | null;
+  readonly pourAlphaVaultFactory: Address | null;
 }
 
 export interface ApiAssetFilterConfig {
@@ -317,10 +319,17 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
   let hardAssetFiller: Address;
   let memeTokenImplementation: Address;
   let pourPredict: Address | null;
+  let pourAlphaVaultFactory: Address | null;
 
   const fallbackPourPredict =
     parsed.POUR_PREDICT_ADDRESS && getAddress(parsed.POUR_PREDICT_ADDRESS) !== zeroAddress
       ? getAddress(parsed.POUR_PREDICT_ADDRESS)
+      : null;
+
+  const fallbackPourAlphaVaultFactory =
+    parsed.POUR_ALPHA_VAULT_FACTORY_ADDRESS &&
+    getAddress(parsed.POUR_ALPHA_VAULT_FACTORY_ADDRESS) !== zeroAddress
+      ? getAddress(parsed.POUR_ALPHA_VAULT_FACTORY_ADDRESS)
       : null;
 
   if (rawDeploymentsJson) {
@@ -334,6 +343,8 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
       defaultDeployment.contracts.memeTokenImpl ??
       getAddress(parsed.MEME_TOKEN_IMPLEMENTATION_ADDRESS ?? parsed.MEME_TOKEN_IMPL_ADDRESS ?? zeroAddress);
     pourPredict = defaultDeployment.contracts.pourPredict ?? fallbackPourPredict;
+    pourAlphaVaultFactory =
+      defaultDeployment.contracts.pourAlphaVaultFactory ?? fallbackPourAlphaVaultFactory;
   } else {
     launchFactory = getAddress(parsed.LAUNCH_FACTORY_ADDRESS);
     launchHook = getAddress(parsed.LAUNCH_HOOK_ADDRESS);
@@ -343,6 +354,7 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
       parsed.MEME_TOKEN_IMPLEMENTATION_ADDRESS ?? parsed.MEME_TOKEN_IMPL_ADDRESS ?? zeroAddress,
     );
     pourPredict = fallbackPourPredict;
+    pourAlphaVaultFactory = fallbackPourAlphaVaultFactory;
     deployments = [
       {
         id: DEFAULT_DEPLOYMENT_ID,
@@ -368,6 +380,7 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
           poolManager: null,
           pourToken: null,
           pourPredict,
+          pourAlphaVaultFactory,
         },
       },
     ];
@@ -424,6 +437,7 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
       memeTokenImplementation,
       hardAssetFiller,
       pourPredict,
+      pourAlphaVaultFactory,
     },
     deployments,
     assetFilters: {

@@ -12,6 +12,7 @@ import { registerArenaRoutes } from './routes/arena.js';
 import { type CtoOnChainReader, registerCtoRoutes } from './routes/cto.js';
 import { type FillerOnChainReader, registerFillerRoutes } from './routes/filler.js';
 import { registerPredictRoutes } from './routes/predict.js';
+import { registerVaultRoutes } from './routes/vaults.js';
 import { type UsedSaltChecker, registerSaltRoutes } from './routes/salts.js';
 import {
   OAuthStateStore,
@@ -401,6 +402,7 @@ export function buildApiApp(deps: BuildApiAppDeps): BuiltApiApp {
     });
     registerArenaRoutes(app, { repo: deps.repo, readCache });
     registerPredictRoutes(app, { config: deps.config, repo: deps.repo, readCache });
+    registerVaultRoutes(app, { config: deps.config, repo: deps.repo, readCache, now: deps.now });
     registerSocialRoutes(app, {
       config: deps.config,
       repo: deps.repo,

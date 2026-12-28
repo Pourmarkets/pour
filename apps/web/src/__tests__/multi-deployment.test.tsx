@@ -495,6 +495,7 @@ describe('Multi-deployment Web Config', () => {
     expect(cfg.contracts).toEqual({
       ...DEPLOYMENT_V4.contracts,
       pourPredict: zeroAddress,
+      pourAlphaVaultFactory: zeroAddress,
     });
     expect(cfg.contractsConfigured).toBe(true);
 

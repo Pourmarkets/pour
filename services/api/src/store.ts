@@ -8,6 +8,11 @@ import {
 import { createIndexerDb, type IndexerDbHandle } from '@pour/indexer/db';
 import * as schema from '@pour/indexer/schema';
 import {
+  alphaVaultPositions,
+  alphaVaultRequests,
+  alphaVaultSnapshots,
+  alphaVaultTrades,
+  alphaVaults,
   candles1m,
   ctoApplications,
   dailyArenaEntries,
@@ -30,6 +35,22 @@ import {
 } from '@pour/indexer/schema';
 import { getAssetDecimals } from '@pour/indexer/store';
 import {
+  ALPHA_VAULT_EMERGENCY_EXIT_SECONDS,
+  ALPHA_VAULT_KPI_MIN_TRADES,
+  ALPHA_VAULT_KPI_MIN_TVL_KNTQ,
+  ALPHA_VAULT_NAV_PRECISION,
+  ALPHA_VAULT_VIRTUAL_ASSETS,
+  ALPHA_VAULT_VIRTUAL_SHARES,
+  type AlphaVaultDetailResponse,
+  type AlphaVaultHumansVsAiKpi,
+  type AlphaVaultListResponse,
+  type AlphaVaultPosition,
+  type AlphaVaultSnapshot,
+  type AlphaVaultSummary,
+  type AlphaVaultTrade,
+  type AlphaVaultUserPosition,
+  type AlphaVaultUserResponse,
+  type AlphaVaultWsEvent,
   type ArenaLeaderboard,
   type ArenaReferrerEntry,
   type ArenaTokenEntry,
@@ -67,6 +88,7 @@ import {
   type TokenSummary,
   type UnclaimedXVault,
   computeArenaPayouts,
+  computeVaultCapacityRemaining,
 } from '@pour/shared';
 import {
   type SQL,
@@ -339,6 +361,32 @@ export interface RecentPredictEventsResult {
   readonly resolutions: readonly PredictResolvedBroadcastInput[];
 }
 
+export interface AlphaVaultListQuery {
+  readonly type?: 'all' | 'ai' | 'human';
+  readonly sort?: 'roi' | 'tvl' | 'drawdown';
+  readonly deployment?: string;
+  readonly limit: number;
+  readonly offset: number;
+  readonly nowSeconds?: number;
+}
+
+export interface AlphaVaultDetailOptions {
+  readonly deployment?: string;
+  readonly nowSeconds?: number;
+}
+
+export interface AlphaVaultUserOptions {
+  readonly deployment?: string;
+  readonly nowSeconds?: number;
+}
+
+export interface AlphaVaultWsEventRecord {
+  readonly id: string;
+  readonly blockNumber: number;
+  readonly logIndex: number;
+  readonly event: AlphaVaultWsEvent;
+}
+
 export interface RepositoryOptions {
   /** Test-only bootstrap price override (production reads live WHYPE/USDC price from `indexer_state`). */
   readonly hypeUsdPrice?: string | null;
@@ -386,6 +434,19 @@ export interface PourApiRepository {
   getPredictMarketDetail(marketKey: string): Promise<PredictMarketDetailResult | null>;
   listUserPredictPositions(account: Address, deployment?: string): Promise<readonly ApiPredictUserPosition[]>;
   listRecentPredictEvents?(limit?: number): Promise<RecentPredictEventsResult>;
+  listAlphaVaults(query: AlphaVaultListQuery): Promise<AlphaVaultListResponse>;
+  getAlphaVaultDetail(
+    address: Address,
+    options?: AlphaVaultDetailOptions,
+  ): Promise<AlphaVaultDetailResponse | null>;
+  getAlphaVaultUserPositions(
+    account: Address,
+    options?: AlphaVaultUserOptions,
+  ): Promise<AlphaVaultUserResponse>;
+  listRecentAlphaVaultEvents?(
+    sinceBlock?: number,
+    limit?: number,
+  ): Promise<readonly AlphaVaultWsEventRecord[]>;
 }
 
 interface NormalizedRepoContext {
@@ -2506,6 +2567,294 @@ export class PostgresApiRepository<TQueryResult extends PgQueryResultHKT = Postg
         .filter((item): item is PredictResolvedBroadcastInput => item !== null),
     };
   }
+
+  async listAlphaVaults(query: AlphaVaultListQuery): Promise<AlphaVaultListResponse> {
+    const nowSec = query.nowSeconds ?? this.nowSeconds();
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(query.limit)));
+    const safeOffset = Math.max(0, Math.floor(query.offset));
+    const typeFilter = query.type ?? 'all';
+    const sortOrder = query.sort ?? 'roi';
+
+    const vaultRows = query.deployment
+      ? await this.db.select().from(alphaVaults).where(eq(alphaVaults.deployment, query.deployment))
+      : await this.db.select().from(alphaVaults);
+
+    if (vaultRows.length === 0) {
+      return {
+        vaults: [],
+        kpi: computeHumansVsAiKpi([]),
+        total: 0,
+      };
+    }
+
+    const cutoff7d = nowSec - ALPHA_VAULT_SEVEN_DAYS_SEC;
+    const recentConditions: SQL[] = [gte(alphaVaultSnapshots.timestamp, cutoff7d)];
+    const baselineConditions: SQL[] = [lte(alphaVaultSnapshots.timestamp, cutoff7d)];
+    if (query.deployment) {
+      recentConditions.push(eq(alphaVaultSnapshots.deployment, query.deployment));
+      baselineConditions.push(eq(alphaVaultSnapshots.deployment, query.deployment));
+    }
+
+    const [recentSnapshotRows, baselineSnapshotRows] = await Promise.all([
+      this.db
+        .select()
+        .from(alphaVaultSnapshots)
+        .where(and(...recentConditions))
+        .orderBy(asc(alphaVaultSnapshots.blockNumber), asc(alphaVaultSnapshots.logIndex)),
+      this.db
+        .selectDistinctOn([alphaVaultSnapshots.deployment, alphaVaultSnapshots.vaultAddress])
+        .from(alphaVaultSnapshots)
+        .where(and(...baselineConditions))
+        .orderBy(
+          asc(alphaVaultSnapshots.deployment),
+          asc(alphaVaultSnapshots.vaultAddress),
+          desc(alphaVaultSnapshots.blockNumber),
+          desc(alphaVaultSnapshots.logIndex),
+        ),
+    ]);
+
+    const snapshotsByVault = groupAlphaVaultSnapshots(recentSnapshotRows);
+    const baselineByVault = new Map<string, schema.AlphaVaultSnapshotRow>();
+    for (const snap of baselineSnapshotRows) {
+      baselineByVault.set(alphaVaultKey(snap.deployment, snap.vaultAddress), snap);
+    }
+
+    const allSummaries = vaultRows.map((row) => {
+      const key = alphaVaultKey(row.deployment, row.address);
+      return computeAlphaVaultSummary(
+        row,
+        snapshotsByVault.get(key) ?? [],
+        nowSec,
+        baselineByVault.get(key) ?? null,
+      );
+    });
+
+    const kpi = computeHumansVsAiKpi(allSummaries);
+    const filtered = filterAlphaVaultSummaries(allSummaries, typeFilter);
+    const sorted = sortAlphaVaultSummaries(filtered, sortOrder);
+
+    return {
+      vaults: sorted.slice(safeOffset, safeOffset + safeLimit),
+      kpi,
+      total: sorted.length,
+    };
+  }
+
+  async getAlphaVaultDetail(
+    address: Address,
+    options: AlphaVaultDetailOptions = {},
+  ): Promise<AlphaVaultDetailResponse | null> {
+    const nowSec = options.nowSeconds ?? this.nowSeconds();
+    const normalized = getAddress(address);
+    const addressLower = normalized.toLowerCase();
+
+    const vaultConditions: SQL[] = [eq(sql<string>`lower(${alphaVaults.address})`, addressLower)];
+    if (options.deployment) {
+      vaultConditions.push(eq(alphaVaults.deployment, options.deployment));
+    }
+
+    const matchedVaults = await this.db
+      .select()
+      .from(alphaVaults)
+      .where(and(...vaultConditions))
+      .orderBy(desc(alphaVaults.updatedBlock));
+
+    const vaultRow = pickAlphaVaultRow(matchedVaults);
+    if (!vaultRow) return null;
+
+    const [positionRows, tradeRows, recentSnapshotsDesc] = await Promise.all([
+      this.db
+        .select()
+        .from(alphaVaultPositions)
+        .where(
+          and(
+            eq(alphaVaultPositions.deployment, vaultRow.deployment),
+            eq(alphaVaultPositions.vaultAddress, vaultRow.address),
+          ),
+        ),
+      this.db
+        .select()
+        .from(alphaVaultTrades)
+        .where(
+          and(
+            eq(alphaVaultTrades.deployment, vaultRow.deployment),
+            eq(alphaVaultTrades.vaultAddress, vaultRow.address),
+          ),
+        )
+        .orderBy(desc(alphaVaultTrades.blockNumber), desc(alphaVaultTrades.logIndex))
+        .limit(50),
+      this.db
+        .select()
+        .from(alphaVaultSnapshots)
+        .where(
+          and(
+            eq(alphaVaultSnapshots.deployment, vaultRow.deployment),
+            eq(alphaVaultSnapshots.vaultAddress, vaultRow.address),
+          ),
+        )
+        .orderBy(desc(alphaVaultSnapshots.blockNumber), desc(alphaVaultSnapshots.logIndex))
+        .limit(ALPHA_VAULT_DETAIL_SNAPSHOT_LIMIT),
+    ]);
+
+    const snapshotRows = [...recentSnapshotsDesc].reverse();
+    const cutoff7d = nowSec - ALPHA_VAULT_SEVEN_DAYS_SEC;
+    let baselineSnapshot: schema.AlphaVaultSnapshotRow | null = null;
+    const earliestLoaded = snapshotRows[0];
+    if (!earliestLoaded || Number(earliestLoaded.timestamp) > cutoff7d) {
+      const [priorRow] = await this.db
+        .select()
+        .from(alphaVaultSnapshots)
+        .where(
+          and(
+            eq(alphaVaultSnapshots.deployment, vaultRow.deployment),
+            eq(alphaVaultSnapshots.vaultAddress, vaultRow.address),
+            lte(alphaVaultSnapshots.timestamp, cutoff7d),
+          ),
+        )
+        .orderBy(desc(alphaVaultSnapshots.blockNumber), desc(alphaVaultSnapshots.logIndex))
+        .limit(1);
+      baselineSnapshot = priorRow ?? null;
+    }
+
+    const tokenAddrLowers = new Set<string>();
+    for (const pos of positionRows) tokenAddrLowers.add(pos.token.toLowerCase());
+    for (const trade of tradeRows) tokenAddrLowers.add(trade.token.toLowerCase());
+
+    const tokenMetaMap = new Map<string, { readonly symbol: string; readonly name: string }>();
+    if (tokenAddrLowers.size > 0) {
+      const tokenRows = await this.db
+        .select({
+          address: tokens.address,
+          symbol: tokens.symbol,
+          name: tokens.name,
+        })
+        .from(tokens)
+        .where(inArray(sql<string>`lower(${tokens.address})`, [...tokenAddrLowers]));
+      for (const t of tokenRows) {
+        tokenMetaMap.set(t.address.toLowerCase(), { symbol: t.symbol, name: t.name });
+      }
+    }
+
+    return buildAlphaVaultDetailResponse(
+      vaultRow,
+      positionRows,
+      tradeRows,
+      snapshotRows,
+      tokenMetaMap,
+      nowSec,
+      baselineSnapshot,
+    );
+  }
+
+  async getAlphaVaultUserPositions(
+    account: Address,
+    options: AlphaVaultUserOptions = {},
+  ): Promise<AlphaVaultUserResponse> {
+    const nowSec = options.nowSeconds ?? this.nowSeconds();
+    const normalized = getAddress(account);
+    const accountLower = normalized.toLowerCase();
+
+    const reqConditions: SQL[] = [eq(sql<string>`lower(${alphaVaultRequests.account})`, accountLower)];
+    const mgrConditions: SQL[] = [eq(sql<string>`lower(${alphaVaults.manager})`, accountLower)];
+    if (options.deployment) {
+      reqConditions.push(eq(alphaVaultRequests.deployment, options.deployment));
+      mgrConditions.push(eq(alphaVaults.deployment, options.deployment));
+    }
+
+    const [requestRows, managedVaultRows] = await Promise.all([
+      this.db.select().from(alphaVaultRequests).where(and(...reqConditions)),
+      this.db.select().from(alphaVaults).where(and(...mgrConditions)),
+    ]);
+
+    const vaultMap = new Map<string, schema.AlphaVaultRow>();
+    for (const v of managedVaultRows) {
+      vaultMap.set(alphaVaultKey(v.deployment, v.address), v);
+    }
+
+    const missingVaultAddrs = new Set<string>();
+    for (const req of requestRows) {
+      const key = alphaVaultKey(req.deployment, req.vaultAddress);
+      if (!vaultMap.has(key)) {
+        missingVaultAddrs.add(req.vaultAddress.toLowerCase());
+      }
+    }
+
+    if (missingVaultAddrs.size > 0) {
+      const extraConditions: SQL[] = [
+        inArray(sql<string>`lower(${alphaVaults.address})`, [...missingVaultAddrs]),
+      ];
+      if (options.deployment) {
+        extraConditions.push(eq(alphaVaults.deployment, options.deployment));
+      }
+      const extraVaults = await this.db
+        .select()
+        .from(alphaVaults)
+        .where(and(...extraConditions));
+      for (const v of extraVaults) {
+        vaultMap.set(alphaVaultKey(v.deployment, v.address), v);
+      }
+    }
+
+    return buildAlphaVaultUserResponse(normalized, [...vaultMap.values()], requestRows, nowSec);
+  }
+
+  async listRecentAlphaVaultEvents(
+    sinceBlock?: number,
+    limit: number = 200,
+  ): Promise<readonly AlphaVaultWsEventRecord[]> {
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+    const vaultEventKinds = ['EpochSettled', 'OperatorPausedByDrawdown'];
+
+    const tradeRowsPromise =
+      sinceBlock !== undefined
+        ? this.db
+            .select()
+            .from(alphaVaultTrades)
+            .where(gt(alphaVaultTrades.blockNumber, BigInt(sinceBlock)))
+            .orderBy(desc(alphaVaultTrades.blockNumber), desc(alphaVaultTrades.logIndex))
+            .limit(safeLimit)
+        : this.db
+            .select()
+            .from(alphaVaultTrades)
+            .orderBy(desc(alphaVaultTrades.blockNumber), desc(alphaVaultTrades.logIndex))
+            .limit(safeLimit);
+
+    const indexedEventRowsPromise =
+      sinceBlock !== undefined
+        ? this.db
+            .select()
+            .from(indexedEvents)
+            .where(
+              and(
+                inArray(indexedEvents.kind, vaultEventKinds),
+                gt(indexedEvents.blockNumber, BigInt(sinceBlock)),
+              ),
+            )
+            .orderBy(desc(indexedEvents.blockNumber), desc(indexedEvents.logIndex))
+            .limit(safeLimit)
+        : this.db
+            .select()
+            .from(indexedEvents)
+            .where(inArray(indexedEvents.kind, vaultEventKinds))
+            .orderBy(desc(indexedEvents.blockNumber), desc(indexedEvents.logIndex))
+            .limit(safeLimit);
+
+    const [tradeRows, eventRows] = await Promise.all([tradeRowsPromise, indexedEventRowsPromise]);
+
+    const tokenLowers = new Set<string>(tradeRows.map((t) => t.token.toLowerCase()));
+    const symbolMap = new Map<string, string>();
+    if (tokenLowers.size > 0) {
+      const tokenRows = await this.db
+        .select({ address: tokens.address, symbol: tokens.symbol })
+        .from(tokens)
+        .where(inArray(sql<string>`lower(${tokens.address})`, [...tokenLowers]));
+      for (const t of tokenRows) {
+        symbolMap.set(t.address.toLowerCase(), t.symbol);
+      }
+    }
+
+    return mergeAlphaVaultWsEvents(tradeRows, eventRows, symbolMap, safeLimit);
+  }
 }
 
 function mapSaltRow(row: schema.PreminedSaltRow): ReservedSaltRecord {
@@ -2567,6 +2916,12 @@ export class InMemoryApiRepository implements PourApiRepository {
   readonly predictBetsMap = new Map<string, schema.PredictBetRow>();
   readonly predictCheckpointsMap = new Map<string, schema.PredictCheckpointRow>();
   readonly predictClaimsMap = new Map<string, schema.PredictClaimRow>();
+  readonly alphaVaultsMap = new Map<string, schema.AlphaVaultRow>();
+  readonly alphaVaultPositionsList: schema.AlphaVaultPositionRow[] = [];
+  readonly alphaVaultTradesList: schema.AlphaVaultTradeRow[] = [];
+  readonly alphaVaultRequestsList: schema.AlphaVaultRequestRow[] = [];
+  readonly alphaVaultSnapshotsList: schema.AlphaVaultSnapshotRow[] = [];
+  readonly alphaVaultIndexedEventsList: schema.IndexedEventRow[] = [];
   readonly deploymentHealthMap = new Map<string, DeploymentHealth>();
 
   dbDown = false;
@@ -3530,6 +3885,169 @@ export class InMemoryApiRepository implements PourApiRepository {
 
     return Promise.resolve({ bets, checkpoints, resolutions });
   }
+
+  listAlphaVaults(query: AlphaVaultListQuery): Promise<AlphaVaultListResponse> {
+    const nowSec = query.nowSeconds ?? this.nowSeconds();
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(query.limit)));
+    const safeOffset = Math.max(0, Math.floor(query.offset));
+    const typeFilter = query.type ?? 'all';
+    const sortOrder = query.sort ?? 'roi';
+
+    const vaultRows = [...this.alphaVaultsMap.values()].filter(
+      (row) => !query.deployment || row.deployment === query.deployment,
+    );
+    if (vaultRows.length === 0) {
+      return Promise.resolve({
+        vaults: [],
+        kpi: computeHumansVsAiKpi([]),
+        total: 0,
+      });
+    }
+
+    const sortedSnaps = [...this.alphaVaultSnapshotsList]
+      .filter((s) => !query.deployment || s.deployment === query.deployment)
+      .sort((a, b) =>
+        a.blockNumber !== b.blockNumber
+          ? a.blockNumber < b.blockNumber
+            ? -1
+            : 1
+          : a.logIndex - b.logIndex,
+      );
+    const snapshotsByVault = groupAlphaVaultSnapshots(sortedSnaps);
+    const allSummaries = vaultRows.map((row) =>
+      computeAlphaVaultSummary(
+        row,
+        snapshotsByVault.get(alphaVaultKey(row.deployment, row.address)) ?? [],
+        nowSec,
+      ),
+    );
+
+    const kpi = computeHumansVsAiKpi(allSummaries);
+    const filtered = filterAlphaVaultSummaries(allSummaries, typeFilter);
+    const sorted = sortAlphaVaultSummaries(filtered, sortOrder);
+
+    return Promise.resolve({
+      vaults: sorted.slice(safeOffset, safeOffset + safeLimit),
+      kpi,
+      total: sorted.length,
+    });
+  }
+
+  getAlphaVaultDetail(
+    address: Address,
+    options: AlphaVaultDetailOptions = {},
+  ): Promise<AlphaVaultDetailResponse | null> {
+    const nowSec = options.nowSeconds ?? this.nowSeconds();
+    const addressLower = getAddress(address).toLowerCase();
+
+    const matchedVaults = [...this.alphaVaultsMap.values()]
+      .filter(
+        (v) =>
+          v.address.toLowerCase() === addressLower &&
+          (!options.deployment || v.deployment === options.deployment),
+      )
+      .sort((a, b) =>
+        b.updatedBlock !== a.updatedBlock ? (b.updatedBlock > a.updatedBlock ? 1 : -1) : 0,
+      );
+
+    const vaultRow = pickAlphaVaultRow(matchedVaults);
+    if (!vaultRow) return Promise.resolve(null);
+
+    const positionRows = this.alphaVaultPositionsList.filter(
+      (p) => p.deployment === vaultRow.deployment && p.vaultAddress.toLowerCase() === addressLower,
+    );
+    const tradeRows = [...this.alphaVaultTradesList]
+      .filter(
+        (t) =>
+          t.deployment === vaultRow.deployment && t.vaultAddress.toLowerCase() === addressLower,
+      )
+      .sort((a, b) =>
+        b.blockNumber !== a.blockNumber
+          ? b.blockNumber > a.blockNumber
+            ? 1
+            : -1
+          : b.logIndex - a.logIndex,
+      )
+      .slice(0, 50);
+    const snapshotRows = [...this.alphaVaultSnapshotsList]
+      .filter(
+        (s) =>
+          s.deployment === vaultRow.deployment && s.vaultAddress.toLowerCase() === addressLower,
+      )
+      .sort((a, b) =>
+        a.blockNumber !== b.blockNumber
+          ? a.blockNumber < b.blockNumber
+            ? -1
+            : 1
+          : a.logIndex - b.logIndex,
+      );
+
+    const tokenMetaMap = new Map<string, { readonly symbol: string; readonly name: string }>();
+    for (const tokenRow of this.tokensMap.values()) {
+      tokenMetaMap.set(tokenRow.address.toLowerCase(), {
+        symbol: tokenRow.symbol,
+        name: tokenRow.name,
+      });
+    }
+
+    return Promise.resolve(
+      buildAlphaVaultDetailResponse(
+        vaultRow,
+        positionRows,
+        tradeRows,
+        snapshotRows,
+        tokenMetaMap,
+        nowSec,
+      ),
+    );
+  }
+
+  getAlphaVaultUserPositions(
+    account: Address,
+    options: AlphaVaultUserOptions = {},
+  ): Promise<AlphaVaultUserResponse> {
+    const nowSec = options.nowSeconds ?? this.nowSeconds();
+    const normalized = getAddress(account);
+    const accountLower = normalized.toLowerCase();
+
+    const requestRows = this.alphaVaultRequestsList.filter(
+      (r) =>
+        r.account.toLowerCase() === accountLower &&
+        (!options.deployment || r.deployment === options.deployment),
+    );
+    const vaultRows = [...this.alphaVaultsMap.values()].filter(
+      (v) => !options.deployment || v.deployment === options.deployment,
+    );
+
+    return Promise.resolve(
+      buildAlphaVaultUserResponse(normalized, vaultRows, requestRows, nowSec),
+    );
+  }
+
+  listRecentAlphaVaultEvents(
+    sinceBlock?: number,
+    limit: number = 200,
+  ): Promise<readonly AlphaVaultWsEventRecord[]> {
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+    const sinceBigInt = sinceBlock !== undefined ? BigInt(sinceBlock) : null;
+
+    const tradeRows = this.alphaVaultTradesList.filter(
+      (t) => sinceBigInt === null || t.blockNumber > sinceBigInt,
+    );
+    const eventRows = this.alphaVaultIndexedEventsList.filter(
+      (e) =>
+        (e.kind === 'EpochSettled' || e.kind === 'OperatorPausedByDrawdown') &&
+        (sinceBigInt === null || e.blockNumber > sinceBigInt),
+    );
+    const symbolMap = new Map<string, string>();
+    for (const tokenRow of this.tokensMap.values()) {
+      symbolMap.set(tokenRow.address.toLowerCase(), tokenRow.symbol);
+    }
+
+    return Promise.resolve(
+      mergeAlphaVaultWsEvents(tradeRows, eventRows, symbolMap, safeLimit),
+    );
+  }
 }
 
 interface PredictTokenMeta {
@@ -3959,4 +4477,530 @@ function matchesSocialCursor(item: UnclaimedXVault, cursor: DecodedSocialCursor)
   const itemExp = item.expiresAt === 0 ? MAX_EXPIRES_SORT_KEY : item.expiresAt;
   const curExp = Number(cursor.key);
   return itemExp > curExp || (itemExp === curExp && tieCmp > 0);
+}
+
+const ALPHA_VAULT_SEVEN_DAYS_SEC = 7 * 86_400;
+const ALPHA_VAULT_SPARKLINE_MAX_POINTS = 24;
+const ALPHA_VAULT_DETAIL_SNAPSHOT_LIMIT = 200;
+
+function alphaVaultKey(deployment: string, address: string): string {
+  return `${deployment}:${address.toLowerCase()}`;
+}
+
+function pickAlphaVaultRow(rows: readonly schema.AlphaVaultRow[]): schema.AlphaVaultRow | null {
+  if (rows.length === 0) return null;
+  const defaultMatch = rows.find((row) => row.deployment === DEFAULT_DEPLOYMENT_ID);
+  return defaultMatch ?? rows[0]!;
+}
+
+function groupAlphaVaultSnapshots(
+  rows: readonly schema.AlphaVaultSnapshotRow[],
+): Map<string, schema.AlphaVaultSnapshotRow[]> {
+  const byVault = new Map<string, schema.AlphaVaultSnapshotRow[]>();
+  for (const row of rows) {
+    const key = alphaVaultKey(row.deployment, row.vaultAddress);
+    const list = byVault.get(key);
+    if (list) {
+      list.push(row);
+    } else {
+      byVault.set(key, [row]);
+    }
+  }
+  return byVault;
+}
+
+function formatNavSparklinePoint(nav: bigint): number {
+  const halfUnit = ALPHA_VAULT_NAV_PRECISION / 2n;
+  const scaled = (nav * 10_000n + halfUnit) / ALPHA_VAULT_NAV_PRECISION;
+  return Number(scaled) / 10_000;
+}
+
+function computeAlphaVaultSparkline(
+  snapshotsAsc: readonly schema.AlphaVaultSnapshotRow[],
+  currentNav: bigint,
+  cutoff7d: number,
+): number[] {
+  const recent = snapshotsAsc.filter((s) => Number(s.timestamp) >= cutoff7d);
+  if (recent.length === 0) {
+    return [formatNavSparklinePoint(currentNav)];
+  }
+  if (recent.length <= ALPHA_VAULT_SPARKLINE_MAX_POINTS) {
+    return recent.map((s) => formatNavSparklinePoint(BigInt(s.navPerShare)));
+  }
+  const sampled: number[] = [];
+  const lastIdx = recent.length - 1;
+  for (let i = 0; i < ALPHA_VAULT_SPARKLINE_MAX_POINTS; i += 1) {
+    const idx = Math.round((i * lastIdx) / (ALPHA_VAULT_SPARKLINE_MAX_POINTS - 1));
+    sampled.push(formatNavSparklinePoint(BigInt(recent[idx]!.navPerShare)));
+  }
+  return sampled;
+}
+
+function computeAlphaVaultSummary(
+  row: schema.AlphaVaultRow,
+  snapshotsAsc: readonly schema.AlphaVaultSnapshotRow[],
+  nowSec: number,
+  baselineSnapshot?: schema.AlphaVaultSnapshotRow | null,
+): AlphaVaultSummary {
+  const tradingKntq = BigInt(row.tradingKntq);
+  const totalOpenCostBasisKntq = BigInt(row.totalOpenCostBasisKntq);
+  const tvlKntq = tradingKntq + totalOpenCostBasisKntq;
+  const totalShares = BigInt(row.totalShares);
+  const managerShares = BigInt(row.managerShares);
+  const navPerShare = BigInt(row.navPerShare);
+
+  const roiBps =
+    navPerShare === 0n
+      ? 0
+      : Number(((navPerShare - ALPHA_VAULT_NAV_PRECISION) * 10_000n) / ALPHA_VAULT_NAV_PRECISION);
+
+  const cutoff7d = nowSec - ALPHA_VAULT_SEVEN_DAYS_SEC;
+  let priorNav: bigint | null =
+    baselineSnapshot != null ? BigInt(baselineSnapshot.navPerShare) : null;
+  if (priorNav === null) {
+    for (const snap of snapshotsAsc) {
+      if (Number(snap.timestamp) <= cutoff7d) {
+        priorNav = BigInt(snap.navPerShare);
+      } else {
+        break;
+      }
+    }
+  }
+  const baseNav =
+    priorNav ??
+    (snapshotsAsc.length > 0 ? BigInt(snapshotsAsc[0]!.navPerShare) : ALPHA_VAULT_NAV_PRECISION);
+  const roi7dBps =
+    navPerShare === 0n || baseNav === 0n
+      ? 0
+      : Number(((navPerShare - baseNav) * 10_000n) / baseNav);
+
+  const capacityFillBps = computeVaultCapacityRemaining(
+    tradingKntq,
+    totalShares,
+    managerShares,
+  ).fillBps;
+  const sparkline = computeAlphaVaultSparkline(snapshotsAsc, navPerShare, cutoff7d);
+
+  return {
+    deployment: row.deployment,
+    address: getAddress(row.address),
+    name: row.name,
+    manager: getAddress(row.manager),
+    operator: getAddress(row.operator),
+    isAiAgent: row.isAiAgent,
+    managerSeedKntq: row.managerSeedKntq,
+    maxTokenWeightBps: row.maxTokenWeightBps,
+    dailyDrawdownLimitBps: row.dailyDrawdownLimitBps,
+    minTokenAgeSec: row.minTokenAgeSec,
+    tradingKntq: row.tradingKntq,
+    totalOpenCostBasisKntq: row.totalOpenCostBasisKntq,
+    tvlKntq: tvlKntq.toString(),
+    totalShares: row.totalShares,
+    managerShares: row.managerShares,
+    navPerShare: row.navPerShare,
+    highWaterMarkNavPerShare: row.highWaterMarkNavPerShare,
+    epochId: row.epochId,
+    tradeCount: row.tradeCount,
+    openPositionsCount: row.openPositionsCount,
+    operatorPaused: row.operatorPaused,
+    roiBps,
+    roi7dBps,
+    maxDrawdownBps: row.maxDrawdownBps,
+    capacityFillBps,
+    sparkline,
+    createdAt: Number(row.createdAt),
+    updatedAt: Number(row.updatedAt),
+  };
+}
+
+function computeHumansVsAiKpi(allSummaries: readonly AlphaVaultSummary[]): AlphaVaultHumansVsAiKpi {
+  let aiCount = 0;
+  let aiRoiSum = 0;
+  let aiTvl = 0n;
+  let aiTrades = 0;
+
+  let humanCount = 0;
+  let humanRoiSum = 0;
+  let humanTvl = 0n;
+  let humanTrades = 0;
+
+  for (const vault of allSummaries) {
+    const tvl = BigInt(vault.tvlKntq);
+    if (tvl < ALPHA_VAULT_KPI_MIN_TVL_KNTQ || vault.tradeCount < ALPHA_VAULT_KPI_MIN_TRADES) {
+      continue;
+    }
+    if (vault.isAiAgent) {
+      aiCount += 1;
+      aiRoiSum += vault.roi7dBps;
+      aiTvl += tvl;
+      aiTrades += vault.tradeCount;
+    } else {
+      humanCount += 1;
+      humanRoiSum += vault.roi7dBps;
+      humanTvl += tvl;
+      humanTrades += vault.tradeCount;
+    }
+  }
+
+  return {
+    minTvlKntq: ALPHA_VAULT_KPI_MIN_TVL_KNTQ.toString(),
+    minTrades: ALPHA_VAULT_KPI_MIN_TRADES,
+    ai: {
+      qualifiedCount: aiCount,
+      avgRoi7dBps: aiCount > 0 ? Math.round(aiRoiSum / aiCount) || 0 : 0,
+      totalTvlKntq: aiTvl.toString(),
+      totalTrades: aiTrades,
+    },
+    human: {
+      qualifiedCount: humanCount,
+      avgRoi7dBps: humanCount > 0 ? Math.round(humanRoiSum / humanCount) || 0 : 0,
+      totalTvlKntq: humanTvl.toString(),
+      totalTrades: humanTrades,
+    },
+  };
+}
+
+function filterAlphaVaultSummaries(
+  summaries: readonly AlphaVaultSummary[],
+  type: 'all' | 'ai' | 'human',
+): AlphaVaultSummary[] {
+  if (type === 'ai') return summaries.filter((v) => v.isAiAgent);
+  if (type === 'human') return summaries.filter((v) => !v.isAiAgent);
+  return [...summaries];
+}
+
+function compareUintStringsDesc(a: string, b: string): number {
+  const ba = BigInt(a);
+  const bb = BigInt(b);
+  if (bb > ba) return 1;
+  if (bb < ba) return -1;
+  return 0;
+}
+
+function sortAlphaVaultSummaries(
+  summaries: readonly AlphaVaultSummary[],
+  sort: 'roi' | 'tvl' | 'drawdown',
+): AlphaVaultSummary[] {
+  return [...summaries].sort((a, b) => {
+    if (sort === 'tvl') {
+      return (
+        compareUintStringsDesc(a.tvlKntq, b.tvlKntq) ||
+        b.roi7dBps - a.roi7dBps ||
+        compareHexAsc(a.address, b.address)
+      );
+    }
+    if (sort === 'drawdown') {
+      return (
+        a.maxDrawdownBps - b.maxDrawdownBps ||
+        b.roi7dBps - a.roi7dBps ||
+        compareHexAsc(a.address, b.address)
+      );
+    }
+    return (
+      b.roi7dBps - a.roi7dBps ||
+      compareUintStringsDesc(a.tvlKntq, b.tvlKntq) ||
+      compareHexAsc(a.address, b.address)
+    );
+  });
+}
+
+function buildAlphaVaultDetailResponse(
+  vaultRow: schema.AlphaVaultRow,
+  positionRows: readonly schema.AlphaVaultPositionRow[],
+  tradeRows: readonly schema.AlphaVaultTradeRow[],
+  snapshotsAsc: readonly schema.AlphaVaultSnapshotRow[],
+  tokenMetaMap: ReadonlyMap<string, { readonly symbol: string; readonly name: string }>,
+  nowSec: number,
+  baselineSnapshot?: schema.AlphaVaultSnapshotRow | null,
+): AlphaVaultDetailResponse {
+  const vault = computeAlphaVaultSummary(vaultRow, snapshotsAsc, nowSec, baselineSnapshot);
+  const tvlKntq = BigInt(vault.tvlKntq);
+
+  const positions: AlphaVaultPosition[] = positionRows
+    .map((pos) => {
+      const tokenAddr = getAddress(pos.token);
+      const meta = tokenMetaMap.get(tokenAddr.toLowerCase());
+      const rawWeight =
+        tvlKntq > 0n ? Number((BigInt(pos.costBasisKntq) * 10_000n) / tvlKntq) : 0;
+      const weightBps = Math.max(0, Math.min(10_000, rawWeight));
+      return {
+        token: tokenAddr,
+        symbol: meta?.symbol ? meta.symbol.slice(0, 32) : 'TOKEN',
+        name: meta?.name ? meta.name.slice(0, 64) : 'Unknown',
+        tokenBalance: pos.tokenBalance,
+        costBasisKntq: pos.costBasisKntq,
+        weightBps,
+        updatedAt: Number(pos.updatedAt),
+      };
+    })
+    .sort(
+      (a, b) =>
+        compareUintStringsDesc(a.costBasisKntq, b.costBasisKntq) ||
+        compareHexAsc(a.token, b.token),
+    );
+
+  const trades: AlphaVaultTrade[] = tradeRows.map((trade) => {
+    const tokenAddr = getAddress(trade.token);
+    const meta = tokenMetaMap.get(tokenAddr.toLowerCase());
+    return {
+      id: `${trade.txHash.toLowerCase()}:${trade.logIndex}`,
+      vaultAddress: getAddress(trade.vaultAddress),
+      caller: getAddress(trade.caller),
+      token: tokenAddr,
+      symbol: meta?.symbol ? meta.symbol.slice(0, 32) : 'TOKEN',
+      isBuy: trade.isBuy,
+      amountIn: trade.amountIn,
+      amountOut: trade.amountOut,
+      tradingKntqAfter: trade.tradingKntqAfter,
+      openPositionsCount: trade.openPositionsCount,
+      txHash: trade.txHash.toLowerCase() as Hex,
+      blockNumber: Number(trade.blockNumber),
+      timestamp: Number(trade.timestamp),
+    };
+  });
+
+  const recentSnapshots =
+    snapshotsAsc.length > ALPHA_VAULT_DETAIL_SNAPSHOT_LIMIT
+      ? snapshotsAsc.slice(-ALPHA_VAULT_DETAIL_SNAPSHOT_LIMIT)
+      : snapshotsAsc;
+  const snapshots: AlphaVaultSnapshot[] = recentSnapshots.map((snap) => ({
+    timestamp: Number(snap.timestamp),
+    blockNumber: Number(snap.blockNumber),
+    epochId: snap.epochId,
+    navPerShare: snap.navPerShare,
+    tradingKntq: snap.tradingKntq,
+    totalOpenCostBasisKntq: snap.totalOpenCostBasisKntq,
+    tvlKntq: snap.tvlKntq,
+  }));
+
+  return {
+    vault,
+    positions,
+    trades,
+    snapshots,
+    pendingDepositsKntq: vaultRow.pendingDepositsKntq,
+    pendingRedeemShares: vaultRow.pendingRedeemShares,
+  };
+}
+
+function buildAlphaVaultUserResponse(
+  account: Address,
+  vaultRows: readonly schema.AlphaVaultRow[],
+  requestRows: readonly schema.AlphaVaultRequestRow[],
+  nowSec: number,
+): AlphaVaultUserResponse {
+  const accountLower = account.toLowerCase();
+  const reqByKey = new Map<string, schema.AlphaVaultRequestRow>();
+  for (const req of requestRows) {
+    reqByKey.set(alphaVaultKey(req.deployment, req.vaultAddress), req);
+  }
+
+  const positions: AlphaVaultUserPosition[] = [];
+  let totalClaimableKntq = 0n;
+  let totalEstimatedKntq = 0n;
+
+  for (const vault of vaultRows) {
+    const key = alphaVaultKey(vault.deployment, vault.address);
+    const req = reqByKey.get(key);
+    const isManager = vault.manager.toLowerCase() === accountLower;
+    const managerFeeClaimable = isManager ? BigInt(vault.managerFeeClaimable) : 0n;
+
+    if (!req && managerFeeClaimable === 0n) continue;
+
+    const shares = req ? BigInt(req.shares) : 0n;
+    const pendingDepositKntq = req ? BigInt(req.pendingDepositKntq) : 0n;
+    const pendingRedeemShares = req ? BigInt(req.pendingRedeemShares) : 0n;
+    const claimableRedeemKntq = req ? BigInt(req.claimableRedeemKntq) : 0n;
+
+    if (
+      shares === 0n &&
+      pendingDepositKntq === 0n &&
+      pendingRedeemShares === 0n &&
+      claimableRedeemKntq === 0n &&
+      managerFeeClaimable === 0n
+    ) {
+      continue;
+    }
+
+    const tvlKntq = BigInt(vault.tradingKntq) + BigInt(vault.totalOpenCostBasisKntq);
+    const totalShares = BigInt(vault.totalShares);
+    const estimatedKntqValue =
+      ((shares + pendingRedeemShares) * (tvlKntq + ALPHA_VAULT_VIRTUAL_ASSETS)) /
+      (totalShares + ALPHA_VAULT_VIRTUAL_SHARES);
+
+    const redeemRequestedAt =
+      req?.redeemRequestedAt != null && Number(req.redeemRequestedAt) > 0
+        ? Number(req.redeemRequestedAt)
+        : 0;
+    const emergencyExitAt =
+      pendingRedeemShares > 0n && redeemRequestedAt > 0
+        ? redeemRequestedAt + ALPHA_VAULT_EMERGENCY_EXIT_SECONDS
+        : 0;
+    const emergencyExitReady =
+      pendingRedeemShares > 0n && redeemRequestedAt > 0 && nowSec >= emergencyExitAt;
+
+    totalClaimableKntq += claimableRedeemKntq + managerFeeClaimable;
+    totalEstimatedKntq += estimatedKntqValue;
+
+    positions.push({
+      vaultAddress: getAddress(vault.address),
+      vaultName: vault.name,
+      isAiAgent: vault.isAiAgent,
+      deployment: vault.deployment,
+      shares: shares.toString(),
+      estimatedKntqValue: estimatedKntqValue.toString(),
+      shareUnlockAt: req ? Number(req.shareUnlockAt) : 0,
+      pendingDepositKntq: pendingDepositKntq.toString(),
+      pendingRedeemShares: pendingRedeemShares.toString(),
+      redeemRequestedAt,
+      claimableRedeemKntq: claimableRedeemKntq.toString(),
+      managerFeeClaimable: managerFeeClaimable.toString(),
+      emergencyExitReady,
+      emergencyExitAt,
+    });
+  }
+
+  positions.sort((a, b) => {
+    const claimA = BigInt(a.claimableRedeemKntq) + BigInt(a.managerFeeClaimable) > 0n ? 0 : 1;
+    const claimB = BigInt(b.claimableRedeemKntq) + BigInt(b.managerFeeClaimable) > 0n ? 0 : 1;
+    if (claimA !== claimB) return claimA - claimB;
+    return (
+      compareUintStringsDesc(a.estimatedKntqValue, b.estimatedKntqValue) ||
+      compareHexAsc(a.vaultAddress, b.vaultAddress)
+    );
+  });
+
+  return {
+    account,
+    positions,
+    totalClaimableKntq: totalClaimableKntq.toString(),
+    totalEstimatedKntq: totalEstimatedKntq.toString(),
+  };
+}
+
+function parseAlphaVaultIndexedEventRow(
+  row: schema.IndexedEventRow,
+): AlphaVaultWsEventRecord | null {
+  let parsed: { address?: string; args?: Record<string, unknown> };
+  try {
+    parsed = JSON.parse(row.payloadJson) as { address?: string; args?: Record<string, unknown> };
+  } catch {
+    return null;
+  }
+  const rawVaultAddr = row.alphaVaultAddress ?? parsed.address;
+  if (!rawVaultAddr) return null;
+
+  let vaultAddress: Address;
+  try {
+    vaultAddress = getAddress(rawVaultAddr);
+  } catch {
+    return null;
+  }
+
+  const args = parsed.args ?? {};
+  const blockNumber = Number(row.blockNumber);
+  const timestamp = Number(row.blockTimestamp);
+  const txHash = row.txHash.toLowerCase();
+
+  if (row.kind === 'EpochSettled') {
+    return {
+      id: `vault_settled:${row.deployment}:${row.id}`,
+      blockNumber,
+      logIndex: row.logIndex,
+      event: {
+        type: 'vault_settled',
+        deployment: row.deployment,
+        vaultAddress,
+        blockNumber,
+        timestamp,
+        payload: {
+          txHash,
+          logIndex: row.logIndex,
+          epochId: Number(extractSerializedBigInt(args.epochId)),
+          navPerShare: extractSerializedBigInt(args.navPerShare),
+          highWaterMarkNavPerShare: extractSerializedBigInt(args.highWaterMarkNavPerShare),
+          tradingKntq: extractSerializedBigInt(args.tradingKntq),
+          totalShares: extractSerializedBigInt(args.totalShares),
+          managerFeeKntq: extractSerializedBigInt(args.managerFeeKntq),
+          burnFeeKntq: extractSerializedBigInt(args.burnFeeKntq),
+          depositsFilledKntq: extractSerializedBigInt(args.depositsFilledKntq),
+          redemptionsFilledKntq: extractSerializedBigInt(args.redemptionsFilledKntq),
+        },
+      },
+    };
+  }
+
+  if (row.kind === 'OperatorPausedByDrawdown') {
+    return {
+      id: `vault_paused:${row.deployment}:${row.id}`,
+      blockNumber,
+      logIndex: row.logIndex,
+      event: {
+        type: 'vault_paused',
+        deployment: row.deployment,
+        vaultAddress,
+        blockNumber,
+        timestamp,
+        payload: {
+          txHash,
+          logIndex: row.logIndex,
+          operatorPaused: true,
+          dayStartEquityKntq: extractSerializedBigInt(args.dayStartEquityKntq),
+          currentBookEquityKntq: extractSerializedBigInt(args.currentBookEquityKntq),
+          dailyDrawdownLimitBps: Number(extractSerializedBigInt(args.dailyDrawdownLimitBps)),
+        },
+      },
+    };
+  }
+
+  return null;
+}
+
+function mergeAlphaVaultWsEvents(
+  tradeRows: readonly schema.AlphaVaultTradeRow[],
+  indexedEventRows: readonly schema.IndexedEventRow[],
+  symbolMap: ReadonlyMap<string, string>,
+  safeLimit: number,
+): AlphaVaultWsEventRecord[] {
+  const merged: AlphaVaultWsEventRecord[] = [];
+
+  for (const trade of tradeRows) {
+    const tokenAddr = getAddress(trade.token);
+    const blockNumber = Number(trade.blockNumber);
+    merged.push({
+      id: `vault_trade:${trade.deployment}:${trade.txHash.toLowerCase()}:${trade.logIndex}`,
+      blockNumber,
+      logIndex: trade.logIndex,
+      event: {
+        type: 'vault_trade',
+        deployment: trade.deployment,
+        vaultAddress: getAddress(trade.vaultAddress),
+        blockNumber,
+        timestamp: Number(trade.timestamp),
+        payload: {
+          txHash: trade.txHash.toLowerCase(),
+          logIndex: trade.logIndex,
+          caller: getAddress(trade.caller),
+          token: tokenAddr,
+          symbol: symbolMap.get(tokenAddr.toLowerCase()) || 'TOKEN',
+          isBuy: trade.isBuy,
+          amountIn: trade.amountIn,
+          amountOut: trade.amountOut,
+          tradingKntqAfter: trade.tradingKntqAfter,
+          openPositionsCount: trade.openPositionsCount,
+        },
+      },
+    });
+  }
+
+  for (const row of indexedEventRows) {
+    const parsed = parseAlphaVaultIndexedEventRow(row);
+    if (parsed) merged.push(parsed);
+  }
+
+  merged.sort(
+    (a, b) => b.blockNumber - a.blockNumber || b.logIndex - a.logIndex || b.id.localeCompare(a.id),
+  );
+
+  return merged.slice(0, safeLimit).reverse();
 }

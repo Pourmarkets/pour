@@ -15,6 +15,7 @@ import type { IndexerConfig, IndexerContractsConfig, IndexerDeploymentConfig } f
 import {
   type DecodedCtoSplit,
   type DecodedPourEvent,
+  type DecoderContracts,
   type RawRpcLog,
   decodePourLog,
   getWatchedAddresses,
@@ -606,7 +607,9 @@ export class ElysiumIndexer {
     }
 
     for (let reorgAttempt = 0; reorgAttempt < MAX_REORG_RETRIES_PER_CYCLE; reorgAttempt += 1) {
-      const { toBlock, logs } = await this.fetchLogsAdaptive(fromBlock, headBlock);
+      const { toBlock, logs, alphaVaults } = await this.fetchLogsAdaptive(fromBlock, headBlock);
+      const batchContracts: DecoderContracts =
+        alphaVaults.size > 0 ? { ...this.contracts, alphaVaults } : this.contracts;
       const relevantLogs = await this.filterRelevantLogs(logs);
       const headers = await this.hydrateBlockHeaders(fromBlock, toBlock, relevantLogs);
 
@@ -663,7 +666,7 @@ export class ElysiumIndexer {
           logBlockHashMismatch = true;
           break;
         }
-        const decoded = decodePourLog(log, this.contracts, header.timestamp);
+        const decoded = decodePourLog(log, batchContracts, header.timestamp);
         if (decoded) {
           decodedEvents.push(decoded);
         }
@@ -842,7 +845,15 @@ export class ElysiumIndexer {
   private async fetchLogsAdaptive(
     fromBlock: bigint,
     headBlock: bigint,
-  ): Promise<{ readonly toBlock: bigint; readonly logs: readonly RawRpcLog[] }> {
+  ): Promise<{ readonly toBlock: bigint; readonly logs: readonly RawRpcLog[]; readonly alphaVaults: ReadonlySet<Address> }> {
+    const knownVaults =
+      this.contracts.pourAlphaVaultFactory && this.store.getKnownAlphaVaults
+        ? await this.store.getKnownAlphaVaults(this.deploymentId)
+        : new Set<Address>();
+    const addresses =
+      knownVaults.size > 0 ? [...new Set([...this.watchedAddresses, ...knownVaults])] : this.watchedAddresses;
+    const factoryLower = this.contracts.pourAlphaVaultFactory?.toLowerCase() ?? null;
+
     for (;;) {
       const candidateEnd = fromBlock + this.batchSize - 1n;
       const toBlock = candidateEnd < headBlock ? candidateEnd : headBlock;
@@ -864,14 +875,55 @@ export class ElysiumIndexer {
             this.rpc.getLogs({
               fromBlock,
               toBlock,
-              address: this.watchedAddresses,
+              address: addresses,
             }),
           {
             ...this.retryOptions,
             shouldRetry: shouldRetryForSpan,
           },
         );
-        return { toBlock, logs };
+        const allVaults = new Set<Address>(knownVaults);
+        const newVaults: Address[] = [];
+        if (factoryLower) {
+          for (const log of logs) {
+            if (log.address.toLowerCase() !== factoryLower) continue;
+            const preview = decodePourLog(log, this.contracts, 0);
+            if (preview?.kind === 'VaultCreated') {
+              const vaultAddr = getAddress(preview.args.vault);
+              if (!allVaults.has(vaultAddr)) {
+                allVaults.add(vaultAddr);
+                newVaults.push(vaultAddr);
+              }
+            }
+          }
+        }
+        if (newVaults.length === 0) {
+          return { toBlock, logs, alphaVaults: allVaults };
+        }
+        const cloneLogs = await withRetry(
+          () =>
+            this.rpc.getLogs({
+              fromBlock,
+              toBlock,
+              address: newVaults,
+            }),
+          {
+            ...this.retryOptions,
+            shouldRetry: shouldRetryForSpan,
+          },
+        );
+        const seenLogKeys = new Set<string>();
+        const merged: RawRpcLog[] = [];
+        for (const entry of [...logs, ...cloneLogs]) {
+          const key = `${entry.transactionHash.toLowerCase()}:${entry.logIndex}`;
+          if (seenLogKeys.has(key)) continue;
+          seenLogKeys.add(key);
+          merged.push(entry);
+        }
+        merged.sort((a, b) =>
+          a.blockNumber < b.blockNumber ? -1 : a.blockNumber > b.blockNumber ? 1 : a.logIndex - b.logIndex,
+        );
+        return { toBlock, logs: merged, alphaVaults: allVaults };
       } catch (error) {
         if (isLogLimitError(error)) {
           if (isNextTickLimitError(error)) {

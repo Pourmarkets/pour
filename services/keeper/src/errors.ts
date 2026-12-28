@@ -1,13 +1,28 @@
-import { POUR_ERRORS_ABI, POUR_PREDICT_ABI, sanitizeErrorMessage } from '@pour/shared';
+import {
+  POUR_ALPHA_VAULT_ABI,
+  POUR_ALPHA_VAULT_FACTORY_ABI,
+  POUR_ERRORS_ABI,
+  POUR_PREDICT_ABI,
+  sanitizeErrorMessage,
+} from '@pour/shared';
 import { type Hex, decodeErrorResult } from 'viem';
 
-const COMBINED_ERROR_ABI = [
-  ...POUR_ERRORS_ABI,
-  ...POUR_PREDICT_ABI.filter(
-    (entry) =>
-      entry.type === 'error' && !POUR_ERRORS_ABI.some((existing) => existing.name === entry.name),
-  ),
+const EXTRA_ERROR_ABIS = [
+  ...POUR_PREDICT_ABI,
+  ...POUR_ALPHA_VAULT_ABI,
+  ...POUR_ALPHA_VAULT_FACTORY_ABI,
 ] as const;
+
+const seenErrorNames = new Set<string>(POUR_ERRORS_ABI.map((entry) => entry.name));
+const DEDUPED_EXTRA_ERRORS = EXTRA_ERROR_ABIS.filter((entry) => {
+  if (entry.type !== 'error' || seenErrorNames.has(entry.name)) {
+    return false;
+  }
+  seenErrorNames.add(entry.name);
+  return true;
+});
+
+const COMBINED_ERROR_ABI = [...POUR_ERRORS_ABI, ...DEDUPED_EXTRA_ERRORS] as const;
 
 const HEX_SELECTOR_PATTERN = /\b0x[0-9a-fA-F]{8}(?:[0-9a-fA-F]{64})*\b/g;
 

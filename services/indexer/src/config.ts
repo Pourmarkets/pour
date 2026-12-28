@@ -79,6 +79,7 @@ const RawEnvSchema = z.object({
   HARD_ASSET_FILLER_ADDRESS: AddressSchema.optional(),
   POUR_TOKEN_ADDRESS: AddressSchema.optional(),
   POUR_PREDICT_ADDRESS: AddressSchema.optional(),
+  POUR_ALPHA_VAULT_FACTORY_ADDRESS: AddressSchema.optional(),
 });
 
 export interface IndexerContractsConfig {
@@ -95,6 +96,7 @@ export interface IndexerContractsConfig {
   readonly hardAssetFiller: Address | null;
   readonly pourToken: Address | null;
   readonly pourPredict: Address | null;
+  readonly pourAlphaVaultFactory: Address | null;
 }
 
 export interface IndexerDeploymentConfig {
@@ -187,6 +189,7 @@ export function loadIndexerConfig(env: NodeJS.ProcessEnv = process.env): Indexer
         hardAssetFiller: entry.contracts.hardAssetFiller,
         pourToken: entry.contracts.pourToken,
         pourPredict: entry.contracts.pourPredict,
+        pourAlphaVaultFactory: entry.contracts.pourAlphaVaultFactory ?? null,
       },
     }));
 
@@ -221,6 +224,11 @@ export function loadIndexerConfig(env: NodeJS.ProcessEnv = process.env): Indexer
       pourPredict:
         parsed.POUR_PREDICT_ADDRESS && getAddress(parsed.POUR_PREDICT_ADDRESS) !== zeroAddress
           ? getAddress(parsed.POUR_PREDICT_ADDRESS)
+          : null,
+      pourAlphaVaultFactory:
+        parsed.POUR_ALPHA_VAULT_FACTORY_ADDRESS &&
+        getAddress(parsed.POUR_ALPHA_VAULT_FACTORY_ADDRESS) !== zeroAddress
+          ? getAddress(parsed.POUR_ALPHA_VAULT_FACTORY_ADDRESS)
           : null,
     };
 

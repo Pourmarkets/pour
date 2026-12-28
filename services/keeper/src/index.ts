@@ -46,6 +46,7 @@ export * from './arenaLoop.js';
 export * from './arenaAssetLoop.js';
 export * from './buybackLoop.js';
 export * from './predictLoop.js';
+export * from './vaultLoop.js';
 export * from './quoter.js';
 export * from './runner.js';
 export * from './txManager.js';
@@ -77,6 +78,7 @@ export interface KeeperStartupSelfCheckOptions {
   readonly getPendingConversionsCount?: () => Promise<number>;
   readonly getPendingArenaEpochsCount?: () => Promise<number>;
   readonly getPendingArenaAssets?: () => Promise<ReadonlyArray<{ readonly asset: Address; readonly pending: bigint }>>;
+  readonly getAlphaVaultsCount?: () => Promise<number>;
   readonly logger?: { info(message: string): void; warn(message: string): void };
 }
 
@@ -87,6 +89,7 @@ export interface KeeperStartupSelfCheckResult {
   readonly pendingConversions: number;
   readonly pendingArenaEpochs: number;
   readonly pendingArenaAssets: ReadonlyArray<{ readonly asset: Address; readonly pending: bigint }>;
+  readonly alphaVaults?: number;
 }
 
 /** Logs keeper wallet balance, last processed block, pending conversions, unfinalized arena epochs, and non-HYPE Arena balances for a deployment. */
@@ -100,6 +103,7 @@ export async function runKeeperStartupSelfCheck(
   let pendingConversions = 0;
   let pendingArenaEpochs = 0;
   let pendingArenaAssets: ReadonlyArray<{ readonly asset: Address; readonly pending: bigint }> = [];
+  let alphaVaults: number | null = null;
 
   if (options.keeperAddress) {
     try {
@@ -150,6 +154,16 @@ export async function runKeeperStartupSelfCheck(
     }
   }
 
+  if (options.getAlphaVaultsCount) {
+    try {
+      alphaVaults = await options.getAlphaVaultsCount();
+    } catch (error: unknown) {
+      logger.warn(
+        `[keeper][startup] deployment=${deploymentId} alphaVaults check failed: ${sanitizeErrorMessage(error)}`,
+      );
+    }
+  }
+
   const addrLabel = options.keeperAddress ?? 'none';
   const balanceLabel = balanceWei !== null ? formatEther(balanceWei) : 'unknown';
   const blockLabel = lastProcessedBlock !== null ? lastProcessedBlock.toString() : 'unknown';
@@ -157,11 +171,20 @@ export async function runKeeperStartupSelfCheck(
     pendingArenaAssets.length > 0
       ? pendingArenaAssets.map((entry) => `${entry.asset}:${entry.pending.toString()}`).join(',')
       : 'none';
+  const alphaVaultsSuffix = alphaVaults !== null ? ` alphaVaults=${alphaVaults}` : '';
   logger.info(
-    `[keeper][startup] deployment=${deploymentId} address=${addrLabel} balance=${balanceLabel} HYPE lastProcessedBlock=${blockLabel} pendingConversions=${pendingConversions} pendingArenaEpochs=${pendingArenaEpochs} pendingArenaAssets=${arenaLabel} dryRun=${options.dryRun}`,
+    `[keeper][startup] deployment=${deploymentId} address=${addrLabel} balance=${balanceLabel} HYPE lastProcessedBlock=${blockLabel} pendingConversions=${pendingConversions} pendingArenaEpochs=${pendingArenaEpochs} pendingArenaAssets=${arenaLabel}${alphaVaultsSuffix} dryRun=${options.dryRun}`,
   );
 
-  return { deploymentId, balanceWei, lastProcessedBlock, pendingConversions, pendingArenaEpochs, pendingArenaAssets };
+  return {
+    deploymentId,
+    balanceWei,
+    lastProcessedBlock,
+    pendingConversions,
+    pendingArenaEpochs,
+    pendingArenaAssets,
+    ...(alphaVaults !== null ? { alphaVaults } : {}),
+  };
 }
 
 function createStaticTargetsProvider(): KeeperTargetsProvider {
@@ -327,6 +350,10 @@ export async function startKeeperService(
       predictDeathmatchBetWindowSec: config.predictDeathmatchBetWindowSec,
       predictDeathmatchRaceDurationSec: config.predictDeathmatchRaceDurationSec,
       predictMaxConcurrentDeathmatches: config.predictMaxConcurrentDeathmatches,
+      pourAlphaVaultFactory: deployment.contracts.pourAlphaVaultFactory,
+      vaultGateway: deployment.contracts.pourAlphaVaultFactory ? gateways.vaultGateway : null,
+      vaultHarvestMinKntqWei: config.vaultHarvestMinKntqWei,
+      vaultSettleMinProfitKntqWei: config.vaultSettleMinProfitKntqWei,
       loopIntervalMs: config.loopIntervalMs,
       minFlushWei: config.minFlushWei,
       minBurnHypeWei: config.minBurnHypeWei,
@@ -429,6 +456,10 @@ export async function startKeeperService(
                 }
                 return items;
               }
+            : undefined,
+        getAlphaVaultsCount:
+          deployment.contracts.pourAlphaVaultFactory && gateways.vaultGateway
+            ? () => gateways.vaultGateway!.getVaultCount()
             : undefined,
       });
     } catch (error: unknown) {

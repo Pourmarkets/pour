@@ -21,6 +21,7 @@ export interface WebContractAddresses {
   readonly montraRegistry: Address;
   readonly pourLens: Address;
   readonly pourPredict: Address;
+  readonly pourAlphaVaultFactory: Address;
 }
 
 export interface WebDeploymentConfig {
@@ -62,6 +63,7 @@ export interface WebEnvInput {
   readonly NEXT_PUBLIC_MONTRA_REGISTRY_ADDRESS?: string;
   readonly NEXT_PUBLIC_POUR_LENS_ADDRESS?: string;
   readonly NEXT_PUBLIC_POUR_PREDICT_ADDRESS?: string;
+  readonly NEXT_PUBLIC_POUR_ALPHA_VAULT_FACTORY_ADDRESS?: string;
 }
 
 const DEFAULT_SITE_URL = 'https://pourmarkets.xyz';
@@ -86,6 +88,8 @@ function readProcessWebEnv(): WebEnvInput {
     NEXT_PUBLIC_MONTRA_REGISTRY_ADDRESS: process.env.NEXT_PUBLIC_MONTRA_REGISTRY_ADDRESS,
     NEXT_PUBLIC_POUR_LENS_ADDRESS: process.env.NEXT_PUBLIC_POUR_LENS_ADDRESS,
     NEXT_PUBLIC_POUR_PREDICT_ADDRESS: process.env.NEXT_PUBLIC_POUR_PREDICT_ADDRESS,
+    NEXT_PUBLIC_POUR_ALPHA_VAULT_FACTORY_ADDRESS:
+      process.env.NEXT_PUBLIC_POUR_ALPHA_VAULT_FACTORY_ADDRESS,
   };
 }
 
@@ -157,6 +161,31 @@ export function isContractsConfigured(contracts: WebContractAddresses): boolean 
   return hasCoreContracts(contracts) && contracts.pourLens !== zeroAddress;
 }
 
+/**
+ * Resolves the Alpha Vault factory address for a deployment, falling back to the default
+ * deployment's factory and then the first deployment with a non-zero factory when omitted.
+ */
+export function getAlphaVaultsFactoryAddress(
+  config: WebConfig = getWebConfig(),
+  deploymentId?: string | null,
+): Address {
+  if (deploymentId && deploymentId.trim().length > 0) {
+    return resolveWebDeployment(config, deploymentId).contracts.pourAlphaVaultFactory;
+  }
+  if (config.contracts.pourAlphaVaultFactory !== zeroAddress) {
+    return config.contracts.pourAlphaVaultFactory;
+  }
+  return (
+    config.deployments.find((entry) => entry.contracts.pourAlphaVaultFactory !== zeroAddress)
+      ?.contracts.pourAlphaVaultFactory ?? zeroAddress
+  );
+}
+
+/** Returns true when a deployment configures a non-zero Alpha Vault factory address. */
+export function hasAlphaVaultsFactory(config: WebConfig = getWebConfig()): boolean {
+  return getAlphaVaultsFactoryAddress(config) !== zeroAddress;
+}
+
 /** Resolves a deployment config by internal id, falling back to the default deployment when absent or unknown. */
 export function resolveWebDeployment(
   config: WebConfig,
@@ -185,6 +214,9 @@ function buildFallbackEnvContracts(source: WebEnvInput): WebContractAddresses {
     montraRegistry: parseOptionalAddress(source.NEXT_PUBLIC_MONTRA_REGISTRY_ADDRESS),
     pourLens: parseOptionalAddress(source.NEXT_PUBLIC_POUR_LENS_ADDRESS),
     pourPredict: parseOptionalAddress(source.NEXT_PUBLIC_POUR_PREDICT_ADDRESS),
+    pourAlphaVaultFactory: parseOptionalAddress(
+      source.NEXT_PUBLIC_POUR_ALPHA_VAULT_FACTORY_ADDRESS,
+    ),
   };
 }
 
@@ -212,6 +244,11 @@ function resolveDeployments(source: WebEnvInput): readonly WebDeploymentConfig[]
             entry.contracts.pourPredict ??
             (entry.isDefault
               ? parseOptionalAddress(source.NEXT_PUBLIC_POUR_PREDICT_ADDRESS)
+              : zeroAddress),
+          pourAlphaVaultFactory:
+            entry.contracts.pourAlphaVaultFactory ??
+            (entry.isDefault
+              ? parseOptionalAddress(source.NEXT_PUBLIC_POUR_ALPHA_VAULT_FACTORY_ADDRESS)
               : zeroAddress),
         },
       }));

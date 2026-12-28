@@ -63,6 +63,12 @@ export const pourQueryKeys = {
     ['pour', 'predict', 'market', deployment ?? 'default', marketId] as const,
   predictUserPositions: (account: string, deployment?: string) =>
     ['pour', 'predict', 'user', account.toLowerCase(), deployment ?? 'all'] as const,
+  vaultsAll: () => ['pour', 'vaults'] as const,
+  vaultsList: (query?: Record<string, unknown>) => ['pour', 'vaults', 'list', query ?? {}] as const,
+  vaultDetail: (address: string, deployment?: string) =>
+    ['pour', 'vaults', 'detail', deployment ?? 'default', address.toLowerCase()] as const,
+  vaultUserPositions: (account: string, deployment?: string) =>
+    ['pour', 'vaults', 'user', account.toLowerCase(), deployment ?? 'all'] as const,
 } as const;
 
 interface SharedWsEntry {
@@ -362,6 +368,9 @@ export interface UseLiveStreamOptions {
   readonly subscribePredict?: boolean;
   readonly predictMarketChannel?: string | null;
   readonly onPredictMessage?: (message: WsServerMessage) => void;
+  readonly subscribeVaults?: boolean;
+  readonly vaultAddress?: string | null;
+  readonly onVaultMessage?: (message: WsServerMessage) => void;
   readonly enabled?: boolean;
   readonly WebSocketImpl?: WsConstructor;
 }
@@ -409,6 +418,13 @@ export function useLiveStream(options: UseLiveStreamOptions = {}): UseLiveStream
   const predictMarketChannel = options.predictMarketChannel?.trim() || null;
   const onPredictMessageRef = useRef(options.onPredictMessage);
   onPredictMessageRef.current = options.onPredictMessage;
+  const subscribeVaults = options.subscribeVaults ?? false;
+  const normalizedVault =
+    options.vaultAddress && isAddress(options.vaultAddress)
+      ? getAddress(options.vaultAddress)
+      : null;
+  const onVaultMessageRef = useRef(options.onVaultMessage);
+  onVaultMessageRef.current = options.onVaultMessage;
   const resolvedWsUrl = options.wsUrl !== undefined ? options.wsUrl : cfg.wsUrl;
   const normalizedToken =
     options.tokenAddress && isAddress(options.tokenAddress)
@@ -451,6 +467,9 @@ export function useLiveStream(options: UseLiveStreamOptions = {}): UseLiveStream
         }
         if (subscribePredict || predictMarketChannel) {
           void queryClient.invalidateQueries({ queryKey: pourQueryKeys.predictAll() });
+        }
+        if (subscribeVaults || normalizedVault) {
+          void queryClient.invalidateQueries({ queryKey: pourQueryKeys.vaultsAll() });
         }
       }
     };
@@ -582,7 +601,33 @@ export function useLiveStream(options: UseLiveStreamOptions = {}): UseLiveStream
           })
         : () => {};
 
+    const unsubVaultsGlobal = subscribeVaults
+      ? client.subscribe('vaults', (msg) => {
+          if (
+            msg.type === 'vault_trade' ||
+            msg.type === 'vault_settled' ||
+            msg.type === 'vault_paused'
+          ) {
+            onVaultMessageRef.current?.(msg);
+          }
+        })
+      : () => {};
+
+    const unsubVaultDetail = normalizedVault
+      ? client.subscribe(`vault:${normalizedVault}`, (msg) => {
+          if (
+            msg.type === 'vault_trade' ||
+            msg.type === 'vault_settled' ||
+            msg.type === 'vault_paused'
+          ) {
+            onVaultMessageRef.current?.(msg);
+          }
+        })
+      : () => {};
+
     return () => {
+      unsubVaultDetail();
+      unsubVaultsGlobal();
       unsubPredictMarket();
       unsubPredictGlobal();
       unsubToken();
@@ -602,6 +647,7 @@ export function useLiveStream(options: UseLiveStreamOptions = {}): UseLiveStream
     enabled,
     mounted,
     normalizedToken,
+    normalizedVault,
     options.WebSocketImpl,
     predictMarketChannel,
     queryClient,
@@ -611,6 +657,7 @@ export function useLiveStream(options: UseLiveStreamOptions = {}): UseLiveStream
     subscribeDividends,
     subscribePredict,
     subscribeTrades,
+    subscribeVaults,
   ]);
 
   return {

@@ -5,6 +5,7 @@ import {
   ERC20_ABI,
   HARD_ASSET_DIVIDEND_VAULT_ABI,
   LAUNCH_HOOK_ABI,
+  POUR_ALPHA_VAULT_ABI,
   POUR_LENS_ABI,
   POUR_PREDICT_ABI,
   REFERRAL_VAULT_ABI,
@@ -19,6 +20,7 @@ import {
   ExternalLink,
   Gift,
   Rocket,
+  ShieldCheck,
   Target,
   Trophy,
   Users,
@@ -48,6 +50,7 @@ import { fetchClaims, fetchStats, fetchTokens } from '@/lib/api';
 import {
   type WebDeploymentConfig,
   getWebConfig,
+  hasAlphaVaultsFactory,
   hasCoreContracts,
   resolveWebDeployment,
 } from '@/lib/config';
@@ -66,6 +69,7 @@ import {
 } from '@/lib/predict';
 import { buildReferralUrl } from '@/lib/referral';
 import type { ClaimKind } from '@/lib/schemas';
+import { decodeAlphaVaultError, useUserVaultPositions } from '@/lib/vaults';
 import { formatWalletError } from '@/lib/walletError';
 
 const CLAIM_KIND_LABELS: Record<ClaimKind, string> = {
@@ -136,6 +140,14 @@ export function PortfolioView() {
   const predictPositions = useMemo(
     () => predictPositionsQuery.data?.positions ?? [],
     [predictPositionsQuery.data],
+  );
+  const vaultPositionsQuery = useUserVaultPositions(address, {
+    enabled:
+      showConnected && Boolean(address) && webConfig.appLive && hasAlphaVaultsFactory(webConfig),
+  });
+  const vaultPositions = useMemo(
+    () => vaultPositionsQuery.data?.positions ?? [],
+    [vaultPositionsQuery.data],
   );
   const predictMarketsMetaQuery = usePredictMarkets(
     { status: 'all', limit: 100 },
@@ -400,6 +412,7 @@ export function PortfolioView() {
     }
     void queryClient.invalidateQueries({ queryKey: pourQueryKeys.claimsAll() });
     void queryClient.invalidateQueries({ queryKey: pourQueryKeys.predictAll() });
+    void queryClient.invalidateQueries({ queryKey: pourQueryKeys.vaultsAll() });
   }, [
     isClaimConfirmed,
     isMultiDeployment,
@@ -665,6 +678,33 @@ export function PortfolioView() {
       }
     } catch (error) {
       setClaimError(formatWalletError(error, 'Claim transaction failed.'));
+    }
+  }
+
+  async function handleVaultClaim(
+    vaultAddress: Address,
+    action: 'claimRedeem' | 'claimManagerFees' | 'emergencyProRataRedeem',
+  ): Promise<void> {
+    resetWrite?.();
+    setClaimError(null);
+    if (!showConnected) return;
+    if (!onConfiguredChain) {
+      setClaimError(`Switch your wallet to ${webConfig.chain.name} (${webConfig.chainId}) to claim.`);
+      return;
+    }
+    const target = getAddress(vaultAddress);
+    if (target === zeroAddress) {
+      setClaimError('Vault contract address is invalid.');
+      return;
+    }
+    try {
+      await writeContractAsync({
+        address: target,
+        abi: POUR_ALPHA_VAULT_ABI,
+        functionName: action,
+      });
+    } catch (error) {
+      setClaimError(decodeAlphaVaultError(error, 'Vault claim transaction failed.'));
     }
   }
 
@@ -1226,6 +1266,153 @@ export function PortfolioView() {
                                       ? 'Pending'
                                       : 'Settled'}
                               </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            )}
+
+            {/* Alpha Vault Positions & Claims */}
+            {vaultPositions.length > 0 && (
+              <section
+                aria-label="Alpha Vault Positions and Claims"
+                data-testid="portfolio-alpha-vaults"
+                className="space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck
+                      className="h-4 w-4 text-[var(--pour-accent-text)]"
+                      aria-hidden="true"
+                    />
+                    <h2 className="font-display text-2xl text-[var(--ink)]">
+                      Alpha Vault Positions &amp; Claims
+                    </h2>
+                  </div>
+                  <Link
+                    href="/vaults"
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--ink2)] hover:text-[var(--ink)]"
+                  >
+                    <span>All Vaults</span>
+                    <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  </Link>
+                </div>
+
+                <div className="pour-dtable">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Vault</th>
+                        <th>Shares</th>
+                        <th>Est. Value</th>
+                        <th>Pending / Escape</th>
+                        <th>Claimable KNTQ</th>
+                        <th className="text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {vaultPositions.map((pos) => {
+                        const vaultAddr = getAddress(pos.vaultAddress);
+                        const sharesWei = BigInt(pos.shares);
+                        const estValWei = BigInt(pos.estimatedKntqValue);
+                        const pendingDepWei = BigInt(pos.pendingDepositKntq);
+                        const pendingRedeemWei = BigInt(pos.pendingRedeemShares);
+                        const claimableWei = BigInt(pos.claimableRedeemKntq);
+                        const mgrFeeWei = BigInt(pos.managerFeeClaimable);
+                        return (
+                          <tr key={`${pos.deployment}:${vaultAddr}`}>
+                            <td>
+                              <Link
+                                href={`/vaults/${vaultAddr}`}
+                                className="inline-flex items-center gap-2 text-xs font-semibold text-[var(--ink)] no-underline hover:underline"
+                              >
+                                <span>{pos.vaultName}</span>
+                                <span
+                                  className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                                    pos.isAiAgent
+                                      ? 'border-[var(--gold)]/55 bg-[color-mix(in_srgb,var(--gold)_15%,transparent)] text-[var(--pour-accent-text)]'
+                                      : 'border-[var(--line)] bg-[var(--sand)] text-[var(--ink2)]'
+                                  }`}
+                                >
+                                  {pos.isAiAgent ? 'AI' : 'HUM'}
+                                </span>
+                              </Link>
+                            </td>
+                            <td className="font-mono text-xs tabular-nums text-[var(--ink)]">
+                              {formatTokenAmount(sharesWei, 18, 2)} sh
+                            </td>
+                            <td className="font-mono text-xs tabular-nums text-[var(--ink2)]">
+                              {formatTokenAmount(estValWei, 18, 2)} KNTQ
+                            </td>
+                            <td className="font-mono text-xs tabular-nums text-[var(--ink2)]">
+                              {pendingDepWei > 0n
+                                ? `Dep ${formatTokenAmount(pendingDepWei, 18, 0)} KNTQ`
+                                : pendingRedeemWei > 0n
+                                  ? pos.emergencyExitReady
+                                    ? '48h Escape Ready'
+                                    : `Redeem ${formatTokenAmount(pendingRedeemWei, 18, 0)} sh`
+                                  : 'Active'}
+                            </td>
+                            <td className="font-mono text-xs font-bold tabular-nums text-[var(--up)]">
+                              {formatTokenAmount(claimableWei, 18, 2)} KNTQ
+                              {mgrFeeWei > 0n && (
+                                <span className="ml-1.5 block text-[10px] font-normal text-[var(--pour-accent-text)]">
+                                  +{formatTokenAmount(mgrFeeWei, 18, 2)} mgr fee
+                                </span>
+                              )}
+                            </td>
+                            <td className="text-right">
+                              <div className="inline-flex flex-wrap justify-end gap-1.5">
+                                {claimableWei > 0n && (
+                                  <button
+                                    type="button"
+                                    data-testid={`vault-claim-btn-${vaultAddr}`}
+                                    disabled={
+                                      isClaimWriting || isClaimConfirming || !onConfiguredChain
+                                    }
+                                    onClick={() => {
+                                      void handleVaultClaim(vaultAddr, 'claimRedeem');
+                                    }}
+                                    className="pour-btn pour-btn-solid pour-btn-sm text-xs disabled:opacity-45"
+                                  >
+                                    Claim KNTQ
+                                  </button>
+                                )}
+                                {mgrFeeWei > 0n && (
+                                  <button
+                                    type="button"
+                                    data-testid={`vault-fee-btn-${vaultAddr}`}
+                                    disabled={
+                                      isClaimWriting || isClaimConfirming || !onConfiguredChain
+                                    }
+                                    onClick={() => {
+                                      void handleVaultClaim(vaultAddr, 'claimManagerFees');
+                                    }}
+                                    className="pour-btn pour-btn-sm text-xs disabled:opacity-45"
+                                  >
+                                    Claim Fees
+                                  </button>
+                                )}
+                                {pos.emergencyExitReady && pendingRedeemWei > 0n && (
+                                  <button
+                                    type="button"
+                                    data-testid={`vault-emergency-btn-${vaultAddr}`}
+                                    disabled={
+                                      isClaimWriting || isClaimConfirming || !onConfiguredChain
+                                    }
+                                    onClick={() => {
+                                      void handleVaultClaim(vaultAddr, 'emergencyProRataRedeem');
+                                    }}
+                                    className="pour-btn pour-btn-sm border-[var(--down)] text-xs text-[var(--down)] disabled:opacity-45"
+                                  >
+                                    Emergency Exit
+                                  </button>
+                                )}
+                              </div>
                             </td>
                           </tr>
                         );

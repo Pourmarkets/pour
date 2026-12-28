@@ -43,10 +43,12 @@ export function createRealtimeBroadcaster(
   let dividendsInitialized = false;
   let claimsInitialized = false;
   let predictInitialized = false;
+  let vaultsInitialized = false;
   let lastStatsKey: string | null = null;
   let lastActivityKey: string | null = null;
   let lastGlobalSwapPolledBlock: number | null = null;
   let lastPredictPolledBlock: number | null = null;
+  let lastVaultPolledBlock: number | null = null;
   let lastStatsBroadcastMs = 0;
   let lastFanoutMs = 0;
   let prevStatsSubscribers = 0;
@@ -58,6 +60,7 @@ export function createRealtimeBroadcaster(
   const seenPredictBets = new Set<string>();
   const seenPredictCheckpoints = new Set<string>();
   const seenPredictResolutions = new Set<string>();
+  const seenVaultEvents = new Set<string>();
   const seenSwapsByToken = new Map<string, Set<string>>();
   const missingTokenCache = new Map<string, number>();
 
@@ -356,6 +359,54 @@ export function createRealtimeBroadcaster(
             for (const res of freshResolutions) {
               recordBounded(seenPredictResolutions, res.id, MAX_SEEN_EVENTS);
               wsHub.broadcastPredictResolved?.(res);
+            }
+          }
+        }
+      }
+
+      const subscribedVaultAddresses =
+        typeof wsHub.getSubscribedVaultAddresses === 'function'
+          ? wsHub.getSubscribedVaultAddresses()
+          : [];
+      const hasVaultSubscribers =
+        wsHub.getChannelSubscriberCount('vaults') > 0 || subscribedVaultAddresses.length > 0;
+      const hasVaultReader = typeof repo.listRecentAlphaVaultEvents === 'function';
+
+      if (!hasVaultSubscribers) {
+        vaultsInitialized = false;
+        lastVaultPolledBlock = null;
+      } else if (hasVaultReader) {
+        if (
+          vaultsInitialized &&
+          lastVaultPolledBlock !== null &&
+          stats.indexedBlock < lastVaultPolledBlock
+        ) {
+          // Reorg rollback: rewind cursor silently without re-querying or broadcasting stale rows.
+          lastVaultPolledBlock = stats.indexedBlock;
+        } else if (
+          !vaultsInitialized ||
+          lastVaultPolledBlock === null ||
+          stats.indexedBlock > lastVaultPolledBlock
+        ) {
+          const sinceBlock =
+            vaultsInitialized && lastVaultPolledBlock !== null ? lastVaultPolledBlock : undefined;
+          const recentVaultEvents = await repo.listRecentAlphaVaultEvents!(
+            sinceBlock,
+            MAX_EVENT_BATCH,
+          );
+          lastVaultPolledBlock = stats.indexedBlock;
+          if (!vaultsInitialized) {
+            for (const item of recentVaultEvents) {
+              recordBounded(seenVaultEvents, item.id, MAX_SEEN_EVENTS);
+            }
+            vaultsInitialized = true;
+          } else {
+            const freshVaultEvents = recentVaultEvents.filter(
+              (item) => !seenVaultEvents.has(item.id),
+            );
+            for (const item of freshVaultEvents) {
+              recordBounded(seenVaultEvents, item.id, MAX_SEEN_EVENTS);
+              wsHub.broadcastAlphaVaultEvent?.(item.event);
             }
           }
         }

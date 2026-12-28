@@ -11,7 +11,7 @@ import { PourMark } from '@/components/brand/PourMark';
 import { WalletModal, switchOrAddElysiumChain } from '@/components/layout/WalletModal';
 import { EditorialCollapse } from '@/components/motion/MotionPrimitives';
 import { useMounted } from '@/hooks/useMounted';
-import { getWebConfig } from '@/lib/config';
+import { getWebConfig, hasAlphaVaultsFactory } from '@/lib/config';
 
 export type NavTone = 'paper' | 'gold' | 'esp';
 
@@ -20,7 +20,7 @@ interface NavItem {
   readonly label: string;
 }
 
-const NAV_ITEMS: readonly NavItem[] = [
+const BASE_NAV_ITEMS: readonly NavItem[] = [
   { href: '/markets', label: 'Markets' },
   { href: '/launch', label: 'Launch' },
   { href: '/arena', label: 'Arena' },
@@ -69,7 +69,15 @@ export function Navbar({ className = '' }: NavbarProps) {
   const fallbackChainId = useChainId();
   const { disconnect } = useDisconnect();
   const { switchChainAsync, isPending: isSwitching } = useSwitchChain();
-  const { chainId: targetChainId, appLive } = getWebConfig();
+  const webConfig = getWebConfig();
+  const { chainId: targetChainId, appLive } = webConfig;
+  const navItems: readonly NavItem[] = hasAlphaVaultsFactory(webConfig)
+    ? [
+        ...BASE_NAV_ITEMS.slice(0, 3),
+        { href: '/vaults', label: 'Vaults' },
+        ...BASE_NAV_ITEMS.slice(3),
+      ]
+    : BASE_NAV_ITEMS;
 
   const { data: balanceData } = useBalance({
     address,
@@ -209,7 +217,7 @@ export function Navbar({ className = '' }: NavbarProps) {
           </Link>
 
           <nav aria-label="Primary" className="pour-nav-links">
-            {NAV_ITEMS.map((item) => {
+            {navItems.map((item) => {
               const active = isRouteActive(pathname, item.href);
               return (
                 <Link
@@ -382,7 +390,7 @@ export function Navbar({ className = '' }: NavbarProps) {
         >
           <div className="px-4 py-4">
             <nav aria-label="Mobile navigation" className="flex flex-col gap-1.5">
-              {NAV_ITEMS.map((item) => {
+              {navItems.map((item) => {
                 const active = isRouteActive(pathname, item.href);
                 return (
                   <Link

@@ -115,6 +115,25 @@ importers:
         specifier: ^3.0.7
         version: 3.2.7(@types/debug@4.1.13)(@types/node@22.20.7)(jiti@2.7.0)(jsdom@26.1.0(bufferutil@4.2.0)(utf-8-validate@5.0.10))(lightningcss@1.33.0)(tsx@4.23.15)
 
+  packages/agent-sdk:
+    dependencies:
+      '@pour/shared':
+        specifier: workspace:*
+        version: link:../shared
+      viem:
+        specifier: ^2.23.0
+        version: 2.58.10(bufferutil@4.2.0)(typescript@5.9.3)(utf-8-validate@5.0.10)(zod@4.6.7)
+    devDependencies:
+      '@types/node':
+        specifier: ^22.13.0
+        version: 22.20.7
+      typescript:
+        specifier: ^5.8.2
+        version: 5.9.3
+      vitest:
+        specifier: ^3.0.7
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@22.20.7)(jiti@2.7.0)(jsdom@26.1.0(bufferutil@4.2.0)(utf-8-validate@5.0.10))(lightningcss@1.33.0)(tsx@4.23.15)
+
   packages/shared:
     dependencies:
       viem:
