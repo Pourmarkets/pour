@@ -27,23 +27,24 @@
   --ease-out-pour: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-:root {
+:root,
+:root[data-theme='light'] {
   color-scheme: light;
-  --paper: light-dark(#ECE1CB, #17140F);
-  --raise: light-dark(#F6EEDD, #211C16);
-  --ink: light-dark(#12100E, #F5F2EB);
-  --ink2: light-dark(#574E42, #BDB4A6);
-  --sand: light-dark(#E0D2B6, #2A241D);
-  --line: light-dark(#D2C2A3, #3A332B);
+  --paper: #ECE1CB;
+  --raise: #F6EEDD;
+  --ink: #12100E;
+  --ink2: #574E42;
+  --sand: #E0D2B6;
+  --line: #D2C2A3;
   --gold: #F0A81C;
   --gold-ink: #12100E;
-  --esp: light-dark(#12100E, #0A0908);
+  --esp: #12100E;
   --esp-ink: #F5F2EB;
   --m1: #EA7317;
   --m2: #D99116;
   --m3: #EAB308;
-  --up: light-dark(#057A55, #34D399);
-  --down: light-dark(#C81E1E, #F87171);
+  --up: #057A55;
+  --down: #C81E1E;
   --pour: cubic-bezier(0.65, 0, 0.35, 1);
   --drop: cubic-bezier(0.34, 1.56, 0.64, 1);
   --out: cubic-bezier(0.22, 1, 0.36, 1);
@@ -60,7 +61,7 @@
   --pour-ink-secondary: var(--ink2);
   --pour-ink-muted: var(--ink2);
   --pour-accent: var(--m2);
-  --pour-accent-text: light-dark(#9A5508, #F0B429);
+  --pour-accent-text: #9A5508;
   --pour-accent-soft: color-mix(in srgb, var(--gold) 16%, transparent);
   --pour-accent-ring: color-mix(in srgb, var(--m1) 25%, transparent);
   --pour-positive: var(--up);
@@ -73,13 +74,19 @@
   --pour-shadow-molten: 0 4px 16px -4px rgba(201, 130, 18, 0.36);
 }
 
-:root[data-theme='light'] {
-  color-scheme: light;
-}
-
 :root[data-theme='dark'],
 .dark {
   color-scheme: dark;
+  --paper: #17140F;
+  --raise: #211C16;
+  --ink: #F5F2EB;
+  --ink2: #BDB4A6;
+  --sand: #2A241D;
+  --line: #3A332B;
+  --esp: #0A0908;
+  --up: #34D399;
+  --down: #F87171;
+  --pour-accent-text: #F0B429;
   --pour-shadow-card: 0 1px 0 rgba(255, 255, 255, 0.04), 0 12px 32px -18px rgba(0, 0, 0, 0.72);
   --pour-shadow-card-hover: 0 1px 0 rgba(255, 255, 255, 0.08), 0 20px 44px -18px rgba(0, 0, 0, 0.9);
   --pour-shadow-molten: 0 6px 22px -6px rgba(240, 180, 41, 0.42);
@@ -1925,9 +1932,17 @@ select.appearance-none {
   animation: pour-fd 1s ease-out;
 }
 
+.pour-mobile-dock {
+  display: none;
+}
+
 @media (max-width: 860px) {
   .pour-tgrid {
     grid-template-columns: 1fr;
+  }
+
+  .pour-mobile-dock {
+    display: block;
   }
 }
 

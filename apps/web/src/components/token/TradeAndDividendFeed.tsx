@@ -139,16 +139,16 @@ export function TradeAndDividendFeed({
           </div>
         ) : (
           <div className="mt-3 overflow-x-auto">
-            <table className="w-full min-w-[560px] border-collapse text-left text-xs">
+            <table className="w-full min-w-[440px] border-collapse text-left text-[11px]">
               <thead>
-                <tr className="border-b border-[var(--line)] text-[11px] font-semibold text-[var(--ink2)]">
-                  <th className="py-2 pr-3">Side</th>
-                  <th className="px-3 py-2">Trader</th>
-                  <th className="px-3 py-2 text-right">{quoteMeta.symbol}</th>
-                  <th className="px-3 py-2 text-right">USD</th>
-                  <th className="px-3 py-2 text-right">${token.symbol}</th>
-                  <th className="px-3 py-2 text-right">Fee</th>
-                  <th className="py-2 pl-3 text-right">Time</th>
+                <tr className="border-b border-[var(--line)] text-[10px] font-semibold text-[var(--ink2)]">
+                  <th className="py-2 pr-1.5">Side</th>
+                  <th className="px-1.5 py-2">Trader</th>
+                  <th className="px-1.5 py-2 text-right">{quoteMeta.symbol}</th>
+                  <th className="px-1.5 py-2 text-right">USD</th>
+                  <th className="px-1.5 py-2 text-right">${token.symbol}</th>
+                  <th className="px-1.5 py-2 text-right">Fee</th>
+                  <th className="py-2 pl-1.5 text-right">Time</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--line)]">
@@ -157,7 +157,7 @@ export function TradeAndDividendFeed({
                   const flashClass = flash === 'up' ? 'pour-flash-up' : flash === 'down' ? 'pour-flash-down' : '';
                   return (
                     <tr key={swap.id} className={flashClass}>
-                      <td className="py-2.5 pr-3 whitespace-nowrap">
+                      <td className="py-2 pr-1.5 whitespace-nowrap">
                         <span
                           className={`font-semibold ${
                             swap.isBuy ? 'text-[var(--up)]' : 'text-[var(--down)]'
@@ -167,37 +167,37 @@ export function TradeAndDividendFeed({
                         </span>
                       </td>
 
-                      <td className="px-3 py-2.5 whitespace-nowrap">
-                        <CopyAddress address={swap.trader} className="px-2 py-0.5 text-[11px]" />
+                      <td className="px-1.5 py-2 whitespace-nowrap">
+                        <CopyAddress address={swap.trader} className="px-1.5 py-0.5 text-[10px]" />
                       </td>
 
-                      <td className="px-3 py-2.5 text-right font-mono font-semibold tabular-nums whitespace-nowrap text-[var(--ink)]">
+                      <td className="px-1.5 py-2 text-right font-mono font-semibold tabular-nums whitespace-nowrap text-[var(--ink)]">
                         {formatTokenAmount(swap.amountQuote, quoteDecimals, 4)} {quoteMeta.symbol}
                       </td>
 
-                      <td className="px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap text-[var(--ink2)]">
+                      <td className="px-1.5 py-2 text-right font-mono tabular-nums whitespace-nowrap text-[var(--ink2)]">
                         {livePrice
                           ? formatUsdForAsset(swap.volumeUsd, token.quoteAsset, livePrice)
                           : formatUsd(swap.volumeUsd)}
                       </td>
 
-                      <td className="px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap text-[var(--ink2)]">
+                      <td className="px-1.5 py-2 text-right font-mono tabular-nums whitespace-nowrap text-[var(--ink2)]">
                         {formatTokenAmount(swap.amountToken, 18, 0)}
                       </td>
 
-                      <td className="px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap text-[var(--ink2)]">
+                      <td className="px-1.5 py-2 text-right font-mono tabular-nums whitespace-nowrap text-[var(--ink2)]">
                         {formatBps(swap.effectiveFeeBps)}
                       </td>
 
-                      <td className="py-2.5 pl-3 text-right whitespace-nowrap">
+                      <td className="py-2 pl-1.5 text-right whitespace-nowrap">
                         <a
                           href={getExplorerTxUrl(swap.txHash, webConfig.chainId)}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 font-mono text-[11px] text-[var(--ink2)] underline hover:text-[var(--ink)]"
+                          className="inline-flex items-center gap-0.5 font-mono text-[10px] text-[var(--ink2)] underline hover:text-[var(--ink)]"
                         >
                           <span>{formatCandleTimeUtc(swap.blockTimestamp)}</span>
-                          <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                          <ExternalLink className="h-2.5 w-2.5" aria-hidden="true" />
                         </a>
                       </td>
                     </tr>

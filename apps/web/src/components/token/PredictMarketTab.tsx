@@ -306,6 +306,8 @@ export function PredictMarketTab({
     !market ||
     market.outcome !== 'unresolved' ||
     (cutoffRemainingSec !== null && cutoffRemainingSec <= 0);
+  const minBetWei = 5_000_000_000_000_000_000n;
+  const belowMinBet = stakeWei > 0n && stakeWei < minBetWei;
   const exceedsBalance =
     walletReady && onConfiguredChain && kntqBalanceLoaded && stakeWei > kntqBalanceWei;
   const exceedsCap =
@@ -319,7 +321,7 @@ export function PredictMarketTab({
     walletReady &&
     onConfiguredChain &&
     contractConfigured &&
-    stakeWei > 0n &&
+    stakeWei >= minBetWei &&
     !exceedsBalance &&
     !exceedsCap &&
     !bettingClosed &&
@@ -401,6 +403,10 @@ export function PredictMarketTab({
     }
     if (stakeWei <= 0n) {
       setFeedback('Enter a KNTQ stake greater than zero.');
+      return;
+    }
+    if (belowMinBet) {
+      setFeedback('Minimum prediction stake is 5 KNTQ.');
       return;
     }
     if (exceedsBalance) {
@@ -807,7 +813,13 @@ export function PredictMarketTab({
             </div>
           ))}
 
-        {/* Approve KNTQ (strictly shown only when stake > 0 and allowance < stake) */}
+        {belowMinBet && (
+          <p role="alert" className="text-xs font-semibold text-[var(--down)]">
+            Minimum prediction stake is 5 KNTQ.
+          </p>
+        )}
+
+        {/* Approve KNTQ (strictly shown only when stake >= 5 KNTQ and allowance < stake) */}
         {needsApproval && (
           <button
             type="button"
@@ -834,6 +846,7 @@ export function PredictMarketTab({
                 bettingClosed ||
                 checkingWalletAllowance ||
                 stakeWei <= 0n ||
+                belowMinBet ||
                 exceedsBalance ||
                 exceedsCap ||
                 needsApproval))

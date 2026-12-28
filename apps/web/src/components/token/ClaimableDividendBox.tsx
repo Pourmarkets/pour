@@ -582,6 +582,30 @@ export function ClaimableDividendBox({
             </div>
           </div>
 
+          {token.vaultMode === 5 && (
+            <div
+              data-testid="pour-split-breakdown"
+              className="grid grid-cols-2 gap-2 rounded-[14px] border border-[var(--line)] bg-[var(--paper)] p-3 text-[11px]"
+            >
+              <div>
+                <p className="font-mono font-bold text-[var(--pour-accent-text)]">50% $POUR Burn</p>
+                <p className="text-[var(--ink2)]">Continuous 15s buyback to dead address</p>
+              </div>
+              <div>
+                <p className="font-mono font-bold text-[var(--ink)]">20% KNTQ Dividends</p>
+                <p className="text-[var(--ink2)]">Direct KNTQ streamed over 6h</p>
+              </div>
+              <div>
+                <p className="font-mono font-bold text-[var(--ink)]">15% Marketing</p>
+                <p className="text-[var(--ink2)]">Auto-pushed in KNTQ</p>
+              </div>
+              <div>
+                <p className="font-mono font-bold text-[var(--ink)]">15% Treasury</p>
+                <p className="text-[var(--ink2)]">Auto-pushed in KNTQ</p>
+              </div>
+            </div>
+          )}
+
           <div className="rounded-[14px] border border-[var(--line)] bg-[var(--paper)] px-3.5 py-2.5 text-xs">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[var(--ink2)]">Your claimable {rewardMeta.symbol}</span>

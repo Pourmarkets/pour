@@ -225,6 +225,7 @@ async function readVaultsJson<T>(params: {
   try {
     res = await fetchFn(url, {
       method: 'GET',
+      cache: 'no-store',
       signal: AbortSignal.timeout(READ_TIMEOUT_MS),
     });
   } catch {

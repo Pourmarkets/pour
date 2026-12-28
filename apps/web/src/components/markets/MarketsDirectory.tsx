@@ -18,11 +18,12 @@ import { formatPriceAge } from '@/lib/pool';
 import type { TokenSummary } from '@/lib/schemas';
 import type { WsConnectionStatus } from '@/lib/ws';
 
-export type MarketsFilterId = 'all' | 'gold' | 'bitcoin' | 'stocks' | 'ether' | 'x' | 'burn';
+export type MarketsFilterId = 'all' | 'kntq' | 'gold' | 'bitcoin' | 'stocks' | 'ether' | 'x' | 'burn';
 export type MarketsSortId = 'trend' | 'new' | 'mc' | 'vol' | 'paid';
 
 const MARKETS_FILTERS: ReadonlyArray<{ readonly id: MarketsFilterId; readonly label: string }> = [
   { id: 'all', label: 'All' },
+  { id: 'kntq', label: 'KNTQ' },
   { id: 'bitcoin', label: 'Bitcoin' },
   { id: 'stocks', label: 'Stocks' },
   { id: 'x', label: 'X accounts' },
@@ -50,6 +51,7 @@ const GOLD_ADDRESSES = new Set<string>([
   ).map((asset) => asset.address.toLowerCase()),
 ]);
 
+const KNTQ_ADDRESS = ELYSIUM_ADDRESSES.KNTQ.toLowerCase();
 const BITCOIN_ADDRESS = ELYSIUM_ADDRESSES.UBTC.toLowerCase();
 const ETHER_ADDRESS = ELYSIUM_ADDRESSES.UETH.toLowerCase();
 
@@ -64,14 +66,15 @@ function formatStatMoney(raw: string): string {
   return `$${num.toFixed(0)}`;
 }
 
-/** Applies the 13c markets filter semantics (Gold, Bitcoin, Ether, Stocks, X accounts, Burn). */
+/** Applies the markets filter semantics (KNTQ, Gold, Bitcoin, Ether, Stocks, X accounts, Burn). */
 export function matchesMarketsFilter(token: TokenSummary, filter: MarketsFilterId): boolean {
   if (filter === 'all') return true;
   if (filter === 'x') return token.vaultMode === 1 || token.vaultMode === 2;
-  if (filter === 'burn') return token.vaultMode === 3;
+  if (filter === 'burn') return token.vaultMode === 3 || token.vaultMode === 5;
   const reward = token.dividendRewardAsset.toLowerCase();
   const isDividendMode = token.vaultMode === 0 || token.vaultMode === 2 || token.vaultMode === 5;
   if (!isDividendMode) return false;
+  if (filter === 'kntq') return reward === KNTQ_ADDRESS;
   if (filter === 'gold') return GOLD_ADDRESSES.has(reward);
   if (filter === 'bitcoin') return reward === BITCOIN_ADDRESS;
   if (filter === 'ether') return reward === ETHER_ADDRESS;

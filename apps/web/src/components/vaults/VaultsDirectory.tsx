@@ -116,7 +116,11 @@ export function VaultsDirectory() {
   const [launchOpen, setLaunchOpen] = useState(false);
 
   const vaultsQuery = useVaults({ type: filterType, sort: sortBy, limit: 50 });
-  const vaults = vaultsQuery.data?.vaults ?? [];
+  const rawVaults = vaultsQuery.data?.vaults ?? [];
+  const vaults =
+    filterType === 'all'
+      ? rawVaults
+      : rawVaults.filter((v) => (filterType === 'ai' ? v.isAiAgent : !v.isAiAgent));
   const kpi = vaultsQuery.data?.kpi;
 
   const aiTvlWei = kpi ? BigInt(kpi.ai.totalTvlKntq) : 0n;

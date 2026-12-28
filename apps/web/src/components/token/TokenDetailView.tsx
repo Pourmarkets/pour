@@ -736,7 +736,7 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
           }
         : null
       : (token.pendingCto ?? null);
-  const pendingCtoActive = supportsCto && effectivePendingCto !== null;
+  const pendingCtoActive = supportsCto && token.vaultMode !== 5 && effectivePendingCto !== null;
   const effectiveCooldownUntil = !supportsCto
     ? 0
     : onChainPendingCto !== null
@@ -848,9 +848,7 @@ export function TokenDetailView({ address, className = '' }: TokenDetailViewProp
         <div className="min-w-0">
           <h1>{token.name}</h1>
           <div className="mt-1 flex flex-wrap items-center gap-2">
-            <p className="pour-mono text-[var(--ink2)]">
-              ${token.symbol} · {formatShortMonoAddress(token.address)}
-            </p>
+            <p className="pour-mono text-[var(--ink2)]">${token.symbol}</p>
             <CopyAddress address={token.address} className="px-2 py-0.5 text-[11px]" />
             {canEditMetadata && (
               <button

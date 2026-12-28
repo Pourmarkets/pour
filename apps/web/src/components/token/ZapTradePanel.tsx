@@ -1119,7 +1119,11 @@ export function ZapTradePanel({
                       <span data-testid="zap-quote-loading">Quoting…</span>
                     ) : quoteFailed ? (
                       <span data-testid="zap-quote-error" className="inline-flex items-center gap-2">
-                        <span>Quote unavailable</span>
+                        <span>
+                          {isRateLimitError(quoteQuery.error)
+                            ? RATE_LIMIT_ERROR_MESSAGE
+                            : 'Quote unavailable'}
+                        </span>
                         <button
                           type="button"
                           onClick={() => {
@@ -1368,8 +1372,8 @@ export function ZapTradePanel({
         )}
       </section>
 
-      {/* Mobile 390px fixed bottom quick-trade dock */}
-      <div className="fixed inset-x-0 bottom-0 z-30 border-t border-[var(--line)] bg-[var(--raise)]/95 px-4 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] shadow-lg backdrop-blur-md lg:hidden">
+      {/* Mobile fixed bottom quick-trade dock (matches .pour-tgrid 860px single-column breakpoint) */}
+      <div className="pour-mobile-dock fixed inset-x-0 bottom-0 z-30 border-t border-[var(--line)] bg-[var(--raise)]/95 px-4 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] shadow-lg backdrop-blur-md">
         <div className="mx-auto flex max-w-md items-center justify-between gap-2">
           <div className="min-w-0">
             <p className="truncate text-[11px] font-bold text-[var(--ink2)]">${token.symbol}</p>

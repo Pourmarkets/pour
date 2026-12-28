@@ -206,6 +206,8 @@ function DeathmatchBattleCard({
   const bettingClosed =
     market.outcome !== 'unresolved' || (betCutoffSec !== null && betCutoffSec <= 0);
   const contractConfigured = pourPredictAddress !== zeroAddress;
+  const minBetWei = 5_000_000_000_000_000_000n;
+  const belowMinBet = stakeWei > 0n && stakeWei < minBetWei;
   const exceedsBalance =
     walletReady && onConfiguredChain && kntqBalanceLoaded && stakeWei > kntqBalanceWei;
   const exceedsCap = maxPotWei > 0n && stakeWei > remainingCapWei;
@@ -218,7 +220,7 @@ function DeathmatchBattleCard({
     walletReady &&
     onConfiguredChain &&
     contractConfigured &&
-    stakeWei > 0n &&
+    stakeWei >= minBetWei &&
     !exceedsBalance &&
     !exceedsCap &&
     !bettingClosed &&
@@ -264,6 +266,10 @@ function DeathmatchBattleCard({
     }
     if (!allowanceLoaded || !kntqBalanceLoaded) {
       setFeedback('Checking KNTQ allowance...');
+      return;
+    }
+    if (belowMinBet) {
+      setFeedback('Minimum battle stake is 5 KNTQ.');
       return;
     }
     if (bettingClosed || stakeWei <= 0n || exceedsBalance || exceedsCap || needsApproval) return;
@@ -591,6 +597,12 @@ function DeathmatchBattleCard({
               </div>
             ))}
 
+          {belowMinBet && (
+            <p role="alert" className="text-xs font-semibold text-[var(--down)]">
+              Minimum battle stake is 5 KNTQ.
+            </p>
+          )}
+
           <div className="flex flex-col gap-2">
             {needsApproval && (
               <button
@@ -615,6 +627,7 @@ function DeathmatchBattleCard({
                   (txBusy ||
                     checkingWalletAllowance ||
                     stakeWei <= 0n ||
+                    belowMinBet ||
                     exceedsBalance ||
                     exceedsCap ||
                     needsApproval))

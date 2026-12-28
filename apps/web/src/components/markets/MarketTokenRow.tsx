@@ -84,7 +84,7 @@ function resolveInsideBadge(token: TokenSummary): { readonly label: string; read
     return { label: 'Team split', color: '#7C6CF0' };
   }
   if (token.vaultMode === 5) {
-    return { label: 'POUR split', color: '#EA7317' };
+    return { label: 'POUR split · KNTQ', color: '#EA7317' };
   }
   const meta = resolveAssetMeta(token.dividendRewardAsset);
   return {

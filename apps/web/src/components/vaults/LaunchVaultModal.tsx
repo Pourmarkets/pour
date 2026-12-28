@@ -27,7 +27,7 @@ import {
   useSwitchChain,
   useWriteContract,
 } from 'wagmi';
-import { switchOrAddElysiumChain } from '@/components/layout/WalletModal';
+import { WalletModal, switchOrAddElysiumChain } from '@/components/layout/WalletModal';
 import { EditorialModal } from '@/components/motion/MotionPrimitives';
 import { useDocumentVisible } from '@/hooks/useDocumentVisible';
 import { pourQueryKeys } from '@/hooks/useLiveStream';
@@ -59,6 +59,7 @@ export function LaunchVaultModal({ open, onClose, factoryAddress }: LaunchVaultM
 
   const [name, setName] = useState('');
   const [isAiAgent, setIsAiAgent] = useState(false);
+  const [walletOpen, setWalletOpen] = useState(false);
   const [operatorInput, setOperatorInput] = useState('');
   const [seedInput, setSeedInput] = useState('100');
   const [maxWeightPct, setMaxWeightPct] = useState('25');
@@ -347,6 +348,7 @@ export function LaunchVaultModal({ open, onClose, factoryAddress }: LaunchVaultM
   }
 
   return (
+    <>
     <EditorialModal
       open={open}
       onClose={onClose}
@@ -692,11 +694,15 @@ export function LaunchVaultModal({ open, onClose, factoryAddress }: LaunchVaultM
               disabled={
                 !factoryConfigured ||
                 isSwitchingChain ||
-                !walletReady ||
-                (onConfiguredChain &&
+                (walletReady &&
+                  onConfiguredChain &&
                   (txBusy || checkingWalletAllowance || !formValid || needsApproval))
               }
               onClick={() => {
+                if (!walletReady) {
+                  setWalletOpen(true);
+                  return;
+                }
                 void handleCreate();
               }}
               className="pour-btn pour-btn-solid w-full disabled:cursor-not-allowed disabled:opacity-50"
@@ -719,5 +725,7 @@ export function LaunchVaultModal({ open, onClose, factoryAddress }: LaunchVaultM
         </div>
       )}
     </EditorialModal>
+    <WalletModal open={walletOpen} onClose={() => setWalletOpen(false)} />
+    </>
   );
 }

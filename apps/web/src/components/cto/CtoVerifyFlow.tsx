@@ -354,7 +354,7 @@ export function CtoVerifyFlow({ className = '' }: CtoVerifyFlowProps) {
               </p>
               <p className="mt-1">
                 Daily Arena buyback awards stay capped at {washCapPct}% of the winning token&apos;s
-                daily HYPE fees, and still require at least 15 unique buyers.
+                daily fees, and still require at least 15 unique buyers.
               </p>
             </li>
 
