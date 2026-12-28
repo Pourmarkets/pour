@@ -1672,12 +1672,21 @@ html.pour-theme-ready body {
   cursor: pointer;
 }
 
-.pour-tools select::-ms-expand {
+.pour-tools select::-ms-expand,
+select.appearance-none::-ms-expand {
   display: none;
 }
 
-.pour-tools select::picker-icon {
+.pour-tools select::picker-icon,
+select.appearance-none::picker-icon {
   display: none;
+}
+
+select.appearance-none {
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  background-image: none;
 }
 
 .pour-filters {
