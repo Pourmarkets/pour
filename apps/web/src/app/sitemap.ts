@@ -7,6 +7,7 @@ const PUBLIC_ROUTES = [
   '/markets',
   '/launch',
   '/arena',
+  '/vaults',
   '/fees',
   '/claim',
   '/cto',
@@ -19,8 +20,15 @@ export default function sitemap(): MetadataRoute.Sitemap {
   const coreEntries: MetadataRoute.Sitemap = PUBLIC_ROUTES.map((route) => ({
     url: `${baseUrl}${route === '/' ? '' : route}`,
     changeFrequency:
-      route === '/' || route === '/markets' || route === '/arena' ? 'hourly' : 'daily',
-    priority: route === '/' ? 1 : route === '/markets' || route === '/launch' ? 0.9 : 0.7,
+      route === '/' || route === '/markets' || route === '/arena' || route === '/vaults'
+        ? 'hourly'
+        : 'daily',
+    priority:
+      route === '/'
+        ? 1
+        : route === '/markets' || route === '/launch' || route === '/vaults'
+          ? 0.9
+          : 0.7,
   }));
 
   const docEntries: MetadataRoute.Sitemap = ALL_DOC_SECTIONS.map((section) => ({

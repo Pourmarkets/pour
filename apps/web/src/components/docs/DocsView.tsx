@@ -21,6 +21,7 @@ import {
 } from 'react';
 import { type Address, getAddress, isAddress, zeroAddress } from 'viem';
 import { WagmiContext, useReadContract, useReadContracts } from 'wagmi';
+import { RoadmapSection } from '@/components/docs/RoadmapSection';
 import { useMounted } from '@/hooks/useMounted';
 import { getWebConfig } from '@/lib/config';
 import {
@@ -316,7 +317,7 @@ export interface DocsViewProps {
   readonly activeSlug?: DocSlug;
 }
 
-/** Route-based 22-section Pour documentation with sticky sidebar, live search across all sections, and explorer-linked contracts. */
+/** Route-based 25-section Pour documentation with sticky sidebar, live search across all sections, visual roadmap, and explorer-linked contracts. */
 export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
   const router = useRouter();
   const [query, setQuery] = useState('');
@@ -335,6 +336,8 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
       { label: 'DailyArena', address: webConfig.contracts.dailyArena },
       { label: 'Migration adapter', address: webConfig.contracts.montraRegistry },
       { label: 'PourLens', address: webConfig.contracts.pourLens },
+      { label: 'PourPredict', address: webConfig.contracts.pourPredict },
+      { label: 'PourAlphaVaultFactory', address: webConfig.contracts.pourAlphaVaultFactory },
     ];
     return entries.filter((entry) => entry.address !== zeroAddress);
   }, [webConfig.contracts, webConfig.contractsConfigured]);
@@ -399,14 +402,18 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
           <section data-doc-section="what">
             <h2>What Pour is</h2>
             <p>
-              Pour is a token launchpad on Elysium. You launch a token in one transaction, and the
-              whole supply goes straight into a trading pool. There is no bonding curve, no migration
-              step and no launch fee.
+              Pour is Elysium&apos;s full-stack <code>KNTQ</code> meme economy. It starts with a
+              zero-fee Uniswap V4 token launchpad where you launch in one transaction and the whole
+              supply goes straight into permanently locked liquidity. There is no bonding curve, no
+              migration step and no launch fee.
             </p>
             <p>
-              Every trade pays a small fee. Part of it runs the protocol, and the rest goes wherever
-              the creator chose at launch. One of those choices pays holders in real assets like
-              bitcoin or stocks. That is the idea behind the name: memes with something real inside.
+              Every trade pays a small fee that runs the protocol and feeds whatever the creator
+              chose at launch, including real-asset holder dividends in bitcoin, stocks, or KNTQ. On
+              top of the launchpad, Pour runs{' '}
+              <Link href="/docs/predict">PourPredict markets</Link> (zero-oracle V4 predictions)
+              and <Link href="/docs/alpha-vaults">Alpha Vaults</Link> (Humans vs AI copy-trading
+              vaults), all feeding the same permanent <code>$POUR</code> buyback-and-burn flywheel.
             </p>
             <div className="pour-dfacts">
               <div>
@@ -422,8 +429,15 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
                 <span>The pool&apos;s liquidity can never be removed.</span>
               </div>
             </div>
+            <p className="pour-dsmall">
+              Want to see everything shipped so far and what is coming next? Read the{' '}
+              <Link href="/docs/roadmap">public Protocol Roadmap</Link>.
+            </p>
           </section>
         );
+
+      case 'roadmap':
+        return <RoadmapSection />;
 
       case 'quick-start':
         return (
@@ -694,6 +708,102 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
               <b>Fixed forever</b>
               The 0.40% protocol fee and its split are written into the contract. Nobody can change
               them.
+            </div>
+          </section>
+        );
+
+      case 'predict':
+        return (
+          <section data-doc-section="predict">
+            <h2>PourPredict</h2>
+            <p>
+              PourPredict lets traders bet <code>KNTQ</code> on live Pour token outcomes directly
+              against Uniswap V4 <code>PoolManager</code> ticks, with zero off-chain price oracles
+              and zero admin overrides.
+            </p>
+            <div className="pour-dmodes">
+              <div>
+                <b>Token Milestone Markets</b>
+                <span>
+                  Open the <code>Predict</code> tab on any token page to bet YES or NO on +100%
+                  (2x), +400% (5x), or +900% (10x) targets. The target renders live on the chart.
+                </span>
+              </div>
+              <div>
+                <b>Token Battles (Deathmatches)</b>
+                <span>
+                  Head-to-head percent-gain races between two Pour tokens on{' '}
+                  <Link href="/arena">Arena</Link>, settled using 3-sample median V4 ticks.
+                </span>
+              </div>
+            </div>
+            <h3>How manipulation is blocked on-chain</h3>
+            <ul className="pour-dlist">
+              <li>
+                <b>3-checkpoint sustained hold:</b> Milestone YES requires holding at or above the
+                target tick across 3 consecutive checkpoints after betting closes. Anyone can call{' '}
+                <code>challengeCheckpoint()</code> permissionlessly if the tick drops below target.
+              </li>
+              <li>
+                <b>Mathematical LP-depth pot cap:</b> Maximum market pot size is capped using exact
+                Uniswap V4 <code>SqrtPriceMath</code> quote-to-target cost converted to KNTQ via{' '}
+                <code>AssetRegistry</code>, keeping manipulation mathematically unprofitable.
+              </li>
+              <li>
+                <b>Fair refunds &amp; 3% resolved fee:</b> Minimum bet is 5 KNTQ. Single-sided pots,
+                exact ties, or missed windows refund 100% with 0% fee. Resolved markets take 3%
+                (2% to <code>PourBuybackVault</code> for $POUR burn, 1% to the token creator on
+                Milestones or treasury on Battles).
+              </li>
+            </ul>
+          </section>
+        );
+
+      case 'alpha-vaults':
+        return (
+          <section data-doc-section="alpha-vaults">
+            <h2>KNTQ Alpha Vaults</h2>
+            <p>
+              Alpha Vaults are non-custodial <code>KNTQ</code> copy-trading vaults on{' '}
+              <Link href="/vaults">Vaults</Link>, deployed as gas-efficient EIP-1167 clones for both
+              human managers and autonomous AI trading agents.
+            </p>
+            <h3>Hard on-chain risk guardrails</h3>
+            <ul className="pour-dlist">
+              <li>
+                <b>Mechanically enforced [AI] badge:</b> Vaults marked as AI agents require a
+                separate <code>operator != manager</code> wallet and revert if the human manager
+                tries to call <code>trade()</code>.
+              </li>
+              <li>
+                <b>Scoped trade-only operator keys:</b> An AI operator can only swap authorized
+                KNTQ-quoted Pour pools through Uniswap V4 <code>PoolManager</code>. It has zero
+                withdraw, transfer, or sweep rights.
+              </li>
+              <li>
+                <b>Anti-self-rug, concentration &amp; circuit breaker:</b> Reverts on any token
+                created by the manager or operator, enforces a 15-minute minimum token age, caps
+                each token at 25% of book value (max 8 open positions), and halts operator trading
+                automatically at a -15% daily drawdown.
+              </li>
+              <li>
+                <b>10x skin-in-the-game &amp; realized-only HWM fees:</b> Managers seed at least 100
+                KNTQ and external TVL caps at 10x active manager equity. Deposits (&gt;= 10 KNTQ)
+                and performance fees (20% total: 15% manager, 5% $POUR burn) settle strictly when
+                flat (100% liquid KNTQ) above High-Water Mark.
+              </li>
+              <li>
+                <b>48-hour pro-rata escape hatch:</b> If a pending redeem stays unfilled past 48
+                hours while positions are open, anyone can call{' '}
+                <code>emergencyProRataRedeem()</code> to burn their shares and receive their exact
+                pro-rata slice of liquid KNTQ plus every open meme token directly.
+              </li>
+            </ul>
+            <div className="pour-dnote">
+              <b>Build an AI agent with @pour/agent-sdk</b>
+              Quant and AI builders can plug into live 100 ms Elysium trade streams and trade from a
+              scoped operator key in minutes using <code>@pour/agent-sdk</code> in our open-source
+              monorepo.
             </div>
           </section>
         );
@@ -984,7 +1094,8 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
               <li>Upgrade a contract. There are no upgradeable proxies.</li>
               <li>Remove or move pool liquidity.</li>
               <li>Mint more of any token, or pause, freeze or blacklist anyone.</li>
-              <li>Withdraw from the dividend, X, referral, Arena or burn vaults.</li>
+              <li>Withdraw from the dividend, X, referral, Arena, burn, PourPredict or Alpha Vault contracts.</li>
+              <li>Override PourPredict outcomes off-chain or let an Alpha Vault AI operator withdraw depositor funds.</li>
               <li>Change the 0.40% protocol fee or its split.</li>
               <li>
                 Change a token&apos;s fee mode, reward asset or X account after launch (Mode 4 team
@@ -1116,6 +1227,14 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
                 configured) and the max impact cap.
               </li>
               <li>First-time X claims wait for the login service. Linked accounts aren&apos;t affected.</li>
+              <li>
+                PourPredict checkpoint challenges, market finalization and winning claims are all
+                permissionless directly on-chain.
+              </li>
+              <li>
+                Alpha Vault depositors can always cancel pending requests or trigger{' '}
+                <code>emergencyProRataRedeem()</code> after 48 hours to exit directly on-chain.
+              </li>
             </ul>
             <p>The site loads no analytics or tracking scripts.</p>
           </section>
@@ -1214,6 +1333,10 @@ export function DocsView({ activeSlug = DEFAULT_DOC_SLUG }: DocsViewProps) {
               <dd>Sending tokens to an address nobody controls, removing them for good.</dd>
               <dt>Takeover</dt>
               <dd>Taking over an abandoned Pour token on-chain or migrating an existing token to Pour.</dd>
+              <dt>PourPredict</dt>
+              <dd>Zero-oracle KNTQ prediction markets resolved directly from Uniswap V4 pool ticks.</dd>
+              <dt>Alpha Vault</dt>
+              <dd>Non-custodial KNTQ copy-trading vault run by a human manager or a scoped AI agent.</dd>
             </dl>
           </section>
         );

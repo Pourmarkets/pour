@@ -76,11 +76,14 @@ describe('Part 1: clean URLs with /fees and /docs/[slug] (no # anywhere)', () =>
     expect(screen.getByText(/0\.40 protocol part is fixed in the contract/i)).toBeInTheDocument();
   });
 
-  it('exposes all 22 doc routes via generateStaticParams, renders /docs and /docs/[slug], and calls notFound on unknown slug', async () => {
+  it('exposes all 25 doc routes via generateStaticParams, renders /docs and /docs/[slug], and calls notFound on unknown slug', async () => {
     const params = generateStaticParams();
-    expect(params).toHaveLength(22);
+    expect(params).toHaveLength(25);
     expect(params).toContainEqual({ slug: 'pairs' });
     expect(params).toContainEqual({ slug: 'fees' });
+    expect(params).toContainEqual({ slug: 'roadmap' });
+    expect(params).toContainEqual({ slug: 'predict' });
+    expect(params).toContainEqual({ slug: 'alpha-vaults' });
 
     const { unmount } = render(<DocsPage />);
     expect(screen.getByRole('heading', { name: 'What Pour is' })).toBeInTheDocument();
@@ -107,7 +110,7 @@ describe('Part 1: clean URLs with /fees and /docs/[slug] (no # anywhere)', () =>
     expect(navMock.notFound).toHaveBeenCalledTimes(1);
   });
 
-  it('redirects legacy /docs#d-... links to /docs/<slug> and searches across all 22 sections without hashes', () => {
+  it('redirects legacy /docs#d-... links to /docs/<slug> and searches across all 25 sections without hashes', () => {
     window.history.replaceState({}, '', '/docs#d-arena');
     render(<DocsView activeSlug="what" />);
 
@@ -126,7 +129,7 @@ describe('Part 1: clean URLs with /fees and /docs/[slug] (no # anywhere)', () =>
     const srcDir = path.resolve(__dirname, '..');
     const files = walkSourceFiles(srcDir);
     expect(files.length).toBeGreaterThan(20);
-    expect(ALL_DOC_SECTIONS).toHaveLength(22);
+    expect(ALL_DOC_SECTIONS).toHaveLength(25);
 
     const violations: string[] = [];
     for (const file of files) {

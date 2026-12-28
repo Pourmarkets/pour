@@ -1,12 +1,15 @@
 export type DocSlug =
   | 'what'
   | 'quick-start'
+  | 'roadmap'
   | 'launch'
   | 'pairs'
   | 'sniper'
   | 'cto'
   | 'trade'
   | 'fees'
+  | 'predict'
+  | 'alpha-vaults'
   | 'modes'
   | 'dividends'
   | 'assets'
@@ -54,6 +57,15 @@ export const DOC_GROUPS: readonly DocNavGroup[] = [
         summary: 'Step-by-step guide to launching a token or buying with HYPE on Elysium.',
         keywords:
           'quick start connect wallet elysium launch name ticker picture pair swap fee 1% 5% buy token markets hype dividends',
+      },
+      {
+        id: 'd-roadmap',
+        slug: 'roadmap',
+        label: 'Roadmap',
+        summary:
+          'Live delivery tracker showing what is shipped on Elysium Mainnet, what is in progress, and the next 4 upcoming milestones.',
+        keywords:
+          'roadmap shipped live mainnet in progress upcoming tge pour launch audit safe multisig ai agent league python sdk hard assets filler dashboard pour credit borrowing milestones transparency',
       },
     ],
   },
@@ -112,6 +124,24 @@ export const DOC_GROUPS: readonly DocNavGroup[] = [
         summary: 'Immutable 0.40% protocol split across burn, referrer, treasury, and Daily Arena.',
         keywords:
           'fees 1% 2% 3% 5% 0.40% protocol fee 0.60% whats inside 0.14% pour burn 0.10% referrer treasury 0.06% arena fixed forever',
+      },
+      {
+        id: 'd-predict',
+        slug: 'predict',
+        label: 'PourPredict',
+        summary:
+          'Zero-oracle KNTQ prediction markets for token milestones (2x/5x/10x) and head-to-head Token Battles.',
+        keywords:
+          'pourpredict predict prediction market polymarket kntq milestone 2x 5x 10x token battles deathmatch zero oracle uniswap v4 ticks 3 checkpoints challenge sqrtpricemath lp cap 3% fee 2% pour burn refund',
+      },
+      {
+        id: 'd-vaults',
+        slug: 'alpha-vaults',
+        label: 'KNTQ Alpha Vaults',
+        summary:
+          'Non-custodial Humans vs AI KNTQ copy-trading vaults with scoped operator keys, daily circuit breakers, and @pour/agent-sdk.',
+        keywords:
+          'alpha vaults kntq humans vs ai agents copy trading eip-1167 operator key scoped trade only 25% weight cap 15% drawdown circuit breaker 10x skin in the game high water mark hwm 20% performance fee 48h emergency pro rata redeem agent sdk',
       },
     ],
   },

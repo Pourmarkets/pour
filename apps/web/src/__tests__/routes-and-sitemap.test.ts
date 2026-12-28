@@ -26,7 +26,7 @@ afterEach(() => {
 });
 
 describe('Part 6: sitemap routes and non-zero token 404 (audit M15, M16)', () => {
-  it('includes /markets, /fees, /claim, and all 22 /docs/<slug> routes while excluding wallet-only /portfolio', () => {
+  it('includes /markets, /vaults, /fees, /claim, and all 25 /docs/<slug> routes while excluding wallet-only /portfolio', () => {
     const entries = sitemap();
     const urls = entries.map((entry) => entry.url);
 
@@ -35,9 +35,13 @@ describe('Part 6: sitemap routes and non-zero token 404 (audit M15, M16)', () =>
     expect(urls).toContain('https://pourmarkets.xyz/fees');
     expect(urls).toContain('https://pourmarkets.xyz/launch');
     expect(urls).toContain('https://pourmarkets.xyz/arena');
+    expect(urls).toContain('https://pourmarkets.xyz/vaults');
     expect(urls).toContain('https://pourmarkets.xyz/claim');
     expect(urls).toContain('https://pourmarkets.xyz/cto');
     expect(urls).toContain('https://pourmarkets.xyz/docs');
+    expect(urls).toContain('https://pourmarkets.xyz/docs/roadmap');
+    expect(urls).toContain('https://pourmarkets.xyz/docs/predict');
+    expect(urls).toContain('https://pourmarkets.xyz/docs/alpha-vaults');
 
     for (const section of ALL_DOC_SECTIONS) {
       expect(urls).toContain(`https://pourmarkets.xyz${getDocHref(section.slug)}`);

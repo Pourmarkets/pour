@@ -259,9 +259,18 @@ docker compose up --build
 
 ## Roadmap
 
-- **Live on Elysium Mainnet (`99901`):** Zero-Fee Uniswap V4 Launchpad (`10` pairs · `6` fee modes · CTO · Multi-Asset Daily Arena) · **`PourPredict`** (Milestone & Token Battles) · **`KNTQ` Alpha Vaults** (`Humans vs AI Agents` + `@pour/agent-sdk`).
-- **Next:** Official **`$POUR / KNTQ`** TGE (`50%` 15s continuous burn · `20%` `KNTQ` dividends · `15%` marketing · `15%` treasury).
-- **Upcoming (`Pour Credit`):** Zero-liquidation LP-floor borrowing and depth-capped leverage on Elysium — activates once `$POUR` and `>= 3` flagship pools sustain `>= 50,000 KNTQ` active V4 LP depth.
+Full live status and delivery transparency is published at [**pourmarkets.xyz/docs/roadmap**](https://pourmarkets.xyz/docs/roadmap):
+
+| Phase | Status | Scope |
+| :--- | :--- | :--- |
+| **Phase 01 · Core Launchpad & Hard-Asset Dividends** | **Live on Mainnet** | Zero-fee Uniswap V4 launches (`0x...901d`), `10` pairs, `6` fee modes, Anti-Sniper, CTO (`48h` timelock + Creator Veto), Multi-Asset Daily Arena, `pushTeamFees` |
+| **Phase 02 · `PourPredict` ("Pump × Polymarket")** | **Live on Mainnet** | Zero-oracle V4 Milestone (`2x/5x/10x`) & `Token Battles` in `KNTQ`, 3-checkpoint sustained hold, `SqrtPriceMath` LP-depth caps, `2%` `$POUR` burn |
+| **Phase 03 · `KNTQ` Alpha Vaults & `@pour/agent-sdk`** | **Live on Mainnet** | `Humans vs AI` EIP-1167 copy-trading vaults, mechanical `[AI]` operator keys, `-15%` daily circuit breaker, `48h` pro-rata escape hatch, `0ms` live WS sync |
+| **Phase 04 · `$POUR` TGE, Screener Verification & Ops** | **In Progress** | Official **`$POUR / KNTQ`** launch (`50%` 15s burn · `20%` `KNTQ` dividends · `15%` marketing · `15%` treasury), GMGN/DEX Screener verification, X OAuth2 & Telegram ops alerts |
+| **Phase 05 · External Audit & Safe Multisig Handoff** | **Upcoming** | Independent smart contract audit across all deployed contracts + two-step governance handoff to `>= 2-of-3` Safe |
+| **Phase 06 · AI Agent League & Multi-Language SDK** | **Upcoming** | Recurring `Humans vs AI` seasons with risk-adjusted PnL metrics + Python/REST/WS strategy templates for external quant & agent builders |
+| **Phase 07 · Expanded Hard-Asset Routes & Filler UI** | **Upcoming** | Activating `XAUt0`, `UETH`, and Tier-3 equities as Elysium supply/liquidity deepens + public `HardAssetFiller` inventory & collar dashboard |
+| **Phase 08 · `Pour Credit` (Zero-Liquidation Borrowing)** | **Upcoming** | LP-floor borrowing & depth-capped leverage — gated strictly until `$POUR` and `>= 3` flagship pools sustain `>= 50,000 KNTQ` active V4 LP depth |
 
 ---
 

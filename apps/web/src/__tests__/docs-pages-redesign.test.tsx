@@ -100,13 +100,13 @@ function withConfiguredContracts(fn: () => void): void {
   }
 }
 
-describe('DocsView (/docs) — 22 section routes in 7 groups, search, links, and dynamic contracts', () => {
-  it('renders all 7 groups, 22 section links without hashes, internal links (/launch, /markets, /claim), and reference contracts fallback', () => {
+describe('DocsView (/docs) — 25 section routes in 7 groups, search, roadmap, links, and dynamic contracts', () => {
+  it('renders all 7 groups, 25 section links without hashes, internal links (/launch, /markets, /claim, /vaults), and reference contracts fallback', () => {
     const { container, rerender } = render(<DocsPage />);
 
     expect(DOC_GROUPS).toHaveLength(7);
     const allItems = DOC_GROUPS.flatMap((g) => g.items);
-    expect(allItems).toHaveLength(22);
+    expect(allItems).toHaveLength(25);
 
     expect(screen.getByRole('heading', { name: 'How Pour works' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'What Pour is' })).toBeInTheDocument();
@@ -154,6 +154,35 @@ describe('DocsView (/docs) — 22 section routes in 7 groups, search, links, and
     expect(container.innerHTML).not.toContain('data:');
   });
 
+  it('renders interactive /docs/roadmap with live, in-progress, and upcoming filters plus /docs/predict and /docs/alpha-vaults', () => {
+    const { container, rerender } = render(<DocsView activeSlug="roadmap" />);
+    expect(screen.getByRole('heading', { name: 'Protocol roadmap' })).toBeInTheDocument();
+    expect(container.querySelectorAll('[data-roadmap-phase]')).toHaveLength(8);
+    expect(container.querySelectorAll('[data-roadmap-status="live"]')).toHaveLength(3);
+    expect(container.querySelectorAll('[data-roadmap-status="in-progress"]')).toHaveLength(1);
+    expect(container.querySelectorAll('[data-roadmap-status="upcoming"]')).toHaveLength(4);
+
+    fireEvent.click(screen.getByRole('tab', { name: /In Progress/i }));
+    expect(container.querySelectorAll('[data-roadmap-phase]')).toHaveLength(1);
+    expect(screen.getByText(/Official \$POUR TGE/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: /Upcoming/i }));
+    expect(container.querySelectorAll('[data-roadmap-phase]')).toHaveLength(4);
+    expect(screen.getByText(/Pour Credit/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: /All phases/i }));
+    expect(container.querySelectorAll('[data-roadmap-phase]')).toHaveLength(8);
+    expect(container.innerHTML).not.toContain('data:');
+
+    rerender(<DocsView activeSlug="predict" />);
+    expect(screen.getByRole('heading', { name: 'PourPredict' })).toBeInTheDocument();
+    expect(screen.getByText(/3-checkpoint sustained hold/i)).toBeInTheDocument();
+
+    rerender(<DocsView activeSlug="alpha-vaults" />);
+    expect(screen.getByRole('heading', { name: 'KNTQ Alpha Vaults' })).toBeInTheDocument();
+    expect(screen.getByText(/emergencyProRataRedeem/i)).toBeInTheDocument();
+  });
+
   it('filters sidebar links by link label and section keywords, hides empty groups, navigates on Enter without hashes, and shows empty state', () => {
     navMock.push.mockReset();
     render(<DocsView activeSlug="what" />);
@@ -174,15 +203,38 @@ describe('DocsView (/docs) — 22 section routes in 7 groups, search, links, and
     expect(screen.getByText('Nothing matches that. Try another word.')).toBeInTheDocument();
   });
 
-  it('lists deployed Pour contracts with explorer links when configured in webConfig', () => {
-    withConfiguredContracts(() => {
-      render(<DocsView activeSlug="contracts" />);
-      const table = screen.getByTestId('docs-deployed-contracts');
-      expect(table).toHaveTextContent('LaunchFactory');
-      expect(table).toHaveTextContent('0x1111…0001');
-      const link = table.querySelector('a[href*="/address/0x1111000000000000000000000000000000000001"]');
-      expect(link).not.toBeNull();
-    });
+  it('lists deployed Pour contracts including PourPredict and PourAlphaVaultFactory with explorer links when configured', () => {
+    const prevPredict = process.env.NEXT_PUBLIC_POUR_PREDICT_ADDRESS;
+    const prevVaultFactory = process.env.NEXT_PUBLIC_POUR_ALPHA_VAULT_FACTORY_ADDRESS;
+    process.env.NEXT_PUBLIC_POUR_PREDICT_ADDRESS = '0x111100000000000000000000000000000000000a';
+    process.env.NEXT_PUBLIC_POUR_ALPHA_VAULT_FACTORY_ADDRESS =
+      '0x111100000000000000000000000000000000000b';
+    try {
+      withConfiguredContracts(() => {
+        render(<DocsView activeSlug="contracts" />);
+        const table = screen.getByTestId('docs-deployed-contracts');
+        expect(table).toHaveTextContent('LaunchFactory');
+        expect(table).toHaveTextContent('0x1111…0001');
+        expect(table).toHaveTextContent('PourPredict');
+        expect(table).toHaveTextContent('PourAlphaVaultFactory');
+        const link = table.querySelector(
+          'a[href*="/address/0x1111000000000000000000000000000000000001"]',
+        );
+        expect(link).not.toBeNull();
+        expect(
+          table.querySelector('a[href*="/address/0x111100000000000000000000000000000000000a"]'),
+        ).not.toBeNull();
+        expect(
+          table.querySelector('a[href*="/address/0x111100000000000000000000000000000000000b"]'),
+        ).not.toBeNull();
+      });
+    } finally {
+      if (prevPredict === undefined) delete process.env.NEXT_PUBLIC_POUR_PREDICT_ADDRESS;
+      else process.env.NEXT_PUBLIC_POUR_PREDICT_ADDRESS = prevPredict;
+      if (prevVaultFactory === undefined)
+        delete process.env.NEXT_PUBLIC_POUR_ALPHA_VAULT_FACTORY_ADDRESS;
+      else process.env.NEXT_PUBLIC_POUR_ALPHA_VAULT_FACTORY_ADDRESS = prevVaultFactory;
+    }
   });
 
   it('batches on-chain contract lookups on /docs/contracts and displays all 13 contracts linked to Blockscout', () => {

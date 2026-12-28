@@ -14,9 +14,10 @@ Reference checklist for registering POUR ecosystem tokens, Uniswap V4 pools, and
 | Wrapped Native Currency (`WHYPE`) | `0xbA876237B0F021A6c6D852d6c26E107997cC5E81` |
 | Block Explorer | `https://elysium.kinetiq.xyz` |
 | DEX Protocol | Uniswap V4 (`PoolManager` at `0xE2e105d3F7209A9DA11f83cCf3E7398a753823F1`) |
-| Canonical Tick Spacing | `200` |
+| Canonical `PoolKey` Parameters | `fee = 0` (dynamic hook fees via `beforeSwapReturnDelta` / `afterSwapReturnDelta`), `tickSpacing = 200` |
 | Token Fixed Supply | `1,000,000,000` (`18` decimals, immutable, minted into permanent single-sided V4 LP) |
 | Vanity Token Address Suffix | `0x...901d` |
+| Official `$POUR` Pair & Dividend Asset | `KNTQ` (`0xe45a355d9e9cAd2aD85F2d03E3eE3102A036acF0`, `18` decimals) |
 
 ---
 
@@ -60,7 +61,7 @@ When verifying external explorer or screener price/liquidity indexing on non-HYP
    - **Chain:** `elysium` (Chain ID `99901`)
    - **Token Address:** `0x...901d`
    - **Pair / Pool ID:** 32-byte `poolId`
-   - **Logo URL:** `https://<api-domain>/v1/tokens/<address>/image?v=<tag>` (square 1:1 PNG/WebP, >= 512x512 recommended)
+   - **Logo URL:** `https://api.pourmarkets.xyz/v1/tokens/<address>/image?v=<tag>` (square 1:1 PNG/WebP, >= 512x512 recommended)
    - **Website:** `https://pourmarkets.xyz/token/<address>`
    - **Social Links:** Verified X handle URL (`https://x.com/<handle>` when `xHandle` is configured)
 
@@ -72,9 +73,10 @@ When verifying external explorer or screener price/liquidity indexing on non-HYP
    - Project page `https://pourmarkets.xyz/token/<address>` and verified X profile if bound in `SocialFeeVault`.
 
 ### GMGN
-1. Provide Kinetiq Elysium (`99901`) `PoolManager` + `LaunchHook` ABI signature specs (`TokenLaunched`, Uniswap V4 `Swap` / `LaunchHook` swap telemetry events).
-2. Confirm GMGN parser handles:
-   - Zero-fee static tier (`poolKey.fee == 0`) with dynamic hook fees (`1%` / `2%` / `3%` / `5%` plus 15-minute Anti-Sniper decay on buys).
+1. Provide Kinetiq Elysium (`99901`) `PoolManager` + `LaunchFactory` + `LaunchHook` ABI & Topic0 signature specs (`TokenLaunched`, `SwapFeeRouted`, and Uniswap V4 `Swap`).
+2. Confirm GMGN security scanner recognizes Pour's immutable launchpad pattern:
+   - `MemeToken` EIP-1167 clones have zero owner, zero mint, zero pause, zero blacklist, and `0%` transfer tax.
+   - `LaunchHook` is non-upgradeable, holds permanently locked LP with zero removal function, and enforces dynamic swap fees (`1%` / `2%` / `3%` / `5%` plus optional 15-minute Anti-Sniper decay on buys) with `poolKey.fee == 0` and `tickSpacing == 200`.
    - Exact decimal scaling across `6`, `8`, and `18` decimal quote pools.
 3. Submit verified token page (`https://pourmarkets.xyz/token/<address>`), logo asset (`/v1/tokens/:addr/image?v=<tag>`), and X social link.
 
@@ -86,16 +88,19 @@ When verifying external explorer or screener price/liquidity indexing on non-HYP
 
 Before public launch campaigns, verify every primary share URL with a clean `?v=1` cache-busting parameter in social debuggers:
 
-- **Explore:** `https://pourmarkets.xyz/?v=1`
+- **Home:** `https://pourmarkets.xyz/?v=1`
+- **Markets:** `https://pourmarkets.xyz/markets?v=1`
 - **Launch Wizard:** `https://pourmarkets.xyz/launch?v=1`
-- **Daily Arena:** `https://pourmarkets.xyz/arena?v=1`
+- **Daily Arena & Token Battles:** `https://pourmarkets.xyz/arena?v=1`
+- **KNTQ Alpha Vaults (`Humans vs AI`):** `https://pourmarkets.xyz/vaults?v=1`
 - **Claim Vaults:** `https://pourmarkets.xyz/claim?v=1`
-- **CTO Migrate:** `https://pourmarkets.xyz/cto?v=1`
+- **CTO & Migrations:** `https://pourmarkets.xyz/cto?v=1`
+- **Public Roadmap:** `https://pourmarkets.xyz/docs/roadmap?v=1`
 - **Showcase Token:** `https://pourmarkets.xyz/token/0x...901d?v=1`
 
 ### Verification Checklist
-- [ ] `NEXT_PUBLIC_SITE_URL` matches the canonical production origin (`https://pourmarkets.xyz`) so `metadataBase` resolves absolute URLs cleanly.
-- [ ] `og:title`, `og:description`, and `twitter:card` (`summary_large_image`) render in raw SSR HTML (`curl -s https://pourmarkets.xyz/?v=1`).
-- [ ] Token avatar routes return `HTTP 200`, valid binary `Content-Type` (`image/png`, `image/jpeg`, or `image/webp`), and immutable cache headers when `?v=<tag>` is attached.
-- [ ] Zero `data:image/*` base64 strings appear anywhere in SSR HTML or OpenGraph metadata tags.
-- [ ] If preview metadata changes post-launch, bump the query version (`?v=1` -> `?v=2`) when re-scraping X Card / Telegram / Discord preview caches.
+- [x] `NEXT_PUBLIC_SITE_URL` matches the canonical production origin (`https://pourmarkets.xyz`) so `metadataBase` resolves absolute URLs cleanly.
+- [x] `og:title`, `og:description`, and `twitter:card` (`summary_large_image`) render in raw SSR HTML (`curl -s https://pourmarkets.xyz/?v=1`).
+- [x] Token avatar routes return `HTTP 200`, valid binary `Content-Type` (`image/png`, `image/jpeg`, or `image/webp`), and immutable cache headers when `?v=<tag>` is attached.
+- [x] Zero `data:image/*` base64 strings appear anywhere in SSR HTML or OpenGraph metadata tags.
+- [ ] If preview metadata changes post-launch (e.g. for `$POUR` TGE), bump the query version (`?v=1` -> `?v=2`) when re-scraping X Card / Telegram / Discord preview caches.
