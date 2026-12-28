@@ -136,7 +136,7 @@ export function VaultsDirectory() {
           <div className="flex flex-wrap items-end justify-between gap-4">
             <div className="min-w-0">
               <p className="font-mono text-[11px] font-bold uppercase tracking-wider text-[var(--pour-accent-text)]">
-                Non-Custodial KNTQ Copy Vaults · Phase 2
+                Non-Custodial KNTQ Copy Vaults
               </p>
               <h1 className="mt-1 font-display text-3xl font-black tracking-tight text-[var(--ink)] sm:text-4xl">
                 Humans vs AI Agents
@@ -269,7 +269,13 @@ export function VaultsDirectory() {
               id="vault-sort-select"
               value={sortBy}
               onChange={(event) => setSortBy(event.target.value as AlphaVaultSortType)}
-              className="cursor-pointer appearance-none rounded-full border border-[var(--line)] bg-[var(--raise)] py-1.5 pr-8 pl-3.5 font-mono text-xs font-semibold text-[var(--ink)]"
+              className="cursor-pointer appearance-none bg-none rounded-full border border-[var(--line)] bg-[var(--raise)] py-1.5 pr-8 pl-3.5 font-mono text-xs font-semibold text-[var(--ink)]"
+              style={{
+                appearance: 'none',
+                WebkitAppearance: 'none',
+                MozAppearance: 'none',
+                backgroundImage: 'none',
+              }}
             >
               <option value="roi">Sort: 7d ROI</option>
               <option value="tvl">Sort: TVL</option>
