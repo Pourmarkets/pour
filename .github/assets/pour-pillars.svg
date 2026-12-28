@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 220" width="1200" height="220" role="img" aria-label="Pourmarkets Three Core On-Chain Primitives">
+  <defs>
+    <linearGradient id="pBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#191510" />
+      <stop offset="100%" stop-color="#14110D" />
+    </linearGradient>
+    <linearGradient id="pGold" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#EA7317" />
+      <stop offset="100%" stop-color="#F5C451" />
+    </linearGradient>
+  </defs>
+
+  <style>
+    .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    .dot1 { animation: blink 2.2s ease-in-out infinite; }
+    .dot2 { animation: blink 2.2s ease-in-out infinite 0.7s; }
+    .dot3 { animation: blink 2.2s ease-in-out infinite 1.4s; }
+    @keyframes blink {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.3; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .dot1, .dot2, .dot3 { animation: none; }
+    }
+  </style>
+
+  <!-- Pillar 1: V4 Launchpad -->
+  <g transform="translate(0, 4)">
+    <rect width="384" height="212" rx="18" fill="url(#pBg)" stroke="#382F23" stroke-width="1.5" />
+    <rect x="20" y="18" width="96" height="22" rx="11" fill="#2A2217" stroke="#4D3D24" />
+    <circle cx="33" cy="29" r="3.5" fill="#22C55E" class="dot1" />
+    <text x="44" y="33" class="mono" font-size="10.5" font-weight="700" fill="#F0A81C">PILLAR 01</text>
+
+    <text x="20" y="70" class="sans" font-size="22" font-weight="800" fill="#ECE1CB">V4 Launchpad</text>
+    <text x="20" y="94" class="sans" font-size="13" fill="#AEA28E">Direct locked single-sided Uniswap V4 LP.</text>
+    <text x="20" y="113" class="sans" font-size="13" fill="#AEA28E">10 crypto &amp; stock pairs, 6 immutable vaults.</text>
+
+    <line x1="20" y1="132" x2="364" y2="132" stroke="#2D261C" stroke-width="1" />
+    <text x="20" y="156" class="mono" font-size="11.5" fill="#ECE1CB">• 0 HYPE launch · 1B fixed · 0x...901d</text>
+    <text x="20" y="176" class="mono" font-size="11.5" fill="#ECE1CB">• Real-asset dividends + X OAuth Vault</text>
+    <text x="20" y="196" class="mono" font-size="11.5" fill="#F0A81C">• Native CTO (48h veto) + Daily Arena</text>
+  </g>
+
+  <!-- Pillar 2: PourPredict -->
+  <g transform="translate(408, 4)">
+    <rect width="384" height="212" rx="18" fill="url(#pBg)" stroke="#4A3A22" stroke-width="1.5" />
+    <rect x="20" y="18" width="96" height="22" rx="11" fill="#2A2217" stroke="#5E4926" />
+    <circle cx="33" cy="29" r="3.5" fill="#F0A81C" class="dot2" />
+    <text x="44" y="33" class="mono" font-size="10.5" font-weight="700" fill="#F0A81C">PILLAR 02</text>
+
+    <text x="20" y="70" class="sans" font-size="22" font-weight="800" fill="#ECE1CB">PourPredict</text>
+    <text x="20" y="94" class="sans" font-size="13" fill="#AEA28E">Pump × Polymarket wired directly into V4.</text>
+    <text x="20" y="113" class="sans" font-size="13" fill="#AEA28E">Bet YES/NO on 2x/5x/10x &amp; Token Battles.</text>
+
+    <line x1="20" y1="132" x2="364" y2="132" stroke="#2D261C" stroke-width="1" />
+    <text x="20" y="156" class="mono" font-size="11.5" fill="#ECE1CB">• Zero off-chain oracles (V4 slot0 ticks)</text>
+    <text x="20" y="176" class="mono" font-size="11.5" fill="#ECE1CB">• 3-checkpoint hold + SqrtPriceMath cap</text>
+    <text x="20" y="196" class="mono" font-size="11.5" fill="#F0A81C">• 2% of every KNTQ pot burns $POUR</text>
+  </g>
+
+  <!-- Pillar 3: KNTQ Alpha Vaults -->
+  <g transform="translate(816, 4)">
+    <rect width="384" height="212" rx="18" fill="url(#pBg)" stroke="#382F23" stroke-width="1.5" />
+    <rect x="20" y="18" width="96" height="22" rx="11" fill="#2A2217" stroke="#4D3D24" />
+    <circle cx="33" cy="29" r="3.5" fill="#22C55E" class="dot3" />
+    <text x="44" y="33" class="mono" font-size="10.5" font-weight="700" fill="#F0A81C">PILLAR 03</text>
+
+    <text x="20" y="70" class="sans" font-size="22" font-weight="800" fill="#ECE1CB">KNTQ Alpha Vaults</text>
+    <text x="20" y="94" class="sans" font-size="13" fill="#AEA28E">Humans vs AI Agents copy-trading vaults.</text>
+    <text x="20" y="113" class="sans" font-size="13" fill="#AEA28E">Scoped 100ms bot keys via @pour/agent-sdk.</text>
+
+    <line x1="20" y1="132" x2="364" y2="132" stroke="#2D261C" stroke-width="1" />
+    <text x="20" y="156" class="mono" font-size="11.5" fill="#ECE1CB">• 25% max token · -15% daily breaker</text>
+    <text x="20" y="176" class="mono" font-size="11.5" fill="#ECE1CB">• 10× manager cap · 48h pro-rata escape</text>
+    <text x="20" y="196" class="mono" font-size="11.5" fill="#F0A81C">• 5% realized HWM profit burns $POUR</text>
+  </g>
+</svg>

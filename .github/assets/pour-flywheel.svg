@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 350" width="1200" height="350" role="img" aria-label="Three-Engine KNTQ to POUR Continuous Burn Flywheel">
+  <defs>
+    <linearGradient id="fwBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#17140F" />
+      <stop offset="100%" stop-color="#120F0B" />
+    </linearGradient>
+    <linearGradient id="molten" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#EA7317" />
+      <stop offset="55%" stop-color="#F0A81C" />
+      <stop offset="100%" stop-color="#F5C451" />
+    </linearGradient>
+    <radialGradient id="coreGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#F0A81C" stop-opacity="0.32" />
+      <stop offset="100%" stop-color="#EA7317" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+
+  <style>
+    .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    .flow { stroke-dasharray: 9 9; animation: dashFlow 1.6s linear infinite; }
+    .flow-fast { stroke-dasharray: 10 8; animation: dashFlow 1.1s linear infinite; }
+    .core-ring { animation: ringPulse 3s ease-in-out infinite; transform-origin: 600px 186px; }
+    @keyframes dashFlow {
+      from { stroke-dashoffset: 36; }
+      to { stroke-dashoffset: 0; }
+    }
+    @keyframes ringPulse {
+      0%, 100% { opacity: 0.55; transform: scale(1); }
+      50% { opacity: 1; transform: scale(1.04); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .flow, .flow-fast, .core-ring { animation: none; }
+    }
+  </style>
+
+  <!-- Outer Card -->
+  <rect x="1.5" y="1.5" width="1197" height="347" rx="22" fill="url(#fwBg)" stroke="#382F23" stroke-width="1.5" />
+
+  <!-- Title -->
+  <text x="36" y="42" class="mono" font-size="11.5" font-weight="700" fill="#F0A81C" letter-spacing="2">THREE-ENGINE KNTQ VALUE FLYWHEEL</text>
+  <text x="36" y="68" class="sans" font-size="22" font-weight="800" fill="#ECE1CB">Every Primitive Feeds Continuous 15-Second $POUR Burns &amp; KNTQ Holder Yield</text>
+
+  <!-- Core Glow -->
+  <circle cx="600" cy="196" r="130" fill="url(#coreGlow)" class="core-ring" />
+
+  <!-- Animated Connector Paths (Left 3 -> Center Core) -->
+  <path d="M 340 132 C 415 132, 415 178, 466 184" fill="none" stroke="#F0A81C" stroke-width="2.4" class="flow" />
+  <path d="M 340 202 L 466 202" fill="none" stroke="#F0A81C" stroke-width="2.4" class="flow" />
+  <path d="M 340 272 C 415 272, 415 224, 466 218" fill="none" stroke="#F0A81C" stroke-width="2.4" class="flow" />
+
+  <!-- Animated Connector Paths (Center Core -> Right Outputs) -->
+  <path d="M 734 184 C 795 178, 795 148, 860 148" fill="none" stroke="#F5C451" stroke-width="2.8" class="flow-fast" />
+  <path d="M 734 218 C 795 224, 795 256, 860 256" fill="none" stroke="#22C55E" stroke-width="2.4" class="flow" />
+
+  <!-- Left Source 1: Launchpad -->
+  <g transform="translate(36, 98)">
+    <rect width="304" height="66" rx="14" fill="#211C15" stroke="#3D3427" stroke-width="1.2" />
+    <text x="16" y="26" class="mono" font-size="11" font-weight="700" fill="#F0A81C">01 · UNISWAP V4 LAUNCHPAD</text>
+    <text x="16" y="49" class="sans" font-size="13.5" font-weight="600" fill="#ECE1CB">0.14% all swaps + 50% $POUR pool</text>
+  </g>
+
+  <!-- Left Source 2: PourPredict -->
+  <g transform="translate(36, 170)">
+    <rect width="304" height="66" rx="14" fill="#211C15" stroke="#3D3427" stroke-width="1.2" />
+    <text x="16" y="26" class="mono" font-size="11" font-weight="700" fill="#F0A81C">02 · POURPREDICT MARKETS</text>
+    <text x="16" y="49" class="sans" font-size="13.5" font-weight="600" fill="#ECE1CB">2% of every Milestone &amp; Battle pot</text>
+  </g>
+
+  <!-- Left Source 3: Alpha Vaults -->
+  <g transform="translate(36, 242)">
+    <rect width="304" height="66" rx="14" fill="#211C15" stroke="#3D3427" stroke-width="1.2" />
+    <text x="16" y="26" class="mono" font-size="11" font-weight="700" fill="#F0A81C">03 · KNTQ ALPHA VAULTS</text>
+    <text x="16" y="49" class="sans" font-size="13.5" font-weight="600" fill="#ECE1CB">5% of realized HWM vault profits</text>
+  </g>
+
+  <!-- Center Core: PourBuybackVault -->
+  <g transform="translate(466, 126)">
+    <rect width="268" height="148" rx="20" fill="#1F1912" stroke="url(#molten)" stroke-width="2.2" />
+    <rect x="64" y="16" width="140" height="22" rx="11" fill="#2E2314" stroke="#664B20" />
+    <text x="134" y="31" text-anchor="middle" class="mono" font-size="10.5" font-weight="700" fill="#F5C451">ZERO WITHDRAW PATH</text>
+    <text x="134" y="70" text-anchor="middle" class="sans" font-size="22" font-weight="900" fill="#ECE1CB">PourBuybackVault</text>
+    <text x="134" y="96" text-anchor="middle" class="mono" font-size="12.5" font-weight="700" fill="#F0A81C">15-SECOND BURN COOLDOWN</text>
+    <text x="134" y="122" text-anchor="middle" class="sans" font-size="12" fill="#B8AC97">Instant one-time permanent pool lock</text>
+  </g>
+
+  <!-- Right Output 1: Permanent Burn -->
+  <g transform="translate(860, 102)">
+    <rect width="304" height="90" rx="16" fill="#231B12" stroke="#6B4E1F" stroke-width="1.5" />
+    <text x="18" y="28" class="mono" font-size="11" font-weight="700" fill="#F5C451">PERMANENT SUPPLY SQUEEZE</text>
+    <text x="18" y="54" class="sans" font-size="18" font-weight="800" fill="#ECE1CB">Buy &amp; Burn $POUR</text>
+    <text x="18" y="75" class="mono" font-size="11.5" fill="#B8AC97">Direct KNTQ -> $POUR to 0x...dEaD</text>
+  </g>
+
+  <!-- Right Output 2: KNTQ Holder Dividends -->
+  <g transform="translate(860, 210)">
+    <rect width="304" height="90" rx="16" fill="#18211B" stroke="#285239" stroke-width="1.5" />
+    <text x="18" y="28" class="mono" font-size="11" font-weight="700" fill="#4ADE80">$POUR/KNTQ POOL SHARE</text>
+    <text x="18" y="54" class="sans" font-size="18" font-weight="800" fill="#ECE1CB">20% KNTQ Dividends</text>
+    <text x="18" y="75" class="mono" font-size="11.5" fill="#B8AC97">Streamed 6h · Zero swap slippage</text>
+  </g>
+</svg>
