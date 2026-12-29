@@ -1596,7 +1596,11 @@ export function SwapBridgeTerminal() {
                       <span>Quoting…</span>
                     </span>
                   ) : bridgeQuote ? (
-                    bridgeQuote.amountOutFormatted
+                    formatTokenAmount(
+                      bridgeQuote.amountOut,
+                      destToken.decimals,
+                      resolveDisplayDecimals(destToken.decimals),
+                    )
                   ) : (
                     <span className="text-[var(--ink2)]/45">0.0</span>
                   )}
