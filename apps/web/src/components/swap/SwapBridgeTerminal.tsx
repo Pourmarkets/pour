@@ -1942,7 +1942,7 @@ export function SwapBridgeTerminal() {
                 </span>
               </div>
 
-              <div className="mt-2.5 flex items-center justify-between gap-3">
+              <div className="mt-2.5 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
                 <input
                   id="bridge-pay-input"
                   aria-label="Bridge input amount"
@@ -1957,7 +1957,7 @@ export function SwapBridgeTerminal() {
                   className="min-w-0 flex-1 bg-transparent font-mono text-2xl font-bold tabular-nums text-[var(--ink)] outline-none placeholder:text-[var(--ink2)]/45 sm:text-3xl"
                 />
 
-                <div className="flex shrink-0 items-center gap-1">
+                <div className="flex shrink-0 flex-wrap items-center gap-1">
                   {originChain.tokens.map((tok) => {
                     const active = tok.address.toLowerCase() === originToken.address.toLowerCase();
                     return (
@@ -2010,7 +2010,7 @@ export function SwapBridgeTerminal() {
                 </span>
               </div>
 
-              <div className="mt-2.5 flex items-center justify-between gap-3">
+              <div className="mt-2.5 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
                 <div
                   data-testid="bridge-estimated-out"
                   className="min-w-0 flex-1 truncate font-mono text-2xl font-bold tabular-nums text-[var(--ink)] sm:text-3xl"
