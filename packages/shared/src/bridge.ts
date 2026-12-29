@@ -1,7 +1,10 @@
-import { type Address, zeroAddress } from 'viem';
+import { type Address, maxUint256, zeroAddress } from 'viem';
 import { z } from 'zod';
-import { ELYSIUM_ADDRESSES, ELYSIUM_MAINNET } from './chain.js';
+import { ELYSIUM_ADDRESSES, ELYSIUM_MAINNET, HYPER_EVM_MAINNET } from './chain.js';
 import { AddressSchema } from './schemas.js';
+
+/** Deterministic read-only address used for preview bridge quotes before wallet connect. */
+export const BRIDGE_PREVIEW_QUOTE_ADDRESS: Address = '0x000000000000000000000000000000000000901d';
 
 export interface BridgeTokenOption {
   readonly symbol: string;
@@ -16,6 +19,7 @@ export interface BridgeSourceChain {
   readonly name: string;
   readonly shortName: string;
   readonly nativeSymbol: string;
+  readonly rpcUrl: string;
   readonly explorerUrl: string;
   readonly accentColor: `#${string}`;
   readonly tokens: readonly BridgeTokenOption[];
@@ -28,6 +32,7 @@ export const BRIDGE_SOURCE_CHAINS: readonly BridgeSourceChain[] = [
     name: 'Base',
     shortName: 'Base',
     nativeSymbol: 'ETH',
+    rpcUrl: 'https://mainnet.base.org',
     explorerUrl: 'https://basescan.org',
     accentColor: '#2563EB',
     tokens: [
@@ -45,6 +50,7 @@ export const BRIDGE_SOURCE_CHAINS: readonly BridgeSourceChain[] = [
     name: 'Arbitrum',
     shortName: 'Arbitrum',
     nativeSymbol: 'ETH',
+    rpcUrl: 'https://arb1.arbitrum.io/rpc',
     explorerUrl: 'https://arbiscan.io',
     accentColor: '#28A0F0',
     tokens: [
@@ -68,6 +74,7 @@ export const BRIDGE_SOURCE_CHAINS: readonly BridgeSourceChain[] = [
     name: 'Ethereum',
     shortName: 'Ethereum',
     nativeSymbol: 'ETH',
+    rpcUrl: 'https://ethereum.reth.rs/rpc',
     explorerUrl: 'https://etherscan.io',
     accentColor: '#627EEA',
     tokens: [
@@ -91,6 +98,7 @@ export const BRIDGE_SOURCE_CHAINS: readonly BridgeSourceChain[] = [
     name: 'HyperEVM',
     shortName: 'HyperEVM',
     nativeSymbol: 'HYPE',
+    rpcUrl: HYPER_EVM_MAINNET.rpcUrls.default.http[0] ?? 'https://rpc.hyperliquid.xyz/evm',
     explorerUrl: 'https://hyperevmscan.io',
     accentColor: '#10B981',
     tokens: [
@@ -108,6 +116,7 @@ export const BRIDGE_SOURCE_CHAINS: readonly BridgeSourceChain[] = [
     name: 'Optimism',
     shortName: 'Optimism',
     nativeSymbol: 'ETH',
+    rpcUrl: 'https://mainnet.optimism.io',
     explorerUrl: 'https://optimistic.etherscan.io',
     accentColor: '#EF4444',
     tokens: [
@@ -125,6 +134,7 @@ export const BRIDGE_SOURCE_CHAINS: readonly BridgeSourceChain[] = [
     name: 'BNB Chain',
     shortName: 'BNB',
     nativeSymbol: 'BNB',
+    rpcUrl: 'https://56.rpc.thirdweb.com',
     explorerUrl: 'https://bscscan.com',
     accentColor: '#EAB308',
     tokens: [
@@ -148,6 +158,7 @@ export const BRIDGE_SOURCE_CHAINS: readonly BridgeSourceChain[] = [
     name: 'Polygon',
     shortName: 'Polygon',
     nativeSymbol: 'POL',
+    rpcUrl: 'https://polygon.drpc.org',
     explorerUrl: 'https://polygonscan.com',
     accentColor: '#8B5CF6',
     tokens: [
@@ -190,7 +201,15 @@ export function isAllowedBridgeSourceToken(chainId: number, tokenAddress: string
 
 const PositiveUintStringSchema = z
   .string()
-  .regex(/^[1-9]\d*$/, 'Must be a positive integer string');
+  .max(78, 'Amount exceeds uint256 range')
+  .regex(/^[1-9]\d*$/, 'Must be a positive integer string')
+  .refine((value) => {
+    try {
+      return BigInt(value) <= maxUint256;
+    } catch {
+      return false;
+    }
+  }, 'Amount exceeds uint256 range');
 
 const HexDataSchema = z.string().regex(/^0x([0-9a-fA-F]{2})*$/, 'Must be valid hex data');
 

@@ -1,4 +1,9 @@
-import { ELYSIUM_MAINNET, ELYSIUM_TESTNET, HYPER_EVM_MAINNET } from '@pour/shared';
+import {
+  BRIDGE_SOURCE_CHAINS,
+  ELYSIUM_MAINNET,
+  ELYSIUM_TESTNET,
+  HYPER_EVM_MAINNET,
+} from '@pour/shared';
 import { type Chain, type PublicClient, createPublicClient } from 'viem';
 import { arbitrum, base, bsc, mainnet, optimism, polygon } from 'viem/chains';
 import { createConfig, createStorage, http, injected, noopStorage } from 'wagmi';
@@ -36,13 +41,19 @@ const CHAIN_BY_ID = new Map<number, Chain>(SUPPORTED_WEB_CHAINS.map((chain) => [
 
 const sharedPublicClients = new Map<string, PublicClient>();
 
+const BRIDGE_RPC_BY_CHAIN_ID = new Map<number, string>(
+  BRIDGE_SOURCE_CHAINS.map((c) => [c.id, c.rpcUrl]),
+);
+
 function resolveChainAndRpcUrl(
   chainId: number,
   webConfig: WebConfig,
 ): { readonly chain: Chain; readonly rpcUrl: string } {
   const chain = CHAIN_BY_ID.get(chainId) ?? ELYSIUM_MAINNET;
   const rpcUrl =
-    webConfig.chainId === chain.id ? webConfig.rpcUrl : chain.rpcUrls.default.http[0]!;
+    webConfig.chainId === chain.id
+      ? webConfig.rpcUrl
+      : (BRIDGE_RPC_BY_CHAIN_ID.get(chain.id) ?? chain.rpcUrls.default.http[0]!);
   return { chain, rpcUrl };
 }
 
@@ -111,13 +122,13 @@ export function createWagmiConfig(webConfig: WebConfig = getWebConfig()) {
     transports: {
       [ELYSIUM_MAINNET.id]: http(mainnetUrl, WEB_HTTP_RETRY),
       [ELYSIUM_TESTNET.id]: http(testnetUrl, WEB_HTTP_RETRY),
-      [base.id]: http(base.rpcUrls.default.http[0]!, WEB_HTTP_RETRY),
-      [arbitrum.id]: http(arbitrum.rpcUrls.default.http[0]!, WEB_HTTP_RETRY),
-      [mainnet.id]: http(mainnet.rpcUrls.default.http[0]!, WEB_HTTP_RETRY),
-      [HYPER_EVM_MAINNET.id]: http(HYPER_EVM_MAINNET.rpcUrls.default.http[0]!, WEB_HTTP_RETRY),
-      [optimism.id]: http(optimism.rpcUrls.default.http[0]!, WEB_HTTP_RETRY),
-      [bsc.id]: http(bsc.rpcUrls.default.http[0]!, WEB_HTTP_RETRY),
-      [polygon.id]: http(polygon.rpcUrls.default.http[0]!, WEB_HTTP_RETRY),
+      [base.id]: http(BRIDGE_RPC_BY_CHAIN_ID.get(base.id)!, WEB_HTTP_RETRY),
+      [arbitrum.id]: http(BRIDGE_RPC_BY_CHAIN_ID.get(arbitrum.id)!, WEB_HTTP_RETRY),
+      [mainnet.id]: http(BRIDGE_RPC_BY_CHAIN_ID.get(mainnet.id)!, WEB_HTTP_RETRY),
+      [HYPER_EVM_MAINNET.id]: http(BRIDGE_RPC_BY_CHAIN_ID.get(HYPER_EVM_MAINNET.id)!, WEB_HTTP_RETRY),
+      [optimism.id]: http(BRIDGE_RPC_BY_CHAIN_ID.get(optimism.id)!, WEB_HTTP_RETRY),
+      [bsc.id]: http(BRIDGE_RPC_BY_CHAIN_ID.get(bsc.id)!, WEB_HTTP_RETRY),
+      [polygon.id]: http(BRIDGE_RPC_BY_CHAIN_ID.get(polygon.id)!, WEB_HTTP_RETRY),
     },
   });
 }

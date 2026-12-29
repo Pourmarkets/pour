@@ -1,4 +1,5 @@
 import {
+  BRIDGE_PREVIEW_QUOTE_ADDRESS,
   BridgeQuoteRequestSchema,
   BridgeQuoteResponseSchema,
   BridgeStatusResponseSchema,
@@ -6,7 +7,7 @@ import {
   isAllowedBridgeSourceToken,
 } from '@pour/shared';
 import type { FastifyInstance } from 'fastify';
-import { getAddress, isAddress } from 'viem';
+import { getAddress, isAddress, zeroAddress } from 'viem';
 import { z } from 'zod';
 import { SingleFlightTtlCache } from '../cache.js';
 import type { ApiConfig } from '../config.js';
@@ -14,7 +15,8 @@ import { ApiError } from '../errors.js';
 
 const RELAY_API_BASE = 'https://api.relay.link';
 const RELAY_TIMEOUT_MS = 10_000;
-const BRIDGE_QUOTE_CACHE_TTL_MS = 5_000;
+const PREVIEW_BRIDGE_QUOTE_CACHE_TTL_MS = 60_000;
+const ERC20_APPROVE_SELECTOR = '0x095ea7b3';
 
 const BridgeStatusQuerySchema = z.object({
   requestId: z
@@ -45,6 +47,22 @@ function normalizeUintString(value: unknown, fallback = '0'): string {
     if (/^0x[0-9a-fA-F]+$/.test(trimmed)) return BigInt(trimmed).toString();
   }
   return fallback;
+}
+
+function decodeApproveCalldata(
+  data: `0x${string}`,
+): { readonly spender: `0x${string}`; readonly amount: bigint } | null {
+  if (!data.toLowerCase().startsWith(ERC20_APPROVE_SELECTOR) || data.length !== 138) {
+    return null;
+  }
+  const spenderHex = `0x${data.slice(34, 74)}`;
+  const amountHex = `0x${data.slice(74, 138)}`;
+  if (!isAddress(spenderHex)) return null;
+  try {
+    return { spender: getAddress(spenderHex), amount: BigInt(amountHex) };
+  } catch {
+    return null;
+  }
 }
 
 interface RawRelayStepItem {
@@ -114,7 +132,17 @@ function extractRequestIdFromSteps(steps: readonly RawRelayStep[]): string | nul
 /** Registers hardened server-side Relay cross-chain bridge quote and status routes (`/v1/bridge/*`). */
 export function registerBridgeRoutes(app: FastifyInstance, deps: BridgeRouteDeps): void {
   const fetchFn: typeof fetch = deps.bridgeFetch ?? fetch;
-  const quoteCache = new SingleFlightTtlCache({ ttlMs: BRIDGE_QUOTE_CACHE_TTL_MS, maxEntries: 200 });
+  // Cache read-only preview quotes for 60s to protect global Relay quota; never cache executable user orderIds.
+  const previewQuoteCache = new SingleFlightTtlCache({
+    ttlMs: PREVIEW_BRIDGE_QUOTE_CACHE_TTL_MS,
+    maxEntries: 200,
+  });
+
+  if (deps.config.nodeEnv === 'production' && !deps.config.relayApiKey) {
+    app.log.warn(
+      'RELAY_API_KEY is not configured; falling back to unkeyed Relay /quote endpoint with strict public rate limits.',
+    );
+  }
 
   function buildRelayHeaders(): Record<string, string> {
     const headers: Record<string, string> = {
@@ -127,6 +155,10 @@ export function registerBridgeRoutes(app: FastifyInstance, deps: BridgeRouteDeps
     return headers;
   }
 
+  const relayQuoteEndpoint = deps.config.relayApiKey
+    ? `${RELAY_API_BASE}/quote/v3`
+    : `${RELAY_API_BASE}/quote`;
+
   app.post(
     '/v1/bridge/quote',
     {
@@ -137,8 +169,16 @@ export function registerBridgeRoutes(app: FastifyInstance, deps: BridgeRouteDeps
       const body = BridgeQuoteRequestSchema.parse(request.body);
       const user = getAddress(body.user);
       const recipient = getAddress(body.recipient ?? body.user);
+      if (recipient !== user) {
+        throw new ApiError(
+          400,
+          'RECIPIENT_MISMATCH',
+          'Cross-chain bridge recipient must match the connected wallet address.',
+        );
+      }
       const originCurrency = getAddress(body.originCurrency);
       const destinationCurrency = getAddress(body.destinationCurrency);
+      const requestedAmountWei = BigInt(body.amount);
 
       if (!isAllowedBridgeSourceToken(body.originChainId, originCurrency)) {
         throw new ApiError(
@@ -148,17 +188,7 @@ export function registerBridgeRoutes(app: FastifyInstance, deps: BridgeRouteDeps
         );
       }
 
-      const cacheKey = [
-        user,
-        recipient,
-        body.originChainId,
-        originCurrency,
-        destinationCurrency,
-        body.amount,
-        body.slippageBps ?? '',
-      ].join(':');
-
-      const validated = await quoteCache.getOrLoad(cacheKey, async () => {
+      const loadFreshQuote = async () => {
         const relayPayload: Record<string, unknown> = {
           user,
           recipient,
@@ -175,14 +205,18 @@ export function registerBridgeRoutes(app: FastifyInstance, deps: BridgeRouteDeps
 
         let res: Response;
         try {
-          res = await fetchFn(`${RELAY_API_BASE}/quote`, {
+          res = await fetchFn(relayQuoteEndpoint, {
             method: 'POST',
             headers: buildRelayHeaders(),
             body: JSON.stringify(relayPayload),
             signal: AbortSignal.timeout(RELAY_TIMEOUT_MS),
           });
         } catch {
-          throw new ApiError(502, 'BRIDGE_UPSTREAM_UNAVAILABLE', 'Bridge quote provider is temporarily unreachable.');
+          throw new ApiError(
+            502,
+            'BRIDGE_UPSTREAM_UNAVAILABLE',
+            'Bridge quote provider is temporarily unreachable.',
+          );
         }
 
         let raw: RawRelayQuotePayload;
@@ -205,7 +239,11 @@ export function registerBridgeRoutes(app: FastifyInstance, deps: BridgeRouteDeps
             typeof raw.message === 'string' && raw.message.trim().length > 0
               ? raw.message.trim().slice(0, 180)
               : 'No bridge route is available for this amount right now.';
-          throw new ApiError(res.status >= 400 && res.status < 500 ? 400 : 502, 'BRIDGE_QUOTE_FAILED', msg);
+          throw new ApiError(
+            res.status >= 400 && res.status < 500 ? 400 : 502,
+            'BRIDGE_QUOTE_FAILED',
+            msg,
+          );
         }
 
         const rawSteps = Array.isArray(raw.steps) ? raw.steps : [];
@@ -234,52 +272,122 @@ export function registerBridgeRoutes(app: FastifyInstance, deps: BridgeRouteDeps
               'Bridge route requires an unsupported off-chain step.',
             );
           }
-          const item = step.items?.[0];
-          const txData = item?.data;
-          if (!txData || typeof txData.to !== 'string' || !isAddress(txData.to)) {
-            throw new ApiError(502, 'BRIDGE_INVALID_STEP', 'Bridge route returned an invalid target address.');
-          }
-          if (typeof txData.data !== 'string' || !/^0x([0-9a-fA-F]{2})*$/.test(txData.data)) {
-            throw new ApiError(502, 'BRIDGE_INVALID_STEP', 'Bridge route returned invalid calldata.');
-          }
-          const stepChainId = Number(txData.chainId);
-          if (!Number.isInteger(stepChainId) || stepChainId !== body.originChainId) {
-            throw new ApiError(502, 'BRIDGE_CHAIN_MISMATCH', 'Bridge step chainId does not match the selected source chain.');
+          const items = Array.isArray(step.items) ? step.items : [];
+          if (items.length === 0) {
+            throw new ApiError(502, 'BRIDGE_INVALID_STEP', 'Bridge step contains no executable items.');
           }
 
+          const stepBaseId =
+            typeof step.id === 'string' && step.id.trim().length > 0
+              ? step.id.trim()
+              : `step-${normalizedSteps.length + 1}`;
           const stepReqId =
             typeof step.requestId === 'string' && step.requestId.trim().length > 0
               ? step.requestId.trim()
               : undefined;
 
-          normalizedSteps.push({
-            id: typeof step.id === 'string' && step.id.trim().length > 0 ? step.id.trim() : `step-${normalizedSteps.length + 1}`,
-            kind: 'transaction',
-            action:
-              typeof step.action === 'string' && step.action.trim().length > 0
-                ? step.action.trim().slice(0, 120)
-                : 'Bridge transaction',
-            description:
-              typeof step.description === 'string' ? step.description.trim().slice(0, 280) : '',
-            ...(stepReqId ? { requestId: stepReqId } : {}),
-            tx: {
-              to: getAddress(txData.to),
-              data: txData.data as `0x${string}`,
-              value: normalizeUintString(txData.value, '0'),
-              chainId: stepChainId,
-              ...(txData.gas !== undefined ? { gas: normalizeUintString(txData.gas) } : {}),
-              ...(txData.maxFeePerGas !== undefined
-                ? { maxFeePerGas: normalizeUintString(txData.maxFeePerGas) }
-                : {}),
-              ...(txData.maxPriorityFeePerGas !== undefined
-                ? { maxPriorityFeePerGas: normalizeUintString(txData.maxPriorityFeePerGas) }
-                : {}),
-            },
-          });
+          for (let itemIdx = 0; itemIdx < items.length; itemIdx += 1) {
+            if (normalizedSteps.length >= 4) {
+              throw new ApiError(502, 'BRIDGE_INVALID_STEP', 'Bridge route exceeds maximum step count.');
+            }
+            const item = items[itemIdx];
+            const txData = item?.data;
+            if (!txData || typeof txData.to !== 'string' || !isAddress(txData.to)) {
+              throw new ApiError(
+                502,
+                'BRIDGE_INVALID_STEP',
+                'Bridge route returned an invalid target address.',
+              );
+            }
+            if (typeof txData.data !== 'string' || !/^0x([0-9a-fA-F]{2})*$/.test(txData.data)) {
+              throw new ApiError(502, 'BRIDGE_INVALID_STEP', 'Bridge route returned invalid calldata.');
+            }
+            const stepChainId = Number(txData.chainId);
+            if (!Number.isInteger(stepChainId) || stepChainId !== body.originChainId) {
+              throw new ApiError(
+                502,
+                'BRIDGE_CHAIN_MISMATCH',
+                'Bridge step chainId does not match the selected source chain.',
+              );
+            }
+
+            const itemId = items.length > 1 ? `${stepBaseId}-${itemIdx + 1}` : stepBaseId;
+            normalizedSteps.push({
+              id: itemId,
+              kind: 'transaction',
+              action:
+                typeof step.action === 'string' && step.action.trim().length > 0
+                  ? step.action.trim().slice(0, 120)
+                  : 'Bridge transaction',
+              description:
+                typeof step.description === 'string' ? step.description.trim().slice(0, 280) : '',
+              ...(stepReqId ? { requestId: stepReqId } : {}),
+              tx: {
+                to: getAddress(txData.to),
+                data: txData.data as `0x${string}`,
+                value: normalizeUintString(txData.value, '0'),
+                chainId: stepChainId,
+                ...(txData.gas !== undefined ? { gas: normalizeUintString(txData.gas) } : {}),
+                ...(txData.maxFeePerGas !== undefined
+                  ? { maxFeePerGas: normalizeUintString(txData.maxFeePerGas) }
+                  : {}),
+                ...(txData.maxPriorityFeePerGas !== undefined
+                  ? { maxPriorityFeePerGas: normalizeUintString(txData.maxPriorityFeePerGas) }
+                  : {}),
+              },
+            });
+          }
         }
 
         if (normalizedSteps.length === 0) {
           throw new ApiError(502, 'BRIDGE_EMPTY_ROUTE', 'Bridge provider returned no executable steps.');
+        }
+
+        // Enforce strict step-level invariants so an upstream response can never drain extra value or approve arbitrary targets.
+        const finalStep = normalizedSteps[normalizedSteps.length - 1]!;
+        const isNativeOrigin = originCurrency === zeroAddress;
+        for (let i = 0; i < normalizedSteps.length; i += 1) {
+          const st = normalizedSteps[i]!;
+          const txValue = BigInt(st.tx.value);
+          const isApproveStep =
+            st.id.startsWith('approve') || st.tx.data.toLowerCase().startsWith(ERC20_APPROVE_SELECTOR);
+
+          if (isApproveStep) {
+            if (isNativeOrigin || st.tx.to !== originCurrency || txValue !== 0n) {
+              throw new ApiError(
+                502,
+                'BRIDGE_INVALID_STEP',
+                'Bridge approval step targets an unexpected token or value.',
+              );
+            }
+            const decodedApprove = decodeApproveCalldata(st.tx.data);
+            if (
+              !decodedApprove ||
+              decodedApprove.spender !== finalStep.tx.to ||
+              decodedApprove.amount > requestedAmountWei
+            ) {
+              throw new ApiError(
+                502,
+                'BRIDGE_INVALID_STEP',
+                'Bridge approval calldata failed safety validation.',
+              );
+            }
+          } else {
+            if (isNativeOrigin && txValue !== requestedAmountWei) {
+              throw new ApiError(
+                502,
+                'BRIDGE_INVALID_STEP',
+                'Bridge deposit value does not match the requested input amount.',
+              );
+            }
+            if (!isNativeOrigin && txValue !== 0n) {
+              throw new ApiError(
+                502,
+                'BRIDGE_INVALID_STEP',
+                'ERC-20 bridge deposit unexpectedly requested native value.',
+              );
+            }
+          }
         }
 
         const timeEstimateRaw = Number(raw.details?.timeEstimate ?? 3);
@@ -309,7 +417,22 @@ export function registerBridgeRoutes(app: FastifyInstance, deps: BridgeRouteDeps
           timeEstimateSec,
           steps: normalizedSteps,
         });
-      });
+      };
+
+      const isPreviewQuote =
+        user.toLowerCase() === BRIDGE_PREVIEW_QUOTE_ADDRESS.toLowerCase();
+      const validated = isPreviewQuote
+        ? await previewQuoteCache.getOrLoad(
+            [
+              body.originChainId,
+              originCurrency,
+              destinationCurrency,
+              body.amount,
+              body.slippageBps ?? '',
+            ].join(':'),
+            loadFreshQuote,
+          )
+        : await loadFreshQuote();
 
       reply.header('Cache-Control', 'no-store');
       return reply.code(200).send(validated);
@@ -332,7 +455,11 @@ export function registerBridgeRoutes(app: FastifyInstance, deps: BridgeRouteDeps
           },
         );
       } catch {
-        throw new ApiError(502, 'BRIDGE_STATUS_UNAVAILABLE', 'Unable to fetch bridge status right now.');
+        throw new ApiError(
+          502,
+          'BRIDGE_STATUS_UNAVAILABLE',
+          'Unable to fetch bridge status right now.',
+        );
       }
 
       if (!res.ok) {
@@ -345,14 +472,24 @@ export function registerBridgeRoutes(app: FastifyInstance, deps: BridgeRouteDeps
         );
       }
 
-      const raw = (await res.json()) as {
+      let raw: {
         readonly status?: unknown;
         readonly inTxHashes?: unknown;
         readonly txHashes?: unknown;
         readonly originChainId?: unknown;
         readonly destinationChainId?: unknown;
         readonly details?: unknown;
+        readonly revertReason?: unknown;
       };
+      try {
+        raw = (await res.json()) as typeof raw;
+      } catch {
+        throw new ApiError(
+          502,
+          'BRIDGE_INVALID_RESPONSE',
+          'Bridge status provider returned malformed JSON.',
+        );
+      }
 
       const rawStatus = typeof raw.status === 'string' ? raw.status.toLowerCase() : 'waiting';
       const allowedStatuses = new Set([
@@ -365,8 +502,22 @@ export function registerBridgeRoutes(app: FastifyInstance, deps: BridgeRouteDeps
         'failure',
       ]);
       const normalizedStatus = allowedStatuses.has(rawStatus)
-        ? (rawStatus as 'waiting' | 'pending' | 'submitted' | 'success' | 'delayed' | 'refund' | 'failure')
+        ? (rawStatus as
+            | 'waiting'
+            | 'pending'
+            | 'submitted'
+            | 'success'
+            | 'delayed'
+            | 'refund'
+            | 'failure')
         : 'pending';
+
+      const detailText =
+        typeof raw.revertReason === 'string' && raw.revertReason.trim().length > 0
+          ? raw.revertReason.trim().slice(0, 280)
+          : typeof raw.details === 'string' && raw.details.trim().length > 0
+            ? raw.details.trim().slice(0, 280)
+            : null;
 
       const payload = BridgeStatusResponseSchema.parse({
         requestId: query.requestId,
@@ -379,7 +530,7 @@ export function registerBridgeRoutes(app: FastifyInstance, deps: BridgeRouteDeps
           : [],
         originChainId: typeof raw.originChainId === 'number' ? raw.originChainId : null,
         destinationChainId: typeof raw.destinationChainId === 'number' ? raw.destinationChainId : null,
-        details: typeof raw.details === 'string' ? raw.details.slice(0, 280) : null,
+        details: detailText,
       });
 
       reply.header('Cache-Control', 'no-store');

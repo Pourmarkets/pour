@@ -38,7 +38,12 @@ describe('Nonce-based Content-Security-Policy & security headers (audit M11)', (
     expect(connectDirective).toContain('https://rpc.elysium.kinetiq.xyz');
     expect(connectDirective).toContain('https://testnet-rpc.elysium.kinetiq.xyz');
     expect(connectDirective).toContain('https://mainnet.base.org');
+    expect(connectDirective).toContain('https://arb1.arbitrum.io');
+    expect(connectDirective).toContain('https://ethereum.reth.rs');
     expect(connectDirective).toContain('https://rpc.hyperliquid.xyz');
+    expect(connectDirective).toContain('https://mainnet.optimism.io');
+    expect(connectDirective).toContain('https://56.rpc.thirdweb.com');
+    expect(connectDirective).toContain('https://polygon.drpc.org');
     expect(connectDirective).toContain('https://api.pourmarkets.xyz');
     expect(connectDirective).toContain('wss://api.pourmarkets.xyz');
     expect(connectDirective).toContain('https://custom-rpc.elysium.example');

@@ -10,6 +10,7 @@ import {
   encodeAbiParameters,
   encodeFunctionData,
   getAddress,
+  maxUint128,
   parseAbiParameters,
   zeroAddress,
 } from 'viem';
@@ -268,6 +269,9 @@ export async function quoteElysiumV4Swap(params: {
   if (params.amountIn <= 0n) {
     throw new Error('Swap amount must be greater than zero.');
   }
+  if (params.amountIn > maxUint128) {
+    throw new Error('Swap amount exceeds Uniswap V4 uint128 limit.');
+  }
   const route = buildElysiumSwapRoute(params.tokenIn, params.tokenOut);
   if (!route) {
     throw new Error('No live Uniswap V4 route exists for this token pair.');
@@ -326,9 +330,43 @@ export async function quoteElysiumV4Swap(params: {
 /** Computes `amountOut * (10_000 - slippageBps) / 10_000`, floored to at least `1n` when `amountOut > 0n`. */
 export function computeMinAmountOut(amountOut: bigint, slippageBps: number): bigint {
   if (amountOut <= 0n) return 0n;
-  const clampedBps = Math.max(10, Math.min(2_000, Math.trunc(slippageBps)));
+  const safeBps = Number.isFinite(slippageBps) ? slippageBps : 100;
+  const clampedBps = Math.max(10, Math.min(2_000, Math.trunc(safeBps)));
   const minOut = (amountOut * BigInt(10_000 - clampedBps)) / 10_000n;
   return minOut > 0n ? minOut : 1n;
+}
+
+/** Returns total Uniswap V4 LP fee in basis points for a 1-hop or 2-hop route (e.g. 3000 -> 30 bps, 2x3000 -> 60 bps). */
+export function computeRouteLpFeeBps(route: ElysiumSwapRoute): number {
+  if (route.hopCount === 1 && route.singlePool) {
+    return route.singlePool.fee / 100;
+  }
+  if (route.multiHopPath) {
+    return route.multiHopPath.reduce((sum, hop) => sum + hop.fee / 100, 0);
+  }
+  return 0;
+}
+
+/** Estimates execution price impact (%) net of V4 LP fees from USD input vs output values. */
+export function computeSwapPriceImpactPct(params: {
+  readonly usdIn: number | null;
+  readonly usdOut: number | null;
+  readonly lpFeeBps: number;
+}): number | null {
+  const { usdIn, usdOut, lpFeeBps } = params;
+  if (
+    usdIn === null ||
+    usdOut === null ||
+    !Number.isFinite(usdIn) ||
+    !Number.isFinite(usdOut) ||
+    usdIn <= 0 ||
+    usdOut <= 0
+  ) {
+    return null;
+  }
+  const grossLossPct = ((usdIn - usdOut) / usdIn) * 100;
+  const lpFeePct = lpFeeBps / 100;
+  return Math.max(0, grossLossPct - lpFeePct);
 }
 
 export interface EncodedUniversalRouterSwap {
@@ -356,6 +394,9 @@ export function encodeUniversalRouterV4Swap(params: {
 }): EncodedUniversalRouterSwap {
   if (params.amountIn <= 0n || params.minAmountOut <= 0n) {
     throw new Error('Swap input and minimum output must be positive.');
+  }
+  if (params.amountIn > maxUint128 || params.minAmountOut > maxUint128) {
+    throw new Error('Swap amount exceeds Uniswap V4 uint128 limit.');
   }
 
   const inCurrency = getAddress(params.route.tokenIn.address);

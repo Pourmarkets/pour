@@ -2,6 +2,7 @@
 
 import {
   BRIDGE_DESTINATION_TOKENS,
+  BRIDGE_PREVIEW_QUOTE_ADDRESS,
   BRIDGE_SOURCE_CHAINS,
   type BridgeQuoteResponse,
   type BridgeSourceChain,
@@ -27,6 +28,7 @@ import {
   Loader2,
   RefreshCw,
   Search,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Wallet,
@@ -34,7 +36,7 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   type Address,
   type Hex,
@@ -72,11 +74,14 @@ import {
   buildElysiumSwapRoute,
   buildPermit2Expiration,
   computeMinAmountOut,
+  computeRouteLpFeeBps,
+  computeSwapPriceImpactPct,
   encodeUniversalRouterV4Swap,
   getElysiumSwapAssetByAddress,
   getElysiumSwapAssetBySymbol,
   quoteElysiumV4Swap,
 } from '@/lib/swap';
+import { getSharedPublicClient } from '@/lib/wagmi';
 import { RATE_LIMIT_ERROR_MESSAGE, formatWalletError, isRateLimitError } from '@/lib/walletError';
 
 type TerminalTab = 'swap' | 'bridge';
@@ -84,12 +89,14 @@ type TokenCategoryFilter = 'all' | 'crypto' | 'stock';
 
 const SWAP_QUOTE_DEBOUNCE_MS = 250;
 const BRIDGE_QUOTE_DEBOUNCE_MS = 350;
+const SWAP_QUOTE_REFRESH_MS = 15_000;
+const BRIDGE_QUOTE_MAX_AGE_MS = 20_000;
 const WALLET_POLL_MS = 20_000;
 const BRIDGE_STATUS_POLL_MS = 2_000;
-const NATIVE_GAS_BUFFER_WEI = 10_000_000_000_000_000n; // 0.01 native token
-const PREVIEW_QUOTE_ADDRESS: Address = '0x000000000000000000000000000000000000901d';
+const NATIVE_GAS_BUFFER_WEI = 10_000_000_000_000_000n; // 0.01 HYPE
 
 const SLIPPAGE_PRESETS = [
+  { label: '0.1%', bps: 10 },
   { label: '0.5%', bps: 50 },
   { label: '1%', bps: 100 },
   { label: '2%', bps: 200 },
@@ -99,12 +106,27 @@ const SLIPPAGE_PRESETS = [
 const PERCENT_PRESETS = [25, 50, 75, 100] as const;
 
 const ERC20_SWAP_ASSETS = ELYSIUM_SWAP_ASSETS.filter((a) => a.address !== zeroAddress);
+const CRYPTO_ASSET_COUNT = ELYSIUM_SWAP_ASSETS.filter((a) => a.category === 'crypto').length;
+const STOCK_ASSET_COUNT = ELYSIUM_SWAP_ASSETS.filter((a) => a.category === 'stock').length;
 
-function sanitizeDecimalInput(raw: string): string {
-  const cleaned = raw.replace(/[^0-9.]/g, '');
+const BRIDGE_NATIVE_GAS_RESERVE_WEI: Readonly<Record<number, bigint>> = {
+  1: 5_000_000_000_000_000n, // 0.005 ETH
+  137: 100_000_000_000_000_000n, // 0.1 POL
+};
+const DEFAULT_BRIDGE_GAS_RESERVE_WEI = 2_000_000_000_000_000n; // 0.002 native token
+
+function sanitizeDecimalInput(raw: string, maxDecimals: number): string {
+  const trimmed = raw.trim();
+  // Reject scientific notation pastes (e.g. "1e-5") so exponent digits never merge into the mantissa.
+  if (/[eE]/.test(trimmed)) {
+    return '';
+  }
+  const cleaned = trimmed.replace(/[^0-9.]/g, '');
   const parts = cleaned.split('.');
   if (parts.length <= 1) return cleaned;
-  return `${parts[0] ?? ''}.${parts.slice(1).join('')}`;
+  const intPart = parts[0] ?? '';
+  const fracPart = parts.slice(1).join('').slice(0, Math.max(0, maxDecimals));
+  return maxDecimals > 0 ? `${intPart}.${fracPart}` : intPart;
 }
 
 function parseAmountSafe(input: string, decimals: number): bigint {
@@ -118,11 +140,14 @@ function parseAmountSafe(input: string, decimals: number): bigint {
   }
 }
 
-function formatEditableDecimal(amount: bigint, decimals: number): string {
+function formatEditableDecimal(amount: bigint, decimals: number, exact: boolean = false): string {
   if (amount <= 0n) return '';
   const raw = formatUnits(amount, decimals);
+  if (exact) {
+    return raw.includes('.') ? raw.replace(/\.?0+$/, '') : raw;
+  }
   const [intPart = '0', fracPart = ''] = raw.split('.');
-  const maxFrac = decimals <= 6 ? 4 : BigInt(intPart) >= 100n ? 4 : 6;
+  const maxFrac = decimals <= 6 ? decimals : BigInt(intPart) >= 100n ? 4 : 6;
   const trimmed = fracPart.slice(0, maxFrac).replace(/0+$/, '');
   return trimmed.length > 0 ? `${intPart}.${trimmed}` : intPart;
 }
@@ -133,6 +158,16 @@ function resolveDisplayDecimals(assetDecimals: number): number {
   return 4;
 }
 
+function formatQuoteDisplay(amount: bigint | string, decimals: number): string {
+  const raw = typeof amount === 'bigint' ? amount : BigInt(amount);
+  if (raw <= 0n) return '0';
+  const primaryDigits = resolveDisplayDecimals(decimals);
+  const formatted = formatTokenAmount(raw, decimals, primaryDigits);
+  if (formatted !== '0') return formatted;
+  const extended = formatTokenAmount(raw, decimals, Math.min(decimals, Math.max(primaryDigits, 6)));
+  return extended !== '0' ? extended : '<0.000001';
+}
+
 function resolveAssetUsdPrice(
   assetAddress: Address,
   hypeUsdPrice: number | null,
@@ -140,25 +175,37 @@ function resolveAssetUsdPrice(
 ): number | null {
   if (assetAddress === zeroAddress) return hypeUsdPrice;
   if (assetAddress.toLowerCase() === ELYSIUM_ADDRESSES.USDC.toLowerCase()) return 1;
-  const mapped = quoteUsdPrices?.[assetAddress.toLowerCase()];
-  if (mapped) {
-    const num = Number(mapped);
-    if (Number.isFinite(num) && num > 0) return num;
+  if (quoteUsdPrices) {
+    const checksummed = getAddress(assetAddress);
+    const lower = assetAddress.toLowerCase();
+    const mapped =
+      quoteUsdPrices[checksummed] ??
+      quoteUsdPrices[lower] ??
+      Object.entries(quoteUsdPrices).find(([k]) => k.toLowerCase() === lower)?.[1];
+    if (mapped) {
+      const num = Number(mapped);
+      if (Number.isFinite(num) && num > 0) return num;
+    }
   }
   return null;
 }
 
-function computeUsdEstimate(
+function computeUsdNumeric(
   amount: bigint,
   decimals: number,
   usdPrice: number | null,
-): string | null {
+): number | null {
   if (amount <= 0n || usdPrice === null || !Number.isFinite(usdPrice) || usdPrice <= 0) {
     return null;
   }
   const units = Number.parseFloat(formatUnits(amount, decimals));
   if (!Number.isFinite(units) || units <= 0) return null;
-  return formatUsd(units * usdPrice);
+  return units * usdPrice;
+}
+
+function isStablecoinSymbol(symbol: string): boolean {
+  const upper = symbol.toUpperCase();
+  return upper === 'USDC' || upper === 'USDT';
 }
 
 interface TokenDotProps {
@@ -198,6 +245,7 @@ function TokenPickerModal({
   onClose,
 }: TokenPickerModalProps) {
   const headingId = useId();
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<TokenCategoryFilter>('all');
 
@@ -205,7 +253,12 @@ function TokenPickerModal({
     if (!open) {
       setQuery('');
       setCategory('all');
+      return;
     }
+    const timer = window.setTimeout(() => {
+      searchInputRef.current?.focus();
+    }, 30);
+    return () => window.clearTimeout(timer);
   }, [open]);
 
   const filteredAssets = useMemo(() => {
@@ -219,8 +272,9 @@ function TokenPickerModal({
     }).sort((a, b) => {
       const balA = balances.get(a.address.toLowerCase()) ?? 0n;
       const balB = balances.get(b.address.toLowerCase()) ?? 0n;
-      if (balA > 0n && balB === 0n) return -1;
-      if (balB > 0n && balA === 0n) return 1;
+      const unitsA = balA > 0n ? Number.parseFloat(formatUnits(balA, a.decimals)) : 0;
+      const unitsB = balB > 0n ? Number.parseFloat(formatUnits(balB, b.decimals)) : 0;
+      if (unitsA !== unitsB) return unitsB - unitsA;
       return 0;
     });
   }, [balances, category, query]);
@@ -231,8 +285,9 @@ function TokenPickerModal({
       onClose={onClose}
       ariaLabelledBy={headingId}
       maxWidthClass="max-w-md"
+      className="!p-5"
     >
-      <div className="rounded-[24px] border border-[var(--line)] bg-[var(--paper)] p-5 shadow-2xl">
+      <div>
         <div className="flex items-center justify-between gap-3">
           <h2 id={headingId} className="font-display text-xl text-[var(--ink)]">
             {title}
@@ -253,40 +308,48 @@ function TokenPickerModal({
             aria-hidden="true"
           />
           <input
+            ref={searchInputRef}
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && filteredAssets.length === 1 && filteredAssets[0]) {
+                e.preventDefault();
+                onSelect(filteredAssets[0]);
+                onClose();
+              }
+            }}
             placeholder="Search symbol or asset name"
             aria-label="Search Elysium tokens"
-            className="w-full rounded-full border border-[var(--line)] bg-[var(--raise)] py-2.5 pr-4 pl-10 text-sm text-[var(--ink)] outline-none placeholder:text-[var(--ink2)] focus:border-[var(--ink)]"
+            className="w-full rounded-full border border-[var(--line)] bg-[var(--paper)] py-2.5 pr-4 pl-10 text-sm text-[var(--ink)] outline-none placeholder:text-[var(--ink2)] focus:border-[var(--ink)]"
           />
         </div>
 
         <div className="mt-3 flex items-center gap-1.5" role="group" aria-label="Asset category">
           {(
             [
-              { id: 'all', label: 'All (10)' },
-              { id: 'crypto', label: 'Crypto (5)' },
-              { id: 'stock', label: 'Stocks (5)' },
+              { id: 'all', label: `All (${ELYSIUM_SWAP_ASSETS.length})` },
+              { id: 'crypto', label: `Crypto (${CRYPTO_ASSET_COUNT})` },
+              { id: 'stock', label: `Stocks (${STOCK_ASSET_COUNT})` },
             ] as const
-          ).map((tab) => (
+          ).map((tabOption) => (
             <button
-              key={tab.id}
+              key={tabOption.id}
               type="button"
-              aria-pressed={category === tab.id}
-              onClick={() => setCategory(tab.id)}
+              aria-pressed={category === tabOption.id}
+              onClick={() => setCategory(tabOption.id)}
               className={`cursor-pointer rounded-full px-3 py-1 text-xs font-semibold transition-colors ${
-                category === tab.id
+                category === tabOption.id
                   ? 'bg-[var(--ink)] text-[var(--paper)]'
-                  : 'border border-[var(--line)] bg-[var(--raise)] text-[var(--ink2)] hover:text-[var(--ink)]'
+                  : 'border border-[var(--line)] bg-[var(--paper)] text-[var(--ink2)] hover:text-[var(--ink)]'
               }`}
             >
-              {tab.label}
+              {tabOption.label}
             </button>
           ))}
         </div>
 
-        <div className="mt-3 max-h-[340px] space-y-1 overflow-y-auto pr-1">
+        <div className="mt-3 max-h-[min(360px,50vh)] space-y-1 overflow-y-auto pr-1">
           {filteredAssets.length === 0 ? (
             <p className="py-8 text-center text-sm text-[var(--ink2)]">
               No matching Elysium assets found.
@@ -307,7 +370,7 @@ function TokenPickerModal({
                   className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-2xl border px-3.5 py-2.5 text-left transition-colors ${
                     selected
                       ? 'border-[var(--ink)] bg-[var(--sand)]'
-                      : 'border-transparent hover:border-[var(--line)] hover:bg-[var(--raise)]'
+                      : 'border-transparent hover:border-[var(--line)] hover:bg-[var(--paper)]'
                   }`}
                 >
                   <div className="flex min-w-0 items-center gap-3">
@@ -344,10 +407,15 @@ function TokenPickerModal({
  */
 export function SwapBridgeTerminal() {
   const searchParams = useSearchParams();
+  const searchKey = searchParams.toString();
   const mounted = useMounted();
   const isVisible = useDocumentVisible();
   const webConfig = getWebConfig();
   const elysiumChainId = webConfig.chainId;
+  const swapTabId = useId();
+  const bridgeTabId = useId();
+  const swapPanelId = useId();
+  const bridgePanelId = useId();
 
   const {
     address,
@@ -376,57 +444,90 @@ export function SwapBridgeTerminal() {
   } = useWriteContract();
   const { sendTransactionAsync, isPending: isBridgeSending } = useSendTransaction();
 
-  // Resolve initial URL params cleanly on mount
-  const initialTab: TerminalTab =
-    searchParams.get('tab')?.toLowerCase() === 'bridge' ? 'bridge' : 'swap';
-  const initialFromAsset = useMemo(() => {
-    const param = searchParams.get('from');
-    const found = param ? getElysiumSwapAssetBySymbol(param) : null;
-    return found ?? ELYSIUM_SWAP_ASSETS[0]!; // HYPE
-  }, [searchParams]);
-  const initialToAsset = useMemo(() => {
-    const param = searchParams.get('to');
-    const found = param ? getElysiumSwapAssetBySymbol(param) : null;
-    if (found && found.address !== initialFromAsset.address) return found;
-    return initialFromAsset.address === zeroAddress
-      ? ELYSIUM_SWAP_ASSETS[1]! // KNTQ
-      : ELYSIUM_SWAP_ASSETS[0]!; // HYPE
-  }, [initialFromAsset.address, searchParams]);
-  const initialBridgeChain = useMemo<BridgeSourceChain>(() => {
-    const rawChain = Number(searchParams.get('chain') ?? '');
-    return getBridgeSourceChain(rawChain) ?? BRIDGE_SOURCE_CHAINS[0]!; // Base
-  }, [searchParams]);
-  const initialBridgeDest = useMemo(() => {
-    const param = searchParams.get('to')?.toUpperCase();
-    const found = BRIDGE_DESTINATION_TOKENS.find((t) => t.symbol.toUpperCase() === param);
-    return found ?? BRIDGE_DESTINATION_TOKENS[0]!; // HYPE
-  }, [searchParams]);
+  // Resolve URL params cleanly
+  const parsedUrlDefaults = useMemo(() => {
+    const params = new URLSearchParams(searchKey);
+    const nextTab: TerminalTab = params.get('tab')?.toLowerCase() === 'bridge' ? 'bridge' : 'swap';
+    const fromParam = params.get('from');
+    const fromAsset = (fromParam ? getElysiumSwapAssetBySymbol(fromParam) : null) ?? ELYSIUM_SWAP_ASSETS[0]!;
+    const toParam = params.get('to');
+    const foundTo = toParam ? getElysiumSwapAssetBySymbol(toParam) : null;
+    const toAsset =
+      foundTo && foundTo.address !== fromAsset.address
+        ? foundTo
+        : fromAsset.address === zeroAddress
+          ? ELYSIUM_SWAP_ASSETS[1]!
+          : ELYSIUM_SWAP_ASSETS[0]!;
+    const rawChain = Number(params.get('chain') ?? '');
+    const bridgeChain = getBridgeSourceChain(rawChain) ?? BRIDGE_SOURCE_CHAINS[0]!;
+    const destUpper = toParam?.toUpperCase();
+    const bridgeDest =
+      BRIDGE_DESTINATION_TOKENS.find((t) => t.symbol.toUpperCase() === destUpper) ??
+      BRIDGE_DESTINATION_TOKENS[0]!;
+    return { nextTab, fromAsset, toAsset, bridgeChain, bridgeDest };
+  }, [searchKey]);
 
-  const [tab, setTab] = useState<TerminalTab>(initialTab);
+  const [tab, setTab] = useState<TerminalTab>(parsedUrlDefaults.nextTab);
   const [walletOpen, setWalletOpen] = useState(false);
 
+  // Render-safe clock for Permit2 expiry checks (never calls Date.now() during render)
+  const [nowSeconds, setNowSeconds] = useState<number>(0);
+  useEffect(() => {
+    setNowSeconds(Math.floor(Date.now() / 1000));
+    const id = window.setInterval(() => {
+      setNowSeconds(Math.floor(Date.now() / 1000));
+    }, 30_000);
+    return () => window.clearInterval(id);
+  }, []);
+
   // --- SWAP TAB STATE ---
-  const [tokenInAddress, setTokenInAddress] = useState<Address>(initialFromAsset.address);
-  const [tokenOutAddress, setTokenOutAddress] = useState<Address>(initialToAsset.address);
+  const [tokenInAddress, setTokenInAddress] = useState<Address>(parsedUrlDefaults.fromAsset.address);
+  const [tokenOutAddress, setTokenOutAddress] = useState<Address>(parsedUrlDefaults.toAsset.address);
   const [swapInput, setSwapInput] = useState('0.5');
   const [debouncedSwapInput, setDebouncedSwapInput] = useState('0.5');
   const [slippageBps, setSlippageBps] = useState(100);
+  const [highImpactConfirmed, setHighImpactConfirmed] = useState(false);
   const [pickerSide, setPickerSide] = useState<'in' | 'out' | null>(null);
   const [swapFeedback, setSwapFeedback] = useState<string | null>(null);
   const [approvalStepLabel, setApprovalStepLabel] = useState<string | null>(null);
 
   // --- BRIDGE TAB STATE ---
-  const [originChainId, setOriginChainId] = useState<number>(initialBridgeChain.id);
+  const [originChainId, setOriginChainId] = useState<number>(parsedUrlDefaults.bridgeChain.id);
   const [originTokenAddress, setOriginTokenAddress] = useState<Address>(
-    initialBridgeChain.tokens[0]!.address,
+    parsedUrlDefaults.bridgeChain.tokens[0]!.address,
   );
-  const [destTokenAddress, setDestTokenAddress] = useState<Address>(initialBridgeDest.address);
+  const [destTokenAddress, setDestTokenAddress] = useState<Address>(
+    parsedUrlDefaults.bridgeDest.address,
+  );
   const [bridgeInput, setBridgeInput] = useState('0.05');
   const [debouncedBridgeInput, setDebouncedBridgeInput] = useState('0.05');
   const [bridgeFeedback, setBridgeFeedback] = useState<string | null>(null);
-  const [bridgeActiveStepIdx, setBridgeActiveStepIdx] = useState<number | null>(null);
+  const [bridgeStepNotice, setBridgeStepNotice] = useState<string | null>(null);
   const [bridgeOriginTxHash, setBridgeOriginTxHash] = useState<Hex | null>(null);
   const [bridgeTrackingId, setBridgeTrackingId] = useState<string | null>(null);
+
+  // Refs to prevent re-entrancy & infinite post-receipt refetch loops
+  const prevSearchKeyRef = useRef(searchKey);
+  const swapSubmittingRef = useRef(false);
+  const bridgeSubmittingRef = useRef(false);
+  const handledApprovalHashRef = useRef<Hex | null>(null);
+  const handledSwapHashRef = useRef<Hex | null>(null);
+  const handledBridgeSuccessIdRef = useRef<string | null>(null);
+
+  // Sync URL query params reactively when navigating to /swap?... while mounted
+  useEffect(() => {
+    if (prevSearchKeyRef.current === searchKey) return;
+    prevSearchKeyRef.current = searchKey;
+    setTab(parsedUrlDefaults.nextTab);
+    setTokenInAddress(parsedUrlDefaults.fromAsset.address);
+    setTokenOutAddress(parsedUrlDefaults.toAsset.address);
+    setOriginChainId(parsedUrlDefaults.bridgeChain.id);
+    setOriginTokenAddress(parsedUrlDefaults.bridgeChain.tokens[0]!.address);
+    setDestTokenAddress(parsedUrlDefaults.bridgeDest.address);
+    setSwapFeedback(null);
+    setBridgeFeedback(null);
+    setHighImpactConfirmed(false);
+  }, [parsedUrlDefaults, searchKey]);
 
   const tokenIn = useMemo(
     () => getElysiumSwapAssetByAddress(tokenInAddress) ?? ELYSIUM_SWAP_ASSETS[0]!,
@@ -484,7 +585,7 @@ export function SwapBridgeTerminal() {
     const parsed = Number(raw);
     return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
   }, [statsQuery.data]);
-  const quoteUsdPrices = statsQuery.data?.data.quoteUsdPrices;
+  const quoteUsdPrices = statsQuery.data?.data.quoteUsdPrices ?? undefined;
 
   // --- ON-ELYSIUM BALANCES (1 native call + 1 Multicall3 batch for 9 ERC-20s) ---
   const { data: nativeHypeBalance, refetch: refetchNativeBalance } = useBalance({
@@ -525,24 +626,30 @@ export function SwapBridgeTerminal() {
     },
   });
 
-  const elysiumBalances = useMemo(() => {
+  const { elysiumBalances, elysiumBalanceLoadedMap } = useMemo(() => {
     const map = new Map<string, bigint>();
-    map.set(zeroAddress.toLowerCase(), nativeHypeBalance?.value ?? 0n);
+    const loadedMap = new Map<string, boolean>();
+    const hasNative = typeof nativeHypeBalance?.value === 'bigint';
+    map.set(zeroAddress.toLowerCase(), hasNative ? nativeHypeBalance.value : 0n);
+    loadedMap.set(zeroAddress.toLowerCase(), hasNative);
+
     const list = erc20BalancesRaw as
       | readonly { readonly status?: string; readonly result?: unknown }[]
       | undefined;
     ERC20_SWAP_ASSETS.forEach((asset, idx) => {
       const entry = list?.[idx];
-      const val = entry?.status === 'success' && typeof entry.result === 'bigint' ? entry.result : 0n;
-      map.set(asset.address.toLowerCase(), val);
+      const ok = entry?.status === 'success' && typeof entry.result === 'bigint';
+      map.set(asset.address.toLowerCase(), ok ? (entry.result as bigint) : 0n);
+      loadedMap.set(asset.address.toLowerCase(), ok);
     });
-    return map;
+    return { elysiumBalances: map, elysiumBalanceLoadedMap: loadedMap };
   }, [erc20BalancesRaw, nativeHypeBalance?.value]);
 
   const tokenInBalance = elysiumBalances.get(tokenIn.address.toLowerCase()) ?? 0n;
+  const tokenInBalanceLoaded = elysiumBalanceLoadedMap.get(tokenIn.address.toLowerCase()) ?? false;
   const tokenOutBalance = elysiumBalances.get(tokenOut.address.toLowerCase()) ?? 0n;
 
-  // --- ALLOWANCES FOR ERC-20 INPUT (1 Multicall3 batch: ERC20->Permit2 + Permit2->UniversalRouter) ---
+  // --- ALLOWANCES FOR ERC-20 INPUT (NO keepPreviousData to prevent cross-token allowance leaks!) ---
   const isErc20Input = tokenIn.address !== zeroAddress;
   const allowanceContracts = useMemo(() => {
     if (!address || !isErc20Input) return [];
@@ -564,15 +671,32 @@ export function SwapBridgeTerminal() {
     ];
   }, [address, elysiumChainId, isErc20Input, tokenIn.address]);
 
-  const { data: allowanceRaw, refetch: refetchAllowances } = useReadContracts({
+  const {
+    data: allowanceRaw,
+    isFetching: isAllowanceFetching,
+    refetch: refetchAllowances,
+  } = useReadContracts({
     contracts: allowanceContracts as never,
     query: {
       enabled: walletReady && onElysium && tab === 'swap' && allowanceContracts.length > 0,
-      placeholderData: keepPreviousData,
       refetchOnWindowFocus: false,
       retry: false,
     },
   });
+
+  const allowanceLoaded = useMemo(() => {
+    if (!isErc20Input) return true;
+    if (isAllowanceFetching) return false;
+    const list = allowanceRaw as readonly { status?: string; result?: unknown }[] | undefined;
+    return Boolean(
+      list &&
+        list.length >= 2 &&
+        list[0]?.status === 'success' &&
+        typeof list[0].result === 'bigint' &&
+        list[1]?.status === 'success' &&
+        Array.isArray(list[1].result),
+    );
+  }, [allowanceRaw, isAllowanceFetching, isErc20Input]);
 
   const erc20AllowanceToPermit2 = useMemo(() => {
     const entry = (allowanceRaw as readonly { status?: string; result?: unknown }[] | undefined)?.[0];
@@ -608,6 +732,23 @@ export function SwapBridgeTerminal() {
     [tokenIn.address, tokenOut.address],
   );
 
+  // Receipts for Swap & Approval (defined before quote refresh interval so we can pause while tx pending)
+  const approvalReceipt = useWalletFirstReceipt({
+    hash: approvalTxHash,
+    chainId: elysiumChainId,
+  });
+  const swapReceipt = useWalletFirstReceipt({
+    hash: swapTxHash,
+    chainId: elysiumChainId,
+  });
+
+  const isSwapBusy =
+    isSwapWriting ||
+    swapReceipt.isLoading ||
+    isApprovalWriting ||
+    approvalReceipt.isLoading ||
+    isSwitchingChain;
+
   const swapQuoteQuery = useQuery({
     queryKey: [
       'elysium-v4-swap-quote',
@@ -623,8 +764,12 @@ export function SwapBridgeTerminal() {
       Boolean(swapRoute) &&
       debouncedSwapWei > 0n,
     retry: false,
-    staleTime: 30_000,
-    refetchInterval: false,
+    staleTime: 15_000,
+    refetchInterval:
+      mounted && tab === 'swap' && isVisible && !isSwapBusy && debouncedSwapWei > 0n
+        ? SWAP_QUOTE_REFRESH_MS
+        : false,
+    refetchIntervalInBackground: false,
     refetchOnWindowFocus: false,
     queryFn: async () => {
       if (!elysiumPublicClient) {
@@ -638,6 +783,7 @@ export function SwapBridgeTerminal() {
       });
     },
   });
+  const { refetch: refetchSwapQuote } = swapQuoteQuery;
 
   const isSwapDebouncing = swapAmountInWei !== debouncedSwapWei;
   const swapQuoteLoading = swapAmountInWei > 0n && (isSwapDebouncing || swapQuoteQuery.isFetching);
@@ -652,61 +798,89 @@ export function SwapBridgeTerminal() {
     (swapQuoteQuery.isError || (swapQuoteQuery.isFetched && swapQuotedOut <= 0n));
 
   const insufficientSwapBalance =
-    walletReady && onElysium && swapAmountInWei > 0n && swapAmountInWei > tokenInBalance;
+    walletReady &&
+    onElysium &&
+    tokenInBalanceLoaded &&
+    swapAmountInWei > 0n &&
+    swapAmountInWei > tokenInBalance;
 
-  const nowSeconds = Math.floor(Date.now() / 1000);
+  const checkingSwapAllowance =
+    walletReady &&
+    onElysium &&
+    isErc20Input &&
+    swapAmountInWei > 0n &&
+    !insufficientSwapBalance &&
+    !allowanceLoaded;
+
   const needsErc20Approve =
     walletReady &&
     onElysium &&
     isErc20Input &&
+    allowanceLoaded &&
     swapAmountInWei > 0n &&
     !insufficientSwapBalance &&
     erc20AllowanceToPermit2 < swapAmountInWei;
+
   const needsPermit2Approve =
     walletReady &&
     onElysium &&
     isErc20Input &&
+    allowanceLoaded &&
     swapAmountInWei > 0n &&
     !insufficientSwapBalance &&
     !needsErc20Approve &&
-    (permit2Allowance.amount < swapAmountInWei || permit2Allowance.expiration <= nowSeconds + 60);
+    (permit2Allowance.amount < swapAmountInWei ||
+      (nowSeconds > 0 && permit2Allowance.expiration <= nowSeconds + 60));
 
-  // Receipts for Swap & Approval
-  const approvalReceipt = useWalletFirstReceipt({
-    hash: approvalTxHash,
-    chainId: elysiumChainId,
+  // Price impact & LP fee
+  const routeLpFeeBps = swapRoute ? computeRouteLpFeeBps(swapRoute) : 0;
+  const swapInUsdNum = computeUsdNumeric(
+    swapAmountInWei,
+    tokenIn.decimals,
+    resolveAssetUsdPrice(tokenIn.address, hypeUsdPrice, quoteUsdPrices),
+  );
+  const swapOutUsdNum = computeUsdNumeric(
+    swapQuotedOut,
+    tokenOut.decimals,
+    resolveAssetUsdPrice(tokenOut.address, hypeUsdPrice, quoteUsdPrices),
+  );
+  const swapPriceImpactPct = computeSwapPriceImpactPct({
+    usdIn: swapInUsdNum,
+    usdOut: swapOutUsdNum,
+    lpFeeBps: routeLpFeeBps,
   });
-  const swapReceipt = useWalletFirstReceipt({
-    hash: swapTxHash,
-    chainId: elysiumChainId,
-  });
+  const requiresHighImpactConfirm = swapPriceImpactPct !== null && swapPriceImpactPct >= 10;
 
   useEffect(() => {
-    if (!approvalReceipt.isSuccess) return;
+    setHighImpactConfirmed(false);
+  }, [tokenIn.address, tokenOut.address, swapInput]);
+
+  // One-shot post-approval & post-swap receipt effects (guarded by tx hash ref -> zero infinite loops!)
+  useEffect(() => {
+    if (!approvalReceipt.isSuccess || !approvalTxHash) return;
+    if (handledApprovalHashRef.current === approvalTxHash) return;
+    handledApprovalHashRef.current = approvalTxHash;
     setApprovalStepLabel(null);
     void refetchAllowances();
-  }, [approvalReceipt.isSuccess, refetchAllowances]);
+    void refetchSwapQuote();
+  }, [approvalReceipt.isSuccess, approvalTxHash, refetchAllowances, refetchSwapQuote]);
 
   useEffect(() => {
-    if (!swapReceipt.isSuccess) return;
+    if (!swapReceipt.isSuccess || !swapTxHash) return;
+    if (handledSwapHashRef.current === swapTxHash) return;
+    handledSwapHashRef.current = swapTxHash;
     void refetchNativeBalance();
     void refetchErc20Balances();
     void refetchAllowances();
-    void swapQuoteQuery.refetch();
+    void refetchSwapQuote();
   }, [
     refetchAllowances,
     refetchErc20Balances,
     refetchNativeBalance,
-    swapQuoteQuery,
+    refetchSwapQuote,
     swapReceipt.isSuccess,
+    swapTxHash,
   ]);
-
-  const isSwapBusy =
-    isSwapWriting ||
-    swapReceipt.isLoading ||
-    isApprovalWriting ||
-    approvalReceipt.isLoading ||
-    isSwitchingChain;
 
   function clearSwapTransient(): void {
     setSwapFeedback(null);
@@ -727,6 +901,7 @@ export function SwapBridgeTerminal() {
         setTokenOutAddress(tokenIn.address);
       }
       setTokenInAddress(asset.address);
+      setSwapInput((prev) => sanitizeDecimalInput(prev, asset.decimals));
     } else {
       if (asset.address.toLowerCase() === tokenIn.address.toLowerCase()) {
         setTokenInAddress(tokenOut.address);
@@ -739,36 +914,72 @@ export function SwapBridgeTerminal() {
     clearSwapTransient();
     if (tokenInBalance <= 0n) return;
     let target = (tokenInBalance * BigInt(pct)) / 100n;
-    if (pct === 100 && tokenIn.address === zeroAddress && tokenInBalance > NATIVE_GAS_BUFFER_WEI) {
+    if (pct === 100 && tokenIn.address === zeroAddress) {
+      if (tokenInBalance <= NATIVE_GAS_BUFFER_WEI) {
+        setSwapInput('');
+        setDebouncedSwapInput('');
+        setSwapFeedback('Keep at least 0.01 HYPE in your wallet to cover Elysium gas.');
+        return;
+      }
       target = tokenInBalance - NATIVE_GAS_BUFFER_WEI;
     }
-    const formatted = formatEditableDecimal(target, tokenIn.decimals);
+    const formatted = formatEditableDecimal(
+      target,
+      tokenIn.decimals,
+      pct === 100 && tokenIn.address !== zeroAddress,
+    );
     setSwapInput(formatted);
     setDebouncedSwapInput(formatted);
   }
 
   async function handleSwapPrimaryAction(): Promise<void> {
+    if (swapSubmittingRef.current) return;
     setSwapFeedback(null);
     if (!walletReady) {
       setWalletOpen(true);
       return;
     }
     if (!onElysium) {
-      const errMsg = await switchOrAddBridgeChain({
-        chainId: elysiumChainId,
-        switchChainAsync,
-        activeConnector,
-      });
-      if (errMsg) setSwapFeedback(errMsg);
+      swapSubmittingRef.current = true;
+      try {
+        const errMsg = await switchOrAddBridgeChain({
+          chainId: elysiumChainId,
+          switchChainAsync,
+          activeConnector,
+        });
+        if (errMsg) setSwapFeedback(errMsg);
+      } finally {
+        swapSubmittingRef.current = false;
+      }
       return;
     }
-    if (!swapRoute || swapAmountInWei <= 0n || swapMinOut <= 0n) {
+    if (
+      !swapRoute ||
+      swapAmountInWei <= 0n ||
+      isSwapDebouncing ||
+      swapQuoteLoading ||
+      insufficientSwapBalance ||
+      checkingSwapAllowance ||
+      swapMinOut <= 0n
+    ) {
       setSwapFeedback('Enter an amount and wait for a valid quote.');
       return;
     }
+    if (requiresHighImpactConfirm && !highImpactConfirmed) {
+      setSwapFeedback('Confirm high price impact before submitting this swap.');
+      return;
+    }
 
+    swapSubmittingRef.current = true;
     try {
+      const liveNow = Math.floor(Date.now() / 1000);
+      const liveNeedsPermit2 =
+        isErc20Input &&
+        !needsErc20Approve &&
+        (permit2Allowance.amount < swapAmountInWei || permit2Allowance.expiration <= liveNow + 60);
+
       if (needsErc20Approve) {
+        resetApprovalWrite();
         setApprovalStepLabel(`Approving ${tokenIn.symbol} for Permit2...`);
         await writeApprovalAsync({
           address: tokenIn.address,
@@ -780,7 +991,8 @@ export function SwapBridgeTerminal() {
         return;
       }
 
-      if (needsPermit2Approve) {
+      if (liveNeedsPermit2) {
+        resetApprovalWrite();
         setApprovalStepLabel(`Authorizing ${tokenIn.symbol} on swap router...`);
         await writeApprovalAsync({
           address: ELYSIUM_ADDRESSES.Permit2,
@@ -790,14 +1002,16 @@ export function SwapBridgeTerminal() {
             tokenIn.address,
             ELYSIUM_ADDRESSES.UniversalRouter,
             MAX_UINT160,
-            buildPermit2Expiration(),
+            buildPermit2Expiration(liveNow),
           ],
           chainId: elysiumChainId,
         });
         return;
       }
 
-      const deadline = BigInt(Math.floor(Date.now() / 1000) + 600);
+      resetApprovalWrite();
+      resetSwapWrite();
+      const deadline = BigInt(liveNow + 600);
       const encoded = encodeUniversalRouterV4Swap({
         route: swapRoute,
         amountIn: swapAmountInWei,
@@ -816,12 +1030,14 @@ export function SwapBridgeTerminal() {
     } catch (err) {
       setApprovalStepLabel(null);
       setSwapFeedback(formatWalletError(err, 'Swap could not be submitted. Try again.'));
+    } finally {
+      swapSubmittingRef.current = false;
     }
   }
 
   // --- BRIDGE TAB: SOURCE BALANCE + QUOTE + LIVE STATUS ---
   const isOriginNative = originToken.address === zeroAddress;
-  const { data: originNativeBal } = useBalance({
+  const { data: originNativeBal, refetch: refetchOriginNativeBal } = useBalance({
     address,
     chainId: originChain.id,
     query: {
@@ -834,7 +1050,7 @@ export function SwapBridgeTerminal() {
     },
   });
 
-  const { data: originErc20Bal } = useReadContract({
+  const { data: originErc20Bal, refetch: refetchOriginErc20Bal } = useReadContract({
     address: isOriginNative ? undefined : originToken.address,
     abi: ERC20_ABI,
     functionName: 'balanceOf',
@@ -850,6 +1066,9 @@ export function SwapBridgeTerminal() {
     },
   });
 
+  const originBalanceLoaded = isOriginNative
+    ? typeof originNativeBal?.value === 'bigint'
+    : typeof originErc20Bal === 'bigint';
   const originBalanceWei = isOriginNative
     ? (originNativeBal?.value ?? 0n)
     : typeof originErc20Bal === 'bigint'
@@ -865,7 +1084,7 @@ export function SwapBridgeTerminal() {
     [debouncedBridgeInput, originToken.decimals],
   );
 
-  const quoteUserAddress = address ?? PREVIEW_QUOTE_ADDRESS;
+  const quoteUserAddress = address ?? BRIDGE_PREVIEW_QUOTE_ADDRESS;
 
   const bridgeQuoteQuery = useQuery<BridgeQuoteResponse>({
     queryKey: [
@@ -892,6 +1111,7 @@ export function SwapBridgeTerminal() {
         amount: debouncedBridgeWei.toString(),
       }),
   });
+  const { refetch: refetchBridgeQuote } = bridgeQuoteQuery;
 
   const isBridgeDebouncing = bridgeAmountWei !== debouncedBridgeWei;
   const bridgeQuoteLoading =
@@ -904,6 +1124,7 @@ export function SwapBridgeTerminal() {
   const insufficientBridgeBalance =
     walletReady &&
     activeChainId === originChain.id &&
+    originBalanceLoaded &&
     bridgeAmountWei > 0n &&
     bridgeAmountWei > originBalanceWei;
 
@@ -922,38 +1143,88 @@ export function SwapBridgeTerminal() {
     queryFn: () => fetchBridgeStatus(bridgeTrackingId!),
   });
 
-  function clearBridgeTransient(): void {
+  const bridgeDeliveryStatus =
+    bridgeStatusQuery.data?.status ?? (bridgeTrackingId ? 'waiting' : null);
+  const isBridgeTerminal =
+    bridgeDeliveryStatus === 'success' ||
+    bridgeDeliveryStatus === 'refund' ||
+    bridgeDeliveryStatus === 'failure';
+
+  // Refetch origin & Elysium balances once when a bridge finishes on Elysium
+  useEffect(() => {
+    if (bridgeDeliveryStatus !== 'success' || !bridgeTrackingId) return;
+    if (handledBridgeSuccessIdRef.current === bridgeTrackingId) return;
+    handledBridgeSuccessIdRef.current = bridgeTrackingId;
+    void refetchOriginNativeBal();
+    void refetchOriginErc20Bal();
+    void refetchNativeBalance();
+    void refetchErc20Balances();
+  }, [
+    bridgeDeliveryStatus,
+    bridgeTrackingId,
+    refetchErc20Balances,
+    refetchNativeBalance,
+    refetchOriginErc20Bal,
+    refetchOriginNativeBal,
+  ]);
+
+  function clearBridgeTransient(keepInFlightTracker: boolean = true): void {
     setBridgeFeedback(null);
-    setBridgeActiveStepIdx(null);
-    setBridgeOriginTxHash(null);
-    setBridgeTrackingId(null);
+    setBridgeStepNotice(null);
+    if (!keepInFlightTracker || isBridgeTerminal) {
+      setBridgeOriginTxHash(null);
+      setBridgeTrackingId(null);
+    }
   }
 
   function handleSelectOriginChain(chain: BridgeSourceChain): void {
-    clearBridgeTransient();
+    clearBridgeTransient(true);
     setOriginChainId(chain.id);
-    setOriginTokenAddress(chain.tokens[0]!.address);
-    const defaultInput = chain.tokens[0]!.symbol === 'USDC' ? '50' : '0.05';
+    const nextToken = chain.tokens[0]!;
+    setOriginTokenAddress(nextToken.address);
+    const defaultInput = isStablecoinSymbol(nextToken.symbol) ? '50' : '0.05';
     setBridgeInput(defaultInput);
     setDebouncedBridgeInput(defaultInput);
   }
 
+  function handleSelectOriginToken(nextToken: BridgeTokenOption): void {
+    clearBridgeTransient(true);
+    const wasStable = isStablecoinSymbol(originToken.symbol);
+    const isStable = isStablecoinSymbol(nextToken.symbol);
+    setOriginTokenAddress(nextToken.address);
+    if (wasStable !== isStable) {
+      const nextDefault = isStable ? '50' : '0.05';
+      setBridgeInput(nextDefault);
+      setDebouncedBridgeInput(nextDefault);
+    } else {
+      setBridgeInput((prev) => sanitizeDecimalInput(prev, nextToken.decimals));
+    }
+  }
+
   function applyBridgePercent(pct: number): void {
-    clearBridgeTransient();
+    clearBridgeTransient(true);
     if (originBalanceWei <= 0n) return;
     let target = (originBalanceWei * BigInt(pct)) / 100n;
     if (pct === 100 && isOriginNative) {
-      const gasReserve = originChain.id === 1 ? 5_000_000_000_000_000n : 1_000_000_000_000_000n;
-      if (originBalanceWei > gasReserve) {
-        target = originBalanceWei - gasReserve;
+      const gasReserve =
+        BRIDGE_NATIVE_GAS_RESERVE_WEI[originChain.id] ?? DEFAULT_BRIDGE_GAS_RESERVE_WEI;
+      if (originBalanceWei <= gasReserve) {
+        setBridgeInput('');
+        setDebouncedBridgeInput('');
+        setBridgeFeedback(
+          `Not enough ${originToken.symbol} on ${originChain.name} to cover network gas.`,
+        );
+        return;
       }
+      target = originBalanceWei - gasReserve;
     }
-    const formatted = formatEditableDecimal(target, originToken.decimals);
+    const formatted = formatEditableDecimal(target, originToken.decimals, pct === 100 && !isOriginNative);
     setBridgeInput(formatted);
     setDebouncedBridgeInput(formatted);
   }
 
   async function handleBridgePrimaryAction(): Promise<void> {
+    if (bridgeSubmittingRef.current) return;
     setBridgeFeedback(null);
     if (!walletReady || !address) {
       setWalletOpen(true);
@@ -961,40 +1232,106 @@ export function SwapBridgeTerminal() {
     }
 
     if (activeChainId !== originChain.id) {
-      const errMsg = await switchOrAddBridgeChain({
-        chainId: originChain.id,
-        switchChainAsync,
-        activeConnector,
-      });
-      if (errMsg) setBridgeFeedback(errMsg);
+      bridgeSubmittingRef.current = true;
+      try {
+        const errMsg = await switchOrAddBridgeChain({
+          chainId: originChain.id,
+          switchChainAsync,
+          activeConnector,
+        });
+        if (errMsg) setBridgeFeedback(errMsg);
+      } finally {
+        bridgeSubmittingRef.current = false;
+      }
       return;
     }
 
-    if (!bridgeQuote || bridgeQuote.steps.length === 0) {
+    if (
+      !bridgeQuote ||
+      bridgeQuote.steps.length === 0 ||
+      isBridgeDebouncing ||
+      bridgeQuoteLoading ||
+      insufficientBridgeBalance ||
+      bridgeQuote.originChainId !== originChain.id ||
+      bridgeQuote.amountIn !== bridgeAmountWei.toString()
+    ) {
       setBridgeFeedback('Wait for a bridge quote before submitting.');
       return;
     }
 
+    bridgeSubmittingRef.current = true;
+    let submittedAnyStep = false;
     try {
-      let lastHash: Hex | null = null;
-      let resolvedRequestId: string | null = bridgeQuote.requestId;
+      // Refresh stale bridge quotes (>20s) before prompting wallet so Relay intent deadlines never expire mid-flight
+      let activeQuote = bridgeQuote;
+      if (
+        bridgeQuoteQuery.dataUpdatedAt > 0 &&
+        Date.now() - bridgeQuoteQuery.dataUpdatedAt > BRIDGE_QUOTE_MAX_AGE_MS
+      ) {
+        setBridgeStepNotice('Refreshing live bridge route...');
+        const refreshed = await refetchBridgeQuote();
+        if (!refreshed.data || refreshed.data.steps.length === 0) {
+          setBridgeStepNotice(null);
+          setBridgeFeedback('Bridge quote expired and could not be refreshed. Try again.');
+          return;
+        }
+        const prevOut = BigInt(bridgeQuote.amountOut);
+        const nextOut = BigInt(refreshed.data.amountOut);
+        if (prevOut > 0n && nextOut * 100n < prevOut * 99n) {
+          setBridgeStepNotice(null);
+          setBridgeFeedback('Bridge rate updated. Review the new quote and click Bridge again.');
+          return;
+        }
+        activeQuote = refreshed.data;
+      }
 
-      for (let i = 0; i < bridgeQuote.steps.length; i += 1) {
-        const step = bridgeQuote.steps[i]!;
-        setBridgeActiveStepIdx(i);
+      // Reset previous completed tracker only when launching a new bridge
+      setBridgeOriginTxHash(null);
+      setBridgeTrackingId(null);
+
+      let lastHash: Hex | null = null;
+      let resolvedRequestId: string | null = activeQuote.requestId;
+
+      for (let i = 0; i < activeQuote.steps.length; i += 1) {
+        const step = activeQuote.steps[i]!;
+        const stepValue = BigInt(step.tx.value);
+        const maxAllowedValue = isOriginNative ? bridgeAmountWei : 0n;
+        if (step.tx.chainId !== originChain.id || stepValue > maxAllowedValue) {
+          throw new Error('Bridge step failed local safety validation. Refresh and try again.');
+        }
+
+        setBridgeStepNotice(
+          `Confirm step ${i + 1}/${activeQuote.steps.length} in wallet…`,
+        );
         if (step.requestId) {
           resolvedRequestId = step.requestId;
         }
+
         const txHash = await sendTransactionAsync({
           to: getAddress(step.tx.to),
           data: step.tx.data as Hex,
-          value: BigInt(step.tx.value),
+          value: stepValue,
           chainId: step.tx.chainId,
         });
+        submittedAnyStep = true;
         lastHash = txHash;
+
+        // Wait for intermediate steps (e.g. ERC-20 approve) to mine BEFORE sending the deposit tx
+        if (i < activeQuote.steps.length - 1) {
+          setBridgeStepNotice(
+            `Confirming step ${i + 1}/${activeQuote.steps.length} on ${originChain.name}…`,
+          );
+          const originClient = getSharedPublicClient(step.tx.chainId, webConfig);
+          const receipt = await originClient.waitForTransactionReceipt({ hash: txHash });
+          if (receipt.status !== 'success') {
+            throw new Error(
+              `Step ${i + 1} reverted on ${originChain.name}. Bridge deposit was not sent.`,
+            );
+          }
+        }
       }
 
-      setBridgeActiveStepIdx(null);
+      setBridgeStepNotice(null);
       if (lastHash) {
         setBridgeOriginTxHash(lastHash);
       }
@@ -1002,33 +1339,38 @@ export function SwapBridgeTerminal() {
         setBridgeTrackingId(resolvedRequestId);
       }
     } catch (err) {
-      setBridgeActiveStepIdx(null);
+      setBridgeStepNotice(null);
+      if (submittedAnyStep) {
+        void refetchBridgeQuote();
+      }
       setBridgeFeedback(formatWalletError(err, 'Bridge transaction cancelled or failed.'));
+    } finally {
+      bridgeSubmittingRef.current = false;
     }
   }
 
   async function handleSwitchBackToElysium(): Promise<void> {
-    await switchOrAddBridgeChain({
+    const err = await switchOrAddBridgeChain({
       chainId: elysiumChainId,
       switchChainAsync,
       activeConnector,
     });
+    if (err) {
+      setBridgeFeedback(err);
+    }
   }
 
-  const swapInUsd = computeUsdEstimate(
-    swapAmountInWei,
-    tokenIn.decimals,
-    resolveAssetUsdPrice(tokenIn.address, hypeUsdPrice, quoteUsdPrices ?? undefined),
-  );
-  const swapOutUsd = computeUsdEstimate(
-    swapQuotedOut,
-    tokenOut.decimals,
-    resolveAssetUsdPrice(tokenOut.address, hypeUsdPrice, quoteUsdPrices ?? undefined),
-  );
-
-  const bridgeDeliveryStatus = bridgeStatusQuery.data?.status ?? (bridgeTrackingId ? 'waiting' : null);
+  const swapInUsd = swapInUsdNum !== null ? formatUsd(swapInUsdNum) : null;
+  const swapOutUsd = swapOutUsdNum !== null ? formatUsd(swapOutUsdNum) : null;
   const bridgeDestTxHash = bridgeStatusQuery.data?.txHashes[0] ?? null;
-  const bridgeIsBusy = isBridgeSending || bridgeActiveStepIdx !== null || isSwitchingChain;
+  const bridgeIsBusy = isBridgeSending || bridgeStepNotice !== null || isSwitchingChain;
+  const isBridgeFailed = bridgeDeliveryStatus === 'refund' || bridgeDeliveryStatus === 'failure';
+
+  const bridgePriceImpactNum = useMemo(() => {
+    if (!bridgeQuote?.priceImpactPct) return null;
+    const parsed = Number(bridgeQuote.priceImpactPct);
+    return Number.isFinite(parsed) ? Math.abs(parsed) : null;
+  }, [bridgeQuote?.priceImpactPct]);
 
   const swapButtonLabel = !walletReady
     ? 'Connect wallet'
@@ -1036,23 +1378,25 @@ export function SwapBridgeTerminal() {
       ? isSwitchingChain
         ? 'Check your wallet…'
         : 'Switch to Elysium'
-      : insufficientSwapBalance
-        ? `Insufficient ${tokenIn.symbol} balance`
-        : isApprovalWriting || approvalReceipt.isLoading
-          ? (approvalStepLabel ?? `Approving ${tokenIn.symbol}...`)
-          : isSwapWriting || swapReceipt.isLoading
-            ? 'Swapping on Elysium...'
-            : needsErc20Approve
-              ? `1/2 Approve ${tokenIn.symbol}`
-              : needsPermit2Approve
-                ? `2/2 Authorize ${tokenIn.symbol}`
-                : swapAmountInWei <= 0n
-                  ? 'Enter an amount'
-                  : swapQuoteLoading
-                    ? 'Fetching quote…'
-                    : swapQuoteFailed
-                      ? 'Quote unavailable'
-                      : `Swap ${tokenIn.symbol} for ${tokenOut.symbol}`;
+      : swapAmountInWei <= 0n
+        ? 'Enter an amount'
+        : insufficientSwapBalance
+          ? `Insufficient ${tokenIn.symbol} balance`
+          : swapQuoteLoading
+            ? 'Fetching quote…'
+            : swapQuoteFailed
+              ? 'Quote unavailable'
+              : checkingSwapAllowance
+                ? 'Checking allowance…'
+                : isApprovalWriting || approvalReceipt.isLoading
+                  ? (approvalStepLabel ?? `Approving ${tokenIn.symbol}...`)
+                  : isSwapWriting || swapReceipt.isLoading
+                    ? 'Swapping on Elysium...'
+                    : needsErc20Approve
+                      ? `1/2 Approve ${tokenIn.symbol}`
+                      : needsPermit2Approve
+                        ? `2/2 Authorize ${tokenIn.symbol}`
+                        : `Swap ${tokenIn.symbol} for ${tokenOut.symbol}`;
 
   const swapButtonDisabled =
     isSwapBusy ||
@@ -1060,9 +1404,11 @@ export function SwapBridgeTerminal() {
       onElysium &&
       (swapAmountInWei <= 0n ||
         insufficientSwapBalance ||
+        checkingSwapAllowance ||
         swapQuoteLoading ||
         swapQuoteFailed ||
-        swapMinOut <= 0n));
+        swapMinOut <= 0n ||
+        (requiresHighImpactConfirm && !highImpactConfirmed)));
 
   const bridgeButtonLabel = !walletReady
     ? 'Connect wallet to bridge'
@@ -1070,12 +1416,12 @@ export function SwapBridgeTerminal() {
       ? isSwitchingChain
         ? 'Check your wallet…'
         : `Switch to ${originChain.name}`
-      : insufficientBridgeBalance
-        ? `Insufficient ${originToken.symbol} on ${originChain.name}`
-        : bridgeActiveStepIdx !== null && bridgeQuote
-          ? `Confirm step ${bridgeActiveStepIdx + 1}/${bridgeQuote.steps.length} in wallet…`
-          : bridgeAmountWei <= 0n
-            ? 'Enter an amount'
+      : bridgeAmountWei <= 0n
+        ? 'Enter an amount'
+        : insufficientBridgeBalance
+          ? `Insufficient ${originToken.symbol} on ${originChain.name}`
+          : bridgeStepNotice !== null
+            ? bridgeStepNotice
             : bridgeQuoteLoading
               ? 'Finding fastest route…'
               : !bridgeQuote
@@ -1117,10 +1463,7 @@ export function SwapBridgeTerminal() {
       </div>
 
       {/* Main Terminal Card */}
-      <section
-        aria-label="Swap and bridge terminal"
-        className="pour-card space-y-4 p-4 sm:p-6"
-      >
+      <section aria-label="Swap and bridge terminal" className="pour-card space-y-4 p-4 sm:p-6">
         {/* Mode Switcher */}
         <div
           role="tablist"
@@ -1128,9 +1471,11 @@ export function SwapBridgeTerminal() {
           className="grid grid-cols-2 gap-1 rounded-full border border-[var(--line)] bg-[var(--paper)] p-1"
         >
           <button
+            id={swapTabId}
             type="button"
             role="tab"
             aria-selected={tab === 'swap'}
+            aria-controls={swapPanelId}
             data-testid="terminal-tab-swap"
             onClick={() => setTab('swap')}
             className={`cursor-pointer rounded-full py-2 text-sm font-bold transition-colors ${
@@ -1142,9 +1487,11 @@ export function SwapBridgeTerminal() {
             Swap on Elysium
           </button>
           <button
+            id={bridgeTabId}
             type="button"
             role="tab"
             aria-selected={tab === 'bridge'}
+            aria-controls={bridgePanelId}
             data-testid="terminal-tab-bridge"
             onClick={() => setTab('bridge')}
             className={`inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-full py-2 text-sm font-bold transition-colors ${
@@ -1159,7 +1506,13 @@ export function SwapBridgeTerminal() {
         </div>
 
         {tab === 'swap' ? (
-          <div className="space-y-3" data-testid="swap-panel">
+          <div
+            id={swapPanelId}
+            role="tabpanel"
+            aria-labelledby={swapTabId}
+            className="space-y-3"
+            data-testid="swap-panel"
+          >
             {/* You Pay Box */}
             <div className="rounded-[18px] border border-[var(--line)] bg-[var(--paper)] p-4">
               <div className="flex items-center justify-between gap-2 text-xs text-[var(--ink2)]">
@@ -1186,7 +1539,7 @@ export function SwapBridgeTerminal() {
                   value={swapInput}
                   onChange={(e) => {
                     clearSwapTransient();
-                    setSwapInput(sanitizeDecimalInput(e.target.value));
+                    setSwapInput(sanitizeDecimalInput(e.target.value, tokenIn.decimals));
                   }}
                   placeholder="0.0"
                   className="min-w-0 flex-1 bg-transparent font-mono text-2xl font-bold tabular-nums text-[var(--ink)] outline-none placeholder:text-[var(--ink2)]/45 sm:text-3xl"
@@ -1262,11 +1615,7 @@ export function SwapBridgeTerminal() {
                       <span>Quoting…</span>
                     </span>
                   ) : swapQuotedOut > 0n ? (
-                    formatTokenAmount(
-                      swapQuotedOut,
-                      tokenOut.decimals,
-                      resolveDisplayDecimals(tokenOut.decimals),
-                    )
+                    formatQuoteDisplay(swapQuotedOut, tokenOut.decimals)
                   ) : (
                     <span className="text-[var(--ink2)]/45">0.0</span>
                   )}
@@ -1288,19 +1637,13 @@ export function SwapBridgeTerminal() {
                 <span className="font-mono tabular-nums">{swapOutUsd ? `~${swapOutUsd}` : ' '}</span>
                 {swapMinOut > 0n && (
                   <span className="font-mono tabular-nums" data-testid="swap-min-out">
-                    Min:{' '}
-                    {formatTokenAmount(
-                      swapMinOut,
-                      tokenOut.decimals,
-                      resolveDisplayDecimals(tokenOut.decimals),
-                    )}{' '}
-                    {tokenOut.symbol}
+                    Min: {formatQuoteDisplay(swapMinOut, tokenOut.decimals)} {tokenOut.symbol}
                   </span>
                 )}
               </div>
             </div>
 
-            {/* Route & Slippage Summary */}
+            {/* Route, Price Impact & Slippage Summary */}
             <div className="space-y-2 rounded-[14px] border border-[var(--line)] bg-[var(--paper)] px-3.5 py-3 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-semibold text-[var(--ink2)]">Route</span>
@@ -1312,7 +1655,8 @@ export function SwapBridgeTerminal() {
                     <>
                       <span>{swapRoute.routeSymbols.join(' -> ')}</span>
                       <span className="text-[var(--ink2)]">
-                        · {swapRoute.hopCount === 1 ? 'V4 Direct' : 'V4 2-Hop'}
+                        · {swapRoute.hopCount === 1 ? 'V4 Direct' : 'V4 2-Hop'} ·{' '}
+                        {(routeLpFeeBps / 100).toFixed(2)}% LP fee
                       </span>
                     </>
                   ) : (
@@ -1321,9 +1665,27 @@ export function SwapBridgeTerminal() {
                 </span>
               </div>
 
+              {swapPriceImpactPct !== null && !swapQuoteLoading && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-[var(--ink2)]">Est. price impact</span>
+                  <span
+                    data-testid="swap-price-impact"
+                    className={`font-mono font-semibold tabular-nums ${
+                      swapPriceImpactPct >= 5
+                        ? 'text-[var(--down)]'
+                        : swapPriceImpactPct >= 2
+                          ? 'text-[var(--pour-accent-text)]'
+                          : 'text-[var(--up)]'
+                    }`}
+                  >
+                    {swapPriceImpactPct < 0.01 ? '<0.01%' : `${swapPriceImpactPct.toFixed(2)}%`}
+                  </span>
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-semibold text-[var(--ink2)]">Max slippage</span>
-                <div className="flex items-center gap-1">
+                <div className="flex flex-wrap items-center gap-1">
                   {SLIPPAGE_PRESETS.map((preset) => (
                     <button
                       key={preset.bps}
@@ -1346,6 +1708,39 @@ export function SwapBridgeTerminal() {
               </div>
             </div>
 
+            {/* High Price Impact Warning & Confirmation */}
+            {swapPriceImpactPct !== null && swapPriceImpactPct >= 2 && !swapQuoteLoading && (
+              <div
+                role="note"
+                data-testid="swap-impact-warning"
+                className={`space-y-2 rounded-[14px] border px-3.5 py-2.5 text-xs font-semibold ${
+                  swapPriceImpactPct >= 5
+                    ? 'border-[var(--down)]/40 bg-[color-mix(in_srgb,var(--down)_10%,var(--paper))] text-[var(--down)]'
+                    : 'border-[var(--gold)]/45 bg-[color-mix(in_srgb,var(--gold)_12%,var(--paper))] text-[var(--ink)]'
+                }`}
+              >
+                <div className="flex items-start gap-2">
+                  <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>
+                    Price impact is {swapPriceImpactPct.toFixed(2)}% on this pool. Consider a
+                    smaller trade size.
+                  </span>
+                </div>
+                {requiresHighImpactConfirm && (
+                  <label className="flex cursor-pointer items-center gap-2 pt-1 font-medium text-[var(--ink)]">
+                    <input
+                      type="checkbox"
+                      data-testid="swap-high-impact-confirm"
+                      checked={highImpactConfirmed}
+                      onChange={(e) => setHighImpactConfirmed(e.target.checked)}
+                      className="h-4 w-4 accent-[var(--down)]"
+                    />
+                    <span>I understand this swap has over 10% price impact.</span>
+                  </label>
+                )}
+              </div>
+            )}
+
             {/* Quote error */}
             {swapQuoteFailed && (
               <div
@@ -1361,7 +1756,7 @@ export function SwapBridgeTerminal() {
                 <button
                   type="button"
                   onClick={() => {
-                    void swapQuoteQuery.refetch();
+                    void refetchSwapQuote();
                   }}
                   className="inline-flex shrink-0 cursor-pointer items-center gap-1 underline"
                 >
@@ -1381,30 +1776,55 @@ export function SwapBridgeTerminal() {
               </div>
             )}
 
-            {approvalTxHash && (
-              <div
-                role="status"
-                className="flex items-center justify-between gap-2 rounded-[14px] border border-[var(--up)]/35 bg-[color-mix(in_srgb,var(--up)_10%,var(--paper))] px-3.5 py-2.5 text-xs font-semibold text-[var(--up)]"
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span>
-                    {approvalReceipt.isSuccess
-                      ? 'Token authorized. Click Swap to execute.'
-                      : 'Confirming token authorization...'}
-                  </span>
-                </span>
-                <a
-                  href={getExplorerTxUrl(approvalTxHash, elysiumChainId)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 font-mono underline"
+            {approvalTxHash &&
+              (approvalReceipt.isError ? (
+                <div
+                  role="alert"
+                  data-testid="swap-approval-error"
+                  className="flex items-center justify-between gap-2 rounded-[14px] border border-[var(--down)]/35 bg-[color-mix(in_srgb,var(--down)_10%,var(--paper))] px-3.5 py-2.5 text-xs font-semibold text-[var(--down)]"
                 >
-                  <span>Explorer</span>
-                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                </a>
-              </div>
-            )}
+                  <span className="inline-flex items-center gap-1.5">
+                    <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>
+                      {approvalReceipt.error?.message ?? 'Token approval reverted on-chain.'}
+                    </span>
+                  </span>
+                  <a
+                    href={getExplorerTxUrl(approvalTxHash, elysiumChainId)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-mono underline"
+                  >
+                    <span>Explorer</span>
+                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                  </a>
+                </div>
+              ) : (
+                <div
+                  role="status"
+                  className="flex items-center justify-between gap-2 rounded-[14px] border border-[var(--up)]/35 bg-[color-mix(in_srgb,var(--up)_10%,var(--paper))] px-3.5 py-2.5 text-xs font-semibold text-[var(--up)]"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>
+                      {approvalReceipt.isSuccess
+                        ? needsPermit2Approve
+                          ? 'Step 1/2 confirmed. Click Authorize to finish.'
+                          : 'Token authorized. Click Swap to execute.'
+                        : 'Confirming token authorization...'}
+                    </span>
+                  </span>
+                  <a
+                    href={getExplorerTxUrl(approvalTxHash, elysiumChainId)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-mono underline"
+                  >
+                    <span>Explorer</span>
+                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                  </a>
+                </div>
+              ))}
 
             {swapTxHash &&
               (swapReceipt.isError ? (
@@ -1433,7 +1853,9 @@ export function SwapBridgeTerminal() {
                 >
                   <span className="inline-flex items-center gap-1.5">
                     <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    <span>{swapReceipt.isSuccess ? 'Swap confirmed on Elysium!' : 'Swap pending...'}</span>
+                    <span>
+                      {swapReceipt.isSuccess ? 'Swap confirmed on Elysium!' : 'Swap pending...'}
+                    </span>
                   </span>
                   <a
                     href={getExplorerTxUrl(swapTxHash, elysiumChainId)}
@@ -1462,7 +1884,13 @@ export function SwapBridgeTerminal() {
             </button>
           </div>
         ) : (
-          <div className="space-y-3.5" data-testid="bridge-panel">
+          <div
+            id={bridgePanelId}
+            role="tabpanel"
+            aria-labelledby={bridgeTabId}
+            className="space-y-3.5"
+            data-testid="bridge-panel"
+          >
             {/* Source Chain Selector */}
             <div className="space-y-2">
               <div className="flex items-center justify-between text-xs">
@@ -1522,8 +1950,8 @@ export function SwapBridgeTerminal() {
                   inputMode="decimal"
                   value={bridgeInput}
                   onChange={(e) => {
-                    clearBridgeTransient();
-                    setBridgeInput(sanitizeDecimalInput(e.target.value));
+                    clearBridgeTransient(true);
+                    setBridgeInput(sanitizeDecimalInput(e.target.value, originToken.decimals));
                   }}
                   placeholder="0.0"
                   className="min-w-0 flex-1 bg-transparent font-mono text-2xl font-bold tabular-nums text-[var(--ink)] outline-none placeholder:text-[var(--ink2)]/45 sm:text-3xl"
@@ -1538,10 +1966,7 @@ export function SwapBridgeTerminal() {
                         type="button"
                         data-testid={`bridge-origin-token-${tok.symbol}`}
                         aria-pressed={active}
-                        onClick={() => {
-                          clearBridgeTransient();
-                          setOriginTokenAddress(tok.address);
-                        }}
+                        onClick={() => handleSelectOriginToken(tok)}
                         className={`cursor-pointer rounded-full border px-3 py-1.5 text-xs font-bold transition-colors ${
                           active
                             ? 'border-[var(--ink)] bg-[var(--ink)] text-[var(--paper)]'
@@ -1596,17 +2021,17 @@ export function SwapBridgeTerminal() {
                       <span>Quoting…</span>
                     </span>
                   ) : bridgeQuote ? (
-                    formatTokenAmount(
-                      bridgeQuote.amountOut,
-                      destToken.decimals,
-                      resolveDisplayDecimals(destToken.decimals),
-                    )
+                    formatQuoteDisplay(bridgeQuote.amountOut, destToken.decimals)
                   ) : (
                     <span className="text-[var(--ink2)]/45">0.0</span>
                   )}
                 </div>
 
-                <div className="flex shrink-0 items-center gap-1" role="group" aria-label="Elysium destination asset">
+                <div
+                  className="flex shrink-0 items-center gap-1"
+                  role="group"
+                  aria-label="Elysium destination asset"
+                >
                   {BRIDGE_DESTINATION_TOKENS.map((tok) => {
                     const active = tok.address.toLowerCase() === destToken.address.toLowerCase();
                     return (
@@ -1616,7 +2041,7 @@ export function SwapBridgeTerminal() {
                         data-testid={`bridge-dest-token-${tok.symbol}`}
                         aria-pressed={active}
                         onClick={() => {
-                          clearBridgeTransient();
+                          clearBridgeTransient(true);
                           setDestTokenAddress(tok.address);
                         }}
                         className={`cursor-pointer rounded-full border px-3 py-1.5 text-xs font-bold transition-colors ${
@@ -1633,30 +2058,51 @@ export function SwapBridgeTerminal() {
               </div>
 
               {bridgeQuote && (
-                <div className="mt-3 grid grid-cols-3 gap-2 border-t border-[var(--line)] pt-2.5 text-[11px]">
-                  <div>
-                    <p className="text-[var(--ink2)]">Est. value</p>
-                    <p className="font-mono font-semibold text-[var(--ink)]">
-                      {bridgeQuote.amountOutUsd ? formatUsd(bridgeQuote.amountOutUsd) : '—'}
-                    </p>
+                <div className="mt-3 space-y-2 border-t border-[var(--line)] pt-2.5 text-[11px]">
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <p className="text-[var(--ink2)]">Est. value</p>
+                      <p className="font-mono font-semibold text-[var(--ink)]">
+                        {bridgeQuote.amountOutUsd ? formatUsd(bridgeQuote.amountOutUsd) : '—'}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[var(--ink2)]">Bridge + gas</p>
+                      <p className="font-mono font-semibold text-[var(--ink)]">
+                        {bridgeQuote.relayerFeeUsd || bridgeQuote.gasFeeUsd
+                          ? formatUsd(
+                              Number(bridgeQuote.relayerFeeUsd ?? 0) +
+                                Number(bridgeQuote.gasFeeUsd ?? 0),
+                            )
+                          : '—'}
+                      </p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-[var(--ink2)]">Steps</p>
+                      <p className="font-mono font-semibold text-[var(--ink)]">
+                        {bridgeQuote.steps.length} {bridgeQuote.steps.length === 1 ? 'tx' : 'txs'}
+                      </p>
+                    </div>
                   </div>
-                  <div>
-                    <p className="text-[var(--ink2)]">Bridge + gas</p>
-                    <p className="font-mono font-semibold text-[var(--ink)]">
-                      {bridgeQuote.relayerFeeUsd || bridgeQuote.gasFeeUsd
-                        ? formatUsd(
-                            Number(bridgeQuote.relayerFeeUsd ?? 0) +
-                              Number(bridgeQuote.gasFeeUsd ?? 0),
-                          )
-                        : '—'}
-                    </p>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-[var(--ink2)]">Steps</p>
-                    <p className="font-mono font-semibold text-[var(--ink)]">
-                      {bridgeQuote.steps.length} {bridgeQuote.steps.length === 1 ? 'tx' : 'txs'}
-                    </p>
-                  </div>
+                  {(bridgeQuote.amountOutMin || bridgePriceImpactNum !== null) && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[var(--ink2)]">
+                      {bridgeQuote.amountOutMin && (
+                        <span className="font-mono tabular-nums">
+                          Min received: {formatQuoteDisplay(bridgeQuote.amountOutMin, destToken.decimals)}{' '}
+                          {destToken.symbol}
+                        </span>
+                      )}
+                      {bridgePriceImpactNum !== null && (
+                        <span
+                          className={`font-mono font-semibold tabular-nums ${
+                            bridgePriceImpactNum >= 3 ? 'text-[var(--down)]' : 'text-[var(--ink2)]'
+                          }`}
+                        >
+                          Impact: {bridgePriceImpactNum.toFixed(2)}%
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -1672,7 +2118,7 @@ export function SwapBridgeTerminal() {
                 <button
                   type="button"
                   onClick={() => {
-                    void bridgeQuoteQuery.refetch();
+                    void refetchBridgeQuote();
                   }}
                   className="inline-flex shrink-0 cursor-pointer items-center gap-1 underline"
                 >
@@ -1696,28 +2142,42 @@ export function SwapBridgeTerminal() {
             {(bridgeOriginTxHash || bridgeTrackingId) && (
               <div
                 data-testid="bridge-delivery-tracker"
-                role="status"
-                className="space-y-3 rounded-[16px] border border-[var(--up)]/35 bg-[color-mix(in_srgb,var(--up)_9%,var(--paper))] p-4 text-xs"
+                role={isBridgeFailed ? 'alert' : 'status'}
+                className={`space-y-3 rounded-[16px] border p-4 text-xs ${
+                  isBridgeFailed
+                    ? 'border-[var(--down)]/40 bg-[color-mix(in_srgb,var(--down)_10%,var(--paper))]'
+                    : 'border-[var(--up)]/35 bg-[color-mix(in_srgb,var(--up)_9%,var(--paper))]'
+                }`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 font-bold text-[var(--ink)]">
                     {bridgeDeliveryStatus === 'success' ? (
                       <CheckCircle2 className="h-4 w-4 text-[var(--up)]" aria-hidden="true" />
+                    ) : isBridgeFailed ? (
+                      <AlertTriangle className="h-4 w-4 text-[var(--down)]" aria-hidden="true" />
                     ) : (
                       <Loader2 className="h-4 w-4 animate-spin text-[var(--up)]" aria-hidden="true" />
                     )}
                     <span>
                       {bridgeDeliveryStatus === 'success'
                         ? `Arrived on Elysium as ${destToken.symbol}!`
-                        : bridgeDeliveryStatus === 'refund' || bridgeDeliveryStatus === 'failure'
-                          ? 'Bridge refunded on source chain.'
-                          : 'Relayer filling on Elysium...'}
+                        : bridgeDeliveryStatus === 'refund'
+                          ? 'Bridge refunded. Check your wallet for returned funds.'
+                          : bridgeDeliveryStatus === 'failure'
+                            ? 'Bridge delivery failed. Check the explorer receipt.'
+                            : 'Relayer filling on Elysium...'}
                     </span>
                   </span>
                   <span className="font-mono uppercase text-[var(--ink2)]">
                     {bridgeDeliveryStatus ?? 'submitted'}
                   </span>
                 </div>
+
+                {bridgeStatusQuery.data?.details && isBridgeFailed && (
+                  <p className="text-[11px] font-medium text-[var(--down)]">
+                    {bridgeStatusQuery.data.details}
+                  </p>
+                )}
 
                 <div className="flex flex-wrap items-center gap-3 font-mono text-[11px]">
                   {bridgeOriginTxHash && (
@@ -1733,7 +2193,7 @@ export function SwapBridgeTerminal() {
                   )}
                   {bridgeDestTxHash && (
                     <a
-                      href={getExplorerTxUrl(bridgeDestTxHash, elysiumChainId)}
+                      href={getExplorerTxUrl(bridgeDestTxHash, ELYSIUM_MAINNET.id)}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 text-[var(--up)] underline"

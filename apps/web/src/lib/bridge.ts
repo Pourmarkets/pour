@@ -1,15 +1,17 @@
 import {
+  BRIDGE_SOURCE_CHAINS,
   type BridgeQuoteRequest,
   type BridgeQuoteResponse,
   BridgeQuoteResponseSchema,
   type BridgeStatusResponse,
   BridgeStatusResponseSchema,
   ELYSIUM_MAINNET,
-  HYPER_EVM_MAINNET,
+  ELYSIUM_TESTNET,
 } from '@pour/shared';
 import { ApiClientError, type ApiClientOptions } from './api';
 import { getWebConfig } from './config';
 import { ApiErrorPayloadSchema } from './schemas';
+import { isUserRejectedError } from './walletError';
 
 const BRIDGE_TIMEOUT_MS = 12_000;
 
@@ -111,35 +113,45 @@ interface Eip1193Provider {
   request(args: { method: string; params?: unknown[] }): Promise<unknown>;
 }
 
-const CUSTOM_ADD_CHAIN_PARAMS: Readonly<
-  Record<
-    number,
-    {
-      readonly chainId: string;
-      readonly chainName: string;
-      readonly nativeCurrency: { readonly name: string; readonly symbol: string; readonly decimals: number };
-      readonly rpcUrls: readonly string[];
-      readonly blockExplorerUrls: readonly string[];
-    }
-  >
-> = {
-  [ELYSIUM_MAINNET.id]: {
-    chainId: `0x${ELYSIUM_MAINNET.id.toString(16)}`,
-    chainName: ELYSIUM_MAINNET.name,
-    nativeCurrency: ELYSIUM_MAINNET.nativeCurrency,
-    rpcUrls: [...ELYSIUM_MAINNET.rpcUrls.default.http],
-    blockExplorerUrls: [ELYSIUM_MAINNET.blockExplorers!.default.url],
-  },
-  [HYPER_EVM_MAINNET.id]: {
-    chainId: `0x${HYPER_EVM_MAINNET.id.toString(16)}`,
-    chainName: HYPER_EVM_MAINNET.name,
-    nativeCurrency: HYPER_EVM_MAINNET.nativeCurrency,
-    rpcUrls: [...HYPER_EVM_MAINNET.rpcUrls.default.http],
-    blockExplorerUrls: [HYPER_EVM_MAINNET.blockExplorers!.default.url],
-  },
-};
+interface AddEthereumChainParameter {
+  readonly chainId: string;
+  readonly chainName: string;
+  readonly nativeCurrency: { readonly name: string; readonly symbol: string; readonly decimals: number };
+  readonly rpcUrls: readonly string[];
+  readonly blockExplorerUrls: readonly string[];
+}
 
-/** Switches the user's connected wallet to any supported bridge source chain or Elysium (auto-adding custom chains). */
+function buildAddChainParams(chainId: number): AddEthereumChainParameter | null {
+  if (chainId === ELYSIUM_MAINNET.id) {
+    return {
+      chainId: `0x${ELYSIUM_MAINNET.id.toString(16)}`,
+      chainName: ELYSIUM_MAINNET.name,
+      nativeCurrency: ELYSIUM_MAINNET.nativeCurrency,
+      rpcUrls: [...ELYSIUM_MAINNET.rpcUrls.default.http],
+      blockExplorerUrls: [ELYSIUM_MAINNET.blockExplorers!.default.url],
+    };
+  }
+  if (chainId === ELYSIUM_TESTNET.id) {
+    return {
+      chainId: `0x${ELYSIUM_TESTNET.id.toString(16)}`,
+      chainName: ELYSIUM_TESTNET.name,
+      nativeCurrency: ELYSIUM_TESTNET.nativeCurrency,
+      rpcUrls: [...ELYSIUM_TESTNET.rpcUrls.default.http],
+      blockExplorerUrls: [ELYSIUM_TESTNET.blockExplorers!.default.url],
+    };
+  }
+  const source = BRIDGE_SOURCE_CHAINS.find((c) => c.id === chainId);
+  if (!source) return null;
+  return {
+    chainId: `0x${source.id.toString(16)}`,
+    chainName: source.name,
+    nativeCurrency: { name: source.nativeSymbol, symbol: source.nativeSymbol, decimals: 18 },
+    rpcUrls: [source.rpcUrl],
+    blockExplorerUrls: [source.explorerUrl],
+  };
+}
+
+/** Switches the user's connected wallet to any supported bridge source chain or Elysium (auto-adding missing chains). */
 export async function switchOrAddBridgeChain(params: {
   readonly chainId: number;
   readonly switchChainAsync: (args: { chainId: number }) => Promise<unknown>;
@@ -149,10 +161,19 @@ export async function switchOrAddBridgeChain(params: {
     await params.switchChainAsync({ chainId: params.chainId });
     return null;
   } catch (err) {
-    const addCfg = CUSTOM_ADD_CHAIN_PARAMS[params.chainId];
-    if (addCfg && params.activeConnector?.getProvider) {
+    if (isUserRejectedError(err)) {
+      return 'Network switch cancelled in your wallet.';
+    }
+    const addCfg = buildAddChainParams(params.chainId);
+    if (addCfg) {
       try {
-        const provider = (await params.activeConnector.getProvider()) as Eip1193Provider | undefined;
+        const provider = (
+          params.activeConnector?.getProvider
+            ? await params.activeConnector.getProvider()
+            : typeof window !== 'undefined'
+              ? (window as Window & { ethereum?: unknown }).ethereum
+              : undefined
+        ) as Eip1193Provider | undefined;
         if (provider && typeof provider.request === 'function') {
           await provider.request({
             method: 'wallet_addEthereumChain',
@@ -160,12 +181,11 @@ export async function switchOrAddBridgeChain(params: {
           });
           return null;
         }
-      } catch {
-        // Fall through to friendly error message below.
+      } catch (addErr) {
+        if (isUserRejectedError(addErr)) {
+          return 'Network switch cancelled in your wallet.';
+        }
       }
-    }
-    if (err instanceof Error && /reject|denied|cancel/i.test(err.message)) {
-      return 'Network switch cancelled in your wallet.';
     }
     return `Switch your wallet to chain ${params.chainId} to continue.`;
   }

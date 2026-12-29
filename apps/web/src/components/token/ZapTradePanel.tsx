@@ -966,7 +966,7 @@ export function ZapTradePanel({
             </div>
 
             {(insufficientBuyBalance ||
-              (walletReady && onConfiguredChain && nativeBalanceLoaded && nativeBalanceWei === 0n)) && (
+              (walletReady && nativeBalanceLoaded && nativeBalanceWei === 0n)) && (
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 {insufficientBuyBalance ? (
                   <p

@@ -1,15 +1,4 @@
-import { ELYSIUM_MAINNET, ELYSIUM_TESTNET, HYPER_EVM_MAINNET } from '@pour/shared';
-
-/** Explicit HTTPS RPC origins for supported cross-chain bridge source networks (kept static to avoid Edge bundle bloat). */
-const BRIDGE_SOURCE_RPC_ORIGINS = [
-  'https://mainnet.base.org',
-  'https://arb1.arbitrum.io',
-  'https://ethereum.reth.rs',
-  HYPER_EVM_MAINNET.rpcUrls.default.http[0],
-  'https://mainnet.optimism.io',
-  'https://56.rpc.thirdweb.com',
-  'https://polygon.drpc.org',
-] as const;
+import { BRIDGE_SOURCE_CHAINS, ELYSIUM_MAINNET, ELYSIUM_TESTNET } from '@pour/shared';
 
 export const CSP_NONCE_HEADER = 'x-nonce';
 
@@ -71,11 +60,11 @@ export function buildContentSecurityPolicy(options: BuildCspOptions): string {
   const httpProtocols = isProduction ? ['https:'] : ['https:', 'http:'];
   const wsProtocols = isProduction ? ['wss:'] : ['wss:', 'ws:'];
 
-  // Canonical Elysium mainnet, testnet, and bridge source-chain RPC origins.
+  // Canonical Elysium mainnet, testnet, and bridge source-chain RPC origins (single source of truth in @pour/shared).
   addConnect(parseOrigin(ELYSIUM_MAINNET.rpcUrls.default.http[0], ['https:']));
   addConnect(parseOrigin(ELYSIUM_TESTNET.rpcUrls.default.http[0], ['https:']));
-  for (const bridgeRpc of BRIDGE_SOURCE_RPC_ORIGINS) {
-    addConnect(parseOrigin(bridgeRpc, ['https:']));
+  for (const bridgeChain of BRIDGE_SOURCE_CHAINS) {
+    addConnect(parseOrigin(bridgeChain.rpcUrl, ['https:']));
   }
 
   // Optional explicit RPC, API, and WebSocket origins from environment.

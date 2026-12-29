@@ -38,11 +38,15 @@ function formatShortAddress(address: string): string {
   return `${address.slice(0, 6)}…${address.slice(-4)}`;
 }
 
-function formatNativeBalance(value: bigint | undefined, decimals = 18): string {
-  if (value === undefined) return '0.00 HYPE';
+function formatNativeBalance(
+  value: bigint | undefined,
+  decimals = 18,
+  symbol = 'HYPE',
+): string {
+  if (value === undefined) return `0.00 ${symbol}`;
   const raw = Number.parseFloat(formatUnits(value, decimals));
-  if (!Number.isFinite(raw)) return '0.00 HYPE';
-  return `${raw.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} HYPE`;
+  if (!Number.isFinite(raw)) return `0.00 ${symbol}`;
+  return `${raw.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${symbol}`;
 }
 
 function isNavTone(value: string | undefined): value is NavTone {
@@ -81,9 +85,15 @@ export function Navbar({ className = '' }: NavbarProps) {
       ]
     : BASE_NAV_ITEMS;
 
+  const chainId = accountChainId ?? fallbackChainId;
+  const activeBridgeChain =
+    chainId !== targetChainId && isRouteActive(pathname, '/swap')
+      ? getBridgeSourceChain(chainId)
+      : null;
+
   const { data: balanceData } = useBalance({
     address,
-    chainId: targetChainId,
+    chainId: activeBridgeChain?.id ?? targetChainId,
     query: {
       enabled: appLive && mounted && isConnected && Boolean(address),
     },
@@ -96,11 +106,8 @@ export function Navbar({ className = '' }: NavbarProps) {
   const [copied, setCopied] = useState(false);
   const [switchingLocal, setSwitchingLocal] = useState(false);
 
-  const chainId = accountChainId ?? fallbackChainId;
   const showConnected = appLive && mounted && isConnected && Boolean(address);
-  const onSupportedChain =
-    chainId === targetChainId ||
-    (isRouteActive(pathname, '/swap') && Boolean(getBridgeSourceChain(chainId)));
+  const onSupportedChain = chainId === targetChainId || Boolean(activeBridgeChain);
   const isWrongNetwork = appLive && showConnected && !onSupportedChain;
   const switching = isSwitching || switchingLocal;
 
@@ -313,14 +320,18 @@ export function Navbar({ className = '' }: NavbarProps) {
                           className="h-[7px] w-[7px] rounded-full bg-[#3DBE7A]"
                           aria-hidden="true"
                         />
-                        <span>Elysium</span>
+                        <span>{activeBridgeChain?.name ?? 'Elysium'}</span>
                       </b>
                     </div>
 
                     <div className="pour-amenu-row">
                       <span>Balance</span>
                       <span className="font-mono text-[13px] font-semibold tabular-nums text-[var(--ink)]">
-                        {formatNativeBalance(balanceData?.value, balanceData?.decimals)}
+                        {formatNativeBalance(
+                          balanceData?.value,
+                          balanceData?.decimals,
+                          activeBridgeChain?.nativeSymbol ?? 'HYPE',
+                        )}
                       </span>
                     </div>
 

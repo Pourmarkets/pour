@@ -1147,6 +1147,14 @@ export function PortfolioView() {
                                 {asset.symbol} Team
                               </button>
                             ))}
+                          {getElysiumSwapAssetByAddress(asset.address) && (
+                            <Link
+                              href={`/swap?from=${encodeURIComponent(getElysiumSwapAssetByAddress(asset.address)!.symbol)}&to=HYPE`}
+                              className="pour-btn pour-btn-sm text-xs"
+                            >
+                              Swap
+                            </Link>
+                          )}
                         </div>
                       </div>
                     );
@@ -1547,8 +1555,8 @@ export function PortfolioView() {
                               })}{' '}
                               MC
                             </td>
-                            <td className="text-right">
-                              <div className="inline-flex items-center gap-2">
+                            <td className="text-right whitespace-nowrap">
+                              <div className="inline-flex flex-nowrap items-center gap-2">
                                 {isDividendMode && pendingDividendWei > 0n && (
                                   <button
                                     type="button"
@@ -1571,17 +1579,21 @@ export function PortfolioView() {
                                     Claim
                                   </button>
                                 )}
-                                {isDividendMode &&
-                                  rewardAddr !== zeroAddress &&
-                                  Boolean(getElysiumSwapAssetByAddress(rewardAddr)) && (
+                                {(() => {
+                                  const swapRewardAsset =
+                                    isDividendMode && rewardAddr !== zeroAddress
+                                      ? getElysiumSwapAssetByAddress(rewardAddr)
+                                      : null;
+                                  return swapRewardAsset ? (
                                     <Link
-                                      href={`/swap?from=${encodeURIComponent(rewardMeta.symbol)}&to=HYPE`}
+                                      href={`/swap?from=${encodeURIComponent(swapRewardAsset.symbol)}&to=HYPE`}
                                       data-testid={`portfolio-swap-dividend-${token.address.toLowerCase()}`}
                                       className="pour-btn pour-btn-sm inline-flex items-center gap-1 text-xs"
                                     >
                                       <span>Swap</span>
                                     </Link>
-                                  )}
+                                  ) : null;
+                                })()}
                                 <Link
                                   href={`/token/${token.address}`}
                                   className="pour-btn pour-btn-sm inline-flex items-center gap-1 text-xs"

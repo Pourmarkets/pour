@@ -51,11 +51,11 @@ describe('Bridge proxy routes (/v1/bridge/quote & /v1/bridge/status)', () => {
     vi.restoreAllMocks();
   });
 
-  it('proxies a validated Relay quote with server-side x-api-key and enforces strict step validation', async () => {
+  it('proxies a validated Relay quote with server-side x-api-key (/quote/v3) and enforces strict step validation', async () => {
     let seenApiKey: string | null = null;
     const mockFetch = vi.fn((input: string | URL | Request, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-      expect(url).toBe('https://api.relay.link/quote');
+      expect(url).toBe('https://api.relay.link/quote/v3');
       const headers = new Headers(init?.headers);
       seenApiKey = headers.get('x-api-key');
       return Promise.resolve(new Response(
@@ -251,6 +251,127 @@ describe('Bridge proxy routes (/v1/bridge/quote & /v1/bridge/status)', () => {
     expect(ok.statusCode).toBe(200);
     expect(ok.json().status).toBe('success');
     expect(ok.json().txHashes).toEqual(['0x' + '22'.repeat(32)]);
+    await app.close();
+  });
+
+  it('rejects third-party recipient mismatch, oversized amounts, value mismatch, and supports multi-item USDT approve steps', async () => {
+    const usdtEth = '0xdAC17F958D2ee523a2206206994597C13D831ec7';
+    const spenderPadded = RELAY_DEPOSIT_CONTRACT.slice(2).padStart(64, '0');
+    const zeroAmtPadded = '0'.repeat(64);
+    const fiftyUsdtPadded = (50_000_000n).toString(16).padStart(64, '0');
+    const mockFetch = vi.fn(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            steps: [
+              {
+                id: 'approve',
+                kind: 'transaction',
+                action: 'Approve USDT',
+                description: 'Reset and approve USDT',
+                items: [
+                  {
+                    data: {
+                      to: usdtEth,
+                      data: `0x095ea7b3${spenderPadded}${zeroAmtPadded}`,
+                      value: '0',
+                      chainId: 1,
+                    },
+                  },
+                  {
+                    data: {
+                      to: usdtEth,
+                      data: `0x095ea7b3${spenderPadded}${fiftyUsdtPadded}`,
+                      value: '0',
+                      chainId: 1,
+                    },
+                  },
+                ],
+              },
+              {
+                id: 'deposit',
+                kind: 'transaction',
+                action: 'Deposit USDT',
+                description: 'Bridge USDT',
+                requestId: '0x' + 'ee'.repeat(32),
+                items: [
+                  {
+                    data: {
+                      to: RELAY_DEPOSIT_CONTRACT,
+                      data: '0xe8017952',
+                      value: '0',
+                      chainId: 1,
+                    },
+                  },
+                ],
+              },
+            ],
+            details: {
+              currencyIn: { amount: '50000000', amountFormatted: '50' },
+              currencyOut: { amount: '700000000000000000', amountFormatted: '0.7' },
+              timeEstimate: 2,
+            },
+          }),
+          { status: 200 },
+        ),
+      ),
+    ) as unknown as typeof fetch;
+
+    const { app } = buildApiApp({
+      config: makeTestConfig({ relayApiKey: null }),
+      repo: new InMemoryApiRepository(),
+      bridgeFetch: mockFetch,
+    });
+
+    // Recipient != user rejected
+    const badRecipient = await app.inject({
+      method: 'POST',
+      url: '/v1/bridge/quote',
+      payload: {
+        user: USER,
+        recipient: '0x1111111111111111111111111111111111111111',
+        originChainId: 1,
+        originCurrency: usdtEth,
+        destinationCurrency: ELYSIUM_ADDRESSES.HYPE,
+        amount: '50000000',
+      },
+    });
+    expect(badRecipient.statusCode).toBe(400);
+    expect(badRecipient.json().error.code).toBe('RECIPIENT_MISMATCH');
+
+    // Oversized > 78 digits rejected locally without calling upstream
+    const hugeAmt = await app.inject({
+      method: 'POST',
+      url: '/v1/bridge/quote',
+      payload: {
+        user: USER,
+        originChainId: 1,
+        originCurrency: usdtEth,
+        destinationCurrency: ELYSIUM_ADDRESSES.HYPE,
+        amount: '9'.repeat(80),
+      },
+    });
+    expect(hugeAmt.statusCode).toBe(400);
+    expect(mockFetch).not.toHaveBeenCalled();
+
+    // Multi-item USDT approve(0) + approve(amount) + deposit expands to 3 validated steps
+    const multiStep = await app.inject({
+      method: 'POST',
+      url: '/v1/bridge/quote',
+      payload: {
+        user: USER,
+        originChainId: 1,
+        originCurrency: usdtEth,
+        destinationCurrency: ELYSIUM_ADDRESSES.HYPE,
+        amount: '50000000',
+      },
+    });
+    expect(multiStep.statusCode).toBe(200);
+    expect(multiStep.json().steps).toHaveLength(3);
+    expect(multiStep.json().steps[0].id).toBe('approve-1');
+    expect(multiStep.json().steps[1].id).toBe('approve-2');
+    expect(multiStep.json().steps[2].id).toBe('deposit');
+
     await app.close();
   });
 });
