@@ -13,3 +13,4 @@ export * from './cto.js';
 export * from './deployments.js';
 export * from './predict.js';
 export * from './vaults.js';
+export * from './bridge.js';

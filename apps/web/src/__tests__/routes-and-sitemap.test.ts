@@ -32,6 +32,7 @@ describe('Part 6: sitemap routes and non-zero token 404 (audit M15, M16)', () =>
 
     expect(urls).toContain('https://pourmarkets.xyz');
     expect(urls).toContain('https://pourmarkets.xyz/markets');
+    expect(urls).toContain('https://pourmarkets.xyz/swap');
     expect(urls).toContain('https://pourmarkets.xyz/fees');
     expect(urls).toContain('https://pourmarkets.xyz/launch');
     expect(urls).toContain('https://pourmarkets.xyz/arena');

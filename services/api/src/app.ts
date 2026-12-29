@@ -9,6 +9,7 @@ import { DEFAULT_HOT_ROUTE_CACHE_TTL_MS, SingleFlightTtlCache } from './cache.js
 import { ApiError } from './errors.js';
 import { MAX_TOKEN_IMAGE_BYTES } from './images.js';
 import { registerArenaRoutes } from './routes/arena.js';
+import { registerBridgeRoutes } from './routes/bridge.js';
 import { type CtoOnChainReader, registerCtoRoutes } from './routes/cto.js';
 import { type FillerOnChainReader, registerFillerRoutes } from './routes/filler.js';
 import { registerPredictRoutes } from './routes/predict.js';
@@ -42,6 +43,7 @@ export interface BuildApiAppDeps {
   readonly usedSaltChecker?: UsedSaltChecker | null;
   readonly fillerOnChainReader?: FillerOnChainReader | null;
   readonly ctoOnChainReader?: CtoOnChainReader | null;
+  readonly bridgeFetch?: typeof fetch;
   readonly rpcHealthCheck?: () => Promise<RpcHealthCheckResult>;
   readonly healthCacheTtlMs?: number;
   readonly healthzCacheTtlMs?: number;
@@ -402,6 +404,7 @@ export function buildApiApp(deps: BuildApiAppDeps): BuiltApiApp {
       now,
     });
     registerArenaRoutes(app, { repo: deps.repo, readCache });
+    registerBridgeRoutes(app, { config: deps.config, bridgeFetch: deps.bridgeFetch });
     registerPredictRoutes(app, { config: deps.config, repo: deps.repo, readCache });
     registerVaultRoutes(app, { config: deps.config, repo: deps.repo, readCache, now: deps.now });
     registerSocialRoutes(app, {

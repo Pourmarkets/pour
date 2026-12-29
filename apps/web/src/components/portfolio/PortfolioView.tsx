@@ -69,6 +69,7 @@ import {
 } from '@/lib/predict';
 import { buildReferralUrl } from '@/lib/referral';
 import type { ClaimKind } from '@/lib/schemas';
+import { getElysiumSwapAssetByAddress } from '@/lib/swap';
 import { decodeAlphaVaultError, useUserVaultPositions } from '@/lib/vaults';
 import { formatWalletError } from '@/lib/walletError';
 
@@ -1570,6 +1571,17 @@ export function PortfolioView() {
                                     Claim
                                   </button>
                                 )}
+                                {isDividendMode &&
+                                  rewardAddr !== zeroAddress &&
+                                  Boolean(getElysiumSwapAssetByAddress(rewardAddr)) && (
+                                    <Link
+                                      href={`/swap?from=${encodeURIComponent(rewardMeta.symbol)}&to=HYPE`}
+                                      data-testid={`portfolio-swap-dividend-${token.address.toLowerCase()}`}
+                                      className="pour-btn pour-btn-sm inline-flex items-center gap-1 text-xs"
+                                    >
+                                      <span>Swap</span>
+                                    </Link>
+                                  )}
                                 <Link
                                   href={`/token/${token.address}`}
                                   className="pour-btn pour-btn-sm inline-flex items-center gap-1 text-xs"

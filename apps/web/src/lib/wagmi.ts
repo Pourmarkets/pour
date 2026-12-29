@@ -1,5 +1,6 @@
-import { ELYSIUM_MAINNET, ELYSIUM_TESTNET } from '@pour/shared';
-import { type PublicClient, createPublicClient } from 'viem';
+import { ELYSIUM_MAINNET, ELYSIUM_TESTNET, HYPER_EVM_MAINNET } from '@pour/shared';
+import { type Chain, type PublicClient, createPublicClient } from 'viem';
+import { arbitrum, base, bsc, mainnet, optimism, polygon } from 'viem/chains';
 import { createConfig, createStorage, http, injected, noopStorage } from 'wagmi';
 import { type WebConfig, getWebConfig } from './config';
 
@@ -18,13 +19,28 @@ export const WEB_HTTP_RETRY = {
 /** Minimum wagmi polling interval (used only while watching active pending transactions). */
 export const WEB_POLLING_INTERVAL_MS = 6_000 as const;
 
+/** All EVM chains supported by Pourmarkets (Elysium primary + 7 cross-chain bridge source chains). */
+export const SUPPORTED_WEB_CHAINS = [
+  ELYSIUM_MAINNET,
+  ELYSIUM_TESTNET,
+  base,
+  arbitrum,
+  mainnet,
+  HYPER_EVM_MAINNET,
+  optimism,
+  bsc,
+  polygon,
+] as const;
+
+const CHAIN_BY_ID = new Map<number, Chain>(SUPPORTED_WEB_CHAINS.map((chain) => [chain.id, chain]));
+
 const sharedPublicClients = new Map<string, PublicClient>();
 
 function resolveChainAndRpcUrl(
   chainId: number,
   webConfig: WebConfig,
-): { readonly chain: typeof ELYSIUM_MAINNET | typeof ELYSIUM_TESTNET; readonly rpcUrl: string } {
-  const chain = chainId === ELYSIUM_TESTNET.id ? ELYSIUM_TESTNET : ELYSIUM_MAINNET;
+): { readonly chain: Chain; readonly rpcUrl: string } {
+  const chain = CHAIN_BY_ID.get(chainId) ?? ELYSIUM_MAINNET;
   const rpcUrl =
     webConfig.chainId === chain.id ? webConfig.rpcUrl : chain.rpcUrls.default.http[0]!;
   return { chain, rpcUrl };
@@ -71,7 +87,7 @@ export function createWagmiConfig(webConfig: WebConfig = getWebConfig()) {
       : ELYSIUM_TESTNET.rpcUrls.default.http[0]!;
 
   return createConfig({
-    chains: [ELYSIUM_MAINNET, ELYSIUM_TESTNET],
+    chains: SUPPORTED_WEB_CHAINS,
     connectors: [
       injected({
         target: 'metaMask',
@@ -95,6 +111,13 @@ export function createWagmiConfig(webConfig: WebConfig = getWebConfig()) {
     transports: {
       [ELYSIUM_MAINNET.id]: http(mainnetUrl, WEB_HTTP_RETRY),
       [ELYSIUM_TESTNET.id]: http(testnetUrl, WEB_HTTP_RETRY),
+      [base.id]: http(base.rpcUrls.default.http[0]!, WEB_HTTP_RETRY),
+      [arbitrum.id]: http(arbitrum.rpcUrls.default.http[0]!, WEB_HTTP_RETRY),
+      [mainnet.id]: http(mainnet.rpcUrls.default.http[0]!, WEB_HTTP_RETRY),
+      [HYPER_EVM_MAINNET.id]: http(HYPER_EVM_MAINNET.rpcUrls.default.http[0]!, WEB_HTTP_RETRY),
+      [optimism.id]: http(optimism.rpcUrls.default.http[0]!, WEB_HTTP_RETRY),
+      [bsc.id]: http(bsc.rpcUrls.default.http[0]!, WEB_HTTP_RETRY),
+      [polygon.id]: http(polygon.rpcUrls.default.http[0]!, WEB_HTTP_RETRY),
     },
   });
 }

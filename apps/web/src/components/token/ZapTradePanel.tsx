@@ -18,6 +18,7 @@ import {
   ShieldCheck,
   Sparkles,
 } from 'lucide-react';
+import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   type Address,
@@ -964,14 +965,28 @@ export function ZapTradePanel({
               </div>
             </div>
 
-            {insufficientBuyBalance && (
-              <p
-                data-testid="zap-insufficient-balance"
-                role="alert"
-                className="text-xs font-semibold text-[var(--pour-negative)]"
-              >
-                Insufficient HYPE balance
-              </p>
+            {(insufficientBuyBalance ||
+              (walletReady && onConfiguredChain && nativeBalanceLoaded && nativeBalanceWei === 0n)) && (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                {insufficientBuyBalance ? (
+                  <p
+                    data-testid="zap-insufficient-balance"
+                    role="alert"
+                    className="font-semibold text-[var(--pour-negative)]"
+                  >
+                    Insufficient HYPE balance
+                  </p>
+                ) : (
+                  <span className="font-medium text-[var(--ink2)]">0 HYPE on Elysium</span>
+                )}
+                <Link
+                  href="/swap?tab=bridge&to=HYPE"
+                  data-testid="zap-bridge-shortcut"
+                  className="font-semibold text-[var(--pour-accent-text)] underline hover:opacity-85"
+                >
+                  Need HYPE? Bridge in ~1s &rarr;
+                </Link>
+              </div>
             )}
 
             <div className="space-y-1.5 text-[14px] text-[var(--ink2)]">

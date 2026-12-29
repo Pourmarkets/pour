@@ -723,6 +723,7 @@ describe('Navbar', () => {
     expect(arenaLink).toHaveAttribute('href', '/arena');
 
     expect(screen.getByRole('link', { name: 'Markets' })).toHaveAttribute('href', '/markets');
+    expect(screen.getByRole('link', { name: 'Swap' })).toHaveAttribute('href', '/swap');
     expect(screen.getByRole('link', { name: 'Launch' })).toHaveAttribute('href', '/launch');
     expect(screen.getByRole('link', { name: 'Fees' })).toHaveAttribute('href', '/fees');
     expect(screen.getByRole('link', { name: 'Docs' })).toHaveAttribute('href', '/docs');
@@ -876,6 +877,7 @@ describe('Footer', () => {
     expect(screen.getByRole('img', { name: 'Pour sleeping cat' })).toBeInTheDocument();
 
     expect(screen.getByRole('link', { name: 'Markets' })).toHaveAttribute('href', '/markets');
+    expect(screen.getByRole('link', { name: 'Swap' })).toHaveAttribute('href', '/swap');
     expect(screen.getByRole('link', { name: 'Launch' })).toHaveAttribute('href', '/launch');
     expect(screen.getByRole('link', { name: 'Arena' })).toHaveAttribute('href', '/arena');
     expect(screen.getByRole('link', { name: 'Docs' })).toHaveAttribute('href', '/docs');

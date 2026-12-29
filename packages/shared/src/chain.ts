@@ -11,6 +11,7 @@ export const ELYSIUM_ADDRESSES = {
   V4Quoter: '0x379F556c5a748BD7Cc9baF0F7A344094Ac1814f5',
   UniswapV3Factory: '0x1707327F626496A7b5b3872e7E4d2879Df7d7a9f',
   SwapRouter02: '0x2d01411773c8C24805306E89A41F7855C3c4Fe65',
+  UniversalRouter: '0x1B341FDD55d56F8E08409A2C25DDFad93Eb03C1a',
   Multicall3: '0xcA11bde05977b3631167028862bE2a173976CA11',
   Permit2: '0x000000000022D473030F116dDEE9F6B43aC78BA3',
   SafeL2: '0x29fcB43b46531BcA003ddC8FCB67FFE91900C762',
@@ -58,6 +59,32 @@ export const ELYSIUM_MAINNET: Chain = defineChain({
     default: {
       name: 'Elysium Explorer',
       url: 'https://elysium.kinetiq.xyz',
+    },
+  },
+  contracts: {
+    multicall3: {
+      address: ELYSIUM_ADDRESSES.Multicall3,
+    },
+  },
+});
+
+export const HYPER_EVM_MAINNET: Chain = defineChain({
+  id: 999,
+  name: 'HyperEVM',
+  nativeCurrency: {
+    name: 'HYPE',
+    symbol: 'HYPE',
+    decimals: 18,
+  },
+  rpcUrls: {
+    default: {
+      http: ['https://rpc.hyperliquid.xyz/evm'],
+    },
+  },
+  blockExplorers: {
+    default: {
+      name: 'HyperEVMScan',
+      url: 'https://hyperevmscan.io',
     },
   },
   contracts: {

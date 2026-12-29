@@ -133,7 +133,17 @@ describe('createWagmiConfig', () => {
   it('configures MetaMask + injected connectors with EIP-6963 discovery, Elysium chains, and browser localStorage (no wallet cookies)', () => {
     const config = createWagmiConfig(getWebConfig({}));
 
-    expect(config.chains.map((c) => c.id)).toEqual([ELYSIUM_MAINNET.id, ELYSIUM_TESTNET.id]);
+    expect(config.chains.map((c) => c.id)).toEqual([
+      ELYSIUM_MAINNET.id,
+      ELYSIUM_TESTNET.id,
+      8453,
+      42161,
+      1,
+      999,
+      10,
+      56,
+      137,
+    ]);
     expect(config.connectors.map((c) => c.id)).toEqual(['metaMask', 'injected']);
     expect(config.storage).not.toBeNull();
     expect(document.cookie).toBe('');

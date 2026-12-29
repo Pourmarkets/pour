@@ -1,5 +1,6 @@
 'use client';
 
+import { getBridgeSourceChain } from '@pour/shared';
 import { Menu, Moon, Sun, X } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
@@ -22,6 +23,7 @@ interface NavItem {
 
 const BASE_NAV_ITEMS: readonly NavItem[] = [
   { href: '/markets', label: 'Markets' },
+  { href: '/swap', label: 'Swap' },
   { href: '/launch', label: 'Launch' },
   { href: '/arena', label: 'Arena' },
   { href: '/fees', label: 'Fees' },
@@ -73,9 +75,9 @@ export function Navbar({ className = '' }: NavbarProps) {
   const { chainId: targetChainId, appLive } = webConfig;
   const navItems: readonly NavItem[] = hasAlphaVaultsFactory(webConfig)
     ? [
-        ...BASE_NAV_ITEMS.slice(0, 3),
+        ...BASE_NAV_ITEMS.slice(0, 4),
         { href: '/vaults', label: 'Vaults' },
-        ...BASE_NAV_ITEMS.slice(3),
+        ...BASE_NAV_ITEMS.slice(4),
       ]
     : BASE_NAV_ITEMS;
 
@@ -96,7 +98,9 @@ export function Navbar({ className = '' }: NavbarProps) {
 
   const chainId = accountChainId ?? fallbackChainId;
   const showConnected = appLive && mounted && isConnected && Boolean(address);
-  const onSupportedChain = chainId === targetChainId;
+  const onSupportedChain =
+    chainId === targetChainId ||
+    (isRouteActive(pathname, '/swap') && Boolean(getBridgeSourceChain(chainId)));
   const isWrongNetwork = appLive && showConnected && !onSupportedChain;
   const switching = isSwitching || switchingLocal;
 

@@ -222,6 +222,7 @@ const RawEnvSchema = z.object({
   X_CLIENT_ID: z.string().optional(),
   X_CLIENT_SECRET: z.string().optional(),
   X_REDIRECT_URI: z.string().optional(),
+  RELAY_API_KEY: z.string().optional(),
   RATE_LIMIT_MAX: z.coerce.number().int().min(1).max(100_000).default(120),
   RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1_000).max(3_600_000).default(60_000),
   TRUST_PROXY: z.string().optional(),
@@ -263,6 +264,7 @@ export interface ApiConfig {
   readonly xClientId: string | null;
   readonly xClientSecret: string | null;
   readonly xRedirectUri: string | null;
+  readonly relayApiKey?: string | null;
   readonly rateLimitMax: number;
   readonly rateLimitWindowMs: number;
   readonly trustProxy: TrustProxyConfig;
@@ -450,6 +452,7 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     xClientId,
     xClientSecret,
     xRedirectUri,
+    relayApiKey: optionalNonEmpty(parsed.RELAY_API_KEY) ?? null,
     rateLimitMax: parsed.RATE_LIMIT_MAX,
     rateLimitWindowMs: parsed.RATE_LIMIT_WINDOW_MS,
     trustProxy,

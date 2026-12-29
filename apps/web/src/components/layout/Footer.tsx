@@ -45,6 +45,7 @@ export function Footer({ className = '' }: FooterProps) {
 
           <nav aria-label="Footer">
             <Link href="/markets">Markets</Link>
+            <Link href="/swap">Swap</Link>
             <Link href="/launch">Launch</Link>
             <Link href="/arena">Arena</Link>
             <Link href="/docs">Docs</Link>

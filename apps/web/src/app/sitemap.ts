@@ -5,6 +5,7 @@ import { ALL_DOC_SECTIONS, getDocHref } from '@/lib/docs';
 const PUBLIC_ROUTES = [
   '/',
   '/markets',
+  '/swap',
   '/launch',
   '/arena',
   '/vaults',
